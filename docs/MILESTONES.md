@@ -3439,6 +3439,104 @@
 **踩坑情况**
 - bpy `data.images.new + pixels.foreach_set + save()` 在 Blender 5.2 内存读回有数据、落盘 PNG 全黑——非压缩/色彩空间问题，绕开 = numpy 直写 TGA（descriptor 0x20 top-down，BGRA）。
 - e1b 锚 0/8 的根因链闭环：MR 贴图（转换器丢弃 + 因子被引擎无视）→ 两层修复 + 基线重拍一次覆盖，无残留 FAIL。
+## S15 M15.0：VSM 虚拟阴影贴图最小闭环（feat/vsm，2026-11-13，tag `s15-vsm`）
+
+- **背景**：S15-PLAN 预研拍板（2026-11-09）+ 2026-11-13 用户「S15 VSM 开始」指令开轨。wt `E:/UE_STUDY_2026/nl-engine-vsm`（master `5234412` 起，junction `.workbuddy`/`slang dist` + skip-worktree；TRACKS `vsm` claim M15.0）。UE 四件实读：`VirtualShadowMapDefinitions.h`（PageSize=128/页表 128×128 页=虚拟 16k²）、`PageAccessCommon.ush` L60-340（页表项 32-bit 编码 physX[0:9]/physY[10:19]/LODOffset[20:25]）、`Clipmap.cpp` L155-405（level radius=2^(level+1)/光源 XY snap）、`ProjectionCommon.ush` L41-330（距离选级→UV scale+bias→页表查物理页→深度）。M15.0 口径（PLAN 定性「带页表的静态 shadow map」）：页池 2048² R32F（128²/页 × 16×16 页，静态 1:1 分配）、单光源单级、UE 上限池/页搬运/clipmap 层级留 M15.2。
+- **动作**：① `vsm.slang`（vsMain 全簇 vertex pulling 深度 + psMain 出 SV_Position.z；不读 visibleList——相机视锥列表会漏相机外遮挡体，按光源逐页 UV 标记剔除留 M15.2；`_ENTRIES_DEFAULT` 免加编译规则）+ `vsm_common.slangh`（`vsmSampleShadow` 采样链 UE ProjectionCommon 对位：世界点→lightMvp→NDC→虚拟 texel→页表→物理页→深度比较；页表 StructuredBuffer<uint> 256 项 entry=poolPageX|poolPageY<<8，UE Texture2D 页表差异登记 UE-DIFFS）。② `direct.slang` +b6 VsmConstants（80B，与 vsm.slang b0 跨管线共用）/t14/t15，csDirect 阴影因子 `--vsm` 运行时分支（关闭走原 RayQuery 逐字不动）。③ `scene.cpp` `ensureVsmTargets`（独立重读 nmesh 算全场 AABB 不碰 initVisbuf；页池/页表/CB/深度管线；光源正交矩阵 shadowOrtho/shadowLookAt E1b.4 同款口径）+ `runVsmDepthPass`（clear=1.0→MIN 混合全簇绘制 viewport=2048²→SRV）+ drawShadow 每帧零版 b6 写入（volatile CB 未写即用纪律）。④ viewer `--vsm`（FrameParams::vsm 通道，create 签名零改动）。
+- **完成情况**：🟢 双后端 BUILD OK + selftest 16/16；🟢 `run.bat verify` 六段 ALL GREEN（bytes 2/2 + 日志锚 `vsm: depth pass live` + deviceErrors=0 + 退化守卫 + near 0 diff + 负向）；🟢 regression `--only s15-vsm` 2/2 bytes、`--only s9-shadow` 2/2、`--only s8.2` 4/4、`--only drive-m3` 12/12 全 bytes ALL GREEN；🟢 **基线零扰动实锤**：不带 `--vsm` 的新 exe 输出与 s9-shadow 冻结基线逐字节相同（csDirect 加分支后射线路径逐像素同序）；🟢 VSM vs 射线基线 99.51% 像素同（brighter=3192/darker=4367 双向，差异集中阴影边界 = 深度 pass 全簇 11808 tri vs 射线 104-tri 粗代理的设计差异）；🟢 双后端 near（diff 10px maxΔ=1）。
+- **踩坑**：① **csDirect blob 对 t14/t15/b6 是静态引用**——布局漏 shader 实际用的槽 = PSO 失败（§2.7 实锤口径），故 `directComputeLayout_`/`directComputeSet_` 必须无条件扩三槽、`--vsm` 关闭帧也要声明页池/页表状态（unknown prior state = device removed 实拍）+ 写零版 b6。② **采样 y 漏屏幕翻转**——光栅器把 NDC y=+1 放视口顶行（gbuffer_common 的 `(1-(ndc.y*0.5+0.5))*h` 同款），首拍阴影上下镜像（绿头鼻/嘴阴影跑到头顶）后修复，VSM 图与射线基线形状吻合。③ dxc -dumpbin CB 尺寸反射验证被会话沙箱拦截（不可重试），以 CPU `static_assert(sizeof(VsmConstantsCB)==80)` + 运行时 deviceErrors=0 兜底，偏差登记待带终端复核。
+- **提交版本**：feat/vsm 本节 commit + annotated tag `s15-vsm`；轨道继续 M15.1/M15.2（上限池 + 页搬运 + clipmap 层级）。冻结面：kStage 不 bump、csDirect 射线分支逐字未动、Q4「GBuffer 属性不落盘」继续、UE 代码零入仓。
+
+## S15 M15.1：VSM 级联 clipmap + GPU 标页 + CPU 分配器（feat/vsm，2026-11-13，tag `s15-clipmap`）
+
+- **背景**：方案 A 拍板（2026-11-13：GPU 标页 + CPU 分配器，写回 S15-PLAN M15.1 段）。页池扩 4096² R32F（32×32 页 = 1024 页）、页表 4 级 × 256 项（粗级窗口 = 4×场景最大边逐级减半，原点页对齐 floor snap）、csMark 反投影标请求页 → 2 帧延迟 readback 环 → CPU 分配器（跨帧缓存 + 空闲链表 + LRU 驱逐）→ 逐 dirty 页 clear quad + MIN 混合直绘；vsm_common.slangh 重写 vsmSampleShadow4（最细级优先迭代）。
+- **漏阴影定位与根因（2026-11-13，活体最小探针拍板轮）**：verify 的 vsm-vs-ray 门 5.28% 假超差。定位链：① TEMP DIAG（页池 staging dump + 页表 dump + MVP dump）+ python 软件光栅化逐 texel 对比——130.9 万 texel 全对齐、深度差 ≤0.0035、漏画 0，**页池写入侧 100% 正确**；② 根因实锤 = **页缓存 key 负 wx 跨级碰撞**：key 用 OR 拼 `(l<<62)|(uint32(wx)<<32)|uint32(wy)`，wx<0 时 uint32 回转值最高两位是 11，OR 吞掉级位段 → 四级同 (wx,wy) 共池页 + dirty 只画一次 → 非首次分配级页表槽指向错误尺度内容；修复 = wx 掩 0x3FFFFFFF 再 <<32（分配器 + 页表重写两处 + scene.hpp key 纪律注释）。修复验证：123 槽 = 123 唯一物理页、跨级零共享。
+- **验收口径变更（拍板 B：换基准）**：修复后门仍 5.28% → 三图对比实锤 **blob 本底漂移**：s9 冻结 blob（M15.1 拍板 B 冻结 csDirect 所致）与当前 csDirectVsm blob 共享代码数值漂移 6924px（~4.7%），混入门内。**门基准换 `--vsm-rayref`**（新增 CLI flag，fp.options[3] 通道，csDirectVsm 入口射线兜底 = 同 blob 同本底现渲染现比）；s9-shadow 冻结 PNG 退役为 degraded guard 专用。真实近似差 **0.47%**（near 0.01 亦过）——构成 = fallback 104-tri 粗代理假影（漏阴影 1072px）+ 细网格真影粗代理没有（假阴影 1131px）+ 页 texel 粒度，几何基准差异非实现 bug。
+- **完成情况**：🟢 双后端 BUILD OK + selftest 16/16；🟢 `run.bat verify` 全绿（bytes 2/2 重拍 + 双日志锚 + deviceErrors=0 + 退化守卫逐字节（s9 基线零扰动）+ dx12/vk near 0 diff + vsm vs rayref near 0.02（0.47%）+ 负向）；🟢 regression `--only s15-clipmap` 2/2、`--only s15-vsm` 2/2（key 修复基线重拍）、`--only s9-shadow` 2/2 全 bytes ALL GREEN。
+- **踩坑**：① M15.1 前三坑（copyBuffer 越界 device removed / 页表 SRV 不能钉 permanent / mark set 懒建 visBuffer）沿 M15.1 收口草稿档；④ **key 负 wx 跨级碰撞**（本节根因，key 纪律 = uint32 回转负值最高两位是 11，OR 前必须掩 0x3FFFFFFF——scene.hpp 注释为唯一权威）；⑤ **python 侧池页解码坑**：4096² 池 = 32×32 页（poolPage 线性 = poolY*32+poolX），按 16×16 解全部错位（页表 entry 编码 `(pp&31)|((pp>>5)<<8)` 与 slang 解码一致无误）——分析脚本先核池几何再比内容；⑥ **Bash cwd 不跨命令**在会话内反复复踩（regression 后台任务跑错树被 TREE-GATE/报告路径当场暴露，重跑 worktree 树全绿）。
+- **提交版本**：feat/vsm 本节 commit + annotated tag `s15-clipmap`；轨道继续 M15.2（间接阴影 + 去闪烁）。冻结面：kStage 不 bump、csDirect 射线分支逐字未动（s9 blob 冻结维持）、Q4「GBuffer 属性不落盘」继续、UE 代码零入仓。
+
+## S15 M15.2：Nanite/簇间接阴影 + 两阶段 HZB 剔除（feat/vsm，2026-11-14，tag `s15-done`）
+
+- **背景**：拍板 B（2026-11-14：「bevy 和 UE 都做了，遮挡迟早要做」）——光源空间 HZB 遮挡剔除本里程碑落地。落地形态（页池增量渲染对应物）：HZB 载体 = 页池半分辨率 2048² min-downsample 链（StructuredBuffer 分段 12 级）每帧从页池当前内容（上帧深度）重建 = bevy first-cull 上帧 HZB 语义；剔除 = count → scan+args → fill 三 dispatch（1024 线程单 group scan），簇球 × dirty 页光源投影判交（UE `CullPerPageDrawCommandsCs` 窄化对位）+ 足迹自适应级 HZB 遮挡（bevy `sample_hzb` 对位）→ per-page 段式簇列表 + `DrawIndirectArguments`；vsMain 走 `g_vsCullBufs[3072+listBase+instanceIndex]`，`startInstanceLocation` 恒 0（双后端 SV_InstanceID/gl_InstanceIndex 语义相反，规避）；bevy 两阶段 raster 覆盖式不做（页池 MIN 增量非覆盖式，帧间自我修正由页缓存承载）。
+- **完成情况**：🟢 DX12 全链（间接剔除+页判交+HZB 遮挡）与 M15.1 基线 bytes 逐字节相同（MIN 无损实锤）；🟢 修 VK 0xC0000005 后双后端四卡（s15-clipmap/s15-vsm × dx12/vulkan）全 bytes 回 M15.1 原基线 0px 差；🟢 去闪烁证据 = 同参数双跑 MD5 一致；🟢 全量闸 874 卡 872 绿 + m-sc0/log-m2 selftest 并行抖动假红（单跑复绿）；🟢 shader uniformity 门禁零违规。PLAN M15.2 四项验收全勾。
+- **踩坑**：① **Scene::shutdown 漏放 M15.2 新增 14 项剔除资源** → ~Scene 时 VK device 已死 UAF（0xC0000005，dump 符号化实锤 destroyDescriptorPool；DX12 析构序不同侥幸不崩；非 VSM 用例全绿因老 set 都在清单里）——**铁律：Scene 新增 GPU 资源必须同步进 Scene::shutdown 释放清单**；② **页池未初始化被 csHzb 读整池 → HZB 误剔**（1560px 阴影边缘差，曾误判为「遮挡级预期行为变化」差点重拍基线；恢复 1.0 clear 后 0px 差）——**资源初值语义与消费方全集绑定**；③ ODR 假根因：前段构建 C1083 中断漏编 7 个 obj（均不含 scene.hpp，补编后排除）；④ UAV RAW 冒险（count/scan/fill 列表损坏 260→98→428px），buffer UAV→SRV→UAV 乒乓强制 barrier 修复；⑤ `asuint` 位型 vs `uint()` 数值转换坑；⑥ args structStride 16→4（RWStructuredBuffer<uint> 步长）；⑦ `--backend VULKAN` 大写炸 usage → regression.py 加 type=str.lower（AGENTS 已固化）。
+- **提交版本**：feat/vsm `7e19697`（落码补交）+ annotated tag `s15-done`；整轨收官，merge 回 master（用户指令 2026-11-14）。冻结面：kStage 维持 S8.2、s9 blob 冻结维持、Q4「GBuffer 属性不落盘」继续、UE 代码零入仓。
+---
+
+## WEA M-WEA0：天气状态层——离散态+平滑过渡纯 CPU 确定性（feat/weather 轨道首个里程碑，2026-11-13，tag `weather-w0`）
+
+**动作**：WEA 轨道开工（用户指令「WEA天气系统 wt开工」）→ 开发计划确认（用户指令「先确定开发计划」）：正式任务书 `docs/WEATHER-PLAN.md`（2026-11-12 立项拍板 Q-WE1~WE6：方案 A 参数层驱动 Lumen / 参数层穿插项 / 解析天空 / 不进 TLAS / Q-WE5 冻结基线重拍保留为 M-WEA1 闸门 / 零 vendored），本轮补 M-WEA0 两项拍板并写回计划书 §9b——**Q-WEA0-A 时间线形态 = 离散天气态+平滑过渡**（bevy_weather `forecast()` 口径，cvar「强制下雨」语义自然、GI 证据好对齐晴→阴→雨叙事）、**Q-WEA0-B 落点 = nl_core 新模块**（M-WEA1 viewer 直接 include）。三处证据（M-WEA0 模块对应）：bevy_weather 0.2.0（联网实读，本地 bevy 仓无此社区 crate；时钟+seed 纯函数、wetness 记忆状态）/ Wicked Engine `WeatherComponent` 参数全集（范围标尺）/ Carrot 无时变参数（反面教材）+ UE 天气层是 Lumen 一等输入（M-WEA0 只备参数不碰渲染）。本仓实读：`game_clock.hpp`（确定性纪律同源）、`nanite-tools/main.cpp`（子命令分发）、`gl0` 卡与 `run.bat`（A 类工具版交代模板）。track 注册：wt_pool TRACKS + PARALLEL-TRACKS §7.1 天气行 + `wt_pool claim --track weather --milestone M-WEA0`；wt `nl-engine-weather` 建于 master `6a824b1`（junction `.workbuddy` + `thirdparty/slang/dist` + skip-worktree 9 文件）。
+
+**提交版本**：`feat/weather` M-WEA0 提交（annotated tag `weather-w0`）。A 类穿插轨道，**不 bump `kStage`（仍 S8.2）、零渲染改动零基线影响**（`renderer/` 与全部 `.slang/.slangh`/`example/` 既有基线一行未碰）。
+
+**完成情况**：
+- `core/include/nl/core/weather.hpp` + `core/src/weather.cpp`：`WeatherState`（21 字段：太阳方位/仰角/强度/色温、天穹 zenith/horizon RGB（M10.1 `skyGradient` 常量同源基色经夜/暖/浊/云调制）、turbidity/sunDisk、云覆盖/透射、高度雾、groundWetness/rainIntensity）+ `WeatherTimeline`（折迭一次 sample 只读）+ `evaluateWeather` 无状态入口 + preset 锁定（kCount=自动状态机）。模型：4 离散态（clear/partly/overcast/rain）× 参数轮廓表，纪元 120s，seed 驱动 splitmix64 状态机（持续性 0.55），跨边界 20s smoothstep 单调过渡（尾半 0→0.5 + 头半 0.5→1 拼接），wetness 固定 1s 步长 ODE（雨 12.5s 饱和、雨停一阶干燥）+ 步内线性插值采样。日长 600s。
+- `nanite-tools weather` 子命令：TSV 21 列 dump（stdout/`--tsv`）、`--verify`（同 seed 双建 + stateless 三方逐字段对拍）、preset 锁定、usage/负向退出码 0/1/2 契约；`selftest weather` 10 锚点（确定性双跑、evaluate==timeline、preset rain 饱和/clear 恒干、多 seed 范围扫描、0.25s 平滑连续性、非法 preset/null/duration/越界 t 钳制）。
+- ctest `wea0-selftest`/`wea0-verify`/`wea0-dump`/`wea0-negative` DX12+VULKAN 双后端 4/4 PASS；双后端构建 OK + viewer selftest 16/16。
+- 防假绿：`example/weather-w0/verify.py` 独立 python 孪生（不引 C++ 代码，splitmix64+状态机+过渡+ODE+天穹全量重实现）逐行对拍两条真实 TSV（901+151 行）PASS，最大偏差 4.65e-04（libm sin ulp 噪声，容差=printf 舍入量级）。
+- 交代物：`example/weather-w0/` run.bat ALL GREEN exit 0（selftest/双 dump/双 verify/孪生/usage/negative/证据图）+ `acceptance.png`（4 曲线带全部源自真实 TSV：日周期/云与湿度/太阳仰角弧/preset rain 饱和 + 4 日志锚）+ cases.json `weather-w0` 卡 5 用例（regression 冒烟 10/10 bytes ALL GREEN）+ `docs/weather/WEATHER-TOOLS-GUIDE.md`（模型契约/确定性契约/验收记录/坑位）。
+- `server.py --check` exit 0（stage S8.2 旧卡无回归；新卡不在其覆盖范围，按 M9.0 澄清口径以 run.bat + regression 双机械校验为准）。
+
+**踩坑**：
+- **分段+窗口混合的端点表示唯一性**：`sample(duration)`（端点 clamp）与 `evaluateWeather`（内部定位）在纪元边界/时间轴末端分歧（blend 1.0 vs 0.0）→ 修正 = 边界瞬时归一（u==0 且 e>0 → 上一纪元 u=1）+ kinds 多折一纪元供尾过渡（57/901 行分歧实锤后定位）。
+- **双窗过渡跳回**：纪元尾/纪元头各混一次同一条过渡 → 边界处参数跳回上一态 → 头尾拼一条单调 smoothstep + 抽 `blendedProfileAt` 共享函数（fold 与 sample 唯一事实源）。
+- **wetness 1s 网格阶梯**：0.25s 采样每逢整秒跳一格（0.033>阈值 0.03）→ 采样侧步内线性插值（仍确定性）。
+- **nmake 同秒 mtime 跳重链（第三次踩）**：改源码后 `Built target` 仍是旧 exe → 删 exe（必要时连 `nl_core.lib`）强制重链。
+- **Bash cwd 漂移（本轨反复踩）**：跨命令 cwd 重置回主树 → 相对路径 `rm build/...` 两次误删**主树**产物、cases.json 卡误写主树、MILESTONES 台账误提交主树 master（a83b8c0，已 soft reset 还原）——一律同命令内显式 `cd <wt> &&` 或 `git -C <tree>`；主树误删产物以主树重跑构建恢复。
+- `git add -A` 撞 wt 内 `example/s9-reference/nul`（Windows 保留名垃圾文件无法 index）→ 显式逐路径 add。
+
+**下一步**：M-WEA1 参数化天穹+太阳（`weather.slangh` 单一事实源接探针/cache/reference-gi/`--sky-bg`，`traceCB_` 注入；**开工闸 = Q-WE5 冻结基线重拍授权单独拍板 + SHADER-CONVENTIONS 天气参数节 + UE-DIFFS 追加**）；merge 回 master 待用户拍板（M-WEA0+M-WEA1 一并或按用户节奏）。
+
+---
+
+## WEA M-WEA1：参数化天穹+太阳——Q-WE5 零漂移拍板 + 曲线重拍（feat/weather 第二里程碑，2026-11-14，tag `weather-w1`）
+
+**动作**：M-WEA1 开工（用户指令「开工」）→ claim M-WEA1 → 三处证据重读本里程碑点名模块（bevy_solari `lights.rs`/`atmosphere.wesl`：太阳=directional light GPU 结构、miss→atmosphere transmittance LUT、无专门天气层；UE `SkyAtmosphereRendering.h`：`FAtmosphereUniformShaderParameters` 全套大气物理 uniform+LUT、组件改→CPU 重建；Carrot `Skybox.hpp`：静态 cubemap 反面教材维持原判）→ 本仓落点实读（`sky.slangh` 18 行常量版 + 4 消费端 + `traceCB_` 80B 占满）→ **Q-WE5 三项摆证据拍板**（授权改冻结基线 / 扩 traceCB_ +2×float4 / 重拍策略评估）。评估先实测：零漂移实验（参数化+探针 miss 接线，未 commit）双后端 6/6 卡 bytes 逐字节一致 → 用户拍板**授权全量接线**。接线后**曲线验收撞出 M-WEA0 三缺陷**（昼因子 8s 悬崖 / 黄昏无暖色 / 夜空 0.25 死灰）→ 用户拍板**修曲线+重拍 M-WEA0**。
+
+**提交版本**：`feat/weather` M-WEA1 提交（annotated tag `weather-w1`）。A 类穿插轨道，不 bump `kStage`（仍 S8.2）；`--weather` 缺省关 = 冻结基线 bytes 保形。
+
+**完成情况**：
+- **Q-WE5 零漂移拍板**（写回 WEATHER-PLAN Q-WE5 行）：skyGradient 参数化（`skyGradientParams`，运算体逐字符同序）+ 注入方式扩 traceCB_（非独立 CB）+ **受影响历史卡零重拍**（原预算 6~10 卡×双后端归零）。
+- **全量接线**：`probe_trace`/`world_cache`/`direct.slang`(GIConstants b5)/`probe_gather` 四 miss 全走 CB 参数，legacy 包装已删；CB 扩容 traceCB_ 112B / gatherCB_ 160B / cacheCB_ 192B / refGI b5 48B（b4 跨阶段禁扩 M10.3 实锤）；CPU 侧 `FrameParams.weatherZenith/Horizon/SunCol/SunIntensity`（缺省=M10.1 常量→保形）。
+- **天气数据源**：viewer `--weather-seed/--weather-t/--weather-preset` → `evaluateWeather` 每帧 sample → 覆写太阳方向/ambient/色温 RGB/天穹两色（全链统一）；`--weather-preset bogus` 负向拒绝。
+- **M-WEA0 曲线重拍**（拍板修复）：昼因子 `smoothstep(sinElev)`（日落全程渐暗）、灰化顺序修正（夜压暗最后，夜空 0.25 死灰→近黑）、地平线余光 `nightScaleH`（黄昏橙红晚霞锚）、warm 2.5/0.85 + B loss 0.45（去紫）；孪生 verify.py 同步；run.bat ALL GREEN + selftest 10 锚 PASS + ctest wea0-* 双后端 4/4 + 证据图重生成。
+- **验收全绿**：双后端缺省态保形（s10-probe/s10-refgi/s11-hash/s11-update/s11-bounce/s12-temporal/s12-spatial bytes 逐字节一致）；weather-w1 新卡 5 用例（dusk/noon/night sky-bg + probe-viz 辐照度同步 + reference-gi 同口径）双后端 **10/10 bytes ALL GREEN**；画面证据正午蓝天 vs 黄昏橙红 vs 夜近黑。
+- **文档固化**：SSC §2.22 天气参数节（CB 对照表+保形+曲线口径）；UE-DIFFS **D21**（解析近似 vs UE 大气 LUT）；WEATHER-PLAN Q-WE5/动作勾账。
+- `server.py --check` exit 0。
+
+**踩坑**：
+- **`nightScaleH` 用 `warm` 于声明前**（C2065）：曲线修订插入顺序错，rm 旧 exe 后连续三次构建失败叠加「Built target 日志残留」误判成沙箱吞产物——**根因就是编译错**，grep error C 一击定位。教训：构建失败先 grep error 再定性环境。
+- **日相位对称**：seed42 的 t=150/450 画面逐字节相同非 bug（elevation 对称 + 天气态同 + sunI 同 0）——验证天气变化必须选非对称时刻或对比多锚。
+- **灰化目标常数 0.35 × 顺序**：云灰化发生在夜压暗之后 → 夜空 0.25 死灰（M-WEA0 埋雷）；「调制顺序」也是曲线契约的一部分。
+- **Bash cwd 漂移第 4~5 次**（gate 已机械拦截 + 主树 gate 提示词立案）：本轨每条命令必须显式 `cd <wt> &&` 开头，忘写即被 gate 拒（三次被拦零损失——闸起效了）。
+- wt 树 viewer.exe/nanite-tools.exe 曾消失（M-WEA0 期间 cwd 漂移 rm 误删，主树 gate 提示词立案同源）。
+
+**下一步**：M-WEA2 云透射+雾（`cloudTransmittance` 进探针/直光衰减 + 高度雾近似——参数已备齐，需拍板接线面）。（**本行为当时口径留痕；2026-11-14 05:4x 已 merge 回 master（`4090d94`，用户拍板 M-WEA0+WEA1 一并）：冲突仅 MILESTONES 两侧并序，其余 7 个交集文件自动合并 + 语义抽查两侧共存；merge 后双后端 BUILD OK（DX12 首跑 C1090 PDB 并发瞬时挂，串行重试过）+ 抽查 weather-w0 10/10 / weather-w1 10/10 / s15-clipmap 2/2 全 bytes ALL GREEN。wt nl-engine-weather 保留、M-WEA2 续用**）
+
+---
+
+## WEA M-WEA2：云透射+高度雾——解析透射确认 + 单层高度雾五点接线（feat/weather，2026-11-14，tag `weather-w2`）
+
+**动作**：开工闸三处实读（Carrot merge-lighting 屏幕 lerp 雾反面教材 / bevy fog.wesl 逐像素解析雾+直光 inscattering / UE HeightFogCommon.ush CalculateLineIntegralShared 线积分 + LumenTracingCommon.ush SampleHeightFogOnGI 逐射线）→ §9c 三项拍板（Q-W2-1=B2 三点接线 / Q-W2-2=C1 新增雾 float4 包 / Q-W2-3=D1 直光透射零改动只补证据）落码：① 云透射确认已在 M-WEA0 链路（`weather.cpp:217` sunIntensity 已含 transmittance）零改动；② `sky.slangh` 共享解析函数 `heightFogTransmittance`/`applyHeightFog`（exp 高度雾线积分，kFogFalloff=0.05 单层近似、雾标高下密度 clamp、exp 参数 clamp ±20 防溢出）；③ 五点接线：probe_trace miss（traceCB 112→128B）/ world_cache miss 天空项先雾再×albedo（cacheCB 192→208B）/ csReferenceGI miss（b5 48→64B，Q14-1 参考尺同源）/ probe_gather --sky-bg 天空像素（gatherCB 160→176B）/ **直光逐像素双路径**（csDirect+csDirectVsm 走 b3 DirectConstants 32→64B 雾两包；raster matResolve 走 matResolve 专属 b4 RasterFogCB 32B 新 buffer——首版共享槽位表加 b3 撞 NVRHI volatile CB 上限 6 个 + compute layout b3 重复声明，实测双错误后改道）；④ 雾色 = 天穹地平线色同源（C1 落地修正：1 float4 装不下 5 标量，D23 台账）；⑤ viewer CLI `--weather-fog-density/height`（cvar 手调语义，小场景天然 profile 2~8% 不可辨）；⑥ FrameParams weatherFogDensity/Height 缺省 0 = 雾关。
+
+**完成情况**：🟢 零漂移闸：天气关全链 bytes——s10-refgi 4/4 + s11-hash 6/6 + s8.2 4/4 双后端全 bytes（5 个扩容 CB 消费路径全覆盖；material.slang raster 雾关 T≡1 保形含内）；🟢 weather-w1 基线合法重拍（clear 微雾 0.0005/m）10/10 bytes；🟢 weather-w2 新卡 5 用例双后端 10/10 bytes（overcast-noon 直光暗 / fog-showcase 雾视觉 / pviz 探针变暗 / refgi 参考链 / cacheviz C 值跟随）；🟢 亲眼验收：fog-showcase 物体表面蓝灰雾化（右远端最白）+ 天空压平，overcast-noon 全画面灰暗 vs w1 晴天亮蓝对比成立；🟢 ctest 149/149 双后端 + weather-w0 工具卡 10/10 bytes（CPU 模型零改动，孪生/TSV 零波及）。
+
+**踩坑**：① **NVRHI volatile CB 上限 6/layout**：共享槽位表（addResolveLayoutItems）加 b3 → "Binding layout contains too many volatile CBs (7)" + compute layout 已有 b3 重复声明 "duplicate bindings: b3"，DX12 deviceErrors=2 全卡 acceptance 拒跑——根修 = raster 雾走 matResolve 专属 b4 新 buffer（纯 graphics 无跨阶段前科面）；② **验收闸拦假绿**：首版 w2 基线 bytes 全绿但雾肉眼不可见——probe 模式物体直光走 raster matResolve 管线（非 csDirect），b3 只覆盖 compute 路径；bytes 一致 ≠ 效果成立，亲眼验图是硬闸；③ mode 0 雾化编辑手滑改错 min 括号（逗号进乘式），当场 grep 自查修正；④ gen_card_baselines.py 新工具（cases.json args {out} 直跑 viewer 截图基线路径，重拍后必须 regression 复验）。
+
+**提交版本**：feat/weather 本节 commit + annotated tag `weather-w2`。冻结面：kStage 保持 S8.2（A 类穿插轨道）；weather-w0 工具卡/CPU 天气模型/孪生 verify.py 零改动零重拍；UE 代码零入仓。下一步：M-WEA3 湿地面+时域稳定性（需拍板）。
+
+---
+
+## WEA M-WEA3：湿材质+时域稳定——引擎级湿化（N·up 加权）+ 帧间差 reject（feat/weather，2026-11-14，tag `weather-w3`）
+
+**动作**：开工闸三处实读（wetness ODE 产出侧渲染零消费 / 双处 shadePbrGrad 独立定义 / csFilterTemporal alpha 收敛 0.1 + g_flags.x=validHistory 通道既有；UE/bevy 引擎级湿化均无对位）→ §9d 两项拍板（Q-W3-1=A2 全材质+N·up 加权 / Q-W3-2=B1 CPU 帧间差 reject）落码：① 湿材质 = 双处 shadePbrGrad + material.slang mode 0 三处同式湿化（`wetW = wetness × lerp(0.35,1,saturate(N·up))`，roughness 压 35% + albedo ×0.65；UE 材质层 WetnessMask 的引擎统一版，D24 台账超集简化）；CB 复用 fogA.z 预留分量**零扩容**（b3 cc[10] / b4 rf[2]）；② 时域 reject = viewer 帧间天气参数（zenith/horizon/sunInt/fogD/wetness）max abs diff > 0.01 → FrameParams.weatherHistoryReject → drawFilterTemporal fcb[4] 单帧清零（复用 validHistory 通道零 shader 改动）；③ 新 CLI：`--weather-t-step`（帧号驱动 t 确定性重放）+ `--weather-wetness`（cvar 手调锁湿度，同相位湿度对比锚）；④ 探针 hit 走统一模型色非 PBR 天然零波及。
+
+**完成情况**：🟢 零漂移闸 16/16 bytes（s10-refgi 4/4 + s11-hash 6/6 + s8.2 4/4 + s12-temporal 2/2 filter 态 reject 缺省 false 保形）；🟢 weather-w1/w2 基线**零重拍**（clear/overcast 雨强 0 → wetness 恒 0 → 湿化恒等，20/20 bytes）；🟢 weather-w3 新卡 5 用例双后端 10/10（wet-early 0.1 / wet-soaked 1.0 同正午相位纯湿度对比 + pviz-wet + reject-filter expectLog 锚 + steady-filter tool 型）；🟢 ctest 149/149 双后端 + w0 工具卡 10/10；🟢 run.bat verify ALL GREEN；🟢 亲眼验收：湿透暗面+雾感 vs 微湿亮面对比成立（cmp MD5 互异 + 视觉锚）。
+
+**踩坑**：① **假绿复发（M-WEA2 同款）**：湿化只接 mode5 shadePbrGrad 漏 mode0——viewer 缺省 shading=0（textured 简单直光），probe 主画面走 mode 0 分支，bytes 自洽全绿但 wetness 0 vs 1 画面逐字节相同；wetness 对比测试（cmp 两帧）当场拦下，mode 0 补湿化后生效。**「probe 主画面 = mode 0 非 mode 5」须与新直光效果绑定记忆**。② reject 触发阈值诊断：t-step 3s 的 rain 灰化天穹 diff≈0.0000（灰化压平日光变化）不触发——nanite-tools weather TSV 双行 diff 实证后改 30s 步进（diff 0.15~0.2 触发）。③ steady-filter 建 pair bytes 型卡踩 **S12 时域累积禁 bytes 口径**（Q11-1：累积路径非逐字节确定，run.bat 第三次重摄假 FAIL）——改 tool 型（exit 0 锚）。④ run.bat 生成器**悬空 --screenshot 双旗标坑第三次复发**（过滤 {out} 留旗标 → 截图写进名为 --screenshot 的文件 → 全部 bytes 假 FAIL）——根修 = 生成器内建「--screenshot 与 {out} 成对过滤」逻辑（shot_args 函数），不再手写循环。
+
+**提交版本**：feat/weather 本节 commit + annotated tag `weather-w3`。冻结面：kStage 保持 S8.2；CPU 天气模型/孪生 verify.py/w0 卡零改动零重拍。下一步：M-WEA4（若做）待拍板；WEA 轨 M-WEA0~3 收官，merge 回 master 待用户指令。（**2026-11-14 14:2x 已 merge 回 master（`ebf5f50` no-ff，用户拍板「先收尾」）：master 自 `4090d94` 未动 → 零冲突纯并入 M-WEA2+3 六提交；merge 前共享记忆落库主树（`31c0f44`，MEMORY 压缩重写 + 日志补段解除本地改动挡路）+ merge 后 weather-w2/w3 run.bat blob 侧 CRLF→LF renormalize（`5f1460f`，wt 提交带入 CRLF blob 违反 eol=crlf 策略，零内容变化）；merge 后双后端 BUILD OK（删两棵 exe 强制重链，selftest 16/16 ×2）+ 按 S13 教训重跑天气轨全部历史版本卡 weather-w0~w3 40/40 + 老卡抽查 s15-clipmap 2/2 / s10-refgi 4/4，46 runs 全 bytes ALL GREEN。wt nl-engine-weather 保留续用**）
 
 ## W1 M-W1.0 引擎交付驱动步 — city2engine（feat/worldgen，2026-11-13，tag w1-m0）
 
@@ -3643,4 +3741,4 @@
 6. **42 vs 49 受控节点**：摆方案时把车数 42 误当受控节点数——size 6 全部 49 节点进入边>=2（角 2/边 3/内 4），灯 168 = Σ进入边。已在 GUIDE §10.5 纠偏留痕。
 7. CMakeLists/traffic-tools patch 三遇 CRLF 坑（\n vs \r\n 匹配失败）——python patch 一律先探文件行尾。
 
-**下一步**：T0 轨道五里程碑（traffic-m0~m4）整轨 merge 回 master 待用户指令（merge 后须重跑该轨全部历史版本卡）；gap-out 感应时序的 citygen signals[] 显式条目（路口差异化配时）留 W 轨；信号灯 HUD/行人相位等质感升级另立项。
+**下一步**：T0 轨道五里程碑（traffic-m0~m4）整轨 merge 回 master 待用户指令（merge 后须重跑该轨全部历史版本卡）；gap-out 感应时序的 citygen signals[] 显式条目（路口差异化配时）留 W 轨；信号灯 HUD/行人相位等质感升级另立项。（**2026-11-14 15:1x 已整轨 merge 回 master（`1e8f4e1` no-ff，用户拍板「先合一波」）：W0~W3 + T0 五里程碑全量并入；4 处冲突全为台账并集型（.gitignore 双规则 / 共享 memory 日志 / MILESTONES 双边段落 / PARALLEL-TRACKS 天气+worldgen 行）。merge 后按 S13 教训重跑该轨 14 卡，机械闸拦下两类 M-T4 遗留：① w2/w3 citygen selftest 锚 97->98 未同步；② t1/t2 sim-city 契约碰撞——w0-m0/generate 每次回归重写夹具（signal 填充后 49 节点全 signal=true），lock-only 前提失效、646.9m 锚必挂——用户拍板 A1 加 `--no-signals` 旗标（零 core 改动，selftest 5244 不变），t1/t2 显式钉 lock-only 基线。修复后终闸：14 卡 108/108 全 bytes + ctest 164/164 双后端 + 双后端 BUILD OK + t1/t2 run.bat verify ALL GREEN；tag `traffic-done` + 分支 `milestone/traffic-done`。详 GUIDE §10.6**）

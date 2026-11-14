@@ -47,6 +47,22 @@ struct FrameParams {
     float mvp[16]     = {};
     float model[16]   = {};
     float lightDir[4] = {0.45f, 0.80f, 0.50f, 0.28f};  // xyz 方向, w = 环境光
+    // M-WEA1（Q-WE5 已拍板）：天气链参数，缺省 = M10.1 sky.slangh 常量/白光
+    // → trace/cache/gather/refGI 各 CB 改读字段后，--weather 关时 bytes 保形；
+    // --weather-seed >=0 开启时 viewer 用 WeatherState 调制值覆写。
+    float weatherZenith[3]  = {0.16f, 0.30f, 0.58f};   // 天顶色（终值，CPU 已调制）
+    float weatherHorizon[3] = {0.62f, 0.71f, 0.84f};   // 地平线色（终值）
+    float weatherSunCol[3]  = {1.0f, 1.0f, 1.0f};      // 太阳 RGB（色温换算）
+    float weatherSunIntensity = 1.0f;                  // 0..1 直光能量（×2.5 基准强度）
+    // M-WEA2（Q-W2-2=C1）：高度雾参数。缺省 0 = 雾关 → T≡1 → 全链 bytes 保形。
+    // 雾色不单发：消费端取 weatherHorizon 同源（D22 ②）。
+    float weatherFogDensity  = 0.0f;                   // 1/m（0 = 雾关）
+    float weatherFogHeight   = 0.0f;                   // m
+    // M-WEA3（Q-W3-1=A2 / Q-W3-2=B1）：地面湿度 0..1（湿材质直光侧消费；
+    // 缺省 0 = 干 → 湿化恒等式 bytes 保形）+ 帧间天气差 reject（filter 态
+    // validHistory 单帧清零，防渐变天气 GI 亮度滞后；缺省 false 保形）。
+    float weatherWetness     = 0.0f;                   // 0..1（0 = 干）
+    bool  weatherHistoryReject = false;                // filter 态单帧历史拒绝
     float options[4]  = {};
     bool  cullBack    = true;   // false = 关背面剔除，能看到内壁
     // M0.8 调试着色 / 线框：缺省值 = M0.7 行为（textured + solid），历史基线不受影响。
@@ -81,6 +97,11 @@ struct FrameParams {
     // 的机器可读证据）。缺省全关 → 既有路径零扰动。
     bool  tlasSpin    = false;
     bool  tlasProbe   = false;
+
+    // M15.0（S15）：VSM 虚拟阴影贴图开关（--vsm）。仅 --mode shadow 的 drawShadow
+    // 消费：开 = 深度 pass（页池/页表）+ csDirect 阴影因子走 VSM 采样；关 = 射线
+    // 路径逐字节不变（s9-shadow 基线零扰动）。其他模式不读，缺省无副作用。
+    bool  vsm         = false;
 
     // M8.2：rt 模式消费——viewProj 矩阵（列主序，camera.viewProjection() 原样
     // 传入；renderer 侧 inverseMat4 求逆做射线生成）与调试可视化档
@@ -196,6 +217,15 @@ struct ProfilingDebugUi {
 struct NetStatusUi {
     bool show = false;
     enum { kMaxLines = 6, kLineChars = 96 };
+    char lines[kMaxLines][kLineChars] = {};
+    int  lineCount = 0;
+};
+
+// M15.1（S15）：VSM clipmap 页池占用面板。同款 DEFAULT-OFF：仅 --vsm-panel 且
+// --vsm 时 show=true（Scene::pollVsmHud 在 show 时填充 ASCII 行），既有基线零触碰。
+struct VsmDebugUi {
+    bool show = false;
+    enum { kMaxLines = 8, kLineChars = 96 };
     char lines[kMaxLines][kLineChars] = {};
     int  lineCount = 0;
 };
@@ -360,6 +390,7 @@ struct HudFrame {
     DriveDebugUi driveDebug;
     ProfilingDebugUi profilingDebug;   // M-TR0：默认关的独立性能统计窗口
     NetStatusUi netStatus;             // NET M-NET2：默认关的独立网络状态窗口
+    VsmDebugUi vsmDebug;               // M15.1：默认关的 VSM 页池占用窗口（--vsm-panel）
 };
 
 // M-E1b.0：ECS 场景描述 POD（viewer 从 World 组件收集，renderer 转发 backend）。

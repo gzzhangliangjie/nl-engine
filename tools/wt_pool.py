@@ -115,18 +115,22 @@ TRACKS = {
         "note": "merged to master e57173d (tag pbr-direct); wt removed 2026-11-09, branch kept",
     },
     "vsm": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-vsm",
-        "branch": "feat/vsm", "state": "active",
-        "note": "S15 VSM B-class interleaved track (rasterized shadow route, plan "
-                "docs/s15/S15-PLAN.md, M15.0~M15.2); opened 2026-11-13 by user "
-                "instruction; wt built at master 5234412, junctions .workbuddy + "
-                "slang dist, skip-worktree set; M15.0 = physical page pool + single "
-                "clipmap level + projection sampling (tag s15-vsm)",
+        "wt": "", "branch": "feat/vsm", "state": "closed",
+        "note": "S15 VSM track M15.0~M15.2 done (tags s15-vsm/s15-clipmap/"
+                "s15-done + milestone/s15-done); merged to master 165216d "
+                "2026-11-14 (two-stage HZB cull + cluster indirect shadow; "
+                "spot check s15 x2 + perf-m1 x2 backends ALL GREEN); wt "
+                "removed same day (user instruction), junctions unlinked, "
+                "branches kept per PARALLEL-TRACKS 7.6; reopen via 7.1b",
     },
     "script": {
         "wt": "E:/UE_STUDY_2026/nl-engine-script",
-        "branch": "feat/script", "state": "closed",
-        "note": "merged to master 1b49b5f (tags m-sc0~m-sc3); wt removed 2026-11-09, branch kept",
+        "branch": "feat/script", "state": "active",
+        "note": "M-SC0~SC3 merged to master 1b49b5f (tags m-sc0~m-sc3); "
+                "REOPENED 2026-11-13 by user decision to extend the glue-layer "
+                "API surface (M-SC4+: Input/Time/Log, Camera, scene+model "
+                "creation, Physics vehicle, Audio; static-facade ApiTable "
+                "tail-append unchanged); wt rebuilt at master 08a67c0",
     },
     "particles": {
         "wt": "", "branch": "feat/particles", "state": "closed",
@@ -198,12 +202,15 @@ TRACKS = {
                 "state CLOSED 2026-11-12",
     },
     "asset-ingest": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-asset-ingest",
-        "branch": "feat/asset-ingest", "state": "active",
+        "wt": "", "branch": "feat/asset-ingest", "state": "closed",
         "note": "A-class offline asset-ingest track opened 2026-11-12 (P9 V1 "
                 "warm-up): external OBJ/FBX -> glb -> nanite-tools "
                 "cluster/lod/dag -> .nmesh. No kStage / cases.json / renderer "
-                "/ .nmesh format changes.",
+                "/ .nmesh format changes. P9 V1 -> V2 merged to master "
+                "(ea42d73 = V2 mainline; 8641fbe = MR wiring follow-up; tags "
+                "asset-pbr-done/asset-mr-fix); wt removed 2026-11-13, branch "
+                "kept per PARALLEL-TRACKS 7.6; state CLOSED by user "
+                "instruction 2026-11-13.",
     },
     "worldgen": {
         "wt": "E:/UE_STUDY_2026/nl-engine-worldgen",
@@ -287,15 +294,38 @@ TRACKS = {
                 ".workbuddy + thirdparty/slang/dist + skip-worktree (9 files)",
     },
     "weather": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-weather",
-        "branch": "feat/weather", "state": "active",
+        "wt": "", "branch": "feat/weather", "state": "closed",
         "note": "weather interleave track (plan docs/WEATHER-PLAN.md, "
                 "M-WEA0~WEA3, tags weather-w0~weather-w3; A-plan param layer "
                 "drives Lumen, Q-WE1~WE6 settled 2026-11-12, Q-WEA0-A/B "
                 "settled 2026-11-13: discrete states + smooth transition, "
-                "nl_core module); wt built 2026-11-13 from master 6a824b1, "
-                "junction .workbuddy + thirdparty/slang/dist + skip-worktree "
-                "(9 files)",
+                "nl_core module); wt built 2026-11-13 from master 6a824b1; "
+                "M-WEA0+1 merged 4090d94, M-WEA2+3 merged ebf5f50 "
+                "(2026-11-14, 46 runs all bytes); "
+                "state CLOSED by user instruction 2026-11-14, wt removed "
+                "(2 junctions detached + robocopy /MIR + prune), branch "
+                "and tags kept; rebuild via PARALLEL-TRACKS 7.6",
+    },
+    "nightlighting": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-nightlighting",
+        "branch": "feat/nightlighting", "state": "active",
+        "note": "night-lighting interleave track (plan docs/nl/NL-PLAN.md, "
+                "M-NL0 bloom / M-NL1 screen-space god rays / M-NL2 night "
+                "demo, tags nl0-bloom/nl1-godrays/nl-done; Q-NL1~NL6 "
+                "settled 2026-11-14: A-plan post-chain, flags default-off, "
+                "no sky.slangh touch, zero vendored); wt built 2026-11-14 "
+                "from master b150fd9, junction .workbuddy + "
+                "thirdparty/slang/dist + skip-worktree",
+    },
+    "water": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-water",
+        "branch": "feat/water", "state": "active",
+        "note": "water interleave track (plan docs/WATER-PLAN.md, "
+                "M-WAT0~WAT2, tags water-t0~water-t2 + water-done; "
+                "plan-B Gerstner + SSR reflection + refraction absorption, "
+                "Q-WA1~WA6 settled 2026-11-14: SSR body hosted by M-WAT0, "
+                "zero vendored); wt built 2026-11-14 from master b150fd9, "
+                "junction .workbuddy + thirdparty/slang/dist + skip-worktree",
     },
 }
 
@@ -548,6 +578,33 @@ def cmd_close(args):
         errors.append("docs/MILESTONES.md not found under cwd (run close from "
                       "the tree that holds the milestone entry).")
 
+    # -- 3b. 流程禁手台账 presence + gate-block count (2026-11-14, ported from
+    # rea_potato's 流程禁手台账 mechanism). Soft check here: the ledger lands on
+    # master first and only reaches feat branches at merge time, so a missing
+    # file in a wt warns instead of failing; --strict makes it fatal.
+    ledger_doc = os.path.join(os.getcwd(), "docs", "流程禁手台账.md")
+    ledger_ok = os.path.exists(ledger_doc)
+    if not ledger_ok and getattr(args, "strict", False):  # close 子命令无 --strict 参数（仅 release 有），防 AttributeError
+        errors.append("docs/流程禁手台账.md not found in this tree (升格流程 "
+                      "要求收口批可见；--strict 模式下缺文件拒收口).")
+    gate_blocks = 0
+    try:
+        _gbl = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        if not os.path.isabs(_gbl):
+            _gbl = os.path.join(os.getcwd(), _gbl)
+        _gbl_path = os.path.join(os.path.normpath(os.path.dirname(
+            os.path.abspath(_gbl))), ".workbuddy", "gate-blocks.log")
+        if os.path.exists(_gbl_path):
+            with open(_gbl_path, "r", encoding="utf-8", errors="ignore") as f:
+                gate_blocks = sum(1 for ln in f if ln.strip())
+    except Exception:
+        pass
+    if not ledger_ok:
+        warn("docs/流程禁手台账.md not found in this tree; ledger check "
+             "skipped (fatal only under --strict).")
+
     # -- 4. example deliverable: baselines + run.bat + showcase --check
     evidence = []
     if args.version:
@@ -610,6 +667,12 @@ def cmd_close(args):
                      "待填：展示台 tool 卡 + TOOLS-GUIDE 归档；没有也要写「无工具交代物」"))
     lines.append(row(True, "③ MILESTONES 四栏台账",
                      "docs/MILESTONES.md 含 tag `%s`" % tag))
+    lines.append(row(ledger_ok,
+                     "③b 流程禁手台账",
+                     ("docs/流程禁手台账.md 在案（收口批有案发/升格动作的，"
+                      "须已在台账登记）；闸拦截累计 %d 次（.workbuddy/gate-blocks.log）"
+                      % gate_blocks) if ledger_ok
+                     else "待填：docs/流程禁手台账.md 不在本树（master 已立，merge 后自动满足）"))
     lines.append(row(False, "④ 固化文档",
                      "待填：新约定/铁律写回的 canonical 文档清单"))
     if evidence:

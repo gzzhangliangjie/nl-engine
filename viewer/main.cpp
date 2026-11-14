@@ -11,6 +11,7 @@
 #include "nl/core/log.hpp"
 #include "nl/core/modes.hpp"
 #include "nl/core/profiler.hpp"    // M-TR0：NL_PROFILE_* 薄封装（OFF 空转）
+#include "nl/core/weather.hpp"     // M-WEA1：天气链（evaluateWeather 纯函数消费）
 #include "nl/core/profiler_memory.hpp"  // M-TR1 K2：进程内存查询（始终可用）
 #include "renderdoc_app.h"              // M-TR2：RenderDoc 进程内抓帧（单头，零链接）
 #include "nl/core/input.hpp"       // P8 M-I2：input-hud 模式（注入路径；单消费者铁律）
@@ -65,6 +66,13 @@
 #include "embed_window.hpp"
 
 namespace {
+// M-WEA3（Q-W3-2=B1）：帧间天气差 reject 的上帧快照（主循环单线程写读）。
+static bool  wPrevValid_ = false;
+static float wPrevZenith_[3]  = {0.f, 0.f, 0.f};
+static float wPrevHorizon_[3] = {0.f, 0.f, 0.f};
+static float wPrevSunInt_ = 0.f;
+static float wPrevFogD_   = 0.f;
+static float wPrevWet_    = 0.f;
 
 int g_passed = 0;
 int g_failed = 0;
@@ -143,11 +151,28 @@ struct Options {
     bool cacheVizRadiance = false; // M11.1：--cache-viz-radiance（viz 亮度=出射辐照度）
     bool probeCacheBounce = false; // M11.2：--probe-cache-bounce（命中查缓存，默认关保形）
     float probeLightScale = 1.0f;  // M11.2：--probe-light-scale 0..1（关灯余晖序列）
+    // M-WEA1：天气链（Q-WE5 已拍板）。seed <0 = 关（缺省常量保形）；>=0 开启后
+    // WeatherState 覆写太阳方向/强度/色温与天穹两色（全链一致）。
+    int weatherSeed = -1;          // --weather-seed N
+    double weatherT = 0.0;         // --weather-t 秒（固定时刻 = 确定性截图源）
+    double weatherTStep = 0.0;     // --weather-t-step 秒/帧（M-WEA3：帧号驱动 t = T + step*frame，
+                                   //  大步进跨过渡窗触发帧间差 reject；默认 0 = 固定时刻）
+    std::string weatherPreset;     // --weather-preset clear|partly|overcast|rain（可选锁态）
+    // M-WEA2（Q-W2-2）：雾参数 CLI 手调（cvar/CLI 手调语义，--probe-light-scale 先例）。
+    // <0 = 不覆写（跟随天气模型 profile）；>=0 = 锁定（证据卡放大雾效用）。
+    double weatherFogDensity = -1.0;   // --weather-fog-density X（1/m）
+    double weatherFogHeight  = -1.0;   // --weather-fog-height Y（m）
+    double weatherWetness = -1.0;      // --weather-wetness W（M-WEA3：0..1 锁定；
+                                       // <0 = 跟随 ODE 记忆态。同相位湿度对比用）
     bool probeCacheDiag = false;   // M11.2：--probe-cache-diag（命中查缓存 RGB 伪彩）
     bool probeAtlasDump = false;   // M11.2：--probe-atlas-dump（irrad atlas 直出，开关自比验收）
     bool tlasSpin   = false;  // M8.1：--tlas-spin（TLAS 实例每帧 spin，光栅化不受影响）
     bool tlasProbe  = false;  // M8.1：--tlas-probe（RayQuery 探针 dispatch + hit t 读回日志）
     bool clusterBlas = false; // M13.0：--cluster-blas（per-cluster BLAS 预建，S13-PLAN M13.0）
+    bool vsm        = false;  // M15.0：--vsm（S15 VSM；仅 --mode shadow 生效）
+    bool vsmPanel   = false;  // M15.1：--vsm-panel（VSM 页池占用面板，仅 --vsm 生效）
+    bool vsmRayRef  = false;  // M15.1：--vsm-rayref（csDirectVsm 入口射线兜底基准渲染，
+                              // 与 VSM 查表同 blob 同本底；vsm-vs-ray 门的对位渲染）
     bool inputDemo  = false;  // P8 M-I2：--input-demo（input-hud 模式的帧序号驱动注入脚本）
     bool driveDemo  = false;  // M-D3 Q-D3-2 A：--drive-demo（帧序号驾驶脚本，确定性截图源）
     bool freeDemo   = false;  // M-CAM5：--free-demo（帧序号自由飞行脚本，确定性截图源）
@@ -171,6 +196,7 @@ struct Options {
     int  resizeHeight = 0;
     int  color      = 0;
     int  frames     = 8;
+    bool framesExplicit = false;              // 显式传了 --frames（无头验证意图：到帧数即退，不依赖 --screenshot）
     float yawDeg    = 12.0f;  // 与 OrbitCamera 默认一致，默认正脸、截图可复现
     float pitchDeg  = 9.2f;
     bool distSet = false;                     // 用户显式给了 --dist（skin 模式缺省距离不同）
@@ -304,6 +330,22 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--probe-cache-bounce") o.probeCacheBounce = true;
         else if (a == "--probe-light-scale" && i + 1 < argc)
             o.probeLightScale = static_cast<float>(std::atof(argv[++i]));
+        // M-WEA1：天气链开关（seed>=0 开启；t 固定时刻；preset 可选锁态）。
+        else if (a == "--weather-seed" && i + 1 < argc)
+            o.weatherSeed = std::atoi(argv[++i]);
+        else if (a == "--weather-t" && i + 1 < argc)
+            o.weatherT = std::atof(argv[++i]);
+        else if (a == "--weather-preset" && i + 1 < argc)
+            o.weatherPreset = argv[++i];
+        // M-WEA2：雾参数手调（仅 --weather-seed 开启时生效）
+        else if (a == "--weather-fog-density" && i + 1 < argc)
+            o.weatherFogDensity = std::atof(argv[++i]);
+        else if (a == "--weather-fog-height" && i + 1 < argc)
+            o.weatherFogHeight = std::atof(argv[++i]);
+        else if (a == "--weather-t-step" && i + 1 < argc)
+            o.weatherTStep = std::atof(argv[++i]);
+        else if (a == "--weather-wetness" && i + 1 < argc)
+            o.weatherWetness = std::atof(argv[++i]);
         else if (a == "--probe-cache-diag") o.probeCacheDiag = true;
         else if (a == "--probe-atlas-dump") o.probeAtlasDump = true;
         // S12 M12.0/M12.1：时域累积 + 空间联合双边参数（仅 --mode filter 消费；
@@ -328,6 +370,9 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--tlas-spin") o.tlasSpin = true;
         else if (a == "--tlas-probe") o.tlasProbe = true;
         else if (a == "--cluster-blas") o.clusterBlas = true;
+        else if (a == "--vsm") o.vsm = true;   // M15.0：VSM（仅 --mode shadow 生效）
+        else if (a == "--vsm-panel") o.vsmPanel = true;   // M15.1：VSM 占用面板（需 --vsm）
+        else if (a == "--vsm-rayref") o.vsmRayRef = true; // M15.1：同 blob 射线基准（需 --vsm）
         else if (a == "--rt-debug" && i + 1 < argc) {   // M8.2：rt 模式调试可视化档
             const std::string v = argv[++i];
             if (v == "dist" || v == "0") o.rtDebugMode = 0;
@@ -587,6 +632,7 @@ Options parseArgs(int argc, char** argv) {
             o.color = std::atoi(argv[++i]) % kColorCount;
         } else if (a == "--frames" && i + 1 < argc) {
             o.frames = std::max(1, std::atoi(argv[++i]));
+            o.framesExplicit = true;
         } else if (a == "--input-demo") {
             // P8 M-I2：注入脚本开关；可选起始迭代号（1-based，缺省 5；仅 input-hud
             // 模式消费）。无值形式兼容 flag 直跟其它 --arg 的用法。
@@ -2602,6 +2648,27 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         if (o.pbrNaive) fp.options[0] = 1.0f;   // pbr-direct：g_mrF.z 对照开关
         fp.tlasSpin  = o.tlasSpin;              // M8.1：TLAS 实例 spin / 探针（BLAS 未就位时
         fp.tlasProbe = o.tlasProbe;             // renderer 内部直接返回，其它模式零扰动）
+        fp.vsm       = o.vsm;                   // M15.0：VSM 深度 pass + csDirect 查表分支（仅 shadow 模式消费）
+        // M15.1：--vsm-rayref → fp.options[3]（csDirectVsm 入口走射线兜底分支 =
+        // 同 blob 射线基准渲染；vsm-vs-ray 门的对位口径，run.bat）。
+        if (o.vsmRayRef) fp.options[3] = 1.0f;
+        // M15.1：VSM clipmap 焦点 = 相机注视点（eye + 前向 × 距离；OrbitCamera
+        // pivot 恒为场景中心原点）。焦点必须是被观察区域中心：填眼点时眼点距
+        // 场景整个轨道距离（本场景 dist=9），细级窗口（L0 ~4 世界单位）完全套
+        // 不住场景，L0-L2 页请求恒空、只有粗级兜底（实拍踩坑）；outRig.lookAt
+        // 是 eye + 1 单位前向，同样不在场景中心，不能用。
+        if (shadowMode && o.vsm) {
+            float vsmEye[3];
+            camera.eyePosition(vsmEye);
+            // 前向 = 列主序 view 矩阵第三行取反（camera_mode.hpp::forwardFromView
+            // 同款数学，private 复用不了故内联三行）。
+            const nl::core::Matrix4 vsmVm = camera.view();
+            const float vsmFwd[3] = { -vsmVm.m[2], -vsmVm.m[6], -vsmVm.m[10] };
+            const float vsmDist = camera.distance();
+            fp.eye[0] = vsmEye[0] + vsmFwd[0] * vsmDist;
+            fp.eye[1] = vsmEye[1] + vsmFwd[1] * vsmDist;
+            fp.eye[2] = vsmEye[2] + vsmFwd[2] * vsmDist;
+        }
         fp.refFrames = static_cast<std::uint32_t>(o.frames);  // M9.2：reference 进度分母
         // M8.2：rt 模式射线生成输入——viewProj（camera.viewProjection 纯 view×proj，
         // 列主序）+ 调试档 + eye（灰度参考距离 = 相机轨道距离 ×2）。其它模式不读，
@@ -2642,6 +2709,94 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         // M11.2（Q11-2a=A）：默认关 → 老 s10-* 卡零漂；S=1 → 老路径基线。
         fp.probeCacheBounce = o.probeCacheBounce;
         fp.probeLightScale = o.probeLightScale;
+        // M-WEA1：天气链（Q-WE5 已拍板）。seed>=0 → WeatherState 调制值覆写
+        // 太阳（方向/环境光/色温 RGB，走 FrameParams.lightDir 现有字段，全链
+        // 统一）与天穹两色；关 = 缺省常量，s10/s11/s12 bytes 保形。
+        // 色温→RGB 简化式（6500K≈白；低仰角偏暖由 WeatherState.sunColorTempK
+        // 驱动；observer=1 归一到 [0,1]，负值钳 0——viewer 侧唯一实现点）。
+        if (o.weatherSeed >= 0) {
+            nl::core::WeatherKind preset = nl::core::WeatherKind::kCount;
+            if (!o.weatherPreset.empty()) {
+                preset = nl::core::weatherKindFromName(o.weatherPreset.c_str());
+                if ((int)preset == (int)nl::core::WeatherKind::kCount) {
+                    nl::core::log::errorCh("viewer", "unknown --weather-preset '",
+                                           o.weatherPreset.c_str(), "'");
+                    return false;
+                }
+            }
+            // M-WEA3：t = base + step*frame（帧号驱动确定性重放；step=0 = 固定时刻）
+            nl::core::WeatherState ws = nl::core::evaluateWeather(
+                static_cast<std::uint64_t>(o.weatherSeed),
+                o.weatherT + o.weatherTStep * static_cast<double>(frame), preset);
+            const double ce = std::cos(ws.sunElevation);
+            const double se = std::sin(ws.sunElevation);
+            fp.lightDir[0] = static_cast<float>(ce * std::sin(ws.sunAzimuth));
+            fp.lightDir[1] = static_cast<float>(se);
+            fp.lightDir[2] = static_cast<float>(ce * std::cos(ws.sunAzimuth));
+            fp.lightDir[3] = 0.28f * static_cast<float>(ws.sunIntensity); // ambient 随昼因子
+            fp.weatherSunIntensity = static_cast<float>(ws.sunIntensity); // 直光能量（×2.5 基准）
+            // 色温 K → RGB（Krystof 简化拟合，1000K~40000K 有效；钳 [0,1]）。
+            const double tk = ws.sunColorTempK / 100.0;
+            double r = tk <= 66.0 ? 1.0
+                       : 1.292936186062745 * std::pow(tk - 60.0, -0.1332047592);
+            double g = tk <= 66.0 ? 0.3900815787690196 * std::log(std::max(tk, 1e-9)) - 0.631841443788627
+                                  : 1.129890860895294 * std::pow(tk - 60.0, -0.0755148492);
+            double b = tk >= 66.0 ? 1.0
+                       : (tk <= 19.0 ? 0.0
+                                     : 0.5432067891102761 * std::log(tk - 10.0) - 1.19625408914);
+            fp.weatherSunCol[0] = static_cast<float>(std::clamp(r, 0.0, 1.0));
+            fp.weatherSunCol[1] = static_cast<float>(std::clamp(g, 0.0, 1.0));
+            fp.weatherSunCol[2] = static_cast<float>(std::clamp(b, 0.0, 1.0));
+            fp.weatherZenith[0] = static_cast<float>(ws.skyZenithR);
+            fp.weatherZenith[1] = static_cast<float>(ws.skyZenithG);
+            fp.weatherZenith[2] = static_cast<float>(ws.skyZenithB);
+            fp.weatherHorizon[0] = static_cast<float>(ws.skyHorizonR);
+            fp.weatherHorizon[1] = static_cast<float>(ws.skyHorizonG);
+            fp.weatherHorizon[2] = static_cast<float>(ws.skyHorizonB);
+            // M-WEA2（Q-W2-2=C1）：高度雾参数（雾色消费端取 weatherHorizon 同源；
+            // CLI 手调 >=0 锁定，<0 跟随天气模型 profile）
+            fp.weatherFogDensity = static_cast<float>(
+                o.weatherFogDensity >= 0.0 ? o.weatherFogDensity : ws.fogDensity);
+            fp.weatherFogHeight  = static_cast<float>(
+                o.weatherFogHeight >= 0.0 ? o.weatherFogHeight : ws.fogHeight);
+            // M-WEA3（Q-W3-1=A2）：地面湿度（CLI >=0 锁定，<0 跟随 ODE 记忆态）
+            fp.weatherWetness = static_cast<float>(
+                o.weatherWetness >= 0.0 ? o.weatherWetness : ws.groundWetness);
+            // M-WEA3（Q-W3-2=B1）：帧间天气差 reject——关键参数（zenith/horizon/
+            // sunIntensity/fogDensity/wetness）max abs diff > kWeatherRejectDiff
+            // → 本帧 filter 历史无效（全局变化全局拒绝；渐变 20s 每帧变化
+            // ~1e-3 远低于阈值不触发，--weather-t 大步进重放时触发）。
+            constexpr float kWeatherRejectDiff = 0.01f;
+            const float wz[3] = {static_cast<float>(ws.skyZenithR),
+                                 static_cast<float>(ws.skyZenithG),
+                                 static_cast<float>(ws.skyZenithB)};
+            const float wh[3] = {static_cast<float>(ws.skyHorizonR),
+                                 static_cast<float>(ws.skyHorizonG),
+                                 static_cast<float>(ws.skyHorizonB)};
+            float wDiff = 0.0f;
+            if (wPrevValid_) {
+                for (int k = 0; k < 3; ++k) {
+                    wDiff = std::max(wDiff, std::fabs(wz[k] - wPrevZenith_[k]));
+                    wDiff = std::max(wDiff, std::fabs(wh[k] - wPrevHorizon_[k]));
+                }
+                wDiff = std::max(wDiff, std::fabs(fp.weatherSunIntensity - wPrevSunInt_));
+                wDiff = std::max(wDiff, std::fabs(fp.weatherFogDensity - wPrevFogD_));
+                wDiff = std::max(wDiff, std::fabs(fp.weatherWetness - wPrevWet_));
+            }
+            fp.weatherHistoryReject = wPrevValid_ && wDiff > kWeatherRejectDiff;
+            static bool wRejectLogged = false;
+            if (fp.weatherHistoryReject && !wRejectLogged) {
+                nl::core::log::infoCh("weather", "history reject (diff=", wDiff,
+                                      " > ", kWeatherRejectDiff, ")");
+                wRejectLogged = true;
+            }
+            std::memcpy(wPrevZenith_, wz, sizeof(wz));
+            std::memcpy(wPrevHorizon_, wh, sizeof(wh));
+            wPrevSunInt_ = fp.weatherSunIntensity;
+            wPrevFogD_   = fp.weatherFogDensity;
+            wPrevWet_    = fp.weatherWetness;
+            wPrevValid_  = true;
+        }
         fp.probeAtlasDump = o.probeAtlasDump;
         fp.probeCacheDiag = o.probeCacheDiag;   // M11.2 调试伪彩
         // S12 M12.0/M12.1（Q12-A + Q12-C A）：GI 分量独立时域累积 + 5x5
@@ -2747,6 +2902,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         }
         hud.panelShow = hudEnabled;   // M-C2：面板可见性独立于 ImGui 帧存续
         if (inputHud) hud.panelShow = true;   // M-I2：input-hud 模式常驻面板即本体
+        // M15.1：VSM 页池占用面板，default OFF——仅 shadow + --vsm + --vsm-panel
+        // 三闸齐才 show（Scene::pollVsmHud 在 show 时填充 ASCII 行），既有基线零触碰。
+        if (shadowMode && o.vsm && o.vsmPanel) hud.vsmDebug.show = true;
         // M-D3 (Q-D3-3 A): separate sibling window, default OFF. Only this
         // milestone's own cards turn it on, so 70 existing baseline PNGs stay put.
         if (driveEnabled && driveHudOn) {
@@ -3276,8 +3434,10 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             window.setTitle(title.str());
         }
 
-        if (o.screenshot && frame >= static_cast<std::uint64_t>(o.frames)) break;
-        if (!o.screenshot) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        // 退出闸（2026-11-14 根修，M15.2 无头验证挂死事故）：--screenshot / 显式 --frames
+        // 任一存在即按帧数退出；纯交互开窗（两者都没有）不受影响，保持常驻。
+        if ((o.screenshot || o.framesExplicit) && frame >= static_cast<std::uint64_t>(o.frames)) break;
+        if (!o.screenshot && !o.framesExplicit) std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
 
     if (o.navCrowdOn && navCrowdSystem) {
@@ -4343,8 +4503,10 @@ int runScene(const Options& o) {
                                 " | triangles ", info.triangleCount,
                                 " | lights ", lights.size());
         }
-        if (o.screenshot && frame >= static_cast<std::uint64_t>(o.frames)) break;
-        if (!o.screenshot) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        // 退出闸（2026-11-14 根修，M15.2 无头验证挂死事故）：--screenshot / 显式 --frames
+        // 任一存在即按帧数退出；纯交互开窗（两者都没有）不受影响，保持常驻。
+        if ((o.screenshot || o.framesExplicit) && frame >= static_cast<std::uint64_t>(o.frames)) break;
+        if (!o.screenshot && !o.framesExplicit) std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
 
     // M-E1b.5 机器出口（run.bat findstr 断言）：tick 模式 + 帧数 + 物体数。
@@ -4492,7 +4654,7 @@ void printUsage() {
               << "  viewer.exe --editor-endpoint <ep>  M-E6: tcp://127.0.0.1:29110 (default) or pipe://name\n"
               << "  viewer.exe --view-id <id>          M-E6: viewport key for multi-view editors (default main)\n"
               << "  viewer.exe --screenshot <path>     render N frames, read back GPU pixels to PNG\n"
-              << "  viewer.exe --frames N              frames before screenshot (default 8)\n"
+              << "  viewer.exe --frames N              frames before screenshot (default 8); explicit --frames exits after N frames even without --screenshot\n"
               << "  viewer.exe --capture-frame N       M-TR2: launched under RenderDoc, capture frame N to .rdc\n"
               << "  viewer.exe --color 0..3            initial clear color (default 0)\n"
               << "  viewer.exe --size WxH              window size (default 1280x720; screenshot 640x360)\n"

@@ -10972,6 +10972,1087 @@
    ]
   },
   {
+   "id": "s13-preblas",
+   "label": "S13.0",
+   "name": "per-cluster BLAS 预建 + 内存双口径记账（M13.0）",
+   "date": "2026-11-13",
+   "summary": "M13.0（S13 第一步，S13-PLAN M13.0；--cluster-blas 默认关）：initDag 拼接循环完成后逐层逐簇预建 BLAS——全部簇共享两块 build-input slab（position-only 12B/顶点 VB + u8 局部索引→u32 展开 IB），每簇 geometry 用 GeometryTriangles.vertexOffset/indexOffset 引用窗口（nvrhi.h:1590-1593），簇顶点在 .nmesh 已去重故无需顶点重排。clusterBlas_ 下标 = 全局簇 id（层间连续拼接，与 clusterMeta 同序），M13.1 回读可见簇列表按 id 直查。构建分块提交（2048 build/列表 + 块间 waitForIdle）：单列表塞 43k 次 build 超 DX12 TDR 2s → 0x887a0005 DEVICE_REMOVED 间歇杀进程（首轮 verify 实锤）；上传+setBufferState+setPermanentBufferState+首批 build 同列表（M8.0 0x87d 纪律原样满足），permanent 态首块落定让后续块列表感知先验状态（非永久 setBufferState 只活在本列表 → Unknown prior state → GPU hazard，第二轮实锤）。内存双口径：inputBytes=slab 实际字节（确定值）+ estBytes=AS 上界估算（tri×64B+512B/BLAS；NVRHI IAccelStruct 无尺寸查询），日志锚+HUD 两行（CLAS : N blas N tri / CLAS mem: input X MB est ~Y MB）。Suzanne 链 324 blas/26ms；OcclScene1M 43547 blas/2.6M tri/est ~181MB。三处口径：Carrot per-group 惰性 BLAS+readback（对象粒度粗一层但同构）、bevy_solari per-mesh 常驻+compaction、UE Nanite per-resource+LODBias+BLAS 缓存池；plan 拍板走每簇预建全常驻（万级内存坑注记：超限先裁粗层，M13.1 再拍）。",
+   "acceptance": [
+    "--cluster-blas 时全部簇 BLAS 构建成功：日志 'cluster-blas: built 324 blas | tri=7906 | inputBytes=277764 | estBytes=671872'（双后端逐字节一致，几何决定量），deviceErrors=0",
+    "内存占用记录在案：HUD 'CLAS : 324 blas 7906 tri' + 'CLAS mem: input 0.3MB est ~0.6MB' 两行（仅 --cluster-blas 显示，其余模式一像素不动）+ 一次性 'gpu timer resolved [clusterblas]'（label 不设默认撞 frame——blasTimer_ 同款坑重踩，已修）",
+    "万级规模压测：OcclScene1M 43547 blas / 2.6M tri / est ~181MB 构建成功且三连跑零 DEVICE_REMOVED（TDR 分块修复后），日志锚 'cluster-blas: built 43547 blas'",
+    "保形：--cluster-blas 不传时 dag/hiz/rt 既有路径零扰动（run.bat verify 全绿 + --only s8-blas bytes 保形）",
+    "example/s13-preblas 归位（clusterblas-hud/occl 双后端基线 + run.bat verify 全绿）+ cases.json s13-preblas 卡"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "clusterblas-hud",
+     "name": "per-cluster BLAS 预建 HUD 证据行（dag 模式 Suzanne 链）",
+     "kind": "pair",
+     "note": "initDag 拼接完成 → initClusterBlas：324 簇 BLAS 共享 slab 分块构建，HUD model 行下 CLAS/CLAS mem 两行证据（deterministic 截图不显示 ms）。构建毫秒与 inputBytes/estBytes 精确值看日志锚（expectLog）。CLAS 行只在本卡出现，其它模式一像素不动。",
+     "args": [
+      "--mode",
+      "dag",
+      "--hud",
+      "--cluster-blas",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--size",
+      "640x720"
+     ],
+     "expectLog": "cluster-blas: built 324 blas | tri=7906 | inputBytes=277764 | estBytes=671872",
+     "command": "viewer.exe --mode dag --hud --cluster-blas --screenshot <out.png> --frames 8 --yaw 12 --pitch 9 --dist 4.2 --size 640x720",
+     "script": "example/s13-preblas/run.bat verify",
+     "baselines": {
+      "dx12": "example/s13-preblas/clusterblas-hud-dx12.png",
+      "vulkan": "example/s13-preblas/clusterblas-hud-vulkan.png"
+     }
+    },
+    {
+     "id": "clusterblas-occl",
+     "name": "万级簇规模压测（OcclScene1M 43547 blas，pair 小图）",
+     "kind": "pair",
+     "note": "plan 坑注记的万级内存场景实测：43k BLAS / 2.6M tri / est ~181MB 全部建成（TDR 分块修复后三连跑零 DEVICE_REMOVED）。运行 ~40s/后端，RUN_TIMEOUT 90s 内。",
+     "args": [
+      "--mode",
+      "dag",
+      "--model",
+      "OcclScene1M.nmesh",
+      "--hud",
+      "--cluster-blas",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "320x240"
+     ],
+     "expectLog": "cluster-blas: built 43547 blas | tri=2613978",
+     "command": "viewer.exe --mode dag --model OcclScene1M.nmesh --hud --cluster-blas --screenshot <out.png> --frames 8 --size 320x240",
+     "script": "example/s13-preblas/run.bat verify",
+     "baselines": {
+      "dx12": "example/s13-preblas/clusterblas-occl-dx12.png",
+      "vulkan": "example/s13-preblas/clusterblas-occl-vulkan.png"
+     }
+    }
+   ],
+   "tag": "s13-preblas"
+  },
+  {
+   "id": "s13-merge",
+   "label": "S13.1",
+   "name": "可见簇列表延迟回读 + TLAS 直挂每可见簇一实例（M13.1，拍板 A）",
+   "date": "2026-11-13",
+   "summary": "M13.1（S13 灵魂里程碑，用户拍板 A = TLAS 直挂可见簇 BLAS 多实例，RTXMG 同构）：① 可见簇列表回读环形——2 槽 host-visible（每槽全簇 id 列表 + 尾部 4B 可见数），cull/dag dispatch 后整表拷入（visibleList_ UAV→CopySource 由 NVRHI 跟踪插转换），pollClusterVisible 延迟两帧消费（pollCullStats 同窗口纪律，mapBuffer 内部等 lastUseFence 零等待）；② TLAS 直挂——buildClusterTlasFrame 每帧全量 rebuild，实例源两级：回读列表就绪用动态 cut（instanceID=全局簇 id，24-bit）否则全簇恒等列表（rt 链 frustum 恒关无 dispatch =「全簇全画」cut 语义）；③ TLAS 容量随簇规模换装（initClusterBlas 尾部重建，Suzanne 324/Occl 43547；无 fallback 资产在 --cluster-blas 下不再跳过 TLAS）；④ --tlas-probe 探针/--tlas-spin（全实例共用变换）/HUD TLAS 行全部复用。实测：dag 回读 237/324 与 frustum 行精确对应、双后端逐字节一致；rt 伪彩 = 数百簇级 hue（fallback 单实例 = 单 hue，M13.1 自检「命中的是精细簇」视觉实锤）；Occl 43547 实例/帧 rebuild 零 DEVICE（31s 含加载）。原计划「聚合 BLAS（clone/compact）」NVRHI 无 Instances 型不可行（nvrhi.h:1568），拍板 A 落地；B（fallback 混合）否决。",
+   "acceptance": [
+    "dag 模式回读通路：--cluster-blas 帧首全簇 324 → 帧 3 起 'cluster-tlas: 237 instances (source=readback visible list frame 0)'（固定相机双后端逐字节一致，与 HUD frustum 237/324 行对应）",
+    "rt 模式：'cluster-tlas: per-frame rebuild active | instances=324 (full cluster list — readback not ready)' + --rt-debug id 伪彩每簇一 hue（fallback 基线单 hue），命中精细簇视觉实锤",
+    "万级规模：OcclScene1M 43547 TLAS 实例每帧 rebuild，deviceErrors=0 零 TDR",
+    "保形：不传 --cluster-blas 时 rt/dag 既有路径零扰动（s8.0/s8.2 抽查 bytes 全绿）",
+    "example/s13-merge 归位（4 基线 PNG + run.bat verify 全绿）+ cases.json s13-merge 卡"
+   ],
+   "tag": "s13-merge",
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "clustertlas-rt-id",
+     "name": "rt 伪彩：TLAS 直挂全簇 BLAS（每簇一 hue，命中精细簇）",
+     "kind": "pair",
+     "note": "rt 链 frustum 恒关 → 回读恒未就绪 → TLAS = 全簇恒等列表（全簇全画 cut 语义）。伪彩 hue 按 instance index = 簇 id，数百色块 = 精细几何；fallback 单实例基线 = 单 hue。rt 模式缺省资产 Suzanne.nmesh（无 fallback 段，M13.1 起 --cluster-blas 下 TLAS 不再跳过）。",
+     "args": [
+      "--mode",
+      "rt",
+      "--cluster-blas",
+      "--rt-debug",
+      "id",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--size",
+      "640x720"
+     ],
+     "expectLog": "cluster-tlas: per-frame rebuild active | instances=324 (full cluster list — readback not ready)",
+     "command": "viewer.exe --mode rt --cluster-blas --rt-debug id --screenshot <out.png> --frames 8 --yaw 12 --pitch 9 --dist 4.2 --size 640x720",
+     "script": "example/s13-merge/run.bat verify",
+     "baselines": {
+      "dx12": "example/s13-merge/clustertlas-rt-id-dx12.png",
+      "vulkan": "example/s13-merge/clustertlas-rt-id-vulkan.png"
+     }
+    },
+    {
+     "id": "clustertlas-dag-hud",
+     "name": "dag 回读通路：TLAS 实例数 = S5 可见簇数（HUD 证据行）",
+     "kind": "pair",
+     "note": "S5 遍历每帧 dispatch → 可见簇列表整表拷入 2 槽回读环形 → 延迟两帧消费 → TLAS 每帧 rebuild（instanceID=全局簇 id）。帧 1 全簇 324（窗口未填满），帧 3 起回读列表。HUD 'TLAS : 237 inst' 与 'frustum : 237 / 324 clusters' 精确对应。",
+     "args": [
+      "--mode",
+      "dag",
+      "--hud",
+      "--cluster-blas",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "12",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--size",
+      "640x720"
+     ],
+     "expectLog": "cluster-tlas: 237 instances (source=readback visible list frame 0)",
+     "command": "viewer.exe --mode dag --hud --cluster-blas --screenshot <out.png> --frames 12 --yaw 12 --pitch 9 --dist 4.2 --size 640x720",
+     "script": "example/s13-merge/run.bat verify",
+     "baselines": {
+      "dx12": "example/s13-merge/clustertlas-dag-hud-dx12.png",
+      "vulkan": "example/s13-merge/clustertlas-dag-hud-vulkan.png"
+     }
+    },
+    {
+     "id": "clustertlas-occl",
+     "name": "万级规模：OcclScene1M 43547 TLAS 实例每帧 rebuild（pair 小图）",
+     "kind": "pair",
+     "note": "拍板 A 的万级实例压力实测：43547 实例/帧全量 rebuild，零 TDR 零 DEVICE（8 帧 ~31s 含加载与 BLAS 预建）。运行 ~31s/后端，RUN_TIMEOUT 90s 内。",
+     "args": [
+      "--mode",
+      "rt",
+      "--model",
+      "OcclScene1M.nmesh",
+      "--cluster-blas",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "320x240"
+     ],
+     "expectLog": "cluster-tlas: per-frame rebuild active | instances=43547",
+     "command": "viewer.exe --mode rt --model OcclScene1M.nmesh --cluster-blas --screenshot <out.png> --frames 8 --size 320x240",
+     "script": "example/s13-merge/run.bat verify",
+     "baselines": {
+      "dx12": "example/s13-merge/clustertlas-occl-dx12.png",
+      "vulkan": "example/s13-merge/clustertlas-occl-vulkan.png"
+     }
+    }
+   ]
+  },
+  {
+   "id": "s13-done",
+   "label": "S13.2",
+   "name": "S13 接缝验收：GI 链走簇 TLAS + LOD 切换压力测试（M13.2，整轨收官）",
+   "date": "2026-11-13",
+   "summary": "M13.2（S13 最后一步，接缝验收）：① GI/反射用当前 cut 几何——probe_trace/world_cache/direct 全绑同一 tlas_（M13.1 换装后自动生效），filter 链（S12 GI 完整链）+ --cluster-blas 实测 711 blas / 11808 tri 双后端逐字节一致，GI 射线打精细簇几何（UE r.RayTracing.Nanite.LODBias=0 口径：光追几何永不粗于主画面 cut）；② LOD 切换压力——新增 --orbit-dist-speed（M11.3 --orbit-speed 同款机械执行：每帧 dist 线性增量，camera clamp 0.45..500 钳住），--cut-thr 16 + dist 3.0→10.2 穿越 90 帧误差边界，S5 cut 走 3936→2632 tri、回读可见列表跟随、TLAS 实例数每帧同步（237→77），GPU frame 0.63ms 恒定零尖刺、deviceErrors=0；序列帧归档 docs/screenshots/s13_lod_seq_f*_dx12.png（f10 主层/f35 中/f60 粗/f85 最粗）。stall 证据：Nsight/RGP 沙箱禁 GUI 不可用，替代 = --pass-timing 锚（csCull 0.15ms / mainDraw 0.012ms）+ GPU frame ms 恒定 + pollClusterVisible submitted-2 零等待窗口纪律（绝不同帧回读底线）。验收自检：LOD 切换处 TLAS 实例数与 cut 实时对应（HUD TLAS 行 = frustum 行 = s5 tris 行三处联动）、无 DEVICE、无 stall 尖刺。发现并绕开的坑：check 命令分辨率必须与 shot 一致——320x240 小分辨率屏幕误差变小，cut-thr 16 提前切层（190 而非 237），锚是分辨率/距离/阈值三元函数。",
+   "acceptance": [
+    "GI 链簇几何：filter + --cluster-blas 日志锚 'cluster-tlas: per-frame rebuild active | instances=711'（Suzanne-materials 711 blas / 11808 tri 双后端逐字节一致）+ GI 基线图（材质光照正常）",
+    "LOD 切换压力：90 帧 dist 动画穿越 cut 边界，日志锚 'cluster-tlas: 237 instances (source=readback visible list frame 0)'（960x540 双后端一致）+ 末帧 HUD 图 TLAS : 77 inst / frustum 77/324 (23.8%) / s5 tris 2632（cut 全程 3936→2632）",
+    "序列帧归档 docs/screenshots/s13_lod_seq_f{10,35,60,85}_dx12.png：主层→最粗层四帧时间线（frustum 237→77 对应）",
+    "稳定性：90 帧 deviceErrors=0、GPU frame 0.63ms 恒定（无 stall 尖刺）、pass-timing csCull 0.15ms/mainDraw 0.012ms",
+    "保形：--orbit-dist-speed 不传零扰动（viewer 相机分支互斥）；既有 119 张卡零重拍（kStage 仍 S8.2）",
+    "example/s13-done 归位（4 基线 PNG + run.bat verify 全绿）+ cases.json s13-done 卡"
+   ],
+   "tag": "s13-done",
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "gi-cluster",
+     "name": "GI 链走簇 TLAS（filter 模式，GI 射线打精细簇几何）",
+     "kind": "pair",
+     "note": "S12 GI 完整链（probe trace/gather + 世界缓存 + 拒绝层）在 --cluster-blas 换装后的 TLAS 上跑：GI/反射几何 = 精细簇（UE LODBias=0 口径）。expectLog 的 711 = Suzanne-materials 链全簇数（filter/probe 系链 frustum 恒关 → cut 语义 = 全簇全画）。GI 基线图与 fallback 基线视觉一致（S12 卡口径），差异在射线命中几何（日志锚证实簇 TLAS 激活）。",
+     "args": [
+      "--mode",
+      "filter",
+      "--filter-gi-dump",
+      "--cluster-blas",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "16",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4"
+     ],
+     "expectLog": "cluster-tlas: per-frame rebuild active | instances=711",
+     "command": "viewer.exe --mode filter --filter-gi-dump --cluster-blas --model Suzanne-materials.nmesh --screenshot <out.png> --frames 16 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4",
+     "script": "example/s13-done/run.bat verify",
+     "baselines": {
+      "dx12": "example/s13-done/gi-cluster-dx12.png",
+      "vulkan": "example/s13-done/gi-cluster-vulkan.png"
+     }
+    },
+    {
+     "id": "lod-pressure",
+     "name": "LOD 切换压力：90 帧 dist 动画穿越 cut 边界（TLAS 实例数实时跟随）",
+     "kind": "pair",
+     "note": "--orbit-dist-speed 0.08（M13.2 新旗标）+ --cut-thr 16：dist 3.0→10.2 穿越 S5 误差边界，cut 走 3936→2632 tri，回读列表 → TLAS 实例数每帧同步（237→77 inst）。末帧 HUD 图 = 最粗层证据（TLAS : 77 inst / frustum 77/324 (23.8%) / s5 tris 2632）。GPU frame 0.63ms 恒定零尖刺、deviceErrors=0。序列帧归档 docs/screenshots/s13_lod_seq_f*_dx12.png。",
+     "args": [
+      "--mode",
+      "dag",
+      "--hud",
+      "--cluster-blas",
+      "--cut-thr",
+      "16",
+      "--orbit-dist-speed",
+      "0.08",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "90",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "3.0",
+      "--size",
+      "960x540"
+     ],
+     "expectLog": "cluster-tlas: 237 instances (source=readback visible list frame 0)",
+     "command": "viewer.exe --mode dag --hud --cluster-blas --cut-thr 16 --orbit-dist-speed 0.08 --screenshot <out.png> --frames 90 --yaw 12 --pitch 9 --dist 3.0 --size 960x540",
+     "script": "example/s13-done/run.bat verify",
+     "baselines": {
+      "dx12": "example/s13-done/lod-pressure-dx12.png",
+      "vulkan": "example/s13-done/lod-pressure-vulkan.png"
+     }
+    }
+   ]
+  },
+  {
+   "id": "s15-vsm",
+   "label": "S15.0",
+   "name": "VSM 虚拟阴影贴图最小闭环（M15.0：页池 + 页表 + 投影采样）",
+   "tag": "s15-vsm",
+   "date": "2026-11-13",
+   "summary": "M15.0（S15 第一步，S15-PLAN 预研拍板 2026-11-09）：--mode shadow 上 --vsm 开关，阴影因子来源从 M9.1 TLAS 射线换成 VSM 页表查表 + 深度比较。物理页池 2048^2 R32F（128^2/页 x 16x16 页，M15.0 静态 1:1 分配，UE MaxPhysicalPages 上限池/页搬运留 M15.2）+ 页表 StructuredBuffer<uint> 256 项（entry=poolPageX|poolPageY<<8，0xFFFFFFFF 未分配判亮；UE Texture2D 页表差异登记 UE-DIFFS）+ vsm.slang 全簇 vertex pulling 深度 pass（不读 visibleList——相机视锥列表会漏相机外遮挡体；光源正交矩阵 shadowOrtho/shadowLookAt E1b.4 同款口径，全场 AABB 独立重读 nmesh 不碰基线路径）+ vsm_common.slangh 采样链（UE ProjectionCommon 对位：世界点→lightMvp→NDC→虚拟 texel→页表→物理页→深度比较）。踩坑两记入档：① csDirect blob 对 t14/t15/b6 是静态引用，directComputeLayout_ 必须无条件扩三槽（布局漏槽=PSO 失败），--vsm 关闭帧也要写零版 b6 + 声明页池/页表状态（volatile CB 未写即用/unknown prior state 双 NVRHI 报错）；② 采样 y 必须做屏幕翻转（gbuffer_common 同款 1-(ndc.y*0.5+0.5)，缺=阴影上下镜像实拍踩坑）。验收：--vsm 关闭帧与 s9-shadow 冻结基线逐字节相同（基线零扰动）；--vsm 开启与射线基线 99.51% 像素同（0.49% 差异 = 深度 pass 全簇几何 vs 射线 104-tri 粗代理的设计差异，brighter=3192/darker=4367 双向）；双后端 near（diff 10px maxDelta=1）；run.bat verify 六段全绿（bytes/日志锚/deviceErrors=0/退化守卫/near/负向）。kStage 不 bump；M15.2 上限池 + 页搬运 + clipmap 层级另收口。",
+   "acceptance": [
+    "--mode shadow 不带 --vsm 与冻结 s9-shadow 基线逐字节相同（射线基线零扰动）；带 --vsm 与 example/s15-vsm 冻结基线逐字节相同（确定性）",
+    "run.bat verify 全绿：双后端 exit 0 + bytes 2/2 + 日志锚 vsm clipmap live（M15.1 起锚升级，原 vsm: depth pass live 随采样链升级退役）+ deviceErrors=0 + 退化守卫（无 --vsm = s9-shadow 基线逐字节）+ near dx12/vulkan + 负向",
+    "双后端 near 一致（0 diff px）；VSM vs 射线基线 99.5%+ 像素同，差异集中在阴影边界（全簇几何 vs 粗代理设计差异，双向亮度偏移都有）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "vsm",
+     "name": "--vsm VSM 页表查表阴影（页池 2048^2 R32F + 256 项页表 + 全簇深度 pass）",
+     "kind": "pair",
+     "note": "M15.0 新增 --vsm。与 s9-shadow（TLAS 射线）形状大体一致但几何源不同：深度 pass 渲全簇 11808 tri 几何，射线打 104 tri 粗代理——阴影边界差异是设计本意不是 bug。基线取自本卡首拍（dx12/vulkan 双后端）。 M15.1 注记（2026-11-13）：采样链升级为 4 级 clipmap 查表（vsmSampleShadow4）后本卡基线重拍，输出合法变化；基线文件名不变，M15.0 首拍数值（99.51% 同射线基线）留档于 git 历史 tag s15-vsm。",
+     "baselines": {
+      "dx12": "example/s15-vsm/vsm-dx12.png",
+      "vulkan": "example/s15-vsm/vsm-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "shadow",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--shading",
+      "5",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "9",
+      "--vsm"
+     ],
+     "command": "viewer.exe --mode shadow --model Suzanne-materials.nmesh --shading 5 --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 9 --vsm",
+     "script": "example/s15-vsm/run.bat verify"
+    }
+   ]
+  },
+  {
+   "id": "s15-clipmap",
+   "label": "S15.1",
+   "name": "VSM 级联 clipmap（M15.1：GPU 标页 + CPU 分配器 + 4 级页表）",
+   "tag": "s15-clipmap",
+   "date": "2026-11-13",
+   "summary": "M15.1（方案 A 拍板：GPU 标页 + CPU 分配器，写回 S15-PLAN + UE-DIFFS D21）：页池扩为 4096^2 R32F（128^2/页 x 32x32 = 1024 页），页表扩 4 级 x 256 项（虚拟空间每级 2048^2，粗级窗口 = 4x 场景最大边逐级减半，窗口原点页对齐 floor snap，focus = 相机眼点，UE view-origin 口径）；新增 csMark compute pass 从 visBuffer deviceZ 反投影标请求页（每像素只请求最细命中级后 break，UE PageMarking 对位）→ 2 帧延迟 readback 环（cullReadback 同款，只回传 128B 位图，窗口原点走 CPU 槽位环）→ CPU 分配器（unordered_map 跨帧页缓存 + 空闲链表 + LRU 驱逐 + 灯向变更好全失效）→ CPU 全量重写页表 → 逐 dirty 页 clear quad（blend 关覆写 1.0）+ 全簇 pulling 几何（MIN 混合）；采样链 vsm_common.slangh 重写为 vsmSampleShadow4（最细级优先迭代，请求级=采样级）。踩坑四记：① copyBuffer 读 160B 越过 128B 位图 buffer 32B → device removed（GPU 页 fault 无 validation 报错，二分定位：只留 CB 写入干净 / 开位图拷贝必炸）；② 页表 permanent buffer 不能 setPermanentBufferState 钉 SRV——保持每帧 CopyDest↔SRV 动态轮转；③ mark binding set 依赖懒建 visBuffer，init 时为 null → 尺寸版本闸懒建；④ **页缓存 key 负 wx 跨级碰撞（M15.1 漏阴影根因）**——key=(l<<62)|(uint32(wx)<<32)|uint32(wy) 用 OR，wx<0 时 uint32 回转值最高两位是 11，OR 吞掉级位段 → 四级同 (wx,wy) 的 key 相同 → 跨级共池页 + dirty 只画一次 → 非首次分配级的页表槽指向错误尺度内容；修复 = wx 掩 0x3FFFFFFF 再 <<32（分配器 + 页表重写两处）。验收口径变更（2026-11-13 用户拍板 B：换基准）：vsm-vs-ray 门基准从 s9-shadow 冻结 PNG 换为 --vsm-rayref 同 blob 射线兜底渲染（新增 CLI flag，fp.options[3] 通道）——s9 冻结 blob 与当前 csDirectVsm blob 共享代码数值漂移实测 6924px（~4.7%），混入门内致 5.28% 假超差；换基准后真实近似差 0.47%（near 0.01 亦过）。定位方法论留档（活体最小探针拍板 A 轮）：python 软件光栅化（复刻 MVP/页表/窗口 remap，nmesh 52B record）与 GPU 页池逐 texel 对比 130.9 万 texel 全对齐、深度差 ≤0.0035——页池写入侧 100% 正确；判定级差异构成 = fallback 104-tri 粗代理假影（漏阴影 1072px）+ 细网格真影粗代理没有（假阴影 1131px）+ 页 texel 粒度，双方向均为几何基准差异非实现 bug。验收：s15-clipmap run.bat verify 全绿（bytes 2/2 重拍（key 修复合法变化）+ 双日志锚 vsm clipmap live/cpu allocator + deviceErrors=0 + 退化守卫逐字节 + dx12/vk near 0 diff + VSM vs rayref 基准 near 0.02（0.47%）+ 负向）；s15-vsm 旧卡基线随 key 修复重拍并注记。kStage 不 bump。",
+   "acceptance": [
+    "--mode shadow 不带 --vsm 与冻结 s9-shadow 基线逐字节相同（射线基线零扰动）；带 --vsm 与 example/s15-clipmap 冻结基线逐字节相同（确定性）",
+    "run.bat verify 全绿：双后端 exit 0 + bytes 2/2 + 日志锚 vsm clipmap live + cpu allocator + deviceErrors=0 + 退化守卫 + near dx12/vulkan 0.01 + VSM vs --vsm-rayref 射线兜底基准 near 0.02 + 负向",
+    "双后端 near 一致（0 diff px）；VSM vs rayref 基准 99.53% 像素同（>6 和差口径），差异 = fallback 104-tri 粗代理 vs 全簇 11808 tri 几何基准差 + 128^2 texel 页粒度（漏阴影/假阴影双向都有，定位留痕见 S15-PLAN M15.1 收口段）；GPU 标页请求链路无 device removed"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "clipmap",
+     "name": "--vsm 4 级 clipmap 阴影（页池 4096^2 R32F 1024 页 + csMark GPU 标页 + CPU 分配器）",
+     "kind": "pair",
+     "note": "M15.1 新增。csMark 只标最细命中级；CPU 分配器跨帧缓存页，2 帧延迟 readback 环；首帧表空全亮属预期（延迟窗口），frame 8 缓存已暖。基线取自本卡首拍（dx12/vulkan 双后端）。 M15.1 注记（2026-11-13，key 修复后）：页缓存 key 负 wx 跨级碰撞修复使页内容合法变化，本卡基线重拍（bytes 从碰撞污染内容换为修后内容）；基线文件名不变，碰撞污染版数值留档于 git 历史。 M15.1 注记 2（换基准拍板）：vsm-vs-ray 门基准换为 --vsm-rayref 同 blob 射线兜底（verify 内现渲染现比，不落冻结文件），s9-shadow 冻结 PNG 退役为 degraded guard 专用。",
+     "baselines": {
+      "dx12": "example/s15-clipmap/clipmap-dx12.png",
+      "vulkan": "example/s15-clipmap/clipmap-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "shadow",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--shading",
+      "5",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "9",
+      "--vsm"
+     ],
+     "command": "viewer.exe --mode shadow --model Suzanne-materials.nmesh --shading 5 --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 9 --vsm",
+     "script": "example/s15-clipmap/run.bat verify"
+    }
+   ]
+  },
+  {
+   "id": "weather-w0",
+   "label": "WEA M-WEA0",
+   "name": "天气状态层（离散态+平滑过渡，纯 CPU 确定性，参数层方案 A 第一步）",
+   "tag": "weather-w0",
+   "date": "2026-11-13",
+   "summary": "WEA 天气轨道第一步（计划 WEATHER-PLAN，M-WEA0~WEA3，方案 A 参数层驱动 Lumen）：nl/core weather 纯 CPU 零图形符号——(seed, 时间)→WeatherState 纯函数，离散天气态（clear/partly/overcast/rain）+ 跨边界 20s smoothstep 单调过渡（2026-11-13 用户拍板 Q-WEA0-A/B：离散态+平滑过渡 / nl_core 新模块）+ preset 锁定手调语义 + groundWetness 固定步长 ODE 积分（雨后仍湿的记忆状态，bevy_weather 口径）。确定性纪律：splitmix64 + 纯 double，同 seed+同时间轴逐字节重现（CPU 侧 bytes，Q11-1 口径）。nanite-tools weather：TSV dump（21 列全参数）+ C++ --verify 同 seed 双建+无状态 evaluate 三方对拍 + 独立 python 孪生实现逐行对拍（901 行，最大偏差 4.65e-04 = libm 噪声，防假绿）+ usage/负向退出码契约（0/1/2）。零渲染改动、零基线影响、不 bump kStage。",
+   "acceptance": [
+    "selftest weather 10 锚点全 PASS：同 seed 双建逐字节一致、stateless evaluate==timeline 采样、preset rain 锁定+湿度饱和、preset clear 恒干、多 seed 长时轴参数范围扫描、0.25s 步长平滑连续性、非法 preset/null 拒绝、duration<=0 钳制、越界 t 钳制",
+    "dump TSV：seed42 自动时间轴 901 行 / seed7 preset rain 151 行，21 列全参数（太阳/天穹/云透射/高度雾/湿度/雨强）",
+    "C++ --verify：同 seed 双建时间轴 + evaluateWeather 三方逐字段对拍全等（901/601 行）；verify.py 独立 python 孪生重算两条 TSV 全行对拍 PASS（最大偏差 4.65e-04，仅 libm ulp 噪声）——跨实现防假绿",
+    "ctest wea0-selftest/wea0-verify/wea0-dump/wea0-negative DX12+VULKAN 双后端 4/4；双后端构建 OK + viewer selftest 16/16",
+    "交代物：example/weather-w0/（run.bat ALL GREEN exit 0 + acceptance.png 真实 TSV 曲线证据图 + 12 份日志/TSV）+ 本卡五用例 + WEATHER-TOOLS-GUIDE.md"
+   ],
+   "exe": {
+    "dx12": "build/DX12/nanite-tools.exe",
+    "vulkan": "build/VULKAN/nanite-tools.exe"
+   },
+   "cases": [
+    {
+     "id": "usage",
+     "name": "usage：weather 无参数（退出码 2，打印用法）",
+     "kind": "tool",
+     "note": "weather 子命令无参走 usage 路径，退出码契约 0=PASS 1=FAIL 2=usage error。",
+     "args": [
+      "weather"
+     ],
+     "expectExit": 2,
+     "expectLog": "exit: 0=PASS 1=FAIL 2=usage error",
+     "command": "nanite-tools weather"
+    },
+    {
+     "id": "selftest",
+     "name": "selftest weather：10 锚点（确定性/preset/范围/连续性/负向）",
+     "kind": "tool",
+     "note": "M-WEA0 验收核心：同 seed 重放逐字节、preset 湿度动力学、参数范围契约、0.25s 步长平滑、边界钳制。",
+     "args": [
+      "selftest",
+      "weather"
+     ],
+     "expectExit": 0,
+     "expectLog": "weather selftest: PASS",
+     "command": "nanite-tools selftest weather"
+    },
+    {
+     "id": "dump",
+     "name": "dump：seed42 自动时间轴 1800s TSV（21 列全参数）",
+     "kind": "tool",
+     "note": "天气曲线数据源：太阳/天穹/云透射/高度雾/湿度/雨强逐时间点落盘。",
+     "args": [
+      "weather",
+      "--seed",
+      "42",
+      "--duration",
+      "1800",
+      "--step",
+      "2"
+     ],
+     "expectExit": 0,
+     "expectLog": "sunAzimuth",
+     "command": "nanite-tools weather --seed 42 --duration 1800 --step 2"
+    },
+    {
+     "id": "verify",
+     "name": "verify：同 seed 双建+stateless evaluate 三方对拍（901 行逐字节）",
+     "kind": "tool",
+     "note": "确定性契约机械验证：任何重建路径必须逐字段一致。",
+     "args": [
+      "weather",
+      "--seed",
+      "42",
+      "--duration",
+      "1800",
+      "--verify"
+     ],
+     "expectExit": 0,
+     "expectLog": "weather verify: PASS",
+     "command": "nanite-tools weather --seed 42 --duration 1800 --verify"
+    },
+    {
+     "id": "negative",
+     "name": "negative：--preset bogus（退出码 2）",
+     "kind": "tool",
+     "note": "非法 preset 名走 usage error 路径。",
+     "args": [
+      "weather",
+      "--preset",
+      "bogus"
+     ],
+     "expectExit": 2,
+     "expectLog": "unknown preset",
+     "command": "nanite-tools weather --preset bogus"
+    }
+   ]
+  },
+  {
+   "id": "weather-w1",
+   "label": "WEA M-WEA1",
+   "name": "参数化天穹+太阳（weather.slangh 单一事实源 CB 注入，Q-WE5 零漂移拍板）",
+   "tag": "weather-w1",
+   "date": "2026-11-14",
+   "summary": "WEA 轨道第二步（M-WEA1）：skyGradient 参数化（skyGradientParams，运算体逐字符同序）+ legacy 包装迁移完成——4 消费端（probe_trace miss / world_cache miss / direct.slang GI miss / probe_gather --sky-bg）全部走 CB 参数，legacy 常量版已删。CB 注入（Q-WE5 拍板扩容而非独立 CB）：traceCB_ 80→112B、gatherCB_ 128→160B、cacheCB_ 160→192B、GIConstants b5 16→48B（b4 跨 compute/graphics 禁扩 M10.3 实锤）。FrameParams 新增 weatherZenith/weatherHorizon/weatherSunCol/weatherSunIntensity（缺省 = M10.1 常量/白光/1.0 → 天气关时全链 bytes 保形，双后端 8 卡实证）。viewer CLI：--weather-seed/--weather-t/--weather-preset（seed>=0 开启 → evaluateWeather 每帧 sample 覆写太阳方向/环境光/色温 RGB/天穹两色）。M-WEA0 曲线三缺陷随拍修复（2026-11-14 拍板修+重拍）：昼因子 smoothstep（日落全程渐暗，去 8s 悬崖）、灰化顺序修正（夜压暗最后——夜空 0.25 死灰→近黑深蓝）、地平线余光 nightScaleH（黄昏 horizon 衰减慢于天顶 = 橙红晚霞锚）、warm 窗口 2.5/gain 0.85、B 通道 loss 0.45（晚霞去紫）。孪生 verify.py 同步。零基线重拍（Q-WE5 零漂移实证：s10/s11/s12 全程 bytes 逐字节一致）。",
+   "acceptance": [
+    "双后端缺省态保形：s10-refgi/s10-probe/s11-hash/s11-update/s11-bounce/s12-temporal/s12-spatial 全程 bytes 逐字节一致（CB 改读字段缺省值恒等）",
+    "weather-w0 交代物全套重拍 ALL GREEN：selftest 10 锚 PASS + TSV 重拍 + 孪生对拍（新公式）+ 证据图重生成 + ctest wea0-* 双后端 4/4",
+    "画面证据：正午蓝天（t=300 h=(0.61,0.70,0.82)）vs 黄昏橙红晚霞（t=450 h=(0.29,0.25,0.17) R>G>B + 地平线余光）vs 夜近黑（t>=460 余光渐熄）——晴→黄昏→夜连续变化成立",
+    "weather-w1 五用例双后端基线 bytes 对拍（dusk/noon/night sky-bg + probe-viz 探针辐照度同步 + reference-gi 参考链同口径）",
+    "确定性：同参数重跑 viewer 截图逐字节一致（noon 双跑同字节意外实证）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "dusk-sky",
+     "name": "黄昏晚霞：preset clear t=450 日落地平线余光（橙红带）",
+     "kind": "pair",
+     "note": "M-WEA1 曲线拍板画面锚：地平线橙红（R>G>B）+ 天顶近黑。",
+     "args": [
+      "--mode",
+      "probe",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "450",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe --sky-bg --weather-seed 7 --weather-preset clear --weather-t 450",
+     "baselines": {
+      "dx12": "example/weather-w1/dusk-sky-dx12.png",
+      "vulkan": "example/weather-w1/dusk-sky-vulkan.png"
+     }
+    },
+    {
+     "id": "noon-sky",
+     "name": "正午蓝天：preset clear t=300（蓝序亮天穹）",
+     "kind": "pair",
+     "note": "与黄昏帧对比 = 晴→黄昏→夜叙事锚。",
+     "args": [
+      "--mode",
+      "probe",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe --sky-bg --weather-seed 7 --weather-preset clear --weather-t 300",
+     "baselines": {
+      "dx12": "example/weather-w1/noon-sky-dx12.png",
+      "vulkan": "example/weather-w1/noon-sky-vulkan.png"
+     }
+    },
+    {
+     "id": "night-sky",
+     "name": "夜：preset clear t=580（天穹近黑余光熄灭）",
+     "kind": "pair",
+     "note": "夜空锚：nightScaleH 随 warm→0 熄灭，天穹 z=(0.00,0.01,0.01)。",
+     "args": [
+      "--mode",
+      "probe",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "580",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe --sky-bg --weather-seed 7 --weather-preset clear --weather-t 580",
+     "baselines": {
+      "dx12": "example/weather-w1/night-sky-dx12.png",
+      "vulkan": "example/weather-w1/night-sky-vulkan.png"
+     }
+    },
+    {
+     "id": "pviz-noon",
+     "name": "探针辐照度 viz 同步：probe-viz t=300（点色吃天气天穹）",
+     "kind": "pair",
+     "note": "探针 miss 天穹走 traceCB_ 新字段——点色随天气变化（M-WEA1 验收行）。",
+     "args": [
+      "--mode",
+      "probe-viz",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe-viz --weather-seed 7 --weather-preset clear --weather-t 300",
+     "baselines": {
+      "dx12": "example/weather-w1/pviz-noon-dx12.png",
+      "vulkan": "example/weather-w1/pviz-noon-vulkan.png"
+     }
+    },
+    {
+     "id": "refgi-noon",
+     "name": "参考链同口径：reference-gi t=300（GIConstants b5 天穹参数）",
+     "kind": "pair",
+     "note": "参考图链吃同一天气参数（b5 compute-only 扩容）——参考/画面同口径可比。",
+     "args": [
+      "--mode",
+      "reference-gi",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode reference-gi --weather-seed 7 --weather-preset clear --weather-t 300",
+     "baselines": {
+      "dx12": "example/weather-w1/refgi-noon-dx12.png",
+      "vulkan": "example/weather-w1/refgi-noon-vulkan.png"
+     }
+    }
+   ]
+  },
+  {
+   "id": "weather-w2",
+   "label": "WEA M-WEA2",
+   "name": "云透射+高度雾（解析透射进直光链 + 单层高度雾五点接线，Q-W2 拍板）",
+   "tag": "weather-w2",
+   "date": "2026-11-14",
+   "summary": "WEA 轨道第三步（M-WEA2）：① 云透射进直光确认已在 M-WEA0 链路内（weather.cpp sunIntensity = daylight×cloudTransmittance，D1 拍板零改动只补证据）；② 高度雾 = 真增量——sky.slangh 共享解析函数 heightFogTransmittance/applyHeightFog（UE HeightFogCommon CalculateLineIntegralShared 口径简化，kFogFalloff=0.05 单层近似，雾标高下密度 clamp，exp 参数 clamp ±20 防溢出），五点接线（Q-W2-1=B2 拍板）：probe_trace miss / world_cache miss（天空项先雾再×albedo）/ csReferenceGI miss（Q14-1 参考尺同源）/ probe_gather --sky-bg 相机天空像素 / csDirect+csDirectVsm 直光合成后逐像素（UE 口径，alpha 透传）。CB 扩容（Q-W2-2=C1）：traceCB 112→128B、cacheCB 192→208B、GIConstants b5 48→64B、gatherCB 160→176B、DirectConstants b3 32→64B，各 +1×float4（density/height/zw 预留）；雾色 = 天穹地平线色同源（C1 落地修正：1 float4 装不下 5 标量，D23 台账）。FrameParams 新增 weatherFogDensity/Height（缺省 0 = 雾关 → T≡1 → 全链 bytes 保形：零漂移抽查 s10-refgi 4/4 + s11-hash 6/6 + s8.2 4/4 全 bytes 实证）。viewer CLI：--weather-fog-density/--weather-fog-height 手调（cvar 语义，证据卡放大雾效；小场景天然 profile 2~8% 不可辨）。weather-w1 基线合法重拍（clear profile 微雾 0.0005/m）。SSC §2.22a + UE-DIFFS D23。已知简化：gather 前景 GI 贡献不乘相机路径透射（M-WEA3+ 拍板项）、refGI 直光 sample 不带雾（趋势尺口径）。",
+   "acceptance": [
+    "零漂移闸：天气关全链 bytes——s10-refgi 4/4 + s11-hash 6/6 + s8.2 4/4 双后端全 bytes（5 个扩容 CB 全覆盖）",
+    "weather-w1 基线合法重拍：clear profile 微雾（0.0005/m）改变天气开画面，10/10 bytes ALL GREEN（重生成后 bytes）",
+    "weather-w2 五用例双后端基线 bytes 对拍（overcast 直光暗/雾视觉锚/pviz 探针变暗/refgi 参考链/cache-viz C 值跟随）",
+    "GI 响应证据链：阴天 vs 晴天同机位（w1 noon-sky clear 对照 w2-overcast-noon）直光与间接光同步变暗；cacheviz C 值跟随",
+    "雾视觉：--weather-fog-density 0.05 手调放大（小场景天然 profile 不可辨，cvar 语义）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "overcast-noon",
+     "name": "阴天正午：preset overcast（直光衰减 0.28 + 天空灰白）",
+     "kind": "pair",
+     "note": "对比 w1 noon-sky（同机位 clear）：直光与天穹同步变暗 = 云透射链证据。",
+     "args": [
+      "--mode",
+      "probe",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "overcast",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe --model Suzanne-materials.nmesh --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 7 --sky-bg --weather-seed 7 --weather-preset overcast --weather-t 300 --screenshot",
+     "baselines": {
+      "dx12": "example/weather-w2/overcast-noon-dx12.png",
+      "vulkan": "example/weather-w2/overcast-noon-vulkan.png"
+     }
+    },
+    {
+     "id": "fog-showcase",
+     "name": "雾视觉锚：clear + 手调雾 density 0.05 / height 8m",
+     "kind": "pair",
+     "note": "cvar 手调放大雾效（天然 profile 小场景 2~8% 不可辨）；远场灰白渐隐。",
+     "args": [
+      "--mode",
+      "probe",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "300",
+      "--weather-fog-density",
+      "0.05",
+      "--weather-fog-height",
+      "8",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe --model Suzanne-materials.nmesh --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 7 --sky-bg --weather-seed 7 --weather-preset clear --weather-t 300 --weather-fog-density 0.05 --weather-fog-height 8 --screenshot",
+     "baselines": {
+      "dx12": "example/weather-w2/fog-showcase-dx12.png",
+      "vulkan": "example/weather-w2/fog-showcase-vulkan.png"
+     }
+    },
+    {
+     "id": "pviz-overcast",
+     "name": "阴天探针辐照度 viz（间接光变暗证据）",
+     "kind": "pair",
+     "note": "探针辐照度随 miss 天空雾化同步变暗 = GI 响应判据（任务书 §7.1）。",
+     "args": [
+      "--mode",
+      "probe-viz",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "overcast",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe-viz --model Suzanne-materials.nmesh --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 7 --weather-seed 7 --weather-preset overcast --weather-t 300 --screenshot",
+     "baselines": {
+      "dx12": "example/weather-w2/pviz-overcast-dx12.png",
+      "vulkan": "example/weather-w2/pviz-overcast-vulkan.png"
+     }
+    },
+    {
+     "id": "refgi-overcast",
+     "name": "阴天参考 GI（参考链与探针 miss 同口径雾化）",
+     "kind": "pair",
+     "note": "Q14-1 同源口径：参考图 miss 天空与探针一致雾化，趋势门有效。",
+     "args": [
+      "--mode",
+      "reference-gi",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "overcast",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode reference-gi --model Suzanne-materials.nmesh --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 7 --weather-seed 7 --weather-preset overcast --weather-t 300 --screenshot",
+     "baselines": {
+      "dx12": "example/weather-w2/refgi-overcast-dx12.png",
+      "vulkan": "example/weather-w2/refgi-overcast-vulkan.png"
+     }
+    },
+    {
+     "id": "cacheviz-overcast",
+     "name": "阴天世界缓存 viz（C 值随直光衰减跟随）",
+     "kind": "pair",
+     "note": "任务书「world cache 无突变」：cache 天空项同口径雾化，缓存平滑跟随无跳变。",
+     "args": [
+      "--mode",
+      "cache-viz",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "overcast",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode cache-viz --model Suzanne-materials.nmesh --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 7 --weather-seed 7 --weather-preset overcast --weather-t 300 --screenshot",
+     "baselines": {
+      "dx12": "example/weather-w2/cacheviz-overcast-dx12.png",
+      "vulkan": "example/weather-w2/cacheviz-overcast-vulkan.png"
+     }
+    }
+   ]
+  },
+  {
+   "id": "weather-w3",
+   "label": "WEA M-WEA3",
+   "name": "湿材质+时域稳定（引擎级湿化 N·up 加权 + 帧间差 reject，Q-W3 拍板）",
+   "tag": "weather-w3",
+   "date": "2026-11-14",
+   "summary": "WEA 轨道第四步（M-WEA3）：① 湿材质（Q-W3-1=A2）——wetness 渲染侧消费（M-WEA0 ODE 记忆态 CPU 侧已备、渲染零消费）：双处 shadePbrGrad（material.slang raster b4 / direct.slang compute b3）同式湿化三行——wetW = wetness × lerp(0.35,1,saturate(N·up))（雨从上往下淋，天花板基础湿 35%），roughness 压到 35% + albedo ×0.65（湿面趋光滑变暗）；UE 无引擎级对位（材质层 WetnessMask 手工节点）→ 引擎统一版超集简化 D24 台账；CB 复用 fogA.z 预留分量零扩容；wetness=0 → 精确恒等 → bytes 保形。② 时域稳定（Q-W3-2=B1）——viewer 帧间天气关键参数（zenith/horizon/sunIntensity/fogDensity/wetness）max abs diff > 0.01 → FrameParams.weatherHistoryReject → drawFilterTemporal fcb[4] validHistory 单帧清零（复用 g_flags.x 通道零 shader 改动）；渐变 20s 每帧 ~1e-3 不触发；新增 --weather-t-step CLI（帧号驱动 t = T + step×frame 确定性重放）+ 首次触发日志锚 [nl:info|weather] history reject。③ 探针 hit 走统一模型色非 PBR 天然零波及（湿化只影响直光 BRDF）。验收：零漂移闸 s10/s11/s8.2/s12 16/16 bytes + weather-w1/w2 基线零重拍 20/20 bytes（clear/overcast 雨强 0 → wetness 恒 0）。SSC §2.22b + UE-DIFFS D24 + WEATHER-PLAN §9d。",
+   "acceptance": [
+    "零漂移闸：天气关全链 bytes——s10-refgi 4/4 + s11-hash 6/6 + s8.2 4/4 + s12-temporal 2/2（filter 态 reject 缺省 false 保形）",
+    "weather-w1/w2 基线零重拍：clear/overcast 雨强 0 → wetness 恒 0 → 湿化恒等，20/20 bytes",
+    "weather-w3 截图用例双后端 bytes（wet-early/wet-soaked 湿度渐变对比 + pviz-wet 探针侧）",
+    "reject-filter：--filter + --weather-t-step 3 跨过渡窗 → expectLog 锚 [nl:info|weather] history reject + deviceErrors=0",
+    "steady-filter：--filter 固定 t 稳态累积 bytes（reject 不干扰稳态）",
+    "湿材质视觉：wet-soaked vs wet-early 物体暗化 + roughness 0.35 锐高光（亲眼验收）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "wet-early",
+     "name": "微湿（wetness 锁 0.1，同正午相位）——湿度渐变下端",
+     "kind": "pair",
+     "note": "rain 正午 + --weather-wetness 0.1 锁定：与 wet-soaked 同日光相位只差湿度（ODE 全时轴 wetness≈1 无自然低湿段，cvar 手调补下端锚）。",
+     "args": [
+      "--mode",
+      "probe",
+      "--sky-bg",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "rain",
+      "--weather-t",
+      "300",
+      "--weather-wetness",
+      "0.1",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe --sky-bg ... --weather-wetness 0.1",
+     "baselines": {
+      "dx12": "example/weather-w3/wet-early-dx12.png",
+      "vulkan": "example/weather-w3/wet-early-vulkan.png"
+     }
+    },
+    {
+     "id": "wet-soaked",
+     "name": "雨透（t=300，wetness≈1）——湿材质视觉锚",
+     "kind": "pair",
+     "note": "rain 正午 wetness≈1：物体暗化（albedo ×0.65）+ roughness 0.35 锐高光 + N·up 加权（顶面最湿）。",
+     "args": [
+      "--mode",
+      "probe",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "rain",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe --model Suzanne-materials.nmesh --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 7 --sky-bg --weather-seed 7 --weather-preset rain --weather-t 300 --screenshot",
+     "baselines": {
+      "dx12": "example/weather-w3/wet-soaked-dx12.png",
+      "vulkan": "example/weather-w3/wet-soaked-vulkan.png"
+     }
+    },
+    {
+     "id": "pviz-wet",
+     "name": "雨透探针辐照度 viz（探针侧不湿化保形证据）",
+     "kind": "pair",
+     "note": "探针 hit 统一模型色非 PBR——湿化只影响直光 BRDF，pviz 与 w2 pviz-overcast 同构可比。",
+     "args": [
+      "--mode",
+      "probe-viz",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "rain",
+      "--weather-t",
+      "300",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --mode probe-viz --model Suzanne-materials.nmesh --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 7 --weather-seed 7 --weather-preset rain --weather-t 300 --screenshot",
+     "baselines": {
+      "dx12": "example/weather-w3/pviz-wet-dx12.png",
+      "vulkan": "example/weather-w3/pviz-wet-vulkan.png"
+     }
+    },
+    {
+     "id": "reject-filter",
+     "name": "帧间差 reject：--filter + --weather-t-step 3 跨过渡窗",
+     "kind": "tool",
+     "note": "t 每帧 +30s 大步进（日光相位快速演化 → 帧间参数差 > 0.01）→ validHistory 单帧清零；expectLog 锚首次触发日志 + deviceErrors=0（Q11-1 口径）。实测 3s 步进 rain 灰化天穹 diff≈0 不触发（灰化压平日光变化）——30s 步进 diff 0.15~0.2 触发。确定性：t=base+step×frame 帧号驱动重放逐字节可重现。",
+     "args": [
+      "--mode",
+      "filter",
+      "--filter-gi-dump",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "16",
+      "--no-hud",
+      "--size",
+      "480x270",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "rain",
+      "--weather-t",
+      "0",
+      "--weather-t-step",
+      "30.0"
+     ],
+     "expectExit": 0,
+     "expectLog": "history reject",
+     "command": "viewer.exe --mode filter --filter-gi-dump ... --weather-t-step 3.0"
+    },
+    {
+     "id": "steady-filter",
+     "name": "filter 态稳态（固定 t，reject 不触发）",
+     "kind": "tool",
+     "note": "filter 态稳态累积（固定 t，reject 不触发）。⚠️ 时域累积禁 bytes 断言（Q11-1/S12 口径：只断 exit 0 + deviceErrors=0，累积路径非逐字节确定）。reject 缺省 false → 稳态行为与 S12 gpu-smoke 同参数族一致。",
+     "args": [
+      "--mode",
+      "filter",
+      "--filter-gi-dump",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--frames",
+      "32",
+      "--no-hud",
+      "--size",
+      "480x270",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "rain",
+      "--weather-t",
+      "300"
+     ],
+     "command": "viewer.exe --mode filter --filter-gi-dump ... (fixed t, 32 frames)",
+     "expectExit": 0
+    }
+   ]
+  },
+  {
    "id": "w0-m0",
    "label": "W0 M-W0.0",
    "name": "大世界生成工具骨架（citygen 确定性地基 + 空白城俯视）",
@@ -11288,286 +12369,6 @@
    ]
   },
   {
-   "id": "s13-preblas",
-   "label": "S13.0",
-   "name": "per-cluster BLAS 预建 + 内存双口径记账（M13.0）",
-   "date": "2026-11-13",
-   "summary": "M13.0（S13 第一步，S13-PLAN M13.0；--cluster-blas 默认关）：initDag 拼接循环完成后逐层逐簇预建 BLAS——全部簇共享两块 build-input slab（position-only 12B/顶点 VB + u8 局部索引→u32 展开 IB），每簇 geometry 用 GeometryTriangles.vertexOffset/indexOffset 引用窗口（nvrhi.h:1590-1593），簇顶点在 .nmesh 已去重故无需顶点重排。clusterBlas_ 下标 = 全局簇 id（层间连续拼接，与 clusterMeta 同序），M13.1 回读可见簇列表按 id 直查。构建分块提交（2048 build/列表 + 块间 waitForIdle）：单列表塞 43k 次 build 超 DX12 TDR 2s → 0x887a0005 DEVICE_REMOVED 间歇杀进程（首轮 verify 实锤）；上传+setBufferState+setPermanentBufferState+首批 build 同列表（M8.0 0x87d 纪律原样满足），permanent 态首块落定让后续块列表感知先验状态（非永久 setBufferState 只活在本列表 → Unknown prior state → GPU hazard，第二轮实锤）。内存双口径：inputBytes=slab 实际字节（确定值）+ estBytes=AS 上界估算（tri×64B+512B/BLAS；NVRHI IAccelStruct 无尺寸查询），日志锚+HUD 两行（CLAS : N blas N tri / CLAS mem: input X MB est ~Y MB）。Suzanne 链 324 blas/26ms；OcclScene1M 43547 blas/2.6M tri/est ~181MB。三处口径：Carrot per-group 惰性 BLAS+readback（对象粒度粗一层但同构）、bevy_solari per-mesh 常驻+compaction、UE Nanite per-resource+LODBias+BLAS 缓存池；plan 拍板走每簇预建全常驻（万级内存坑注记：超限先裁粗层，M13.1 再拍）。",
-   "acceptance": [
-    "--cluster-blas 时全部簇 BLAS 构建成功：日志 'cluster-blas: built 324 blas | tri=7906 | inputBytes=277764 | estBytes=671872'（双后端逐字节一致，几何决定量），deviceErrors=0",
-    "内存占用记录在案：HUD 'CLAS : 324 blas 7906 tri' + 'CLAS mem: input 0.3MB est ~0.6MB' 两行（仅 --cluster-blas 显示，其余模式一像素不动）+ 一次性 'gpu timer resolved [clusterblas]'（label 不设默认撞 frame——blasTimer_ 同款坑重踩，已修）",
-    "万级规模压测：OcclScene1M 43547 blas / 2.6M tri / est ~181MB 构建成功且三连跑零 DEVICE_REMOVED（TDR 分块修复后），日志锚 'cluster-blas: built 43547 blas'",
-    "保形：--cluster-blas 不传时 dag/hiz/rt 既有路径零扰动（run.bat verify 全绿 + --only s8-blas bytes 保形）",
-    "example/s13-preblas 归位（clusterblas-hud/occl 双后端基线 + run.bat verify 全绿）+ cases.json s13-preblas 卡"
-   ],
-   "exe": {
-    "dx12": "build/DX12/viewer.exe",
-    "vulkan": "build/VULKAN/viewer.exe"
-   },
-   "cases": [
-    {
-     "id": "clusterblas-hud",
-     "name": "per-cluster BLAS 预建 HUD 证据行（dag 模式 Suzanne 链）",
-     "kind": "pair",
-     "note": "initDag 拼接完成 → initClusterBlas：324 簇 BLAS 共享 slab 分块构建，HUD model 行下 CLAS/CLAS mem 两行证据（deterministic 截图不显示 ms）。构建毫秒与 inputBytes/estBytes 精确值看日志锚（expectLog）。CLAS 行只在本卡出现，其它模式一像素不动。",
-     "args": [
-      "--mode",
-      "dag",
-      "--hud",
-      "--cluster-blas",
-      "--screenshot",
-      "{out}",
-      "--frames",
-      "8",
-      "--yaw",
-      "12",
-      "--pitch",
-      "9",
-      "--dist",
-      "4.2",
-      "--size",
-      "640x720"
-     ],
-     "expectLog": "cluster-blas: built 324 blas | tri=7906 | inputBytes=277764 | estBytes=671872",
-     "command": "viewer.exe --mode dag --hud --cluster-blas --screenshot <out.png> --frames 8 --yaw 12 --pitch 9 --dist 4.2 --size 640x720",
-     "script": "example/s13-preblas/run.bat verify",
-     "baselines": {
-      "dx12": "example/s13-preblas/clusterblas-hud-dx12.png",
-      "vulkan": "example/s13-preblas/clusterblas-hud-vulkan.png"
-     }
-    },
-    {
-     "id": "clusterblas-occl",
-     "name": "万级簇规模压测（OcclScene1M 43547 blas，pair 小图）",
-     "kind": "pair",
-     "note": "plan 坑注记的万级内存场景实测：43k BLAS / 2.6M tri / est ~181MB 全部建成（TDR 分块修复后三连跑零 DEVICE_REMOVED）。运行 ~40s/后端，RUN_TIMEOUT 90s 内。",
-     "args": [
-      "--mode",
-      "dag",
-      "--model",
-      "OcclScene1M.nmesh",
-      "--hud",
-      "--cluster-blas",
-      "--screenshot",
-      "{out}",
-      "--frames",
-      "8",
-      "--size",
-      "320x240"
-     ],
-     "expectLog": "cluster-blas: built 43547 blas | tri=2613978",
-     "command": "viewer.exe --mode dag --model OcclScene1M.nmesh --hud --cluster-blas --screenshot <out.png> --frames 8 --size 320x240",
-     "script": "example/s13-preblas/run.bat verify",
-     "baselines": {
-      "dx12": "example/s13-preblas/clusterblas-occl-dx12.png",
-      "vulkan": "example/s13-preblas/clusterblas-occl-vulkan.png"
-     }
-    }
-   ],
-   "tag": "s13-preblas"
-  },
-  {
-   "id": "s13-merge",
-   "label": "S13.1",
-   "name": "可见簇列表延迟回读 + TLAS 直挂每可见簇一实例（M13.1，拍板 A）",
-   "date": "2026-11-13",
-   "summary": "M13.1（S13 灵魂里程碑，用户拍板 A = TLAS 直挂可见簇 BLAS 多实例，RTXMG 同构）：① 可见簇列表回读环形——2 槽 host-visible（每槽全簇 id 列表 + 尾部 4B 可见数），cull/dag dispatch 后整表拷入（visibleList_ UAV→CopySource 由 NVRHI 跟踪插转换），pollClusterVisible 延迟两帧消费（pollCullStats 同窗口纪律，mapBuffer 内部等 lastUseFence 零等待）；② TLAS 直挂——buildClusterTlasFrame 每帧全量 rebuild，实例源两级：回读列表就绪用动态 cut（instanceID=全局簇 id，24-bit）否则全簇恒等列表（rt 链 frustum 恒关无 dispatch =「全簇全画」cut 语义）；③ TLAS 容量随簇规模换装（initClusterBlas 尾部重建，Suzanne 324/Occl 43547；无 fallback 资产在 --cluster-blas 下不再跳过 TLAS）；④ --tlas-probe 探针/--tlas-spin（全实例共用变换）/HUD TLAS 行全部复用。实测：dag 回读 237/324 与 frustum 行精确对应、双后端逐字节一致；rt 伪彩 = 数百簇级 hue（fallback 单实例 = 单 hue，M13.1 自检「命中的是精细簇」视觉实锤）；Occl 43547 实例/帧 rebuild 零 DEVICE（31s 含加载）。原计划「聚合 BLAS（clone/compact）」NVRHI 无 Instances 型不可行（nvrhi.h:1568），拍板 A 落地；B（fallback 混合）否决。",
-   "acceptance": [
-    "dag 模式回读通路：--cluster-blas 帧首全簇 324 → 帧 3 起 'cluster-tlas: 237 instances (source=readback visible list frame 0)'（固定相机双后端逐字节一致，与 HUD frustum 237/324 行对应）",
-    "rt 模式：'cluster-tlas: per-frame rebuild active | instances=324 (full cluster list — readback not ready)' + --rt-debug id 伪彩每簇一 hue（fallback 基线单 hue），命中精细簇视觉实锤",
-    "万级规模：OcclScene1M 43547 TLAS 实例每帧 rebuild，deviceErrors=0 零 TDR",
-    "保形：不传 --cluster-blas 时 rt/dag 既有路径零扰动（s8.0/s8.2 抽查 bytes 全绿）",
-    "example/s13-merge 归位（4 基线 PNG + run.bat verify 全绿）+ cases.json s13-merge 卡"
-   ],
-   "tag": "s13-merge",
-   "exe": {
-    "dx12": "build/DX12/viewer.exe",
-    "vulkan": "build/VULKAN/viewer.exe"
-   },
-   "cases": [
-    {
-     "id": "clustertlas-rt-id",
-     "name": "rt 伪彩：TLAS 直挂全簇 BLAS（每簇一 hue，命中精细簇）",
-     "kind": "pair",
-     "note": "rt 链 frustum 恒关 → 回读恒未就绪 → TLAS = 全簇恒等列表（全簇全画 cut 语义）。伪彩 hue 按 instance index = 簇 id，数百色块 = 精细几何；fallback 单实例基线 = 单 hue。rt 模式缺省资产 Suzanne.nmesh（无 fallback 段，M13.1 起 --cluster-blas 下 TLAS 不再跳过）。",
-     "args": [
-      "--mode",
-      "rt",
-      "--cluster-blas",
-      "--rt-debug",
-      "id",
-      "--screenshot",
-      "{out}",
-      "--frames",
-      "8",
-      "--yaw",
-      "12",
-      "--pitch",
-      "9",
-      "--dist",
-      "4.2",
-      "--size",
-      "640x720"
-     ],
-     "expectLog": "cluster-tlas: per-frame rebuild active | instances=324 (full cluster list — readback not ready)",
-     "command": "viewer.exe --mode rt --cluster-blas --rt-debug id --screenshot <out.png> --frames 8 --yaw 12 --pitch 9 --dist 4.2 --size 640x720",
-     "script": "example/s13-merge/run.bat verify",
-     "baselines": {
-      "dx12": "example/s13-merge/clustertlas-rt-id-dx12.png",
-      "vulkan": "example/s13-merge/clustertlas-rt-id-vulkan.png"
-     }
-    },
-    {
-     "id": "clustertlas-dag-hud",
-     "name": "dag 回读通路：TLAS 实例数 = S5 可见簇数（HUD 证据行）",
-     "kind": "pair",
-     "note": "S5 遍历每帧 dispatch → 可见簇列表整表拷入 2 槽回读环形 → 延迟两帧消费 → TLAS 每帧 rebuild（instanceID=全局簇 id）。帧 1 全簇 324（窗口未填满），帧 3 起回读列表。HUD 'TLAS : 237 inst' 与 'frustum : 237 / 324 clusters' 精确对应。",
-     "args": [
-      "--mode",
-      "dag",
-      "--hud",
-      "--cluster-blas",
-      "--screenshot",
-      "{out}",
-      "--frames",
-      "12",
-      "--yaw",
-      "12",
-      "--pitch",
-      "9",
-      "--dist",
-      "4.2",
-      "--size",
-      "640x720"
-     ],
-     "expectLog": "cluster-tlas: 237 instances (source=readback visible list frame 0)",
-     "command": "viewer.exe --mode dag --hud --cluster-blas --screenshot <out.png> --frames 12 --yaw 12 --pitch 9 --dist 4.2 --size 640x720",
-     "script": "example/s13-merge/run.bat verify",
-     "baselines": {
-      "dx12": "example/s13-merge/clustertlas-dag-hud-dx12.png",
-      "vulkan": "example/s13-merge/clustertlas-dag-hud-vulkan.png"
-     }
-    },
-    {
-     "id": "clustertlas-occl",
-     "name": "万级规模：OcclScene1M 43547 TLAS 实例每帧 rebuild（pair 小图）",
-     "kind": "pair",
-     "note": "拍板 A 的万级实例压力实测：43547 实例/帧全量 rebuild，零 TDR 零 DEVICE（8 帧 ~31s 含加载与 BLAS 预建）。运行 ~31s/后端，RUN_TIMEOUT 90s 内。",
-     "args": [
-      "--mode",
-      "rt",
-      "--model",
-      "OcclScene1M.nmesh",
-      "--cluster-blas",
-      "--screenshot",
-      "{out}",
-      "--frames",
-      "8",
-      "--size",
-      "320x240"
-     ],
-     "expectLog": "cluster-tlas: per-frame rebuild active | instances=43547",
-     "command": "viewer.exe --mode rt --model OcclScene1M.nmesh --cluster-blas --screenshot <out.png> --frames 8 --size 320x240",
-     "script": "example/s13-merge/run.bat verify",
-     "baselines": {
-      "dx12": "example/s13-merge/clustertlas-occl-dx12.png",
-      "vulkan": "example/s13-merge/clustertlas-occl-vulkan.png"
-     }
-    }
-   ]
-  },
-  {
-   "id": "s13-done",
-   "label": "S13.2",
-   "name": "S13 接缝验收：GI 链走簇 TLAS + LOD 切换压力测试（M13.2，整轨收官）",
-   "date": "2026-11-13",
-   "summary": "M13.2（S13 最后一步，接缝验收）：① GI/反射用当前 cut 几何——probe_trace/world_cache/direct 全绑同一 tlas_（M13.1 换装后自动生效），filter 链（S12 GI 完整链）+ --cluster-blas 实测 711 blas / 11808 tri 双后端逐字节一致，GI 射线打精细簇几何（UE r.RayTracing.Nanite.LODBias=0 口径：光追几何永不粗于主画面 cut）；② LOD 切换压力——新增 --orbit-dist-speed（M11.3 --orbit-speed 同款机械执行：每帧 dist 线性增量，camera clamp 0.45..500 钳住），--cut-thr 16 + dist 3.0→10.2 穿越 90 帧误差边界，S5 cut 走 3936→2632 tri、回读可见列表跟随、TLAS 实例数每帧同步（237→77），GPU frame 0.63ms 恒定零尖刺、deviceErrors=0；序列帧归档 docs/screenshots/s13_lod_seq_f*_dx12.png（f10 主层/f35 中/f60 粗/f85 最粗）。stall 证据：Nsight/RGP 沙箱禁 GUI 不可用，替代 = --pass-timing 锚（csCull 0.15ms / mainDraw 0.012ms）+ GPU frame ms 恒定 + pollClusterVisible submitted-2 零等待窗口纪律（绝不同帧回读底线）。验收自检：LOD 切换处 TLAS 实例数与 cut 实时对应（HUD TLAS 行 = frustum 行 = s5 tris 行三处联动）、无 DEVICE、无 stall 尖刺。发现并绕开的坑：check 命令分辨率必须与 shot 一致——320x240 小分辨率屏幕误差变小，cut-thr 16 提前切层（190 而非 237），锚是分辨率/距离/阈值三元函数。",
-   "acceptance": [
-    "GI 链簇几何：filter + --cluster-blas 日志锚 'cluster-tlas: per-frame rebuild active | instances=711'（Suzanne-materials 711 blas / 11808 tri 双后端逐字节一致）+ GI 基线图（材质光照正常）",
-    "LOD 切换压力：90 帧 dist 动画穿越 cut 边界，日志锚 'cluster-tlas: 237 instances (source=readback visible list frame 0)'（960x540 双后端一致）+ 末帧 HUD 图 TLAS : 77 inst / frustum 77/324 (23.8%) / s5 tris 2632（cut 全程 3936→2632）",
-    "序列帧归档 docs/screenshots/s13_lod_seq_f{10,35,60,85}_dx12.png：主层→最粗层四帧时间线（frustum 237→77 对应）",
-    "稳定性：90 帧 deviceErrors=0、GPU frame 0.63ms 恒定（无 stall 尖刺）、pass-timing csCull 0.15ms/mainDraw 0.012ms",
-    "保形：--orbit-dist-speed 不传零扰动（viewer 相机分支互斥）；既有 119 张卡零重拍（kStage 仍 S8.2）",
-    "example/s13-done 归位（4 基线 PNG + run.bat verify 全绿）+ cases.json s13-done 卡"
-   ],
-   "tag": "s13-done",
-   "exe": {
-    "dx12": "build/DX12/viewer.exe",
-    "vulkan": "build/VULKAN/viewer.exe"
-   },
-   "cases": [
-    {
-     "id": "gi-cluster",
-     "name": "GI 链走簇 TLAS（filter 模式，GI 射线打精细簇几何）",
-     "kind": "pair",
-     "note": "S12 GI 完整链（probe trace/gather + 世界缓存 + 拒绝层）在 --cluster-blas 换装后的 TLAS 上跑：GI/反射几何 = 精细簇（UE LODBias=0 口径）。expectLog 的 711 = Suzanne-materials 链全簇数（filter/probe 系链 frustum 恒关 → cut 语义 = 全簇全画）。GI 基线图与 fallback 基线视觉一致（S12 卡口径），差异在射线命中几何（日志锚证实簇 TLAS 激活）。",
-     "args": [
-      "--mode",
-      "filter",
-      "--filter-gi-dump",
-      "--cluster-blas",
-      "--model",
-      "Suzanne-materials.nmesh",
-      "--screenshot",
-      "{out}",
-      "--frames",
-      "16",
-      "--no-hud",
-      "--size",
-      "960x540",
-      "--yaw",
-      "12",
-      "--pitch",
-      "9",
-      "--dist",
-      "4"
-     ],
-     "expectLog": "cluster-tlas: per-frame rebuild active | instances=711",
-     "command": "viewer.exe --mode filter --filter-gi-dump --cluster-blas --model Suzanne-materials.nmesh --screenshot <out.png> --frames 16 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4",
-     "script": "example/s13-done/run.bat verify",
-     "baselines": {
-      "dx12": "example/s13-done/gi-cluster-dx12.png",
-      "vulkan": "example/s13-done/gi-cluster-vulkan.png"
-     }
-    },
-    {
-     "id": "lod-pressure",
-     "name": "LOD 切换压力：90 帧 dist 动画穿越 cut 边界（TLAS 实例数实时跟随）",
-     "kind": "pair",
-     "note": "--orbit-dist-speed 0.08（M13.2 新旗标）+ --cut-thr 16：dist 3.0→10.2 穿越 S5 误差边界，cut 走 3936→2632 tri，回读列表 → TLAS 实例数每帧同步（237→77 inst）。末帧 HUD 图 = 最粗层证据（TLAS : 77 inst / frustum 77/324 (23.8%) / s5 tris 2632）。GPU frame 0.63ms 恒定零尖刺、deviceErrors=0。序列帧归档 docs/screenshots/s13_lod_seq_f*_dx12.png。",
-     "args": [
-      "--mode",
-      "dag",
-      "--hud",
-      "--cluster-blas",
-      "--cut-thr",
-      "16",
-      "--orbit-dist-speed",
-      "0.08",
-      "--screenshot",
-      "{out}",
-      "--frames",
-      "90",
-      "--yaw",
-      "12",
-      "--pitch",
-      "9",
-      "--dist",
-      "3.0",
-      "--size",
-      "960x540"
-     ],
-     "expectLog": "cluster-tlas: 237 instances (source=readback visible list frame 0)",
-     "command": "viewer.exe --mode dag --hud --cluster-blas --cut-thr 16 --orbit-dist-speed 0.08 --screenshot <out.png> --frames 90 --yaw 12 --pitch 9 --dist 3.0 --size 960x540",
-     "script": "example/s13-done/run.bat verify",
-     "baselines": {
-      "dx12": "example/s13-done/lod-pressure-dx12.png",
-      "vulkan": "example/s13-done/lod-pressure-vulkan.png"
-     }
-    }
-   ]
-  },
-  {
    "id": "w1-m0",
    "label": "W1 M-W1.0",
    "name": "city2engine 引擎交付驱动步：36 OBJ -> 扁平 glb + nanite 套件 + city.scene.engine",
@@ -11779,7 +12580,7 @@
       "--verbose"
      ],
      "expectExit": 0,
-     "expectLog": "citygen selftest: PASS (97 assertions)",
+     "expectLog": "citygen selftest: PASS (98 assertions)",
      "command": "city-tools selftest --verbose"
     },
     {
@@ -11939,7 +12740,7 @@
       "--verbose"
      ],
      "expectExit": 0,
-     "expectLog": "citygen selftest: PASS (97 assertions)",
+     "expectLog": "citygen selftest: PASS (98 assertions)",
      "command": "city-tools selftest --verbose"
     },
     {
@@ -12141,10 +12942,11 @@
      "id": "sim",
      "name": "sim：真实城市 32 车跟车 30s + 车流终帧 PNG",
      "kind": "tool",
-     "note": "seed 12345 城市 168 lanes，确定性派车（每边首车道出发 A* 到对侧，不可达回落单车道），固定 dt=1/60；city-sim.png = 灰车道线 + 红点车流终帧（工具真实输出）。",
+     "note": "seed 12345 城市 168 lanes，确定性派车（每边首车道出发 A* 到对侧，不可达回落单车道），固定 dt=1/60；city-sim.png = 灰车道线 + 红点车流终帧（工具真实输出）。；M-T4.1：citygen signal 填充后夹具带 49 signal 位，本卡显式 --no-signals 钉 lock-only 基线（M-T0 跟车语义），信号路径由 t1 sim-signal 夹具卡演示。",
      "args": [
       "sim",
       "{root}/example/w0-m0/roadnet.json",
+      "--no-signals",
       "--cars",
       "32",
       "--frames",
@@ -12242,10 +13044,11 @@
      "id": "sim-city",
      "name": "sim：真实城市 32 车（49 lock-only 节点）+ 跨路段互斥扫描",
      "kind": "tool",
-     "note": "城市 signal 位全 false = lock-only 占用锁 + M-T2 组共享并行（吞吐 17/32 / 646.9m，M-T1 基线 7/32 / 475.5m）；死锁守卫内建于退出码（停滞持锁 = 退出 1）；citygen signal 恒 false，信号路径由夹具卡演示。",
+     "note": "城市 signal 位全 false = lock-only 占用锁 + M-T2 组共享并行（吞吐 17/32 / 646.9m，M-T1 基线 7/32 / 475.5m）；死锁守卫内建于退出码（停滞持锁 = 退出 1）；citygen signal 恒 false，信号路径由夹具卡演示。；M-T4.1：citygen signal 填充（§12.5）后 w0-m0 夹具带 49 signal 位，本卡显式 --no-signals 钉 lock-only 基线语义（M-T1/T2 吞吐证据不变），信号路径由 sim-signal/gapout 夹具卡演示。",
      "args": [
       "sim",
       "{root}/example/w0-m0/roadnet.json",
+      "--no-signals",
       "--cars",
       "32",
       "--frames",
@@ -12343,10 +13146,11 @@
      "id": "sim-city",
      "name": "sim：真实城市 32 车（组共享锁并行吞吐 +143%）",
      "kind": "tool",
-     "note": "49 lock-only 节点组锁：arrived 17/32 / 646.9m（M-T1 基线 7/32 / 475.5m）；对向共线车道豁免口径（精确反向 + 共线 0.75m）修正后 min gap 1.35m；停滞持锁死锁守卫内建退出码。",
+     "note": "49 lock-only 节点组锁：arrived 17/32 / 646.9m（M-T1 基线 7/32 / 475.5m）；对向共线车道豁免口径（精确反向 + 共线 0.75m）修正后 min gap 1.35m；停滞持锁死锁守卫内建退出码。；M-T4.1：citygen signal 填充（§12.5）后 w0-m0 夹具带 49 signal 位，本卡显式 --no-signals 钉 lock-only 基线语义（M-T1/T2 吞吐证据不变），信号路径由 sim-signal/gapout 夹具卡演示。",
      "args": [
       "sim",
       "{root}/example/w0-m0/roadnet.json",
+      "--no-signals",
       "--cars",
       "32",
       "--frames",

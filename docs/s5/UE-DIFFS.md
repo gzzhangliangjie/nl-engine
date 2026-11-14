@@ -209,6 +209,36 @@
 | 升级路径 | 若多物体场景出现可量化的 disocclusion 鬼影 / 光斑残留，**单独拍板**补 previous normal（B2）或完整 previous_gbuffer（B3）；代价 = 新增纹理 + 写入 pass + 双缓冲、Q4 结论改写、全仓勘误 7 处（S9-PLAN / T0-PLAN / SHARED-INFRA-OPTIONS / ROADMAP / SHADER-CONVENTIONS / MILESTONES / 本文件），M12.2 冻结面不动。 |
 | 触发条件 | 多物体场景（真实几何边缘、`deviceZ` 多档）复评时若有量化收益再评估。本场景单凸体 + 纯天空、`probeDepth_` 的 `deviceZ` 在 8-bit 下仅 **184~186 三档**，静态 `velocity=0` 时拒绝层结构性不触发、测不出量化收益 —— **不得**据此宣称「历史拒绝已消除主观鬼影」；M12.2 的运动证据只是跟手性代理（`meanMAE(ON,同帧无历史)/meanMAE(OFF,同帧无历史)` = 0.846）。 |
 
+### D22 天气天穹/太阳：UE 全套大气物理（LUT+组件重建）vs 我们解析参数化 + CPU 状态层（WEA M-WEA1 建档，2026-11-14；计划内简化，WEATHER-PLAN Q-WE3/Q-WE5 拍板）
+
+| | 内容 |
+|---|---|
+| UE 做法 | 只读对照 `Renderer/Private/SkyAtmosphereRendering.h`：`FAtmosphereUniformShaderParameters`（Rayleigh/Mie 散射+吸收、Absorption 双层密度、GroundAlbedo 全套物理参数 uniform，组件改→CPU 侧重建）+ transmittance/multiscattering LUT 组；天气=大气参数随状态重算 + 天空光 cubemap 按状态重烤。太阳光经 `directional_light_transmittance` LUT 采样。 |
+| 我们现状（M-WEA1） | 解析参数化天穹（`skyGradientParams`，M10.1 基色 + 夜/暖/浊/云 CPU 调制终值经 CB 下发）+ 太阳方向/强度/色温 RGB（`FrameParams.lightDir`/`weatherSunCol`，每帧由 `nl/core/weather` 状态层 sample）。零 LUT、零新增纹理、零 raymarch（Q-WE3/Q-WE4 拍板随方案 A）。bevy 口径参照：`bevy_solari realtime/atmosphere.wesl` import `bevy_pbr::atmosphere::directional_light_transmittance`（LUT 采样同 UE 族）；`scene/binder/lights.rs` 太阳 = directional light GPU 结构（direction_to_light/illuminance/sun_disk_angular_size），无专门天气层。Carrot Skybox = 静态 cubemap 三选一（反面教材维持原判）。 |
+| 定性 | **计划内简化（有意，非 bug）**：参数层先行（WEATHER-PLAN 方案 A），GI 响应靠天气参数挂 Lumen 输入项自动达成；大气 LUT 全套属方案 B 远期（`WEATHER-PHASE2-PLAN.md` 出站条件见 §6）。偏离点：太阳盘形状/大气散射弧/多散射不出（解析近似），天穹为两色渐变 + 调制而非物理积分。 |
+| 升级路径 | 方案 B（大气 LUT + froxel 体积雾 + 体积云）在参数层全收口且用户确认「视觉仍不够」才立项；届时 `weather.slangh` 单一事实源替换为 LUT 采样、CB 布局重拍（Q-WE5 闸门复用）。 |
+| 确定性口径 | 天气曲线（昼因子 smoothstep / 灰化顺序 / 地平线余光 / 晚霞暖序）已按 2026-11-14 拍板修订并入档 `SHADER-CONVENTIONS §2.22`；CPU（weather.cpp）与 python 孪生（verify.py）两实现同式同源。 |
+
+
+### D23 高度雾：UE HeightFog 全集（双指数密度/方向 inscattering/StartDistance/cubemap/Lumen 逐射线开关）vs 我们单层解析近似（WEA M-WEA2 建档，2026-11-14；计划内简化，WEATHER-PLAN §9c Q-W2-1/Q-W2-2 拍板）
+
+| | 内容 |
+|---|---|
+| UE 做法 | `Shaders/Private/HeightFogCommon.ush`：解析指数高度雾**线积分** `CalculateLineIntegralShared`（exp2 形式 + Taylor 展开，双指数双密度参数组）；输出 (inscattering rgb, transmittance a)；inscattering 含方向项（`ComputeInscatteringColor` 太阳方向渐变）+ 可选 cubemap；`OverrideOrigin` 版本供任意射线起点（Lumen 逐射线用，`LumenTracingCommon.ush` + cvar `SampleHeightFogOnGI` 开关）；VolumetricFog 为独立 froxel 体积系统。 |
+| 我们现状（M-WEA2） | 单层指数高度雾（`sky.slangh heightFogTransmittance`）：局部密度 ρ(h)=fogDensity·exp(-0.05·max(0,h−fogHeight))（**雾标高以下 clamp 恒定**——UE 地面以下继续指数增，我们防爆防 NaN）；线积分 exp 形式 + Taylor（|a|<1e-4）+ exp 参数 clamp ±20；应用 = UE 口径（直光合成后逐像素 + 探针/cache/refGI miss 逐射线 + sky-bg）。雾色 = 天穹地平线色（C1 落地修正：1×float4 装不下 5 标量）。bevy 口径：`fog.wesl` 四式解析雾 + 雾色吃直光 inscattering（我们雾色取 horizon 已隐含该效果；方向项不做）。Carrot = 屏幕 lerp 雾（反面教材，不采）。 |
+| 定性 | **计划内简化（有意，非 bug）**：单层近似覆盖「阴雾天远场变灰白、GI 随之平滑变暗」的任务书验收叙事；无方向性光柱/雾层内渐变（方案 B froxel 远期）。探针 miss 下半球（dirY<0）穿入雾层底部指数增厚，exp 参数 clamp ±20 → T 有界趋 0（与 UE「地下雾无限厚」同口径，视觉 = 雾白）。 |
+| 升级路径 | froxel 体积雾 raymarch 属方案 B（WEATHER-PHASE2 出站条件见 WEATHER-PLAN §6）；像素 GI 贡献的相机路径透射（gather 段 ×T）留 M-WEA3+ 单独拍板。 |
+
+
+### D24 湿材质：UE 材质层 WetnessMask 手工节点 vs 本仓引擎级统一湿化（WEA M-WEA3 建档，2026-11-14；超集简化，WEATHER-PLAN §9d Q-W3-1 拍板）
+
+| | 内容 |
+|---|---|
+| UE 做法 | 引擎零湿化逻辑（`Shaders/Private` grep Wetness 零命中）——湿表面是材质作者在材质图用 WetnessMask/顶点色手工调 roughness/albedo 的节点级组合；Landscape 物理材质按层混合。无全局湿度标量。 |
+| 我们现状（M-WEA3） | 引擎级统一湿化：全局 wetness 标量（WeatherState ODE 记忆态，M-WEA0）→ 双处 shadePbrGrad 内 `wetW = wetness × lerp(0.35,1,saturate(N·up))`，roughness 压到 35% + albedo ×0.65（N·up 加权 = 雨从上往下淋近似）。本仓所有 PBR 材质统一生效，无逐材质 mask。 |
+| 定性 | **超集简化（有意）**：本仓场景无逐材质湿度 mask 需求（Suzanne 统一湿化即视觉证据）；UE 口径自由度高但需要资产端配合，引擎统一版零资产成本。GI 弹射面反射率不随湿度变化（探针 hit 走统一模型色非 PBR，天然不波及）。 |
+| 升级路径 | 逐材质湿化 mask（材质属性加 wetnessScale）留后续拍板；froxel 雨幕粒子属方案 B 远期。 |
+
 
 ## 计划内待办（非偏差，挂账防丢）
 
@@ -221,5 +251,15 @@
 - **误差链权威源**：全链（S3 构建 → S5 投影）统一 zeux 口径，bevy 只是载体；与 D1 呼应。
 - **BLAS 几何来源 = 粗代理**：UE Nanite ray tracing 用 proxy mesh（粗代理几何），我们 BLAS 吃 S3 fallback（'NFLB' 段，Suzanne lod0 = 104 tri）——同构设计（M8.0 建档、M8.2 s8.png 收口确认）。**防 review 误判**：s8.png 里 rt 命中图（粗代理轮廓）与 hiz 栅格基线（最细 LOD 3936 tri）同相机对比轮廓不重合是设计本意，不是 bug；射线命中结果确实来自 BLAS 几何。
 
+### D21 VSM 页表载体与深度 pass 几何源：UE Texture2D 页表 + 每页 UV 标记剔除 vs 我们 StructuredBuffer 页表 + 全簇直绘（M15.0 建档，2026-11-13；有意简化）
+
+| | 内容 |
+|---|---|
+| UE 做法 | 页表是 `Texture2D`/`R32Uint`（`VirtualShadowMapPageAccessCommon.ush` 32-bit 编码 physX[0:9]/physY[10:19]/LODOffset[20:25]，硬件采样器 Load）；深度 pass 由 `BuildPerPageDrawCommands.usf` 按标页结果生成逐页 draw command（每页视锥/UV 剔除），Nanite 多视图 depth-only 直写页 atlas。 |
+| 我们现状 | M15.0 页表 = `StructuredBuffer<uint>` 256 项（entry = poolPageX\|poolPageY<<8，只做 Load 查表，无硬件采样需求；poolPage 与 virtualPage 1:1，`0xFFFFFFFF` 未分配判亮）；深度 pass = `vsm.slang` 全簇 vertex pulling 直绘（不读 visibleList——那是相机视锥列表，会把相机外遮挡体漏掉），viewport = 虚拟空间 2048² 落页池左上 16×16 页区。 |
+| 定性 | **有意简化**（D11 预测的静态 1:1 分配如期落地）：buffer 页表省 upload context 与格式限制，M15.0 页量 256 项无采样性能差异；全簇直绘在演示资产规模（711 簇/11808 tri）下无剔除必要。 |
+| 升级路径 | M15.1 标页/分配/回收落地时页表迁 `R32Uint` Texture2D（对齐 UE 编码留 LODOffset 位）+ per-page draw commands（UE `BuildPerPageDrawCommands` 对位）；页池扩上限池（`MaxPhysicalPages`）后 entry 位宽同步扩（physX/physY 各 10 bit 对位 UE）。 |
+| 触发条件 | 页量 > 4096（页表 buffer 降速）或页搬运需要硬件 SampleLevel 比较时迁移；大场景出现相机外遮挡体漏影属预期（全簇直绘不剔），无需修。**M15.1 拍板注记（2026-11-13 方案 A）**：M15.1 落地 CPU 分配器 + StructuredBuffer 页表扩展编码（level 高位），Texture2D 迁移继续挂触发条件不提前；标页走 GPU compute（UE PageMarking 对位）但分配/缓存/回收在 CPU（确定性优先，UE 全 GPU 分配的差异在此登记）。**M15.1 收口增注（2026-11-13 换基准拍板）**：深度 pass 全簇直绘 vs 射线 104-tri 粗代理的几何基准差已量化——fallback 假影 → 漏阴影 1072px、细网格真影粗代理没有 → 假阴影 1131px、页 texel 粒度少量边缘差，合计 **0.47%（near 口径）**；验收门基准换 `--vsm-rayref` 同 blob 射线兜底渲染（s9 冻结 PNG 与当前 blob 共享代码漂移 ~4.7% 不进门，退役为 degraded guard 专用）。python 软件光栅化逐 texel 对比 130.9 万 texel 全对齐（页池写入侧 100% 正确）方法论与页缓存 key 负 wx 跨级碰撞根因详 S15-PLAN M15.1 收口段与 MILESTONES M15.1 节。 |
+
 ---
-*维护记录：2026-11-08 建（M5.0 收口），D1~D7 来自 S0~S5.0 实读 UE/bevy/Carrot 代码的对照结论；2026-11-08 M5.1 收口增补 D3a（遍历结构差异）；2026-11-09 M6.1 收口更新 D6（Hi-Z 遮蔽已实现，单 dispatch + 上帧 HZB 的结构差异留痕）与 D3a（second pass 交汇拍板记录）；2026-11-09 D6 补「已知偏差」行（度量空间径向距离 vs UE 设备深度 + max/min 等价换算说明，用户要求差异必须落档）；2026-11-09 M6.2 收口 D6 补开关实现差异（UE 编译期 permutation+CVar vs 我们 CB 运行时分支）与统计口径对齐说明（实读 NaniteCullRaster.cpp:250-262 r.Nanite.Culling.HZB/Frustum、NaniteDefinitions.h:517 FNaniteStats、bevy bindings.wesl:143-152 atomic counters、Carrot 无 Hi-Z 模块无对照）；出处行号以 2026-11-08~09 实读版本为准；2026-11-09 S15/S16 只读预研二次确认后新增 D11（VSM 逆序渐进 / 「只读 GBuffer」底线修订）与 D12（TSR jitter 与离屏 post-chain 共享前置 / 卷积上采样核对齐 UE-bevy），开工前不再重复调研；2026-11-09 M-P2 收口修复编号撞号（M-P1 碰撞过滤条目原误编 D12，与 S16 TSR 的 D12 重号，改为 D13 并同步四处引用），新增 D13（碰撞过滤三态 vs bool 矩阵）与 D14（休眠岛口径）；2026-11-09 M7.0 收口新增 D15（vis buffer 载体 R64_UINT image atomic → u64 buffer atomic，含 buffer/image 能力位差异与升级触发条件）；2026-11-09 M7.1 收口新增 D16（bevy ddy 翻转不带过来——NVRHI SV_Position 已是 y-down 像素系 + 全屏 pass 必须 SampleGrad 的关联坑）；2026-11-09 P8 M-S1（feat/audio merge 回 master）建档 D17（音频距离衰减超 maxDistance 不自动静音，miniaudio 4 模型 vs UE 6 模型 + `IsInAudibleRange` 由 `nl/audio` 补剔除；feat/audio 分支上原编 D16 与 M7.1 的 D16 撞号，合并时改为 D17）；2026-11-10 M7.2 收口（S7 收官）新增 D18（材质归属编码：UE 簇内 MaterialTableOffset/Length vs 我们 NSUB 子网格序号——「构建期随簇记录」结论逐字对齐，编码粒度等价实现）；2026-11-10 M8.2 收口（S8 收官）「对齐确认」增补 BLAS 几何来源=粗代理行（UE Nanite RT proxy mesh vs 我们 S3 fallback——同构设计防误判，s8.png 口径注记）；2026-11-10 M9.0 开工新增 D19（光追阴影几何=粗代理，与光栅可见几何轮廓不重合——用户拍板「接受差异并留痕」，M9.1 验收判据改写为粗代理几何上边缘干净 + 差异可视化图，几何对齐留 S13）；2026-11-13 S12 M12.2 收官新增 D20（历史拒绝：UE 帧数置信度 + 邻域 clamp 无显式属性拒绝 vs 我们 Q12-B 续拍 B1 零落盘退化判据——三处口径不一致后用户开工闸拍板，多物体场景复评为升级触发条件）。*
+*维护记录：2026-11-08 建（M5.0 收口），D1~D7 来自 S0~S5.0 实读 UE/bevy/Carrot 代码的对照结论；2026-11-08 M5.1 收口增补 D3a（遍历结构差异）；2026-11-09 M6.1 收口更新 D6（Hi-Z 遮蔽已实现，单 dispatch + 上帧 HZB 的结构差异留痕）与 D3a（second pass 交汇拍板记录）；2026-11-09 D6 补「已知偏差」行（度量空间径向距离 vs UE 设备深度 + max/min 等价换算说明，用户要求差异必须落档）；2026-11-09 M6.2 收口 D6 补开关实现差异（UE 编译期 permutation+CVar vs 我们 CB 运行时分支）与统计口径对齐说明（实读 NaniteCullRaster.cpp:250-262 r.Nanite.Culling.HZB/Frustum、NaniteDefinitions.h:517 FNaniteStats、bevy bindings.wesl:143-152 atomic counters、Carrot 无 Hi-Z 模块无对照）；出处行号以 2026-11-08~09 实读版本为准；2026-11-09 S15/S16 只读预研二次确认后新增 D11（VSM 逆序渐进 / 「只读 GBuffer」底线修订）与 D12（TSR jitter 与离屏 post-chain 共享前置 / 卷积上采样核对齐 UE-bevy），开工前不再重复调研；2026-11-09 M-P2 收口修复编号撞号（M-P1 碰撞过滤条目原误编 D12，与 S16 TSR 的 D12 重号，改为 D13 并同步四处引用），新增 D13（碰撞过滤三态 vs bool 矩阵）与 D14（休眠岛口径）；2026-11-09 M7.0 收口新增 D15（vis buffer 载体 R64_UINT image atomic → u64 buffer atomic，含 buffer/image 能力位差异与升级触发条件）；2026-11-09 M7.1 收口新增 D16（bevy ddy 翻转不带过来——NVRHI SV_Position 已是 y-down 像素系 + 全屏 pass 必须 SampleGrad 的关联坑）；2026-11-09 P8 M-S1（feat/audio merge 回 master）建档 D17（音频距离衰减超 maxDistance 不自动静音，miniaudio 4 模型 vs UE 6 模型 + `IsInAudibleRange` 由 `nl/audio` 补剔除；feat/audio 分支上原编 D16 与 M7.1 的 D16 撞号，合并时改为 D17）；2026-11-10 M7.2 收口（S7 收官）新增 D18（材质归属编码：UE 簇内 MaterialTableOffset/Length vs 我们 NSUB 子网格序号——「构建期随簇记录」结论逐字对齐，编码粒度等价实现）；2026-11-10 M8.2 收口（S8 收官）「对齐确认」增补 BLAS 几何来源=粗代理行（UE Nanite RT proxy mesh vs 我们 S3 fallback——同构设计防误判，s8.png 口径注记）；2026-11-10 M9.0 开工新增 D19（光追阴影几何=粗代理，与光栅可见几何轮廓不重合——用户拍板「接受差异并留痕」，M9.1 验收判据改写为粗代理几何上边缘干净 + 差异可视化图，几何对齐留 S13）；2026-11-13 S12 M12.2 收官新增 D20（…详 D20 节）（历史拒绝：UE 帧数置信度 + 邻域 clamp 无显式属性拒绝 vs 我们 Q12-B 续拍 B1 零落盘退化判据——三处口径不一致后用户开工闸拍板，多物体场景复评为升级触发条件）。2026-11-13 M15.0 收口新增 D21（VSM 页表载体 StructuredBuffer vs UE Texture2D + 深度 pass 全簇直绘 vs 每页 UV 剔除，页表迁 Texture2D 的升级路径在案）。
