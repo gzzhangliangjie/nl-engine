@@ -14,29 +14,29 @@
 [nl:debug|renderer] D3D12 info queue messages: 1
 [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value.
 [nl:info|viewer] traffic-city: frame=2 ticks=150 odometer=81.44 m arrived=0
-[nl:info|renderer] gpu timer resolved [frame]: 0.09216 ms (first successful NVRHI timestamp query)
+[nl:info|renderer] gpu timer resolved [frame]: 0.091136 ms (first successful NVRHI timestamp query)
 [nl:debug|renderer] D3D12 info queue messages: 1
 [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value.
 [nl:info|viewer] traffic-city: frame=3 ticks=225 odometer=82.72 m arrived=0
 [nl:debug|renderer] D3D12 info queue messages: 1
 [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value.
-[nl:info|viewer] traffic-city: frame=4 ticks=300 odometer=82.72 m arrived=0
+[nl:info|viewer] traffic-city: frame=4 ticks=300 odometer=84.85 m arrived=0
 [nl:debug|renderer] D3D12 info queue messages: 1
 [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value.
-[nl:info|viewer] traffic-city: frame=5 ticks=375 odometer=82.72 m arrived=0
+[nl:info|viewer] traffic-city: frame=5 ticks=375 odometer=113.93 m arrived=0
 [nl:debug|renderer] D3D12 info queue messages: 1
 [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value.
-[nl:info|viewer] traffic-city: frame=6 ticks=450 odometer=82.72 m arrived=0
+[nl:info|viewer] traffic-city: frame=6 ticks=450 odometer=165.71 m arrived=0
 [nl:debug|renderer] D3D12 info queue messages: 1
 [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value.
-[nl:info|viewer] traffic-city: frame=7 ticks=525 odometer=82.72 m arrived=0
+[nl:info|viewer] traffic-city: frame=7 ticks=525 odometer=183.96 m arrived=1
 [nl:debug|renderer] D3D12 info queue messages: 1
 [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value.
-[nl:info|viewer] traffic-city: frame=8 ticks=600 odometer=82.72 m arrived=0
+[nl:info|viewer] traffic-city: frame=8 ticks=600 odometer=192.74 m arrived=1
 [nl:debug|renderer] D3D12 info queue messages: 1
 [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value.
 [nl:info|viewer] screenshot written: E:\UE_STUDY_2026\nl-engine-worldgen\example\t3-traffic-city\t3-det-a.png
 [nl:info|viewer] ecs tick summary: mode=serial frames=8 spinObjects=483
 [nl:info|viewer] shutdown ok (frames=8 screenshots=1 deviceErrors=0)
-[nl:info|viewer] frame timing: avg 24.9994 ms  max 125.614 ms  over 8 frames (unthrottled)
+[nl:info|viewer] frame timing: avg 25.9139 ms  max 127.849 ms  over 8 frames (unthrottled)
 [nl:info] window destroyed

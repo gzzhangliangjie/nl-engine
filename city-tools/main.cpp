@@ -719,8 +719,8 @@ std::string serializeRoadnet(const Roadnet& net) {
     char buf[160];
     // M-T4（用户拍板「感应信号 citygen 填充 一起做吧」，TRAFFIC-PLAN §12 补）：
     // 进入边 >= 2 的节点 signal=true（与 TrafficControl 受控口径一致——端点
-    // 死路节点进不了控制面，填 false）；时序走消费端 NodeControl 缺省
-    //（8/2/1s 固定周期），signals[] 显式条目契约不变（只加不减）。
+    // 死路节点进不了控制面，填 false）。M-W4（拍板 A/A，TRAFFIC-PLAN §13）：
+    // phases 显式条目差异化配时 + 全城 gap-out（见函数尾部发射段）。
     std::vector<unsigned> inDeg(net.nodes.size(), 0u);
     for (const RoadnetEdge& e : net.edges)
         if (e.to < inDeg.size()) ++inDeg[e.to];
@@ -758,7 +758,29 @@ std::string serializeRoadnet(const Roadnet& net) {
         s += buf;
     }
     s += "  ],\n";
-    s += "  \"phases\": []\n";
+    // M-W4（拍板 A/A，TRAFFIC-PLAN §13）：phases 显式条目——差异化配时按进
+    // 入边数分级（green = 2*inDeg + 2：2 边 6s / 3 边 8s / 4 边 10s；yellow 2
+    // / clear 1 不变）+ 全城 gap_out_s 2s（M-T2 感应机制进城；min green 2s
+    // 防抖 + 停滞死锁守卫内建）。确定性零 RNG；消费端 TrafficControl phases
+    // 契约（TRAFFIC-PLAN §7.1，§8.1 gap_out_s）零改动。
+    s += "  \"phases\": [\n";
+    {
+        bool firstPhase = true;
+        for (const RoadnetNode& nd : net.nodes) {
+            if (inDeg[nd.id] < 2u) continue; // 与 signal 位同口径：仅受控节点
+            const float greenS =
+                2.0f * static_cast<float>(inDeg[nd.id]) + 2.0f;
+            if (!firstPhase) s += ",\n";
+            firstPhase = false;
+            std::snprintf(buf, sizeof buf,
+                          "    { \"node\": %u, \"green_s\": %.1f, "
+                          "\"yellow_s\": %.1f, \"clear_s\": %.1f, "
+                          "\"gap_out_s\": %.1f }",
+                          nd.id, greenS, 2.0f, 1.0f, 2.0f);
+            s += buf;
+        }
+    }
+    s += "\n  ]\n";
     s += "}\n";
     return s;
 }
@@ -1709,7 +1731,7 @@ SelftestResult runSelftest(bool verbose) {
            "roadnet: same seed double-build JSON byte-identical");
     expect(jsonA.find("\"version\": 1") != std::string::npos &&
                jsonA.find("\"units\": \"meters\"") != std::string::npos &&
-               jsonA.find("\"phases\": []") != std::string::npos,
+               jsonA.find("\"phases\": [") != std::string::npos,
            "roadnet: contract header fields (version/units/phases)");
     {
         std::uint32_t kindCount = 0, laneCount = 0;
@@ -1757,6 +1779,46 @@ SelftestResult runSelftest(bool verbose) {
         expect(sigTrue == inDeg2 && sigTrue + sigFalse == 49u &&
                    sigTrue == 49u,
                "roadnet: signal fill = in-degree>=2 nodes (49 true / 0 false)");
+    }
+
+    // M-W4：phases 差异化配时 + 全城 gap-out 锚——条目数 = 受控节点数；
+    // green 按进入边数分级（2e=6s / 3e=8s / 4e=10s）；gap_out_s 全 2s。
+    // size 6 分布：角 4 节点×2 边 / 边缘 20 节点×3 边 / 内部 25 节点×4 边。
+    {
+        const std::string kp = "\"gap_out_s\": 2.0";
+        std::uint32_t entryCount = 0, gapOut2 = 0, g6 = 0, g8 = 0, g10 = 0;
+        std::size_t pos = 0;
+        while ((pos = jsonA.find("\"node\": ", pos)) != std::string::npos) {
+            ++entryCount;
+            pos += 8;
+        }
+        pos = 0;
+        while ((pos = jsonA.find(kp, pos)) != std::string::npos) {
+            ++gapOut2;
+            pos += kp.size();
+        }
+        pos = 0;
+        const std::string kg6 = "\"green_s\": 6.0";
+        const std::string kg8 = "\"green_s\": 8.0";
+        const std::string kg10 = "\"green_s\": 10.0";
+        while ((pos = jsonA.find(kg6, pos)) != std::string::npos) {
+            ++g6;
+            pos += kg6.size();
+        }
+        pos = 0;
+        while ((pos = jsonA.find(kg8, pos)) != std::string::npos) {
+            ++g8;
+            pos += kg8.size();
+        }
+        pos = 0;
+        while ((pos = jsonA.find(kg10, pos)) != std::string::npos) {
+            ++g10;
+            pos += kg10.size();
+        }
+        expect(entryCount == 49u && gapOut2 == 49u,
+               "roadnet: phases fill = 49 entries, gap_out 2s all");
+        expect(g6 == 4u && g8 == 20u && g10 == 25u,
+               "roadnet: green tiering by in-degree (2e=6s x4 / 3e=8s x20 / 4e=10s x25)");
     }
 
     CityParams ps = p0;

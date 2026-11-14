@@ -215,3 +215,33 @@ size 6 网格角 2/边 3/内 4 条进入边 -> 49 节点全 true）；时序走�
 roadnet.json 用新 city-tools 重生成（seed 12345 size 6 同参数，diff 屏蔽 signal 位
 后与 w0-m3 产物 GEOMETRY IDENTICAL 实证）；w0-m3 卡锚（intersection 计数/stats）
 不受影响零重拍。citygen selftest +1 断言（signal fill = in-degree>=2，98 断言）。
+
+## 13. M-W4 立项（2026-11-14，用户拍板「A A」+「②并入 worldgen 做 M-T5」）
+
+citygen `phases[]` 显式条目（差异化配时 + 全城 gap-out 感应进城）。立项缘由：
+M-T4 §12.5 只填了 `nodes[].signal` 位，`phases` 仍是空数组——49 受控节点全走
+缺省 8/2/1 固定周期、零感应，「感应信号 citygen 填充」的感应半边没兑现。
+
+**证据（2026-11-14 实读）**：消费端 `TrafficControl::buildFromRoadnetJson` phases
+契约已就绪（`green_s`/`yellow_s`/`clear_s`/`gap_out_s` 全字段解析 + 非法值显式
+报错，core/src/traffic/TrafficControl.cpp L120-160）——**M-W4 消费端零改动**；
+UE TrafficLight 在 City Sample 插件不可读（M-T4 已定口径）、MassGameplay 插件
+实测无信号配时模块，bevy/Carrot 无交通信号——配时策略无可读外部参照，按本项目
+TrafficControl 契约 + 交通常识设计，据实标注。
+
+### 13.1 拍板记录
+
+| 项 | 拍板 | 内容 |
+|---|---|---|
+| Q-W4A 配时规则 | **A** | 按进入边数分级：green = 2*inDeg + 2（2 边 6s / 3 边 8s / 4 边 10s；yellow 2 / clear 1 不变）。确定性零 RNG，越大路口周期越长 |
+| Q-W4B 感应范围 | **A** | 全城受控节点 `gap_out_s=2`（M-T2 机制含 min green 2s 防抖 + 停滞死锁守卫，4m 路网泄漏 M-T2 已根修）；代价 = t3 基线重拍（odometer 82.72 → 192.74m，感应生效 2.3x） |
+| Q-W4C ②归属 | **A** | 信号灯质感升级并入 worldgen 轨道做 **M-T5**（tag `traffic-m5`，免建新 wt） |
+| Q-W4D ②范围 | **D** | 三灯珠（红黄绿独立灯球）+ 路面停车线渲染 + ImGui 相位监视 HUD 全要 |
+
+### 13.2 执行拆分
+
+serializeRoadnet phases 发射段 → citygen selftest +2 锚（49 条目全 gap-out /
+green 分级 4×6s + 20×8s + 25×10s）→ 夹具重生成（w0~w3 generate 案例重写 +
+t3 roadnet 同源拷贝）→ t3 重拍（run.bat 六段 + odometer 散文更新）→ 14 卡终闸
+→ tag `w4-m0`。t1/t2/t0 城市卡 `--no-signals` 钉死 lock-only 基线零影响
+（phases 条目对 lock-only 节点无消费）。

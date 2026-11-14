@@ -3742,3 +3742,10 @@
 7. CMakeLists/traffic-tools patch 三遇 CRLF 坑（\n vs \r\n 匹配失败）——python patch 一律先探文件行尾。
 
 **下一步**：T0 轨道五里程碑（traffic-m0~m4）整轨 merge 回 master 待用户指令（merge 后须重跑该轨全部历史版本卡）；gap-out 感应时序的 citygen signals[] 显式条目（路口差异化配时）留 W 轨；信号灯 HUD/行人相位等质感升级另立项。（**2026-11-14 15:1x 已整轨 merge 回 master（`1e8f4e1` no-ff，用户拍板「先合一波」）：W0~W3 + T0 五里程碑全量并入；4 处冲突全为台账并集型（.gitignore 双规则 / 共享 memory 日志 / MILESTONES 双边段落 / PARALLEL-TRACKS 天气+worldgen 行）。merge 后按 S13 教训重跑该轨 14 卡，机械闸拦下两类 M-T4 遗留：① w2/w3 citygen selftest 锚 97->98 未同步；② t1/t2 sim-city 契约碰撞——w0-m0/generate 每次回归重写夹具（signal 填充后 49 节点全 signal=true），lock-only 前提失效、646.9m 锚必挂——用户拍板 A1 加 `--no-signals` 旗标（零 core 改动，selftest 5244 不变），t1/t2 显式钉 lock-only 基线。修复后终闸：14 卡 108/108 全 bytes + ctest 164/164 双后端 + 双后端 BUILD OK + t1/t2 run.bat verify ALL GREEN；tag `traffic-done` + 分支 `milestone/traffic-done`。详 GUIDE §10.6**）
+
+## W4 M-W4：citygen phases 差异化配时 + 全城 gap-out（feat/worldgen，2026-11-14，tag `w4-m0`）
+
+- **动作**：M-T4 只填了 signal 位、phases 仍空 = 「感应进城」的感应半边没兑现（§12.5 遗留）。serializeRoadnet 对每个受控节点（进入边 >= 2）发射 phases 显式条目：`green_s = 2*inDeg + 2`（拍板 Q-W4A：2 边 6s / 3 边 8s / 4 边 10s，yellow 2 / clear 1）+ 全城 `gap_out_s 2`（拍板 Q-W4B）。**消费端零改动**（TrafficControl phases 契约 L120-160 全字段已就绪）；UE City Sample 不可读 + MassGameplay 无信号模块、bevy/Carrot 无交通信号——配时策略据实标注为本项目契约设计。
+- **完成情况**：🟢 citygen selftest **100 断言**（+2：49 条目全 gap-out / green 分级 4×6s+20×8s+25×10s）双绿；🟢 14 卡 **108/108 全 bytes ALL GREEN**（w0~w3 夹具重生成 + t1/t2/t0 `--no-signals` 钉死零影响 + t3 重拍）；🟢 ctest 164/164 双后端 + 双后端 BUILD OK selftest 16/16；🟢 t3 run.bat 六段 ALL GREEN + **odometer 82.72 → 192.74m**（差异化 + 感应生效 2.3x，缺省固定时序红灯排队对照）。
+- **踩坑**：① wt 分支落后 master（整轨 merge 后），ff 被 skip-worktree 的共享 .workbuddy 挡——绕法 = `git diff --name-only <old> master | grep -v workbuddy | git checkout master --pathspec-from-file=-` 全量检出 + sync commit（`591041a`），不搬分支指针不碰 skip-worktree 面；② `git stash push` 共享 memory 日志后 merge 仍 abort，drop stash 前忘了内容已丢——从 `master:<path>` 恢复（教训：共享文件操作前先确认 master 侧已有提交兜底）。
+- **提交版本**：feat/worldgen 本节 commit + annotated tag `w4-m0`。冻结面：traffic-tools/core 零改动（selftest 5244 不变）；t1/t2/t0 lock-only 基线锚零重拍。下一步：M-T5 信号灯质感升级（三灯珠 + 停车线 + 相位 HUD，拍板 D，tag `traffic-m5`）。

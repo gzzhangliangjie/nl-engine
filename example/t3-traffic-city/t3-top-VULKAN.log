@@ -13,15 +13,15 @@
 [nl:info|viewer] traffic-city: frame=1 ticks=75 odometer=37.10 m arrived=0
 [nl:info|scene] t0: offscreen HDR scene targets ready (raster path)
 [nl:info|viewer] traffic-city: frame=2 ticks=150 odometer=81.44 m arrived=0
-[nl:info|renderer] gpu timer resolved [frame]: 0.89488 ms (first successful NVRHI timestamp query)
+[nl:info|renderer] gpu timer resolved [frame]: 0.897248 ms (first successful NVRHI timestamp query)
 [nl:info|viewer] traffic-city: frame=3 ticks=225 odometer=82.72 m arrived=0
-[nl:info|viewer] traffic-city: frame=4 ticks=300 odometer=82.72 m arrived=0
-[nl:info|viewer] traffic-city: frame=5 ticks=375 odometer=82.72 m arrived=0
-[nl:info|viewer] traffic-city: frame=6 ticks=450 odometer=82.72 m arrived=0
-[nl:info|viewer] traffic-city: frame=7 ticks=525 odometer=82.72 m arrived=0
-[nl:info|viewer] traffic-city: frame=8 ticks=600 odometer=82.72 m arrived=0
+[nl:info|viewer] traffic-city: frame=4 ticks=300 odometer=84.85 m arrived=0
+[nl:info|viewer] traffic-city: frame=5 ticks=375 odometer=113.93 m arrived=0
+[nl:info|viewer] traffic-city: frame=6 ticks=450 odometer=165.71 m arrived=0
+[nl:info|viewer] traffic-city: frame=7 ticks=525 odometer=183.96 m arrived=1
+[nl:info|viewer] traffic-city: frame=8 ticks=600 odometer=192.74 m arrived=1
 [nl:info|viewer] screenshot written: E:\UE_STUDY_2026\nl-engine-worldgen\example\t3-traffic-city\t3-city-top-VULKAN.png
 [nl:info|viewer] ecs tick summary: mode=serial frames=8 spinObjects=483
 [nl:info|viewer] shutdown ok (frames=8 screenshots=1 deviceErrors=0)
-[nl:info|viewer] frame timing: avg 12.1086 ms  max 80.36 ms  over 8 frames (unthrottled)
+[nl:info|viewer] frame timing: avg 15.9296 ms  max 109.103 ms  over 8 frames (unthrottled)
 [nl:info] window destroyed

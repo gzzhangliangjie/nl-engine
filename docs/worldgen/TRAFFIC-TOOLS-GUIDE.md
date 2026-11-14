@@ -174,3 +174,16 @@ ECS 写回（init 车数/route 落表/N tick Transform 落 lane 几何 + yaw 单
 2. **t1/t2 sim-city 契约碰撞**：`w0-m0/generate` 案例每次回归都重生成 w0-m0/roadnet.json，§10.4 signal 填充后夹具 49 节点全 signal=true，t1/t2 城市卡「signal 位全 false = lock-only」前提失效（信号一亮 32 车停等，distance 崩到 186.9m/600f）。修复（用户拍板 A1）：traffic-tools sim 新增 **`--no-signals`**（契约只加不减；post-build 把夹具 signal 位整体压回 lock-only，同 `--actuated` 的 CLI 等价位模式）——t1/t2 命令显式钉死 M-T1/M-T2 吞吐基线语义，锚 646.9m / arrived 17/32 零改动，run.bat 加 `lock-only 49 / signal 0` 锚；信号路径仍由 sim-signal/gapout 夹具卡演示。零 core 改动，selftest 5244 不变。
 
 **终闸（merge 后全轨重跑）**：14 卡 108/108 全 bytes ALL GREEN + ctest 164/164 双后端 + t1/t2 run.bat verify ALL GREEN。
+
+### 10.7 M-W4 citygen phases 填充（差异化配时 + 全城 gap-out，2026-11-14）
+
+`city-tools serializeRoadnet` 对每个受控节点（进入边 >= 2）发射 phases 显式条目：
+`green_s = 2*inDeg + 2`（2 边 6s / 3 边 8s / 4 边 10s，拍板 Q-W4A）、`yellow_s 2`
+/ `clear_s 1` 不变、`gap_out_s 2`（拍板 Q-W4B，M-T2 感应机制进城）。确定性零 RNG；
+消费端 TrafficControl phases 契约（§7.1/§8.1）零改动。citygen selftest 100 断言
+（+2：49 条目全 gap-out / green 分级 4×6s + 20×8s + 25×10s）。
+
+**影响面**：t1/t2/t0 城市卡 `--no-signals`（§10.6）钉死 lock-only 基线零影响
+（phases 对 lock-only 节点无消费）；t3 重拍——600 tick odometer 82.72m（固定时序
+红灯排队）→ **192.74m**（差异化 + 感应，2.3x），四图重生成；w 系 roadnet 夹具随
+generate 案例重写（phases 49 条目）。14 卡终闸全 bytes 见 MILESTONES M-W4 行。
