@@ -187,3 +187,27 @@ ECS 写回（init 车数/route 落表/N tick Transform 落 lane 几何 + yaw 单
 （phases 对 lock-only 节点无消费）；t3 重拍——600 tick odometer 82.72m（固定时序
 红灯排队）→ **192.74m**（差异化 + 感应，2.3x），四图重生成；w 系 roadnet 夹具随
 generate 案例重写（phases 49 条目）。14 卡终闸全 bytes 见 MILESTONES M-W4 行。
+
+### 10.8 M-T5 信号灯质感升级（三灯珠 + 停车线 + 相位 HUD，traffic-m5，2026-11-14）
+
+**实体结构（拍板 Q-T5A）**：每进入边 5 实体——杆箱（role 0，tint 恒白 0.95）+
+红/黄/绿三珠（role 1/2/3，世界高度 3.02/2.75/2.48）+ 停车线 slab（1.0×0.05×0.30，
+`es` 距路口 2.5m）。网格三件套 `signal_post.glb` / `signal_bead.glb` /
+`stop_line.glb` 由 `scripts/make-signal-gear-glb.py`（git mv 自
+make-signal-post-glb.py，`write_glb(out, parts)` 泛化）程序化生成。
+
+**亮暗语义（Q-T5B）**：`TrafficCarSystem::writeBack` 按 role 分色，
+`on = (int)stateForEdge == 3 - role`；亮红 (0.90,0.02,0.08) / 暗红
+(0.12,0.02,0.012)，黄 `(1.0,0.75,·)/(0.16,0.12,·)`，绿 `(·,0.85,0.15)/(·,0.10,0.03)`。
+
+**相位 HUD（Q-T5C/D）**：`TrafficControl::nodePhase(idx)` 组视角查询（两相
+state+remain，stateForEdge 同源数学）；`renderer/signal_panel.{hpp,cpp}`
+SignalPanel（`--signal-hud` 独立默认关，additive 窗口，行区 480 滚动子区，
+HUD 高纪律 <=560）。viewer 挂 `SignalPanel::State` 进 `HudFrame`——**State 是
+HudFrame 值成员，指针挂入之外必须整份 POD 拷入**（NavPanel 同款）。
+
+**回归影响**：selftest 5244 → **5278**（+34：role 语义 + writeBack 分色全查 +
+nodePhase 6 断言 + roundtrip +role）；t3 锚 `signal lamps=168` →
+`signal posts=168 | beads=504 | stop lines=168`，四图重拍；新卡
+t5-signal-gear（selftest / top+street 双后端 `--hud --signal-hud` / det 对拍）。
+sim 行为零改动：odometer 192.74 与 t3 基线同值。

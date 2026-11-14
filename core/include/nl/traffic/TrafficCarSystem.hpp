@@ -75,7 +75,8 @@ public:
     // + flush 之后逐灯调用；系统不自扫）。nodeId 须是受控节点（findNode>=0），
     // 否则返回 false 且 err 显式。nodeIdx 注册时缓存（writeBack 零查找）。
     bool registerLamp(nl::scene::EntityID id, std::int32_t nodeId,
-                      std::int32_t edgeId, std::string& err);
+                      std::int32_t edgeId, std::int32_t role,
+                      std::string& err);   // M-T5：+role（0=杆箱 1红 2黄 3绿珠）
 
     void tick(double dt) override;
 
@@ -98,6 +99,7 @@ private:
         nl::scene::EntityID id{};
         std::int32_t nodeId = -1;
         std::int32_t edgeId = -1;
+        std::int32_t role = 0;  // M-T5：0=杆箱 1红 2黄 3绿珠（writeBack 分色）
         size_t nodeIdx = 0;   // registerLamp 时 findNode 缓存
     };
 

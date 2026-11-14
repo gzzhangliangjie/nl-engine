@@ -9,12 +9,14 @@ nlohmann::json SignalLampComponent::serialise() const {
     return nlohmann::json{
         {"nodeId", nodeId},
         {"edgeId", edgeId},
+        {"role", role},
     };
 }
 
 void SignalLampComponent::deserialise(const nlohmann::json& j) {
     nodeId = j.at("nodeId").get<std::int32_t>();
     edgeId = j.at("edgeId").get<std::int32_t>();
+    role = j.at("role").get<std::int32_t>();
 }
 
 } // namespace nl::scene

@@ -12894,7 +12894,7 @@
     },
     {
      "id": "selftest",
-     "name": "selftest：车道图/寻路/跟车 5244 断言",
+     "name": "selftest：车道图/寻路/跟车 5278 断言",
      "kind": "tool",
      "note": "确定性逐位 + 几何精确浮点锚 + 连接闭合 + A* 路径锚 + 跟车平衡间距/限速帽 + 负向显式报错；--verbose 逐条 ok 行是证据日志数据源。",
      "args": [
@@ -12902,7 +12902,7 @@
       "--verbose"
      ],
      "expectExit": 0,
-     "expectLog": "traffic selftest: PASS (5244 asserts)",
+     "expectLog": "traffic selftest: PASS (5278 asserts)",
      "command": "traffic-tools selftest --verbose"
     },
     {
@@ -13010,7 +13010,7 @@
     },
     {
      "id": "selftest",
-     "name": "selftest：车道图/寻路/跟车/调度器 5244 断言",
+     "name": "selftest：车道图/寻路/跟车/调度器 5278 断言",
      "kind": "tool",
      "note": "⑨ 调度器段：信号时钟帧锚 + FIFO 锁单元链 + 红灯 7.5m 逐位钳停 + 冲突串行过锁 + 跨路段互斥 + 控制全开双跑 memcmp；--verbose 逐条 ok 行是证据日志数据源。",
      "args": [
@@ -13018,7 +13018,7 @@
       "--verbose"
      ],
      "expectExit": 0,
-     "expectLog": "traffic selftest: PASS (5244 asserts)",
+     "expectLog": "traffic selftest: PASS (5278 asserts)",
      "command": "traffic-tools selftest --verbose"
     },
     {
@@ -13112,7 +13112,7 @@
     },
     {
      "id": "selftest",
-     "name": "selftest：车道图/寻路/跟车/调度器/调度增强 5244 断言",
+     "name": "selftest：车道图/寻路/跟车/调度器/调度增强 5278 断言",
      "kind": "tool",
      "note": "⑩ M-T2 段：gap-out 帧跳变 481 锚 + 需求反锚 + 最短绿时防抖 + loop 环 odometer/双跑/对照 + 转弯独占串行/无泄漏/双跑；--verbose 逐条 ok 行是证据日志数据源。",
      "args": [
@@ -13120,7 +13120,7 @@
       "--verbose"
      ],
      "expectExit": 0,
-     "expectLog": "traffic selftest: PASS (5244 asserts)",
+     "expectLog": "traffic selftest: PASS (5278 asserts)",
      "command": "traffic-tools selftest --verbose"
     },
     {
@@ -13209,7 +13209,7 @@
    "acceptance": [
     "TrafficCarSystem selftest ⑫：initControl 负向（before init/空 JSON/坏 JSON/重复/registerLamp 未知节点）+ autoSignal 语义（缺省 8/2/1 时序不动）+ 灯 tint 全查（代表性帧 == stateForEdge 映射 + 两相不同时绿）+ ctl.frame 逐帧推进锚 + 双 World memcmp（Transform+tint）+ roundtrip + 行为门控不等式（挂接 odometer ≤ 未挂接）",
     "citygen selftest 100 断言（M-W4 phases 填充 +2 锚）：signal fill = in-degree>=2（49 true / 0 false，size 6 网格角 2/边 3/内 4）",
-    "viewer --traffic-city 42 cars + signal lamps=168 锚；600 tick odometer 192.74m（M-W4 差异化配时 + 全城 gap-out 后；M-T4 固定时序对照 82.72m 停滞 = 红灯排队，感应生效 2.3x）",
+    "viewer --traffic-city 42 cars + signal posts=168 / beads=504 / stop lines=168（M-T5 拍板 D 后重拍） 锚；600 tick odometer 192.74m（M-W4 差异化配时 + 全城 gap-out 后；M-T4 固定时序对照 82.72m 停滞 = 红灯排队，感应生效 2.3x）",
     "确定性：同参数双跑 PNG fc /b 逐字节一致（run.bat seg4，M-T3 收口时被误删、本轮补回）",
     "负向：roadnet.json 缺失 exit 2；usage exit 2（traffic-tools）",
     "t3 run.bat 六段 ALL GREEN（selftest + top/street 双后端 4 图 + det 对拍 + negative + usage）",
@@ -13284,6 +13284,110 @@
       "vulkan": "example/t3-traffic-city/t3-city-street-VULKAN.png"
      },
      "command": "viewer.exe --traffic-city t3-traffic-city (street, steps 75)"
+    }
+   ]
+  },
+  {
+   "id": "t5-signal-gear",
+   "label": "T0 M-T5",
+   "name": "信号灯质感升级（三灯珠 + 停车线 + 相位监视 HUD，拍板 D）",
+   "tag": "traffic-m5",
+   "date": "2026-11-14",
+   "summary": "M-T5（拍板 D：三灯珠 + 停车线 + HUD 全要）：SignalLampComponent 加 role（0=杆箱恒白 0.95 / 1=红珠 / 2=黄珠 / 3=绿珠，每实体一 tint → 三珠三实体）；TrafficCarSystem writeBack role 分色（on = stateForEdge == 3-role 亮/暗映射）；viewer 每进入边 5 实体（杆箱 + 红 3.02/黄 2.75/绿 2.48 珠 + 停车线 slab），signal_post.glb/bead/stop_line 三件套由 make-signal-gear-glb.py 程序化生成；TrafficControl::nodePhase 组视角查询 API（stateForEdge 同源数学）；SignalPanel renderer 面板（--signal-hud additive 窗口，49 受控节点行 g0/g1 state+remain，HUD 高纪律 <=560 滚动子区 480）；runScene HudFrame State 整份 POD 拷入（NavPanel 同款）。sim 行为零改动：odometer 192.74 与 t3 基线同值；面板 frame=相位时钟帧（gap-out 感应快进超前 stepCount 属预期，selftest 夹具 gap_out=0 恒等）。selftest 5278 断言（+34：role 语义 + writeBack 分色 + nodePhase 6 断言 + roundtrip +role）。",
+   "acceptance": [
+    "traffic selftest 5278 断言（M-T5 +34）：c 段 role 语义（每边杆箱+红珠 16 盏 registerLamp、负向未知节点）+ d 段 writeBack 分色全查（亮红 (0.90,0.02,0.08)/暗红 (0.12,0.02,0.012) 与 writeBack 同表，两相不同时绿）+ h) nodePhase 6 断言（frame 0/480/660 相位 + lock-only 恒 Green）+ roundtrip +role",
+    "viewer 信号灯实体锚：signal posts=168 | beads=504 | stop lines=168（每进入边杆箱+3 珠+停车线 5 实体）",
+    "--signal-hud 相位监视面板：49 受控节点行 g0/g1 state(GRN/YEL/RED)+remain 秒；additive 独立窗口与 --hud 基线零耦合；截图须 --hud --signal-hud 双旗标（hud=nullptr 时 backend 跳过全部 ImGui）",
+    "sim 行为零改动：600 tick odometer 192.74 / arrived 1 与 t3 基线逐位同值；--signal-hud 双跑 PNG 逐字节一致（det）",
+    "t5 run.bat 四段 ALL GREEN（selftest + top/street 双后端 4 图 + det 对拍）"
+   ],
+   "preview": "example/t5-signal-gear/t5-top.png",
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "selftest",
+     "name": "selftest：车道图/寻路/跟车/调度器/信号灯 gear 5278 断言",
+     "kind": "tool",
+     "note": "M-T5 +34 断言：role 语义 registerLamp + writeBack 分色全查 + nodePhase 组视角 + roundtrip +role。 case 级 exe 钉 traffic-tools（version 顶层 exe=viewer 供 image 卡用）。",
+     "args": [
+      "selftest"
+     ],
+     "expectExit": 0,
+     "expectLog": "traffic selftest: PASS (5278 asserts)",
+     "command": "traffic-tools selftest",
+     "exe": {
+      "dx12": "build/dx12/traffic-tools.exe",
+      "vulkan": "build/vulkan/traffic-tools.exe"
+     }
+    },
+    {
+     "id": "t5-top",
+     "name": "俯视 + 相位 HUD：三灯珠/停车线/signal monitor 同屏（600 tick 后）",
+     "kind": "image",
+     "note": "--hud --signal-hud 双旗标：signal monitor 面板 49 节点相位行 + 场景三灯珠（红 3.02/黄 2.75/绿 2.48）+ 白停车线。hud=nullptr 时 backend 跳过 ImGui，故双旗标缺一不可。",
+     "args": [
+      "--traffic-city",
+      "{root}/example/t3-traffic-city",
+      "--traffic-steps",
+      "75",
+      "--hud",
+      "--signal-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "0",
+      "--pitch",
+      "-89",
+      "--dist",
+      "48"
+     ],
+     "expectExit": 0,
+     "expectLog": "signal posts=168 | beads=504 | stop lines=168",
+     "baselines": {
+      "dx12": "example/t5-signal-gear/t5-top.png",
+      "vulkan": "example/t5-signal-gear/t5-top-VULKAN.png"
+     },
+     "command": "viewer.exe --traffic-city t3-traffic-city --hud --signal-hud (pitch -89, steps 75)"
+    },
+    {
+     "id": "t5-street",
+     "name": "街景：路口灯珠特写（红/黄/绿亮暗分色 + 停车线）",
+     "kind": "image",
+     "note": "街景机位近观路口：亮珠高饱和 / 暗珠低灰，writeBack role 分色可见。",
+     "args": [
+      "--traffic-city",
+      "{root}/example/t3-traffic-city",
+      "--traffic-steps",
+      "75",
+      "--hud",
+      "--signal-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "28",
+      "--pitch",
+      "-10",
+      "--dist",
+      "30"
+     ],
+     "expectExit": 0,
+     "expectLog": "screenshot written",
+     "baselines": {
+      "dx12": "example/t5-signal-gear/t5-street.png",
+      "vulkan": "example/t5-signal-gear/t5-street-VULKAN.png"
+     },
+     "command": "viewer.exe --traffic-city t3-traffic-city --hud --signal-hud (street, steps 75)"
     }
    ]
   }

@@ -208,6 +208,37 @@ SignalState TrafficControl::stateForEdge(size_t nodeIdx, int32_t edgeId) const {
     return SignalState::Red;
 }
 
+TrafficControl::NodePhase TrafficControl::nodePhase(size_t nodeIdx) const {
+    NodePhase out;
+    const NodeControl& n = nodes[nodeIdx];
+    if (!n.signal) {   // lock-only：信号恒绿（HUD 同口径）
+        out.state[0] = out.state[1] = SignalState::Green;
+        return out;
+    }
+    const float phaseLen = n.greenS + n.yellowS + n.clearS;
+    const float t = std::fmod(static_cast<float>(frame) * dt, 2.0f * phaseLen);
+    const bool firstHalf = t < phaseLen;
+    const float tt = std::fmod(t, phaseLen);
+    for (int grp = 0; grp < 2; ++grp) {
+        if ((grp == 0) != firstHalf) {   // 非活跃组 = 红（对侧相剩余时长）
+            out.state[grp] = SignalState::Red;
+            out.remain[grp] = phaseLen - tt;
+            continue;
+        }
+        if (tt < n.greenS) {
+            out.state[grp] = SignalState::Green;
+            out.remain[grp] = n.greenS - tt;
+        } else if (tt < n.greenS + n.yellowS) {
+            out.state[grp] = SignalState::Yellow;
+            out.remain[grp] = n.greenS + n.yellowS - tt;
+        } else {
+            out.state[grp] = SignalState::Red;
+            out.remain[grp] = phaseLen - tt;
+        }
+    }
+    return out;
+}
+
 namespace {
 
 // FIFO 授予循环：队首可授则出队并继续，遇不可授队首即停。

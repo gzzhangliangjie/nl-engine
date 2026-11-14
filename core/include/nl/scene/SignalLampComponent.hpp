@@ -25,12 +25,15 @@ public:
 
     SignalLampComponent(const SignalLampComponent& o, Entity newOwner)
         : ComponentOf<SignalLampComponent>(newOwner),
-          nodeId(o.nodeId), edgeId(o.edgeId) {}
+          nodeId(o.nodeId), edgeId(o.edgeId), role(o.role) {}
 
     static constexpr const char* kName = "SignalLamp";
 
     std::int32_t nodeId = -1;   // 受控 roadnet node id（TrafficControl::findNode）
     std::int32_t edgeId = -1;   // 进入边 edge id（stateForEdge 的信号查询键）
+    // M-T5（拍板 D，TRAFFIC-PLAN §14）：灯体角色——0=杆+箱体（tint 恒白），
+    // 1=红灯珠 / 2=黄灯珠 / 3=绿灯珠（writeBack 按态亮/暗；国标红上黄中绿下）。
+    std::int32_t role = 0;
 
     nlohmann::json serialise() const override;
     void deserialise(const nlohmann::json& j) override;

@@ -20,6 +20,7 @@
 #include "nl/core/meshlet_io.hpp"  // M-E5：scene.getMaterials 读 .nmesh NSUB 子网格/材质表
 #include "nl/renderer/editor.hpp"
 #include "nl/renderer/nav_panel.hpp"   // P8 M-N2：--nav-panel 面板（ImGui 在 renderer 内）
+#include "nl/renderer/signal_panel.hpp"  // P8 M-T5：--signal-hud 面板（ImGui 在 renderer 内）
 #include "nl/nav/Nav.hpp"              // P8 M-N2：面板烘焙（nl/nav 纯 CPU 集成层）
 #include "nl/nav/Arena.hpp"            // P8 M-N6：--nav-crowd 合成 arena 几何
 #include "nl/nav/Crowd.hpp"            // P8 M-N6：增量 Crowd 配置（固定 dt）
@@ -223,6 +224,7 @@ struct Options {
     std::string tickMode = "off";
     std::string editorGraph;                // T1：--editor <file.mg> 挂材质图编辑器
     bool navPanelOn = false;                // M-N2：--nav-panel 挂 NavMesh 调参面板
+    bool signalHudOn = false;               // M-T5：--signal-hud 信号相位监视面板
     // M-N6 Q1=B：--nav-crowd 独立模式（隐含 navPanelOn，复用其 ImDrawList 画布）。
     // ECS World / NavAgentSystem 只在本模式创建；kStage 不 bump、既有截图不重拍。
     bool navCrowdOn = false;
@@ -429,6 +431,9 @@ Options parseArgs(int argc, char** argv) {
             //（不是 assets 白名单资产）；ASCII + 存在性校验在 runScene 落地，
             // 失败走用法错误码 2。
             o.scenePath = argv[++i];
+        }
+        else if (a == "--signal-hud") {   // M-T5：信号相位监视（独立默认关）
+            o.signalHudOn = true;
         }
         else if (a == "--traffic-city" && i + 1 < argc) {
             // P8 M-T3：城市交通模式（TRAFFIC-PLAN §11.2）。DIR 须含
@@ -3660,6 +3665,8 @@ int runScene(const Options& o) {
     // 与交通系统冲突，车位姿由 sim 独占）。car_* 实体挂 TrafficCarComponent +
     // 注册 TrafficCarSystem；roadnet.json 缺失/init 失败 = 显式报错退出 2。
     nl::traffic::TrafficCarSystem* trafficSystem = nullptr;
+    std::unique_ptr<nl::renderer::SignalPanel> signalPanel;   // M-T5
+    nl::renderer::SignalPanel::State signalPanelState;
     if (trafficCity) {
         world.getComponentLibrary().registerComponent<nl::scene::TrafficCarComponent>();
         // 给 car_* 前缀实体挂组件（city2engine 产物命名契约 car_%02u）。
@@ -3719,7 +3726,31 @@ int runScene(const Options& o) {
             return 2;
         }
         world.getComponentLibrary().registerComponent<nl::scene::SignalLampComponent>();
+        // M-T5（Q-T18=D，TRAFFIC-PLAN §14）：每进入边 4 灯体（杆箱 role0 +
+        // 红/黄/绿三珠 role1..3，国标红上黄中绿下；珠 = 独立实体，一实体一
+        // tint，writeBack 按态亮/暗）+ 1 停车线（白 slab 贴地，无注册）。
         int lampsCreated = 0;
+        int beadsCreated = 0;
+        int stopLinesCreated = 0;
+        auto makeLamp = [&](const std::string& name, const char* mesh,
+                            std::int32_t role, const float tint[3],
+                            float wx, float wy, float wz, float yawHalf) {
+            auto e = world.newEntity(name);
+            auto* tr = static_cast<nl::scene::TransformComponent*>(
+                &e.addComponent(
+                    std::make_unique<nl::scene::TransformComponent>(e)));
+            tr->local.position = {wx, wy, wz};
+            tr->local.rotation = {0.0f, std::sin(yawHalf), 0.0f,
+                                  std::cos(yawHalf)};
+            auto* mo = static_cast<nl::scene::ModelComponent*>(
+                &e.addComponent(
+                    std::make_unique<nl::scene::ModelComponent>(e)));
+            mo->meshFile = mesh;
+            mo->tint = {tint[0], tint[1], tint[2]};
+            e.addComponent(
+                std::make_unique<nl::scene::SignalLampComponent>(e));
+            return e;
+        };
         for (const nl::traffic::NodeControl& nc :
              trafficSystem->control().nodes) {
             if (!nc.signal) continue;   // lock-only 节点无灯
@@ -3746,38 +3777,75 @@ int runScene(const Options& o) {
                     const float pz = ez - fz * 2.5f + rz * (off + 1.2f);
                     // +Z 面板向来车 = 模型 +Z 指向 -forward
                     const float vyaw = std::atan2(-fx, -fz) * 0.5f;
-                    auto ent = world.newEntity(
-                        "signal_" + std::to_string(nc.nodeId) + "_" +
-                        std::to_string(edgeId));
-                    auto* tr = static_cast<nl::scene::TransformComponent*>(
-                        &ent.addComponent(
-                            std::make_unique<nl::scene::TransformComponent>(
-                                ent)));
-                    tr->local.position = {px, 0.0f, pz};
-                    tr->local.rotation = {0.0f, std::sin(vyaw), 0.0f,
-                                          std::cos(vyaw)};
-                    auto* mo = static_cast<nl::scene::ModelComponent*>(
-                        &ent.addComponent(
-                            std::make_unique<nl::scene::ModelComponent>(ent)));
-                    mo->meshFile = "signal_post.glb";
-                    mo->tint = {0.10f, 0.85f, 0.15f};   // 初色绿（首 tick 覆写）
-                    ent.addComponent(
-                        std::make_unique<nl::scene::SignalLampComponent>(ent));
+                    const std::string base = std::to_string(nc.nodeId) + "_" +
+                                             std::to_string(edgeId);
+                    const float kWhite[3] = {0.95f, 0.95f, 0.95f};
+                    const float kDimRed[3] = {0.12f, 0.02f, 0.012f};
+                    auto ent = makeLamp("signal_" + base, "signal_post.glb",
+                                        0, kWhite, px, 0.0f, pz, vyaw);
                     if (!trafficSystem->registerLamp(
-                            ent.getID(), nc.nodeId, edgeId, ierr)) {
+                            ent.getID(), nc.nodeId, edgeId, 0, ierr)) {
                         nl::core::log::errorCh(
                             "viewer", "traffic-city: registerLamp failed: ",
                             ierr);
                         return 2;
                     }
                     ++lampsCreated;
+                    // 珠：箱面 +Z 出头 0.20（局部 (0,y,0.20) 旋 yaw -> 世界
+                    // (px - 0.20fx, y, pz - 0.20fz)）；红上 3.02 / 黄中 2.75 /
+                    // 绿下 2.48（箱体 2.225..3.275）。
+                    const float bzx = px - 0.20f * fx;
+                    const float bzz = pz - 0.20f * fz;
+                    const float kRed[3] = {0.90f, 0.10f, 0.08f};
+                    const float kYel[3] = {1.00f, 0.75f, 0.00f};
+                    const float kGrn[3] = {0.10f, 0.85f, 0.15f};
+                    const float* beadTint[3] = {kRed, kYel, kGrn};
+                    const float beadY[3] = {3.02f, 2.75f, 2.48f};
+                    for (int bead = 0; bead < 3; ++bead) {
+                        auto eb = makeLamp("signalb" + std::to_string(bead) +
+                                               "_" + base, "signal_bead.glb",
+                                           bead + 1, beadTint[bead],
+                                           bzx, beadY[bead], bzz, vyaw);
+                        if (!trafficSystem->registerLamp(
+                                eb.getID(), nc.nodeId, edgeId, bead + 1,
+                                ierr)) {
+                            nl::core::log::errorCh(
+                                "viewer",
+                                "traffic-city: registerLamp failed: ", ierr);
+                            return 2;
+                        }
+                        ++beadsCreated;
+                    }
+                    // 停车线：横跨进入车道（X=1.0 对齐模型 X = 车行向垂直），
+                    // 贴地 y=0.02 防 z-fight；静态实体零注册。
+                    auto es = world.newEntity("stopline_" + base);
+                    auto* trs = static_cast<nl::scene::TransformComponent*>(
+                        &es.addComponent(
+                            std::make_unique<nl::scene::TransformComponent>(
+                                es)));
+                    trs->local.position = {ex - fx * 2.5f, 0.02f,
+                                           ez - fz * 2.5f};
+                    trs->local.rotation = {0.0f, std::sin(vyaw), 0.0f,
+                                           std::cos(vyaw)};
+                    auto* mos = static_cast<nl::scene::ModelComponent*>(
+                        &es.addComponent(
+                            std::make_unique<nl::scene::ModelComponent>(es)));
+                    mos->meshFile = "stop_line.glb";
+                    mos->tint = {0.85f, 0.85f, 0.85f};
+                    ++stopLinesCreated;
                 }
             }
         }
         world.flushEntityCreationAndRemoval();   // newEntity 落表（灯实体）
+        // M-T5：--signal-hud 面板实例（viewer 持有；HudFrame 每帧填快照）
+        if (o.signalHudOn) {
+            signalPanel = std::make_unique<nl::renderer::SignalPanel>();
+        }
         nl::core::log::infoCh("viewer", "traffic-city: ", carsTagged,
                             " cars registered | lanes=", laneGraph.laneCount(),
-                            " | signal lamps=", lampsCreated,
+                            " | signal posts=", lampsCreated,
+                            " | beads=", beadsCreated,
+                            " | stop lines=", stopLinesCreated,
                             " | seed=", o.trafficSeed,
                             " | steps/frame=", o.trafficSteps);
     }
@@ -4435,6 +4503,42 @@ int runScene(const Options& o) {
         fp.eye[0] = eye3[0]; fp.eye[1] = eye3[1]; fp.eye[2] = eye3[2];
 
         nl::renderer::HudFrame hud{};
+        // M-T5：信号监视面板独立于常驻 HUD（additive 窗口；hudOn=false 仍画，
+        // 截图证据链与 --hud 基线零耦合）。
+        if (signalPanel) {
+            signalPanelState.active =
+                trafficSystem != nullptr && trafficSystem->controlAttached();
+            if (signalPanelState.active) {
+                const auto& ctlHud = trafficSystem->control();
+                // frame = 相位时钟帧：gap-out 感应快进会超前于 stepCount
+                //（M-W4 跳帧进黄），selftest 夹具 gap_out=0 时两者相等。
+                signalPanelState.frame = ctlHud.frame;
+                int rowFill = 0;
+                int totalNodes = 0;
+                for (const auto& nch : ctlHud.nodes) {
+                    if (!nch.signal) continue;
+                    ++totalNodes;
+                    if (rowFill >= nl::renderer::SignalPanel::kMaxRows) continue;
+                    auto& row = signalPanelState.rows[rowFill++];
+                    row.nodeId = nch.nodeId;
+                    row.inEdges = static_cast<std::int32_t>(
+                        nch.groups[0].size() + nch.groups[1].size());
+                    row.greenS = nch.greenS;
+                    const auto pph = ctlHud.nodePhase(
+                        static_cast<std::size_t>(ctlHud.findNode(nch.nodeId)));
+                    for (int gi = 0; gi < 2; ++gi) {
+                        row.state[gi] = static_cast<std::int32_t>(pph.state[gi]);
+                        row.remain[gi] = pph.remain[gi];
+                    }
+                }
+                signalPanelState.rowCount = rowFill;
+                signalPanelState.totalNodes = totalNodes;
+            }
+            // M-T5：State 是 HudFrame 值成员（hud.cpp 按值读）——指针挂入之外
+            // 必须整份 POD 拷入（NavPanel 同款：viewer 直接填 hud.navPanelState）。
+            hud.signalPanel = signalPanel.get();
+            hud.signalPanelState = signalPanelState;
+        }
         if (hudOn) {
             const auto e = renderer->extent();
             hud.displayWidth  = static_cast<float>(e.width);

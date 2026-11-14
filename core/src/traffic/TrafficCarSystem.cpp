@@ -200,7 +200,8 @@ bool TrafficCarSystem::initControl(const char* roadnetJson, size_t len,
 }
 
 bool TrafficCarSystem::registerLamp(nl::scene::EntityID id, std::int32_t nodeId,
-                                    std::int32_t edgeId, std::string& err) {
+                                    std::int32_t edgeId, std::int32_t role,
+                                    std::string& err) {
     err.clear();
     const int32_t nIdx = control_.findNode(nodeId);
     if (nIdx < 0) {
@@ -213,6 +214,7 @@ bool TrafficCarSystem::registerLamp(nl::scene::EntityID id, std::int32_t nodeId,
     ref.id = id;
     ref.nodeId = nodeId;
     ref.edgeId = edgeId;
+    ref.role = role;
     ref.nodeIdx = static_cast<size_t>(nIdx);
     lamps_.push_back(ref);
     return true;
@@ -261,20 +263,21 @@ void TrafficCarSystem::writeBack() {
         for (const LampRef& lamp : lamps_) {
             auto* m = world_.getComponent<nl::scene::ModelComponent>(lamp.id);
             if (!m) continue;
+            // M-T5（拍板 D）：role 分色——0=杆+箱体 tint 恒白（albedo 白）；
+            // 1/2/3 = 红/黄/绿灯珠，本相亮色 / 其余暗化（乘色口径：珠 albedo
+            // 白，tint 即显色）。全红窗口两相皆红珠亮（「不同时绿」语义）。
+            if (lamp.role == 0) {
+                m->tint = {0.95f, 0.95f, 0.95f};
+                continue;
+            }
             const SignalState st =
                 control_.stateForEdge(lamp.nodeIdx, lamp.edgeId);
-            switch (st) {
-            case SignalState::Green:
-                m->tint = {0.10f, 0.85f, 0.15f};
-                break;
-            case SignalState::Yellow:
-                m->tint = {1.00f, 0.75f, 0.00f};
-                break;
-            case SignalState::Red:
-            default:
-                m->tint = {0.90f, 0.10f, 0.08f};
-                break;
-            }
+            const bool on = static_cast<int>(st) == 3 - lamp.role;   // role1=红(2) 2=黄(1) 3=绿(0)
+            float r = 0.02f, g = 0.02f, b = 0.02f;
+            if (lamp.role == 1) { r = on ? 0.90f : 0.12f; b = on ? 0.08f : 0.012f; }
+            else if (lamp.role == 2) { if (on) { r = 1.00f; g = 0.75f; } else { r = 0.16f; g = 0.12f; } }
+            else { if (on) { g = 0.85f; r = 0.10f; b = 0.15f; } else { g = 0.10f; b = 0.03f; } }
+            m->tint = {r, g, b};
         }
     }
 }

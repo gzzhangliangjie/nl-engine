@@ -812,36 +812,51 @@ int selftest(const std::string& emitFixture) {
 
         // c) 灯实体：4 受控节点 × 2 进入边 = 8 盏；registerLamp 后 writeBack
         //    逐灯 stateForEdge -> tint。与 viewer 创建逻辑同构（§12.3）。
+        // M-T5（拍板 D）：每进入边两灯体——杆箱（role 0，tint 恒白）+ 红珠
+        //（role 1，态亮/暗）；writeBack role 分色语义的最小对位。
         int lampK = 0;
         for (const nl::traffic::NodeControl& nc : ctl.nodes) {
             for (int grp = 0; grp < 2; ++grp) {
                 for (std::int32_t edgeId : nc.groups[grp]) {
-                    auto e = s1.newEntity("signal_" + std::to_string(nc.nodeId) +
-                                          "_" + std::to_string(edgeId));
+                    const std::string base =
+                        std::to_string(nc.nodeId) + "_" + std::to_string(edgeId);
+                    auto e = s1.newEntity("signal_" + base);
                     e.addComponent(
                         std::make_unique<nl::scene::TransformComponent>(e));
                     auto* mo = static_cast<nl::scene::ModelComponent*>(
                         &e.addComponent(
                             std::make_unique<nl::scene::ModelComponent>(e)));
                     mo->meshFile = "signal_post.glb";
-                    mo->tint = {1.0f, 1.0f, 1.0f};   // 初色白（首 tick 覆写）
+                    mo->tint = {1.0f, 1.0f, 1.0f};
                     e.addComponent(
                         std::make_unique<nl::scene::SignalLampComponent>(e));
                     std::string rerr;
                     T0_CHECK(sy1->registerLamp(e.getID(), nc.nodeId, edgeId,
-                                               rerr));
-                    ++lampK;
+                                               0, rerr));
+                    auto eb = s1.newEntity("signalb_" + base);
+                    eb.addComponent(
+                        std::make_unique<nl::scene::TransformComponent>(eb));
+                    auto* mob = static_cast<nl::scene::ModelComponent*>(
+                        &eb.addComponent(
+                            std::make_unique<nl::scene::ModelComponent>(eb)));
+                    mob->meshFile = "signal_bead.glb";
+                    mob->tint = {0.12f, 0.02f, 0.012f};   // 初色暗红
+                    eb.addComponent(
+                        std::make_unique<nl::scene::SignalLampComponent>(eb));
+                    T0_CHECK(sy1->registerLamp(eb.getID(), nc.nodeId, edgeId,
+                                               1, rerr));
+                    lampK += 2;
                 }
             }
         }
         s1.flushEntityCreationAndRemoval();
-        T0_CHECK(sy1->lampCount() == 8);
+        T0_CHECK(sy1->lampCount() == 16);
         // 负向：未知节点 registerLamp 显式失败（id 用真实实体，nodeId 未知）
         {
             std::string rerr;
             auto ec = s1.findEntityByName("car_00");
             T0_CHECK(ec.has_value());
-            T0_CHECK(!sy1->registerLamp(ec->getID(), 777, 0, rerr));
+            T0_CHECK(!sy1->registerLamp(ec->getID(), 777, 0, 0, rerr));
             T0_CHECK(rerr.find("not controlled") != std::string::npos);
         }
 
@@ -864,25 +879,31 @@ int selftest(const std::string& emitFixture) {
                 // 两相不同时绿（clearS 全红窗口两组皆 Red，恒异态不成立）
                 T0_CHECK(!(gA == nl::traffic::SignalState::Green &&
                            gB == nl::traffic::SignalState::Green));
-                auto lo = s1.findEntityByName("signal_" +
-                                              std::to_string(nc.nodeId) + "_" +
-                                              std::to_string(nc.groups[0][0]));
-                auto lo2 = s1.findEntityByName("signal_" +
-                                               std::to_string(nc.nodeId) + "_" +
-                                               std::to_string(nc.groups[1][0]));
-                T0_CHECK(lo.has_value() && lo2.has_value());
+                const std::string baseA =
+                    std::to_string(nc.nodeId) + "_" +
+                    std::to_string(nc.groups[0][0]);
+                const std::string baseB =
+                    std::to_string(nc.nodeId) + "_" +
+                    std::to_string(nc.groups[1][0]);
+                auto lo = s1.findEntityByName("signalb_" + baseA);
+                auto lo2 = s1.findEntityByName("signalb_" + baseB);
+                auto lp = s1.findEntityByName("signal_" + baseA);
+                T0_CHECK(lo.has_value() && lo2.has_value() && lp.has_value());
                 const auto* m1 = s1.getComponent<nl::scene::ModelComponent>(lo->getID());
                 const auto* m2 = s1.getComponent<nl::scene::ModelComponent>(lo2->getID());
-                T0_CHECK(m1 != nullptr && m2 != nullptr);
+                const auto* mp = s1.getComponent<nl::scene::ModelComponent>(lp->getID());
+                T0_CHECK(m1 != nullptr && m2 != nullptr && mp != nullptr);
+                // 杆箱 role 0：tint 恒白
+                T0_CHECK(std::fabs(mp->tint.x - 0.95f) < 1e-6f &&
+                         std::fabs(mp->tint.y - 0.95f) < 1e-6f &&
+                         std::fabs(mp->tint.z - 0.95f) < 1e-6f);
+                // 红珠 role 1：Red 亮 / 其余暗（态色映射与 writeBack 同表）
                 const auto expect = [](nl::traffic::SignalState st, int c) {
-                    switch (st) {
-                    case nl::traffic::SignalState::Green:
-                        return c == 0 ? 0.10f : (c == 1 ? 0.85f : 0.15f);
-                    case nl::traffic::SignalState::Yellow:
-                        return c == 0 ? 1.00f : (c == 1 ? 0.75f : 0.00f);
-                    default:
-                        return c == 0 ? 0.90f : (c == 1 ? 0.10f : 0.08f);
-                    }
+                    // 与 writeBack role==1 分支同表：亮红 (0.90,0.02,0.08) /
+                    // 暗红 (0.12,0.02,0.012)，g 恒 0.02。
+                    if (st == nl::traffic::SignalState::Red)
+                        return c == 0 ? 0.90f : (c == 1 ? 0.02f : 0.08f);
+                    return c == 0 ? 0.12f : (c == 1 ? 0.02f : 0.012f);
                 };
                 for (int cc = 0; cc < 3; ++cc) {
                     T0_CHECK(std::fabs((&m1->tint.x)[cc] - expect(gA, cc)) < 1e-6f);
@@ -916,7 +937,8 @@ int selftest(const std::string& emitFixture) {
                         e.addComponent(
                             std::make_unique<nl::scene::SignalLampComponent>(e));
                         std::string rerr;
-                        T0_CHECK(sy2->registerLamp(e.getID(), nc.nodeId, edgeId, rerr));
+                        T0_CHECK(sy2->registerLamp(e.getID(), nc.nodeId, edgeId,
+                                                   0, rerr));
                     }
                 }
             }
@@ -951,7 +973,8 @@ int selftest(const std::string& emitFixture) {
             const auto j = la->serialise();
             nl::scene::SignalLampComponent lb(nl::scene::Entity{ea->getID(), &s1});
             lb.deserialise(nlohmann::json::parse(j.dump()));
-            T0_CHECK(lb.nodeId == la->nodeId && lb.edgeId == la->edgeId);
+            T0_CHECK(lb.nodeId == la->nodeId && lb.edgeId == la->edgeId &&
+                     lb.role == la->role);
         }
 
         // g) 行为门控：挂接后同 tick 数 odometer 不超过未挂接（信号只会更慢）
@@ -964,6 +987,39 @@ int selftest(const std::string& emitFixture) {
             T0_CHECK(sy3->init(g, sp12, 4242, ierr12c));   // 无 initControl
             for (int f = 0; f < kTicks12; ++f) s3.tick(1.0 / 60.0);
             T0_CHECK(sy1->totalOdometer() <= sy3->totalOdometer() + 1e-3);
+        }
+
+        // h) M-T5：TrafficControl::nodePhase 相位查询（信号 HUD 数据源；
+        //    stateForEdge 同源数学的组视角）。直建控制面（无 autoSignal）：
+        //    node3 显式 signal=true 缺省 8/2/1；node0 signal=false = lock-only。
+        {
+            nl::traffic::TrafficControl ctlP;
+            std::string perr;
+            T0_CHECK(ctlP.buildFromRoadnetJson(sigFix.data(), sigFix.size(),
+                                               &g, &perr));
+            const size_t np3 = static_cast<size_t>(ctlP.findNode(3));
+            const size_t np0 = static_cast<size_t>(ctlP.findNode(0));
+            T0_CHECK(np3 != static_cast<size_t>(-1) &&
+                     np0 != static_cast<size_t>(-1));
+            using ST = nl::traffic::SignalState;
+            ctlP.frame = 0;   // 组 0 绿 8s / 组 1 红至相末 11s
+            nl::traffic::TrafficControl::NodePhase ph = ctlP.nodePhase(np3);
+            T0_CHECK(ph.state[0] == ST::Green &&
+                     std::fabs(ph.remain[0] - 8.0f) < 1e-3f &&
+                     ph.state[1] == ST::Red &&
+                     std::fabs(ph.remain[1] - 11.0f) < 1e-3f);
+            ctlP.frame = 480;   // 8s：组 0 黄 2s
+            ph = ctlP.nodePhase(np3);
+            T0_CHECK(ph.state[0] == ST::Yellow &&
+                     std::fabs(ph.remain[0] - 2.0f) < 1e-3f);
+            ctlP.frame = 660;   // 11s = phaseLen：切后半，组 1 绿 8s / 组 0 红
+            ph = ctlP.nodePhase(np3);
+            T0_CHECK(ph.state[0] == ST::Red &&
+                     std::fabs(ph.remain[0] - 11.0f) < 1e-3f &&
+                     ph.state[1] == ST::Green &&
+                     std::fabs(ph.remain[1] - 8.0f) < 1e-3f);
+            ph = ctlP.nodePhase(np0);   // lock-only 两组恒绿
+            T0_CHECK(ph.state[0] == ST::Green && ph.state[1] == ST::Green);
         }
     }
 

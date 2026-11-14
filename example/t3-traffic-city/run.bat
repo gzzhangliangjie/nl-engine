@@ -19,12 +19,12 @@ findstr /c:"traffic selftest: PASS" "%OUT%selftest.log" >nul || (
 echo [seg2] viewer top-down renders (traffic driving, both backends)
 "%EXE%" --traffic-city "%CITY%." --traffic-steps 75 --no-hud --screenshot "%OUT%t3-city-top.png" --frames 8 --size 960x540 --yaw 0 --pitch -89 --dist 48 > "%OUT%t3-top-DX12.log" 2>&1
 findstr /c:"traffic-city: 42 cars registered" "%OUT%t3-top-DX12.log" >nul || ( echo [ERROR] register anchor missing DX12 & exit /b 1 )
-findstr /c:"| signal lamps=" "%OUT%t3-top-DX12.log" >nul || ( echo [ERROR] signal lamps anchor missing DX12 & exit /b 1 )
+findstr /c:"| signal posts=" "%OUT%t3-top-DX12.log" >nul || ( echo [ERROR] signal posts anchor missing DX12 & exit /b 1 )
 findstr /c:"traffic-city: frame=" "%OUT%t3-top-DX12.log" >nul || ( echo [ERROR] odometer anchor missing DX12 & exit /b 1 )
 findstr /c:"screenshot written" "%OUT%t3-top-DX12.log" >nul || ( echo [ERROR] top DX12 shot missing & exit /b 1 )
 "%ROOT%\build\VULKAN\viewer.exe" --traffic-city "%CITY%." --traffic-steps 75 --no-hud --screenshot "%OUT%t3-city-top-VULKAN.png" --frames 8 --size 960x540 --yaw 0 --pitch -89 --dist 48 > "%OUT%t3-top-VULKAN.log" 2>&1
 findstr /c:"traffic-city: 42 cars registered" "%OUT%t3-top-VULKAN.log" >nul || ( echo [ERROR] register anchor missing VULKAN & exit /b 1 )
-findstr /c:"| signal lamps=" "%OUT%t3-top-VULKAN.log" >nul || ( echo [ERROR] signal lamps anchor missing VULKAN & exit /b 1 )
+findstr /c:"| signal posts=" "%OUT%t3-top-VULKAN.log" >nul || ( echo [ERROR] signal posts anchor missing VULKAN & exit /b 1 )
 findstr /c:"screenshot written" "%OUT%t3-top-VULKAN.log" >nul || ( echo [ERROR] top VULKAN shot missing & exit /b 1 )
 
 echo [seg3] viewer street renders (both backends)

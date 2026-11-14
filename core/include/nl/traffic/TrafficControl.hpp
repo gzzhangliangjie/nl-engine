@@ -93,6 +93,15 @@ struct TrafficControl {
     // edgeId 不属于任何组 = Red（防御；分组覆盖全部进入边时不触发）
     SignalState stateForEdge(size_t nodeIdx, int32_t edgeId) const;
 
+    // 节点相位视图（M-T5 信号 HUD 数据源；stateForEdge 同源数学的纯函数）。
+    // state[组] / remain[组] = 该组当前相与距本相结束秒数（全红计入 remain）。
+    // lock-only 节点两组恒 Green、remain 0。
+    struct NodePhase {
+        SignalState state[2] = {SignalState::Red, SignalState::Red};
+        float remain[2] = {0.f, 0.f};
+    };
+    NodePhase nodePhase(size_t nodeIdx) const;
+
     // 申请路口通行权（M-T2.0 统一入口）：turn=false 走 group 共享、true 走独占。
     // 已持有任一可通行该申请的资源 = true；授予规则见头注；否则入队返回 false。
     bool acquire(size_t nodeIdx, int32_t carIdx, int group, bool turn);

@@ -245,3 +245,33 @@ green 分级 4×6s + 20×8s + 25×10s）→ 夹具重生成（w0~w3 generate 案
 t3 roadnet 同源拷贝）→ t3 重拍（run.bat 六段 + odometer 散文更新）→ 14 卡终闸
 → tag `w4-m0`。t1/t2/t0 城市卡 `--no-signals` 钉死 lock-only 基线零影响
 （phases 条目对 lock-only 节点无消费）。
+
+## 14. M-T5 立项（2026-11-14，用户拍板「A A A D」）
+
+三灯珠 + 停车线 + 相位监视 HUD（Q-W4C/Q-W4D 拍板的执行项，tag `traffic-m5`）。
+范围拍板见 §13.1 Q-W4D：**D = 三灯珠（红黄绿独立灯体）+ 路面停车线渲染 +
+ImGui 相位监视 HUD 全要**。
+
+### 14.1 拍板记录
+
+| 项 | 拍板 | 内容 |
+|---|---|---|
+| Q-T5A 灯体结构 | **A** | 每进入边 5 实体：杆箱（tint 恒白 0.95）+ 红/黄/绿三珠 + 停车线 slab；SignalLampComponent 加 `role`（0=杆箱 / 1=红 / 2=黄 / 3=绿），每实体一 tint → 三珠必三实体 |
+| Q-T5B 亮暗语义 | **A** | writeBack 按 role 分色：`on = (int)stateForEdge == 3 - role`（role1↔Red、role2↔Yellow、role3↔Green）；亮珠高饱和 / 暗珠低灰，与 §12.3 stateForEdge 同源 |
+| Q-T5C HUD 形态 | **A** | SignalPanel renderer 面板（`--signal-hud` 独立默认关）：49 受控节点行 `g0/g1 state+remain`，additive 窗口与 `--hud` 基线零耦合（NavPanel 同款纪律，ImGui 符号只在 renderer/） |
+| Q-T5D 数据源 | **A** | 新增 `TrafficControl::nodePhase(idx)` 组视角查询 API（stateForEdge 同源数学，返回两相 state+remain），HUD 只读不进 sim |
+
+### 14.2 执行拆分
+
+SignalLampComponent.role（serialise roundtrip）→ TrafficCarSystem::registerLamp
++role + writeBack 分色 → TrafficControl::nodePhase → make-signal-gear-glb.py
+三件套（post/bead/stop_line，git mv 自 make-signal-post-glb.py）→ viewer 灯实体
+循环重写（每边 5 实体 + `--signal-hud`）→ SignalPanel（renderer）+ HudFrame 接线
+→ selftest +34 断言（role 语义 + writeBack 分色全查 + nodePhase 6 断言）→ t3
+重拍（锚 `signal lamps=` → `posts/beads/stop lines`）→ 新卡 t5-signal-gear
+（run.bat 四段）→ 15 卡终闸 → tag `traffic-m5`。
+
+**关键语义**：HUD 面板 frame = **相位时钟帧**——gap-out 感应快进会超前于
+stepCount（M-W4 跳帧进黄，§13），selftest 夹具 gap_out=0 时两者恒等；截图链
+`hud=nullptr 时 backend 跳过全部 ImGui`，故 t5 卡须 `--hud --signal-hud` 双旗标。
+sim 行为零改动（odometer 192.74 与 t3 基线逐位同值）。
