@@ -2,6 +2,7 @@
 
 // renderer 内部接口：两个后端各实现一份，renderer.cpp 只认这个抽象。
 #include "nl/renderer/renderer.hpp"
+#include "nl/core/paths.hpp"  // 发版打包：meshlet 目录双层解析（B1 拍板 2026-11-15）
 
 #include <cstdint>
 #include <cstdio>
@@ -52,7 +53,11 @@ public:
                       bool frustumCull, bool dagMode, bool skinMode, bool hizMode,
                      bool sceneMode, bool visbufMode, bool pullingMode, bool rtMode,
                      bool shadowMode, bool referenceMode, bool probeMode,
-                     bool clusterBlas, std::string& outError) = 0;
+                     bool clusterBlas, bool waterEnable,
+                     bool restirMode, bool probeAdaptiveMode,
+                     // M-UI0：--rmlui-demo（缺省关 = 不建 context 不碰管线）。
+                     bool rmluiMode,
+                     std::string& outError) = 0;
     virtual void resize(Extent extent) = 0;
 
     // M2.3：切 LOD 层（仅 cluster 场景）。读 <stem>.lod<level>.nmesh 重建 VB/IB，
@@ -76,6 +81,11 @@ public:
     virtual bool updateEcsObjects(const SceneObjectDesc* objects, std::uint32_t objectCount,
                                   std::string& outError) = 0;
 
+    // M-E7（Q-E7-1 拍板 A）：灯缓冲按需更新（light.* cvar → 预览光照实时）。
+    // 与 updateEcsObjects 同构：单 upload 列表 writeBuffer，不改管线/拓扑。
+    virtual bool updateEcsLights(const SceneLightDesc* lights, std::uint32_t lightCount,
+                                 float ambient, std::string& outError) = 0;
+
     // M-PT1：.nfx v1 加载端（viewer --nfx）。转发 scene_.loadParticlesNfx，
     // 成功后模拟走 nfx 参数面（fp.particles 仍由 viewer 控制）。
     virtual bool loadParticlesNfx(const char* path, std::string& outError) = 0;
@@ -83,11 +93,26 @@ public:
     // M10.3：--compare <png> 参考图加载（转发 scene_.loadCompareImage）。
     virtual bool loadCompareImage(const char* path, std::string& outError) = 0;
 
-    // 一帧：clear → 模型绘制（MVP / cull）→（可选）ImGui HUD 叠加
-    // →（可选）回读 GPU 像素写 PNG → present。hud 为空时不碰 ImGui（历史基线不变）。
+    // 一帧：clear → 模型绘制（MVP / cull）→（可选）RmlUi 叠加（M-UI0，rml 非空
+    // 且 enabled 时生效）→（可选）ImGui HUD 叠加 →（可选）回读 GPU 像素写 PNG →
+    // present。hud 为空时不碰 ImGui，rml 为空/未启用时不碰 RmlUi（历史基线不变）。
+    // M-SP0：sprite2d 为新增尾参（在 outError 之前）。nullptr / !enabled =
+    // 2D pass 不参与本帧，历史路径一像素不动。
     virtual bool renderFrame(ClearColor color, const FrameParams& frame,
-                             const char* screenshotPath, HudFrame* hud,
+                             const char* screenshotPath, HudFrame* hud, RmlUiFrame* rml,
+                             Sprite2DFrame* sprite2d,
                              std::string& outError) = 0;
+
+    // M-UI0：UiSink 落点转发（backend 未启用时恒失败码——rmlLoadDocument 回 0，
+    // 其余回 false）。两后端实现 = 委派给共享的 rmlui_ 成员（与 hud_ 同构）。
+    virtual int  rmlLoadDocument(const char* path) = 0;
+    virtual bool rmlCloseDocument(int handle) = 0;
+    virtual bool rmlShowDocument(int handle, bool show) = 0;
+    virtual bool rmlElementSetText(int handle, const char* elId, const char* text) = 0;
+    virtual bool rmlElementGetText(int handle, const char* elId, const char** outText) = 0;
+    // M-SP1-d：sprite atlas 共享进 RmlUi（key 段常量见 renderer.hpp）+ atlas 纹理取用。
+    virtual bool rmlRegisterExternalTexture(std::uintptr_t key, nvrhi::ITexture* tex) = 0;
+    virtual nvrhi::ITexture* spriteAtlasTexture(std::uint32_t textureId) = 0;
 
     // 调试层消息转日志；返回新增设备错误数
     virtual int  drainMessages() = 0;
@@ -125,7 +150,7 @@ inline int probeLodLevelCount(const std::string& stem) {
     int count = 0;
     while (count < 64) {
         std::error_code ec;
-        const auto path = std::filesystem::path(NL_MESHLET_DIR) / lodMeshFileName(stem, count);
+        const auto path = std::filesystem::path(nl::core::paths::meshletDir()) / lodMeshFileName(stem, count);
         if (!std::filesystem::is_regular_file(path, ec) || ec) break;
         ++count;
     }

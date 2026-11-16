@@ -43,6 +43,31 @@ if(NOT NL_BACKEND_UPPER STREQUAL "DX12" AND NOT NL_BACKEND_UPPER STREQUAL "VULKA
 endif()
 message(STATUS "nl-engine backend: ${NL_BACKEND_UPPER} (no vendor SDK, no network)")
 
+# ---- M-MOD0：自研模块化整理（2026-11-15）----
+# 顶层相对独立的自研工具模块统一迁入 modules/（全部独立 add_executable，
+# 只依赖 nl_core，零反向依赖——调研见 docs/MILESTONES.md M-MOD0）。
+# 编译开关：NL_MODULES = ALL（默认全编）或分号列表（只编指定），如 -DNL_MODULES="anim-tools;nav-tools"。
+# module 名 = modules/ 下目录名，一对一无映射。
+set(NL_MODULES "ALL" CACHE STRING "modules/<dir> build list: ALL (default) or semicolon list like anim-tools;nav-tools")
+set(NL_ALL_MODULES
+    anim-tools audio-tools cam-tools city-tools gi-tools gl-tools input-tools
+    log-tools material-graph-tools nav-tools net-tools phys-tools sprite-tools
+    traffic-tools vfx-tools nanite-scene nl-script nanite-console nanite-tools)
+
+set(_nl_modules_selected "")
+if(NL_MODULES STREQUAL "ALL")
+    set(_nl_modules_selected ${NL_ALL_MODULES})
+else()
+    foreach(_m ${NL_MODULES})
+        if(NOT _m IN_LIST NL_ALL_MODULES)
+            message(FATAL_ERROR "NL_MODULES: unknown module '${_m}'. Valid: ALL or any of ${NL_ALL_MODULES}")
+        endif()
+        list(APPEND _nl_modules_selected ${_m})
+    endforeach()
+endif()
+list(LENGTH _nl_modules_selected _nl_modules_count)
+message(STATUS "nl-engine modules: ${_nl_modules_count}/${NL_ALL_MODULES}")
+
 set(THIRDPARTY ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty)
 # M-TR0：Tracy v0.15.0（BSD-3-Clause）性能/内存观测，**默认 OFF**。
 # 选型闸与 0.15 实测口径见 thirdparty/tracy/VENDOR.md；GUI 是进程外工具，不入库。
@@ -187,6 +212,80 @@ add_library(nl_imgui_node_editor STATIC
 target_include_directories(nl_imgui_node_editor PUBLIC ${THIRDPARTY}/imgui-node-editor)
 target_link_libraries(nl_imgui_node_editor PUBLIC nl_imgui)
 
+# ---- M-UI0.0：RmlUi 6.3 vendored（MIT，声明式游戏 UI；thirdparty/rmlui/VENDOR.md）----
+# 编译集 = Source/Core（上游客户端库本体）+ Source/Debugger（F8 调试器插件）。
+# 目录布局保持上游原样（Source/Core、Source/Debugger、Include 平级）——上游源码用
+# "../../Include/RmlUi/..." 相对路径 include，扁平化会直接编译失败（M-UI0.0 实测）。
+# 子集冻结在 6.3：升级 = 独立里程碑重裁剪，不做 GLOB CONFIGURE_DEPENDS 追踪。
+# RMLUI_VERSION 显式传入（上游 Core.cpp 有 "custom" 兜底，保溯源真实）；
+# RMLUI_STATIC_LIB = 静态链口径。
+# Core 收根层 + 三个子目录（Elements/FontEngineDefault/Layout——首轮全量链接
+# LNK2019 Rml::LayoutEngine/ElementForm/LayoutPools 炸出，根层 GLOB 只有 141/191）。
+file(GLOB NL_RMLUI_CORE_SRCS
+    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rmlui/Source/Core/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rmlui/Source/Core/Elements/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rmlui/Source/Core/FontEngineDefault/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rmlui/Source/Core/Layout/*.cpp")
+file(GLOB NL_RMLUI_DEBUG_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rmlui/Source/Debugger/*.cpp")
+add_library(nl_rmlui STATIC
+    ${NL_RMLUI_CORE_SRCS}
+    ${NL_RMLUI_DEBUG_SRCS}
+)
+target_include_directories(nl_rmlui PUBLIC ${THIRDPARTY}/rmlui/Include)
+target_compile_definitions(nl_rmlui PUBLIC RMLUI_STATIC_LIB PRIVATE RMLUI_VERSION="6.3" RMLUI_FONT_ENGINE_FREETYPE=1)
+target_link_libraries(nl_rmlui PUBLIC nl_freetype)
+
+# ---- M-UI0.0：FreeType 2.13.3 vendored（FTL，RmlUi 默认字体引擎硬依赖）----
+# 编译集与 vendored include/freetype/config/ftmodule.h 逐项对应（官方 CMake
+# baselib 清单口径，剔除 bzip2 外部依赖项）；ftsystem 用 stdlib 版零平台特化。
+# 详见 thirdparty/freetype/VENDOR.md。
+add_library(nl_freetype STATIC
+    thirdparty/freetype/src/autofit/autofit.c
+    thirdparty/freetype/src/base/ftbase.c
+    thirdparty/freetype/src/base/ftbbox.c
+    thirdparty/freetype/src/base/ftbdf.c
+    thirdparty/freetype/src/base/ftbitmap.c
+    thirdparty/freetype/src/base/ftdebug.c  # FT_Trace_Enable/Disable stub（smooth.c 引用；漏收首轮链接 LNK2019）
+    thirdparty/freetype/src/base/ftcid.c
+    thirdparty/freetype/src/base/ftfstype.c
+    thirdparty/freetype/src/base/ftgasp.c
+    thirdparty/freetype/src/base/ftglyph.c
+    thirdparty/freetype/src/base/ftgxval.c
+    thirdparty/freetype/src/base/ftinit.c
+    thirdparty/freetype/src/base/ftmm.c
+    thirdparty/freetype/src/base/ftotval.c
+    thirdparty/freetype/src/base/ftpatent.c
+    thirdparty/freetype/src/base/ftpfr.c
+    thirdparty/freetype/src/base/ftstroke.c
+    thirdparty/freetype/src/base/ftsynth.c
+    thirdparty/freetype/src/base/ftsystem.c
+    thirdparty/freetype/src/base/fttype1.c
+    thirdparty/freetype/src/base/ftwinfnt.c
+    thirdparty/freetype/src/bdf/bdf.c
+    thirdparty/freetype/src/cache/ftcache.c
+    thirdparty/freetype/src/cff/cff.c
+    thirdparty/freetype/src/cid/type1cid.c
+    thirdparty/freetype/src/gzip/ftgzip.c
+    thirdparty/freetype/src/lzw/ftlzw.c
+    thirdparty/freetype/src/pcf/pcf.c
+    thirdparty/freetype/src/pfr/pfr.c
+    thirdparty/freetype/src/psaux/psaux.c
+    thirdparty/freetype/src/pshinter/pshinter.c
+    thirdparty/freetype/src/psnames/psnames.c
+    thirdparty/freetype/src/raster/raster.c
+    thirdparty/freetype/src/sdf/sdf.c
+    thirdparty/freetype/src/sfnt/sfnt.c
+    thirdparty/freetype/src/smooth/smooth.c
+    thirdparty/freetype/src/svg/svg.c
+    thirdparty/freetype/src/truetype/truetype.c
+    thirdparty/freetype/src/type1/type1.c
+    thirdparty/freetype/src/type42/type42.c
+    thirdparty/freetype/src/winfonts/winfnt.c
+)
+target_include_directories(nl_freetype PUBLIC ${THIRDPARTY}/freetype/include)
+target_compile_definitions(nl_freetype PUBLIC FT2_BUILD_LIBRARY)
+
+
 # ---- M2.0：METIS vendored（簇聚组图分割，nanite-tools 离线管线用）----
 add_subdirectory(thirdparty/metis EXCLUDE_FROM_ALL)
 
@@ -225,7 +324,13 @@ add_subdirectory(thirdparty/recastnavigation EXCLUDE_FROM_ALL)
 # ---- PT M-PT1：Effekseer core vendored（MIT，.efkefc 解析层，离线转换器专用）----
 # 单静态库零外部依赖（Network 子集未入库）；运行时（nl-engine）不碰它，只有
 # vfx-tools/nfx-convert 链接——运行时零新依赖铁律不破。详见 thirdparty/effekseer/VENDOR.md。
-add_subdirectory(thirdparty/effekseer EXCLUDE_FROM_ALL)
+# M-MOD0：唯一消费者是 modules/vfx-tools，vfx 不编则连带跳过（nl_miniaudio 由
+# nl_core PRIVATE 链，与 audio-tools 开关无关，不挂闸）。
+if("vfx-tools" IN_LIST _nl_modules_selected)
+    add_subdirectory(thirdparty/effekseer EXCLUDE_FROM_ALL)
+else()
+    message(STATUS "module vfx-tools disabled: skipping thirdparty/effekseer")
+endif()
 
 # ---- NET M-NET0：ENet 1.3.18 vendored（MIT，UDP 传输：可靠/不可靠通道 + 连接管理）----
 # 符号面隔离：enet_ 类型只允许出现在 core/src/net/Net.cpp（PIMPL）；
@@ -275,7 +380,9 @@ add_library(nl_core STATIC
     core/src/scene/System.cpp  # M-E2：System 实体列表维护（签名匹配，World 推送口径）
     core/src/scene/TrafficCarComponent.cpp # P8 M-T3：ECS 交通车组件序列化
     core/src/scene/SignalLampComponent.cpp  # P8 M-T4：红绿灯摆件组件序列化
+    core/src/scene/AssetName.cpp # M-SC7：资产文件名白名单单源（收编 renderer/scene/viewer/SceneGeo 四份复制）
     core/src/physics/World.cpp # P8 M-P0：Jolt 最小世界（PIMPL，core 内唯一 Jolt 符号面）
+    core/src/physics/Query.cpp # M-PQ0：通用物理查询 raycast/sweep/overlap（Jolt-free 公开头）
     core/src/physics/ContactEventStream.cpp # P8 M-D1：双缓冲 ContactEventStream（bevy 两帧保活，Jolt-free）
     core/src/physics/ContactEventSystem.cpp # P8 M-D1：scene::System 消费者（owner->Entity 过滤，自足系统）
     core/src/physics/Vehicle.cpp # P8 M-D2：VehicleConstraint 探针式集成（fresh world，Jolt-free 公开头）
@@ -294,6 +401,7 @@ add_library(nl_core STATIC
     core/src/traffic/TrafficCarSystem.cpp # P8 M-T3：ECS 交通车系统（固定步长 sim + Transform 写回，零图形 API）
     core/src/script/Vm.cpp     # M-SC0：C# hosting 内核（hostfxr/nethost，零图形 API）
     core/src/script/Bindings.cpp # M-SC1：console 绑定面（ApiTable 函数指针 + SEH 命令回调）
+    core/src/script/AnimInstances.cpp # M-W2A：Animation 域薄面句柄表（script 内部私有面，nl/anim 公开面零改动）
     core/src/script/ScriptHost.cpp # M-SC3：脚本热更编排（collectible ALC 换载 + console.reload-script）
     core/src/audio/AudioWorld.cpp  # P8 M-S0：nl/audio 薄封装（noDevice 离线 + 实时双路径）
     core/src/audio/DebugController.cpp  # P8 M-S2：调试态单例（音量/独奏/冻结/面板开关）
@@ -305,6 +413,7 @@ add_library(nl_core STATIC
     core/src/net/Net.cpp       # NET M-NET0：nl/net 传输层薄封装（PIMPL，core 内唯一 ENet 符号面）
     core/src/net/SnapshotCodec.cpp # NET M-NET1：快照位打包编解码（PIMPL，core 内唯一 bitsery 符号面）
     core/src/net/Sync.cpp      # NET M-NET2：同步层（控制消息严格解码 + 插值缓冲 + 会话）
+    core/src/paths.cpp         # 发版打包：shader/asset/meshlet 目录双层解析（B1 拍板 2026-11-15）
 )
 # NET M-NET1：bitsery header-only 只进 SnapshotCodec.cpp 单 TU（PIMPL 纪律：
 # net/Snapshot.hpp 不暴露 bitsery 类型，故 PRIVATE）。
@@ -361,11 +470,14 @@ add_library(nl_renderer STATIC
     renderer/src/editor.cpp        # T1：材质图编辑器窗口（imgui-node-editor 接线）
     renderer/src/nav_panel.cpp     # P8 M-N2：NavMesh 调参/五阶段面板（ImDrawList 画布）
     renderer/src/signal_panel.cpp  # P8 M-T5：信号相位监视面板（--signal-hud）
+    renderer/src/prop_panel.cpp    # P8 M-SC10：脚本属性面板（[Prop] 静态字段读写）
     renderer/src/console_ui.cpp   # P8 M-C1：开发者控制台 ImGui 前端（GLFW->ImGuiKey 映射在此）
     renderer/src/audio_debug_ui.cpp  # P8 M-S2：独立默认关的音频声源调试面板（不碰常驻 HUD）
     renderer/src/input_debug.cpp  # P8 M-I2：input-hud 调试面板（注入路径快照 + 注入按钮；默认关）
     renderer/src/backend_dx12.cpp
     renderer/src/backend_vulkan.cpp
+    renderer/src/rmlui_backend.cpp  # M-UI0.1：RmlUi RenderInterface/SystemInterface/FileInterface + NVRHI 管线（--rmlui-demo）
+    renderer/src/sprite2d.cpp       # M-SP0：世界空间 2D 精灵批渲染 pass（core 纯 POD + 单源双目标 shader）
 )
 target_include_directories(nl_renderer
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/renderer/include
@@ -374,12 +486,10 @@ target_include_directories(nl_renderer
 )
 # M-TR0：nl_profiler 必须进 renderer/viewer 的链接面，否则 ON 构建下这两侧 TU 的
 # NL_TRACY 不定义、NL_PROFILE_* 全空转（等于开了也不埋点）。core 侧已在其 CMake 链接。
-target_link_libraries(nl_renderer PUBLIC nl_core nl_profiler PRIVATE nl_imgui nl_imgui_node_editor glfw)
+target_link_libraries(nl_renderer PUBLIC nl_core nl_profiler PRIVATE nl_imgui nl_imgui_node_editor nl_rmlui glfw)
 # 注1：glfw 仅 console_ui.cpp 吃 GLFW 键值常量（M-C1 键盘映射），窗口库本身仍归 core/viewer。
 target_compile_definitions(nl_renderer PRIVATE
     NL_BACKEND_${NL_BACKEND_UPPER}=1
-    NL_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/models"
-    NL_MESHLET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/meshlets"   # M1.3：.nmesh 资产
     _CRT_SECURE_NO_WARNINGS
     NOMINMAX
 )
@@ -482,6 +592,8 @@ set(_GBUFFER_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/gbuffer_common
 # M10.1：八面体映射 / 解析天穹公共头（probe_trace/probe_viz include；S12 复用）
 set(_OCTAHEDRAL_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/octahedral.slangh")
 set(_SKY_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/sky.slangh")
+# M-WAT1：水体公共头（Gerstner + 解析法线单源；visbuf/direct/material/ssr 四处 DEPS）。
+set(_WATER_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/water_common.slangh")
 # M15.0（S15）：VSM 投影采样公共头（direct.slang include；vsm.slang 不 include）
 set(_VSM_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/vsm_common.slangh")
 # DXIL 需要 SM6.6 的产物白名单（SPIR-V 不需要，spike 实测直通）。
@@ -495,7 +607,10 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "direct.csref"
                     "direct.csrefgi"
                     "probe_trace.cstrace"
-                    "world_cache.cscacheupdate")
+                    "world_cache.cscacheupdate"
+                    "ssr.csssr"
+                    "ssr.csssrdepth"
+                    "restir.cstemporal" "restir.csspatial")
 # M6.0：hiz.slang 四入口（深度预通道 vs/ps + 金字塔 min 降采样两个 compute +
 # 层级可视化 vs/ps）。两个 compute 入口各出一份产物（hiz.cs / hiz.cstop）。
 set(_ENTRIES_HIZ "vsHizDepth|vshizdepth|vertex" "psHizDepth|pshizdepth|fragment"
@@ -506,12 +621,23 @@ set(_ENTRIES_HIZ "vsHizDepth|vshizdepth|vertex" "psHizDepth|pshizdepth|fragment"
 # 视觉调试射线留 M8.2）。Inline ray query DXIL 要 SM6.5+（进 _SM66_ARTIFACTS）。
 set(_ENTRIES_TLAS_PROBE "csTlasProbe|cs|compute")
 # M8.2：rt.slang 三入口——RayQuery 每像素相机射线 compute + 调试图全屏呈现 vs/ps。
-set(_ENTRIES_RT "csRt|cs|compute" "vsRtPresent|vsrtpresent|vertex" "psRtPresent|psrtpresent|fragment" "psRefPresent|psrefpresent|fragment" "psBlitToHdr|psblittohdr|fragment" "psTonemap|pstonemap|fragment" "psCompare|pscompare|fragment")
+set(_ENTRIES_RT "csRt|cs|compute" "vsRtPresent|vsrtpresent|vertex" "psRtPresent|psrtpresent|fragment" "psRefPresent|psrefpresent|fragment" "psBlitToHdr|psblittohdr|fragment" "psTonemap|pstonemap|fragment" "psCompare|pscompare|fragment" "psMirror|psmirror|fragment" "psBloomExtract|psbloomextract|fragment" "psBloomBlurH|psbloomblurh|fragment" "psBloomBlurV|psbloomblurv|fragment")
+# M-RT0: psMirror (mirror-RT corner blit for --mirror) — entry added above; _SM66_ARTIFACTS
+# listing is generated from _ENTRIES_RT, so rt.psmirror picks up both dxil+spirv artifacts.
+# M-NL2-C：godrays.slang 五入口——遮挡黑 PS（与 model.slang vsShadow 配对）+
+# 光源 quad VS/PS + 全屏 quad VS + radial blur PS。
+set(_ENTRIES_GODRAYS "psGodraysBlack|psgodraysblack|fragment" "vsGodraysQuad|vsgodraysquad|vertex" "psGodraysQuad|psgodraysquad|fragment" "vsGodraysFull|vsgodraysfull|vertex" "psGodraysRadial|psgodraysradial|fragment")
+# M-NL2-C：sky_bg.slang 双入口——scene 链天穹背景全屏 pass（--sky-bg 进
+# --mode scene；独立文件 = psScene 冻结 blob 零扰动，M15.1 拆双入口同款理由）。
+set(_ENTRIES_SKY_BG "vsSkyBg|vsskybg|vertex" "psSkyBg|psskybg|fragment")
 # M10.0（S10）：velocity.slang 双入口——独立 velocity prepass（Q10-1 拍板 UE 口径：
 # 单独一条小 pass 重画几何写 velocity_，不碰 T2 场景 PSO）。
 set(_ENTRIES_VELOCITY "vsVelocity|vsvelocity|vertex" "psVelocity|psvelocity|fragment")
 # M10.0（S10）：probe.slang 单 compute 入口——cascade 探针布点（反投影+法线偏移）。
-set(_ENTRIES_PROBE "csPlace|csplace|compute")
+set(_ENTRIES_PROBE "csPlace|csplace|compute"
+                    "csAdaptiveMark|csadaptivemark|compute"
+                    "csAdaptiveSpawn|csadaptivespawn|compute"      # M14C1（S14-C）
+                    "csAdaptiveSkyFixup|csadaptiveskyfixup|compute") # M14C3（S14-C）
 # M10.0（S10）：probe_viz.slang 双入口——探针点可视化（每探针一实例 quad + 按级着色）。
 set(_ENTRIES_PROBE_VIZ "vsProbeDots|vsprobedots|vertex" "psProbeDots|psprobedots|fragment")
 # M10.1（S10）：probe_trace.slang 单 compute 入口——探针追踪（每探针每 texel 1 条
@@ -521,6 +647,9 @@ set(_ENTRIES_PROBE_TRACE "csTraceProbe|cstrace|compute")
 # M10.2（S10）：probe_gather.slang 双 compute 入口——final gather（每像素探针
 # 插值 Q13-1 深度选级 + UE 权重）与直光合成（Q13-2 ambient 替换）。
 set(_ENTRIES_PROBE_GATHER "csGather|csgather|compute" "csGatherCompose|csgathercompose|compute")
+# M14B1（S14-B）：restir.slang 双 compute 入口——ReSTIR GI 两 pass（Q-B1~B3
+# 拍板；RayQuery inline → DXIL 需 SM6.5+，进 _SM66_ARTIFACTS）。
+set(_ENTRIES_RESTIR "csRestirTemporal|cstemporal|compute" "csRestirSpatial|csspatial|compute")
 # S11 M11.0：world_cache.slang 三 compute 入口——世界缓存 flat hashmap（Q11-0 方案 A：
 # 无墓碑 + life 衰减清零立即重用 + 3 步探测）。半分辨率填充 / 全表衰减 / cache-viz 伪彩。
 set(_ENTRIES_WORLD_CACHE "csCacheFill|cscachefill|compute" "csCacheDecay|cscachedecay|compute" "csCacheViz|cscacheviz|compute" "csCacheUpdate|cscacheupdate|compute" "csCacheBlend|cscacheblend|compute")
@@ -533,6 +662,16 @@ set(_ENTRIES_FILTER_TEMPORAL "csFilterTemporal|csfiltertemporal|compute")
 # S12 M12.1：filter_spatial.slang 单 compute 入口——5x5 联合双边（Q12-C A）
 #（纯纹理采样无 RayQuery → 不入 _SM66 白名单，默认 profile）。
 set(_ENTRIES_FILTER_SPATIAL "csFilterSpatial|csfilterspatial|compute")
+# M-WAT0（water 轨）：ssr.slang 五 compute 入口——SSR 本体（march + 深度/金字塔/
+# 场景色链/合成，详见 ssr.slang 文件头）。csSSR 用 NonUniformResourceIndex 选
+# MR 纹理槽（direct.slang 同款）→ 进 _SM66 白名单；其余纯纹理读默认 profile。
+# M-WAT2：+2 入口——csWaterCopy（折射背景 copy）/ csWaterComposite（水体全链
+# 合成；tap 里 NonUniformResourceIndex 未用，默认 profile）。
+set(_ENTRIES_SSR "csSSRDepth|csssrdepth|compute" "csSSRDown|csssrdown|compute"
+                 "csSSRMip|csssrmip|compute" "csSSR|csssr|compute"
+                 "csSSRCompose|csssrcompose|compute"
+                 "csWaterCopy|cswatercopy|compute"
+                 "csWaterComposite|cswatercomposite|compute")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
     if(_SRC_NAME STREQUAL "model")
@@ -553,6 +692,10 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_TLAS_PROBE}")
     elseif(_SRC_NAME STREQUAL "rt")
         set(_ENTRIES "${_ENTRIES_RT}")
+    elseif(_SRC_NAME STREQUAL "godrays")
+        set(_ENTRIES "${_ENTRIES_GODRAYS}")
+    elseif(_SRC_NAME STREQUAL "sky_bg")
+        set(_ENTRIES "${_ENTRIES_SKY_BG}")
     elseif(_SRC_NAME STREQUAL "direct")
         set(_ENTRIES "${_ENTRIES_DIRECT}")
     elseif(_SRC_NAME STREQUAL "velocity")
@@ -565,6 +708,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_PROBE_TRACE}")
     elseif(_SRC_NAME STREQUAL "probe_gather")
         set(_ENTRIES "${_ENTRIES_PROBE_GATHER}")
+    elseif(_SRC_NAME STREQUAL "restir")
+        set(_ENTRIES "${_ENTRIES_RESTIR}")
     elseif(_SRC_NAME STREQUAL "world_cache")
         set(_ENTRIES "${_ENTRIES_WORLD_CACHE}")
     elseif(_SRC_NAME STREQUAL "probe_atlas_dump")
@@ -573,6 +718,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_FILTER_TEMPORAL}")
     elseif(_SRC_NAME STREQUAL "filter_spatial")
         set(_ENTRIES "${_ENTRIES_FILTER_SPATIAL}")
+    elseif(_SRC_NAME STREQUAL "ssr")
+        set(_ENTRIES "${_ENTRIES_SSR}")
     else()
         set(_ENTRIES "${_ENTRIES_DEFAULT}")
     endif()
@@ -590,18 +737,25 @@ foreach(_SRC ${NL_SHADER_SRCS})
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
         # 原样（DEPENDS 列表一变，NMake 会把它们全部判为过期重编）。
         if(_SRC_NAME STREQUAL "visbuf")
-            set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}")
+            set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
         elseif(_SRC_NAME STREQUAL "material" OR _SRC_NAME STREQUAL "direct"
                OR _SRC_NAME STREQUAL "probe")
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}" "${_VSM_COMMON}")
+            set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}" "${_VSM_COMMON}" "${_WATER_COMMON}")
         elseif(_SRC_NAME STREQUAL "probe_trace")
             set(_SHADER_EXTRA_DEPS "${_OCTAHEDRAL_COMMON}" "${_SKY_COMMON}")
         elseif(_SRC_NAME STREQUAL "probe_gather")
+            set(_SHADER_EXTRA_DEPS "${_OCTAHEDRAL_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}")
+        elseif(_SRC_NAME STREQUAL "restir")
             set(_SHADER_EXTRA_DEPS "${_OCTAHEDRAL_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}")
         elseif(_SRC_NAME STREQUAL "world_cache")
             set(_SHADER_EXTRA_DEPS "${_GBUFFER_COMMON}")
         elseif(_SRC_NAME STREQUAL "probe_viz")
             set(_SHADER_EXTRA_DEPS "${_OCTAHEDRAL_COMMON}" "${_GBUFFER_COMMON}")
+        elseif(_SRC_NAME STREQUAL "sky_bg")
+            set(_SHADER_EXTRA_DEPS "${_GBUFFER_COMMON}" "${_SKY_COMMON}")
+        elseif(_SRC_NAME STREQUAL "ssr")
+            set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}" "${_WATER_COMMON}")
         else()
             set(_SHADER_EXTRA_DEPS "")
         endif()
@@ -630,13 +784,20 @@ endforeach()
 
 # 改 shader 自动重编字节码；ALL 保证每次 build 都检查过期
 add_custom_target(nl_shaders ALL DEPENDS ${_SHADER_ARTIFACTS})
-# renderer 按编译期注入的 NL_SHADER_DIR 绝对路径读取字节码，不依赖 CWD
-target_compile_definitions(nl_renderer PRIVATE NL_SHADER_DIR="${_SHADER_OUT}")
+# renderer 经 nl/core/paths.hpp 双层解析读字节码（exe 相对优先 / 编译期绝对路径兜底）。
+# 发版打包（B1 拍板 2026-11-15）：包内布局 bin/<后端>/exe → ../shaders/<后端>、
+# ../assets/{models,meshlets} 可重定位；开发树 exe 布局对不上包内布局 → 走兜底，
+# 兜底值与 nl_renderer 旧注入同源（_SHADER_OUT / assets 子目录）。
+target_compile_definitions(nl_core PRIVATE
+    NL_BACKEND_NAME="${NL_BACKEND_UPPER}"
+    NL_SHADER_DIR="${_SHADER_OUT}"
+    NL_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/models"
+    NL_MESHLET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/meshlets")
 
 # ---- viewer 与全部工具：target 定义拆到各自目录的 CMakeLists.txt（2026-11-10）----
 # 目的：并行轨道加工具 / 加 ctest 用例不再改根文件（追加冲突源根治）。
-# 新轨道加工具 = 新建 <dir>/main.cpp + <dir>/CMakeLists.txt（照抄任一现役工具的骨架）
-# + 下面清单加一行 add_subdirectory(<dir>)。
+# 新轨道加工具 = 新建 modules/<dir>/main.cpp + modules/<dir>/CMakeLists.txt
+# （照抄任一现役工具的骨架）+ 顶部 NL_ALL_MODULES 清单加目录名（M-MOD0 起）。
 if(MSVC)
     # NVRHI 上游头文件带少量非当前代码页字符，压掉 C4819 噪音（不影响代码）
     add_compile_options(/wd4819)
@@ -654,24 +815,24 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # 后调用不会传播进子目录。
 enable_testing()
 
+# M-SC4：scriptapi 生成物新鲜度闸（每次构建都跑；纯 CMake 校验零 Python 依赖）。
+# exports.api 比任一生成物新 = 构建红，强制重跑 python tools/scriptapi/gen.py。
+add_custom_target(nl_scriptapi_freshness ALL
+    COMMAND "${CMAKE_COMMAND}"
+        -DSRC=${CMAKE_SOURCE_DIR}/script/script-api/exports.api
+        -DGEN1=${CMAKE_SOURCE_DIR}/core/include/nl/script/ApiTable.g.hpp
+        -DGEN2=${CMAKE_SOURCE_DIR}/core/src/script/ApiTable.g.inc
+        -DGEN3=${CMAKE_SOURCE_DIR}/core/src/script/ApiTable.g.asserts.inc
+        -DGEN4=${CMAKE_SOURCE_DIR}/script/script-api/Wiring.g.cs
+        -DGEN5=${CMAKE_SOURCE_DIR}/docs/script-api/API.md
+        -P ${CMAKE_SOURCE_DIR}/tools/scriptapi/check_freshness.cmake
+    COMMENT "scriptapi: exports.api vs generated freshness gate")
+
 add_subdirectory(viewer)
-add_subdirectory(nanite-tools)
-add_subdirectory(anim-tools)
-add_subdirectory(material-graph-tools)
-add_subdirectory(nanite-scene)
-add_subdirectory(nl-script)
-add_subdirectory(nanite-console)
-add_subdirectory(audio-tools)
-add_subdirectory(net-tools)
-add_subdirectory(phys-tools)
-add_subdirectory(nav-tools)
-add_subdirectory(city-tools)      # W0 M-W0.0：大世界生成工具（A 类轨道 feat/worldgen，纯 CPU 零图形）
-add_subdirectory(traffic-tools)   # P8 M-T0.0：交通 lane graph 工具（A 类轨道 feat/worldgen，只链 nl_core 零图形）
-add_subdirectory(gl-tools)
-add_subdirectory(input-tools)
-add_subdirectory(vfx-tools)
-add_subdirectory(cam-tools)
-add_subdirectory(gi-tools)        # S11 M11.0：世界缓存 CPU 仿真（hashmap 语义先仿真后上 GPU）
-add_subdirectory(log-tools)       # A 类日志轨道 M-LOG0：nl::core::log 无头验收
+# ---- M-MOD0：自研模块统一从 modules/ 按 NL_MODULES 开关装入（含 ctest 用例；----
+# ---- nanite-tools 同构并入：独立 exe 只链 nl_core，2026-11-15 M-MOD0.2 挪入）----
+foreach(_m ${_nl_modules_selected})
+    add_subdirectory(modules/${_m})
+endforeach()
 add_subdirectory(editor_bridge)   # 引擎侧 bridge（静态库，M-E2 供 viewer 接线）
 add_subdirectory(editor)          # 编辑器宿主（C++/ImGui，独立进程）

@@ -37,7 +37,9 @@ import glob
 import json
 import os
 import re
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 
@@ -49,7 +51,7 @@ import sys
 # ---------------------------------------------------------------------------
 TRACKS = {
     "material-graph": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-material-graph",
+        "wt": "",
         "branch": "feat/material-graph", "state": "closed",
     },
     "job-system": {
@@ -59,11 +61,11 @@ TRACKS = {
                 "PARALLEL-TRACKS 7.6; state CLOSED by user instruction 2026-11-13",
     },
     "action-system": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-action-system",
+        "wt": "",
         "branch": "feat/action-system", "state": "closed",
     },
     "console": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-console",
+        "wt": "",
         "branch": "feat/console", "state": "closed",
     },
     "ecs": {
@@ -74,7 +76,7 @@ TRACKS = {
                 "state CLOSED by user instruction 2026-11-13",
     },
     "pathfinding": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-pathfinding",
+        "wt": "",
         "branch": "feat/pathfinding", "state": "closed",
         "note": "M-N0~M-N6 merged to master 2026-11-11 (merge 5356c80 + "
                 "acceptance d3d6127; tag nav-done, branch milestone/nav-done); "
@@ -110,7 +112,7 @@ TRACKS = {
                 "state CLOSED by user instruction 2026-11-13",
     },
     "pbr-direct": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-pbr-direct",
+        "wt": "",
         "branch": "feat/pbr-direct", "state": "closed",
         "note": "merged to master e57173d (tag pbr-direct); wt removed 2026-11-09, branch kept",
     },
@@ -124,13 +126,13 @@ TRACKS = {
                 "branches kept per PARALLEL-TRACKS 7.6; reopen via 7.1b",
     },
     "script": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-script",
-        "branch": "feat/script", "state": "active",
-        "note": "M-SC0~SC3 merged to master 1b49b5f (tags m-sc0~m-sc3); "
-                "REOPENED 2026-11-13 by user decision to extend the glue-layer "
-                "API surface (M-SC4+: Input/Time/Log, Camera, scene+model "
-                "creation, Physics vehicle, Audio; static-facade ApiTable "
-                "tail-append unchanged); wt rebuilt at master 08a67c0",
+        "wt": "", "branch": "feat/script", "state": "closed",
+        "note": "script glue-layer track M-SC0~SC11 done (tags m-sc0~m-sc11; "
+                "M-SC0~3 merged 1b49b5f; M-SC4~SC11 merged to master 4c5c582 "
+                "2026-11-14 = script-merge tag, re-run 11 historical cards "
+                "90/90 bytes-green + 164/164 tests dual backend after merge); "
+                "wt removed same day (user instruction), junctions unlinked, "
+                "branch kept; reopen via 7.1b",
     },
     "particles": {
         "wt": "", "branch": "feat/particles", "state": "closed",
@@ -156,13 +158,21 @@ TRACKS = {
                 "fully done, reopen via §7.1b only",
     },
     "input": {
-        "wt": "", "branch": "feat/input", "state": "closed",
+        "wt": "",
+        "branch": "feat/input", "state": "closed",
         "note": "M-I0~M-I2 merged to master 0df16a0 (tags input-m0~input-m2) "
-                "2026-11-10; wt removed 2026-11-10, branch kept per "
-                "PARALLEL-TRACKS 7.6; state CLOSED by user instruction 2026-11-13",
+                "2026-11-10; §7.1b reopen 2026-11-15: M-I3/M-I4/M-I5 CLOSED and "
+                "MERGED to master 8f76591 (--no-ff; tags input-m3/m4/m5 @ bb68f6c, "
+                "close gates passed, release --done): script mouse API + pointer "
+                "lock + drop queue / screen pick (pure CPU) / actions JSON + "
+                "rebind + gamepad + inputTextPop; 54 exports; dual-backend ctest "
+                "164/164. 2026-11-15 wt DISPOSED (junctions .workbuddy + slang "
+                "dist removed via native API, worktree pruned, 1.1G dir deleted, "
+                "branch feat/input -d after merge); tags input-m0~m5 kept; "
+                "reopen via §7.1b (claim --force)",
     },
     "drive": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-drive",
+        "wt": "",
         "branch": "feat/drive", "state": "closed",
         "note": "A-class track opened 2026-11-10 by user instruction "
                 "(city-driving game-dev steps 2+3 merged; plan "
@@ -172,16 +182,18 @@ TRACKS = {
                 "wt removed 2026-11-10, branch kept",
     },
     "editor": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-editor",
-        "branch": "feat/editor", "state": "closed",
+        "wt": "", "branch": "feat/editor", "state": "closed",
         "note": "外置编辑器轨道（C++/ImGui 宿主 + 引擎侧 editor_bridge），独立于渲染主线；"
-                "plan docs/editor/EDITOR-PLAN.md + RPC-SPEC.md；M-E0~E6 全量 merge 回 "
-                "master ac50c10 + 集成修复 fc34176（tags e-m0e2-done~e-m6-done）；"
-                "wt removed 2026-11-11, branch kept per PARALLEL-TRACKS 7.6; "
-                "state CLOSED by user instruction 2026-11-11 17:1x",
+                "plan docs/editor/EDITOR-PLAN.md + RPC-SPEC.md；M-E0~E6 merge ac50c10+fc34176，"
+                "M-E7~E13（模型预览/场景树 outliner+编辑 RPC/泛化面/视口截图基建/undo-redo/"
+                "多选框选批量操作，tags e-m7-done~e-m13-done）整轨 merged 回 master "
+                "77bb1c7 no-ff + 复验修复 4930104（updateLights tracking 声明根修 Device Removed；"
+                "S13 复验 10 卡全绿 + 双后端 BUILD OK）；tag editor-done + milestone/editor-done；"
+                "wt removed 2026-11-14 23:2x（user instruction，second close——M-E9 release 后 "
+                "2026-11-11 曾拆一次）；重开走 §7.1b",
     },
     "logging": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-logging",
+        "wt": "",
         "branch": "feat/logging", "state": "closed",
         "note": "A-class track opened 2026-11-11 by user instruction (Q-L1; plan "
                 "docs/p8/P8-LOG-PLAN.md); M-LOG0+M-LOG1+M-LOG2 closed (tags log-m0/log-m2) "
@@ -190,7 +202,7 @@ TRACKS = {
                 "state CLOSED by user instruction 2026-11-11 22:0x",
     },
     "profiling": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-profiling",
+        "wt": "",
         "branch": "feat/profiling", "state": "closed",
         "note": "A-class track opened 2026-11-11 by user instruction (Q1~Q6 "
                 "confirmed; plan docs/p8/P8-TRACY-PLAN.md): Tracy v0.15.0 "
@@ -284,14 +296,15 @@ TRACKS = {
                 "thirdparty/slang/dist + skip-worktree (9 files)",
     },
     "s14-restir": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-s14-restir",
-        "branch": "feat/s14-restir", "state": "active",
-        "note": "M14 S14-enhancement track B (ReSTIR GI final gather, "
-                "--mode restir); plan docs/s14/M14-PLAN.md, M14B0~M14B2, "
-                "closing tag s14-restir; track C (adaptive probes, M14C1, "
-                "tag s14-adaptive) will reuse this wt after B closes; "
-                "wt built 2026-11-13 from master 1892866, junction "
-                ".workbuddy + thirdparty/slang/dist + skip-worktree (9 files)",
+        "wt": "", "branch": "feat/s14-restir", "state": "closed",
+        "note": "S14 enhancement track (M14A softrast / B ReSTIR GI "
+                "M14B0~B2 / C adaptive probes M14C1~C3, closing tag "
+                "s14c-fixup @ 170417c); WHOLE TRACK merged to master "
+                "cfaf58f + merge-fix b197623 (2026-11-15, mainline "
+                "double-backend BUILD OK + regression smoke s14c/s14b "
+                "2/2+2/2 ALL GREEN bytes); wt removed 2026-11-15 (user "
+                "order), branch + tags s14-restir/s14-adaptive/s14c-spawn/"
+                "s14c-fixup kept; reopen via PARALLEL-TRACKS 7.1b",
     },
     "weather": {
         "wt": "", "branch": "feat/weather", "state": "closed",
@@ -306,26 +319,103 @@ TRACKS = {
                 "(2 junctions detached + robocopy /MIR + prune), branch "
                 "and tags kept; rebuild via PARALLEL-TRACKS 7.6",
     },
-    "nightlighting": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-nightlighting",
-        "branch": "feat/nightlighting", "state": "active",
-        "note": "night-lighting interleave track (plan docs/nl/NL-PLAN.md, "
-                "M-NL0 bloom / M-NL1 screen-space god rays / M-NL2 night "
-                "demo, tags nl0-bloom/nl1-godrays/nl-done; Q-NL1~NL6 "
-                "settled 2026-11-14: A-plan post-chain, flags default-off, "
-                "no sky.slangh touch, zero vendored); wt built 2026-11-14 "
-                "from master b150fd9, junction .workbuddy + "
-                "thirdparty/slang/dist + skip-worktree",
-    },
     "water": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-water",
-        "branch": "feat/water", "state": "active",
-        "note": "water interleave track (plan docs/WATER-PLAN.md, "
-                "M-WAT0~WAT2, tags water-t0~water-t2 + water-done; "
-                "plan-B Gerstner + SSR reflection + refraction absorption, "
-                "Q-WA1~WA6 settled 2026-11-14: SSR body hosted by M-WAT0, "
-                "zero vendored); wt built 2026-11-14 from master b150fd9, "
-                "junction .workbuddy + thirdparty/slang/dist + skip-worktree",
+        "wt": "", "branch": "feat/water", "state": "closed",
+        "note": "water track M-WAT0~WAT3 done (tags water-t0~water-t3; "
+                "plan-B Gerstner + SSR + refraction/absorption/Fresnel/"
+                "foam/shoreline); merged to master 92a0863 2026-11-14 "
+                "(re-run 12/12 historical cards bytes-green after merge); "
+                "wt removed same day (user instruction), junctions "
+                "unlinked, branches kept; reopen via 7.1b",
+    },
+    "nightlighting": {
+        "wt": "", "branch": "feat/nightlighting", "state": "closed",
+        "note": "night-lighting track M-NL0~NL2-C done (tags nl0-bloom/"
+                "nl1-godrays/nl-done/m-nl2-c; bloom T0 post-chain + "
+                "screen-space god rays + night demo + ambient day factor + "
+                "sky-bg into scene chain + NV GLCache dual-state tolerance "
+                "tier SKY_TOL_MAX_PIXELS=16); whole-track merged to master "
+                "4da01de 2026-11-14 (pre-merged master->branch ea5d821, "
+                "branch 8 cards 52/52 + main repo 5 cards 38/38 all green); "
+                "wt removed same day (user instruction, 2 junctions "
+                "unlinked + robocopy /MIR + prune), branch and tags kept; "
+                "reopen via 7.1b",
+    },
+    "ui-rmlui": {
+        "wt": "",
+        "branch": "feat/ui-rmlui", "state": "closed",
+        "note": "A-class UI track M-UI0 CLOSED 2026-11-15 (tag ui-rmlui "
+                "@ 22f636d; close gate PASS + release --done): vendored "
+                "RmlUi 6.3 + FreeType 2.13.3, renderer dual-backend "
+                "integration, C# Ui domain full chain, demo+hot-reload+F8"
+                "+--rmlui-click headless acceptance; dual-backend BUILD OK "
+                "+ selftest 16/16 x2 + acceptance anchors green + "
+                "default-off zero-drift; wt REMOVED 2026-11-15 (junctions "
+                "detached + worktree prune, branch deleted post-merge, "
+                "tag ui-rmlui kept)",
+    },
+    # ---- 波 1（2026-11-15 用户拍板 A A ①）: two independent game-support tracks ----
+    "phys-query": {
+        "wt": "",
+        "branch": "feat/phys-query", "state": "closed",
+        "note": "M-PQ0 (A-class): general physics query API, Jolt-free public "
+                "POD header nl/physics/query.hpp + World.cpp narrow-phase "
+                "mapping (raycast/sweep/overlap). User decision 2026-11-15 "
+                "option A minimal surface. Plan docs/p8/PHYQUERY-PLAN.md. "
+                "Frozen: no exports.api / Bindings / viewer changes (wave 0 "
+                "gate: input track owns those files until merge). "
+                "M-PQ0 CLOSED 2026-11-15: dual-backend BUILD OK, selftest "
+                "16/16, artifacts 170/170, ctest 167/167, regression 8/8; "
+                "track commit 43de25f7 merged to master 991b0acb. "
+                "2026-11-15 wt DISPOSED by user instruction (junctions "
+                ".workbuddy + slang dist detached, worktree removed, "
+                "branch feat/phys-query kept); annotated tag phys-query-pq0 "
+                "@ 43de25f7 created 2026-11-15, close gate + release --done "
+                "passed; reopen via 7.1b (claim --force)",
+    },
+    "sprite2d": {
+        "wt": "",
+        "branch": "feat/sprite2d", "state": "closed",
+        "note": "M-SP0 (B-class interleave, user approved 2026-11-15 option ①): "
+                "2D sprite batch rendering for Brotato world-space sprites. "
+                "User decision option A strict split: core POD (atlas/flipbook/"
+                "sprite_desc) + renderer Sprite2DPass (shared quad + instance "
+                "VB + textureId binning + ortho + one sprite2d.slang dual "
+                "backend). RmlUi element/scissor bridging DEFERRED (user: "
+                "'按可以落地Brotato的目标来'), not in M-SP0 scope. "
+                "Plan docs/sprite2d/SPRITE2D-PLAN.md. Frozen: demo flag / PNG "
+                "baseline wait for wave 0 (viewer/main.cpp owned by input track). "
+                "M-SP0 CLOSED 2026-11-15: dual-backend BUILD OK, selftest "
+                "16/16, artifacts 174/174, ctest 173/173, regression 8/8; "
+                "track commit 7f3b6068 merged to master 5c220029; wave-2 "
+                "leftovers (demo flag / PNG baseline / RmlUi element+scissor "
+                "bridge / exports bindings) NOT in scope. 2026-11-15 wt "
+                "DISPOSED by user instruction (junctions .workbuddy + slang "
+                "dist detached, worktree removed, branch feat/sprite2d kept); "
+                "annotated tag sprite2d-sp0 @ 7f3b6068 created 2026-11-15, "
+                "close gate + release --done passed; "
+                "reopen via 7.1b (claim --force)",
+    },
+    "citygen": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-citygen",
+        "branch": "feat/citygen", "state": "active",
+        "note": "Game 3 (Guangzhou map) step 1, user approved 2026-11-16: "
+                "citygen standalone self-research library at modules/citygen/ "
+                "(NOT thirdparty - 11-15 ruling), pluggable inputs: "
+                "OSM import (new, M-CG0) + procedural grid (existing "
+                "city-tools, later milestone) -> shared content generation "
+                "-> unified outputs city.scene.engine + roadnet.json + "
+                "overhead PNG + CLI shell. M-CG0 scope: OSM input source "
+                "(Overpass [out:json] parse via vendored nlohmann, zero new "
+                "deps), scope = regional pilot (user approved, ~2-3km e.g. "
+                "Zhujiang New Town), NOT full city (streaming stays at "
+                "GAME-DEV-ORDER step 10). Reference assets: "
+                "E:/GuangzhouBusViewer (2026-10-29 full-GZ highway pull: 64 "
+                "tiles assets/_pull-roadnet/ + merged routing-graph.json "
+                "68.4MB 513k junctions/710k edges; 5-mirror Overpass list "
+                "proven; GCJ-02 only for Amap basemap, engine uses WGS-84). "
+                "Plan docs/citygen/CG0-PLAN.md + docs/game3/S-PLAN.md. "
+                "A-class tool-track deliverable, no kStage bump.",
     },
 }
 
@@ -524,7 +614,7 @@ def close_report_path(track, ms):
 
 def _git(args_git, cwd=None):
     return subprocess.run(["git"] + args_git, capture_output=True, text=True,
-                          cwd=cwd)
+                          encoding="utf-8", errors="replace", cwd=cwd)
 
 
 def cmd_close(args):
@@ -768,6 +858,115 @@ def cmd_guard(args):
     print("guard: OK '%s' op=%s claimed by '%s'."
           % (track, op, cur["milestone"]))
     sys.exit(0)
+
+
+# ---------------------------------------------------------------------------
+# setup (2026-11-15 root fix): idempotent wt sharing normalization. Replaces
+# the manual "recursively delete the checked-out .workbuddy copy, then junction
+# .workbuddy + slang dist" steps that repeated at every wt build
+# (PARALLEL-TRACKS 7.1b). Authority always lives in the main tree.
+# ---------------------------------------------------------------------------
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def _is_reparse_point(path):
+    """True if path is a junction/symlink reparse point (does NOT follow it)."""
+    if not os.path.lexists(path):
+        return False
+    try:
+        attrs = ctypes.windll.kernel32.GetFileAttributesW(path)
+        return attrs != -1 and bool(attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+    except Exception:
+        return False
+
+
+def _make_junction(link, target):
+    """Create a directory junction at `link` pointing to `target`."""
+    try:
+        os.makedirs(os.path.dirname(link), exist_ok=True)  # parent must exist
+    except OSError as e:
+        fail("cannot create parent dir for junction %s: %s" % (link, e))
+    try:
+        import _winapi  # CPython internal, stable; link at 2nd arg -> target 1st
+        _winapi.CreateJunction(target, link)
+        if os.path.isdir(link):
+            return
+    except (ImportError, OSError):
+        pass
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", link, target],
+                       capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if r.returncode != 0 or not os.path.isdir(link):
+        fail("mklink /J failed: %s -> %s (%s)"
+             % (link, target, (r.stderr or r.stdout or "").strip()))
+
+
+def _rmtree_force(path):
+    def _onerror(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    shutil.rmtree(path, onerror=_onerror)
+
+
+def _normalize_junction(link, target, label):
+    """Make `link` a junction -> `target`. A real directory at `link` is a
+    tracked-copy checkout residue: removed without question (user decision
+    2026-11-15: contents are tracked copies, authority in the main tree)."""
+    if _is_reparse_point(link):
+        print("  %-12s junction already in place" % label)
+        return
+    if os.path.isdir(link):
+        _rmtree_force(link)
+        print("  %-12s removed real dir (authority in main tree)" % label)
+    elif os.path.lexists(link):
+        fail("%s exists and is neither directory nor junction: %s" % (label, link))
+    _make_junction(link, target)
+    print("  %-12s junction created -> %s" % (label, target))
+
+
+def cmd_setup(args):
+    """Idempotent post-checkout normalization for a track wt (PARALLEL-TRACKS
+    7.1b canonical procedure): junction-share .workbuddy and
+    thirdparty/slang/dist from the main tree, then flag any still-tracked
+    .workbuddy paths skip-worktree so git status stays clean."""
+    info = TRACKS.get(args.track)
+    if info is None:
+        fail("track '%s' not in registry." % args.track)
+    wt = info["wt"]
+    if not wt or not os.path.isdir(wt):
+        fail("wt for track '%s' does not exist ('%s'). Build it first "
+             "(git worktree add, PARALLEL-TRACKS 7.1b), then run setup."
+             % (args.track, wt))
+    root = main_root()
+    main_wb = os.path.join(root, ".workbuddy")
+    if not os.path.isdir(main_wb):
+        fail("main-tree .workbuddy missing: %s" % main_wb)
+    print("SETUP: track='%s' wt=%s" % (args.track, wt))
+    _normalize_junction(os.path.join(wt, ".workbuddy"), main_wb, ".workbuddy")
+
+    main_dist = os.path.join(root, "thirdparty", "slang", "dist")
+    if not os.path.isdir(main_dist):
+        fail("main-tree slang dist missing: %s (download/build it first)." % main_dist)
+    _normalize_junction(os.path.join(wt, "thirdparty", "slang", "dist"),
+                        main_dist, "slang-dist")
+
+    # legacy wts: tracked .workbuddy paths in THIS wt's index -> skip-worktree
+    r = _git(["ls-files", ".workbuddy"], cwd=wt)
+    if r.returncode != 0:
+        warn("git ls-files failed in wt (%s); skip-worktree check skipped."
+             % (r.stderr or r.stdout).strip())
+    else:
+        tracked = [ln.strip() for ln in r.stdout.split("\n") if ln.strip()]
+        if tracked:
+            ru = _git(["update-index", "--skip-worktree", "--"] + tracked, cwd=wt)
+            if ru.returncode != 0:
+                fail("update-index --skip-worktree failed: %s"
+                     % (ru.stderr or "").strip())
+            print("  %-12s %d tracked .workbuddy path(s) flagged"
+                  % ("skip-worktree", len(tracked)))
+        else:
+            print("  %-12s no tracked .workbuddy paths (clean)" % "skip-worktree")
+    print("SETUP OK")
 
 
 def _norm(p):
@@ -1019,6 +1218,54 @@ def cmd_selftest(args):
         finally:
             os.chdir(old_cwd)
 
+        # 16. setup: main-tree share sources exist
+        os.makedirs(os.path.join(tmp, ".workbuddy", "memory"), exist_ok=True)
+        with open(os.path.join(tmp, ".workbuddy", "MEMORY.md"), "w") as f:
+            f.write("auth")
+        os.makedirs(os.path.join(tmp, "thirdparty", "slang", "dist"), exist_ok=True)
+        open(os.path.join(tmp, "thirdparty", "slang", "dist", "slangc.exe"),
+             "w").close()
+
+        # 17. setup: real .workbuddy dir in wt (tracked-copy residue) replaced
+        os.makedirs(os.path.join(wt_dir, ".workbuddy"), exist_ok=True)
+        open(os.path.join(wt_dir, ".workbuddy", "stale.txt"), "w").close()
+        c, out = run(["setup", "--track", "console"])
+        expect("setup replaces real dir", c == 0 and "SETUP OK" in out,
+               "setup real-dir replace")
+        expect("setup .workbuddy is junction",
+               _is_reparse_point(os.path.join(wt_dir, ".workbuddy")),
+               ".workbuddy junction in place")
+        expect("setup junction reads main content",
+               open(os.path.join(wt_dir, ".workbuddy", "MEMORY.md")).read()
+               == "auth",
+               "junction shares main-tree content")
+        expect("setup stale tracked copy gone",
+               not os.path.exists(os.path.join(wt_dir, ".workbuddy", "stale.txt")),
+               "stale tracked-copy removed")
+
+        # 18. setup: slang dist junction created
+        expect("setup slang dist junction",
+               _is_reparse_point(os.path.join(wt_dir, "thirdparty", "slang",
+                                              "dist")),
+               "slang dist junction in place")
+
+        # 19. setup: idempotent re-run
+        c, out = run(["setup", "--track", "console"])
+        expect("setup idempotent re-run", c == 0 and "SETUP OK" in out,
+               "setup idempotent")
+
+        # 20. setup: missing main-tree slang dist -> fail
+        os.rename(os.path.join(tmp, "thirdparty"),
+                  os.path.join(tmp, "thirdparty-bak"))
+        c, out = run(["setup", "--track", "console"])
+        expect("setup missing main dist fails", c == 1, "setup fails w/o dist")
+        os.rename(os.path.join(tmp, "thirdparty-bak"),
+                  os.path.join(tmp, "thirdparty"))
+
+        # 21. setup: unknown wt (absent dir) -> fail
+        c, out = run(["setup", "--track", "mg"])
+        expect("setup absent wt fails", c == 1, "setup fails w/o wt dir")
+
         os.environ.pop("NL_WT_POOL_LOCK", None)
     print("selftest: %d/%d ALL GREEN" % (n[0], n[0]))
     sys.exit(0)
@@ -1079,6 +1326,13 @@ def main():
     p.add_argument("--milestone", default="",
                    help="your milestone id; verifies the claim matches")
     p.set_defaults(fn=cmd_scope)
+
+    p = sub.add_parser("setup", help="idempotent wt sharing normalization "
+                                     "(2026-11-15 root fix): junction .workbuddy "
+                                     "+ slang dist from main tree, skip-worktree "
+                                     "legacy tracked paths")
+    p.add_argument("--track", required=True)
+    p.set_defaults(fn=cmd_setup)
 
     sub.add_parser("status", help="registry x lock cross-check").set_defaults(fn=cmd_status)
     sub.add_parser("selftest", help="in-process self test").set_defaults(fn=cmd_selftest)

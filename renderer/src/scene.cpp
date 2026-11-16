@@ -3,8 +3,10 @@
 #include "nl/math/math.hpp" // M8.2：inverseMat4（viewProj 求逆做射线生成）
 
 #include "nl/core/log.hpp"
+#include "nl/core/paths.hpp"  // 发版打包：路径双层解析（B1 拍板 2026-11-15）
 #include "nl/core/mesh_io.hpp"     // M1.0：glTF 解析抽到 core，与 nanite-tools 共用
 #include "nl/core/meshlet_io.hpp"  // M1.3：cluster 场景吃 .nmesh 资产
+#include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件原为语义复制点）
 #include "json.hpp"                // M-PT1：.nfx v1 解析（vendored nlohmann，与 core 同源）
 
 // M-PT2：粒子贴图解码用 stb_image 声明头。实现（STB_IMAGE_IMPLEMENTATION）只在
@@ -23,6 +25,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
+#include <fstream>
 #include <vector>
 
 namespace nl::renderer::detail {
@@ -44,13 +48,13 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     shaderSuffix_ = shaderSuffix;   // M-P3：供 dbgLines_.ensure 定位 debug_line 字节码
     // ---- 1. 加载 Slang 双目标字节码（同一份 model.slang 出的 spv / dxil）----
     auto shaderPath = [shaderSuffix](const char* stage) {
-        return std::string(NL_SHADER_DIR) + "/model." + stage + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/model." + stage + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(shaderPath("vs").c_str(), vsBlob) ||
         !readFileBytes(shaderPath("ps").c_str(), psBlob)) {
         outError = std::string("failed to load model shader (") + shaderSuffix +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc vsDesc;
@@ -64,7 +68,7 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     // ---- 2. 解析 GLB（core::mesh_io：场景图遍历 + 节点变换烘进顶点）----
     // M0.7：模型文件名由 --model 传入（上层 Renderer::create 已做白名单校验：
     // 仅 assets/models/ 下的 ASCII .glb 文件名，无路径分隔符）。缺省 Suzanne.glb。
-    const std::string modelPath = std::string(NL_ASSET_DIR "/") + modelFile;
+    const std::string modelPath = std::string(nl::core::paths::assetDir() + "/") + modelFile;
     nl::core::SceneMeshData meshData;
     std::string loadWarning;
     if (!nl::core::loadGltfScene(modelPath.c_str(), meshData, loadWarning)) {
@@ -327,13 +331,13 @@ bool Scene::initCluster(nvrhi::IDevice* device, const char* shaderSuffix,
     // vsEntry/psEntry 由后端传，SPIR-V 恒为 main——cluster 字节码是独立编译产物，
     // 入口在 slangc 时已定为 main；此处参数仅 DXIL 用）----
     auto shaderPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/model." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/model." + artifact + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(shaderPath("vscluster").c_str(), vsBlob) ||
         !readFileBytes(shaderPath("pscluster").c_str(), psBlob)) {
         outError = std::string("failed to load cluster shaders (") + shaderSuffix +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc vsDesc;
@@ -430,21 +434,59 @@ bool Scene::initCluster(nvrhi::IDevice* device, const char* shaderSuffix,
 // 可见列表 SSBO + compute pipeline，每线程 1 簇 5 平面球测试（bevy 蓝本），通过者
 // append 簇号 + atomicAdd 写 args.instanceCount；VS 经可见列表取簇号。false 时
 // 可见列表恒等映射、不建 compute 资源，行为与 M4.0 一致。
+// M-WAT1：默认波形表（osgw 式显式数组；ω = √(g·k) 深水色散，确定性常量，
+// 任务书 §9b 口径：波向/振幅/波长/陡度 CPU 侧单源）。unused 波 amp=0 恒零贡献。
+static const WaterWaveParams kWaterWaves[8] = {
+    {{ 1.000f,  0.000f}, 0.140f, 9.0f, 0.28f},
+    {{ 0.454f,  0.891f}, 0.090f, 5.2f, 0.30f},
+    {{ 0.755f, -0.656f}, 0.060f, 3.1f, 0.32f},
+    {{-0.342f,  0.940f}, 0.035f, 1.9f, 0.30f},
+    {{ 0.906f,  0.423f}, 0.020f, 1.2f, 0.26f},
+    {{-0.866f,  0.500f}, 0.012f, 0.8f, 0.20f},
+    {{ 0.174f,  0.985f}, 0.008f, 0.55f, 0.15f},
+    {{ 0.966f, -0.259f}, 0.005f, 0.40f, 0.10f},
+};
+static const float kWaterBaseColor[3] = {0.05f, 0.23f, 0.30f};  // 深水基色（线性）
+static constexpr float kWaterAmbient = 0.35f;
+static constexpr float kWaterSpecPow = 180.0f;
+static constexpr float kWaterSpecGain = 0.9f;
+// M-WAT2（拍板 Q-WA7=A）：折射/吸收/泡沫参数。吸收口径：红光衰减最快
+//（0.45/m）→ 厚处偏蓝绿（Beer-Lambert 单调渐变，WATER-PLAN §6.2 验收）；
+// 缺省厚度 = bilateral 无邻居（水面中心）fallback。
+static constexpr float kWaterIor = 1.333f;
+static constexpr float kWaterRefractStrength = 0.45f;
+static constexpr float kWaterFoamThreshold = 0.62f;
+static constexpr float kWaterFoamGain = 0.85f;
+static const float kWaterAbsorb[3] = {0.45f, 0.16f, 0.08f};
+static constexpr float kWaterThickMeters = 4.0f;   // M-WAT2：深水 fallback 厚度（bilateral 无邻居时）
+// M-WAT2 池底平面参数（解析折射消费；与 initCull 池底网格生成共用口径）。
+// 池底在 vis 中被水面深度遮挡 → 方案 A copy 无水后内容 → composite 内对折射
+// 光线做 ray-plane 解析求交直接采池底贴图（WATER-PLAN §9c 实现注记）。
+static constexpr float kWaterFloorY = -1.5f;
+static constexpr float kWaterFloorHalf = 26.0f;
+// M-WAT3（拍板 A+B）：岸线软化 + 岸线泡沫。fadeDist = 径向差淡出距离（UE
+// DistanceToNearestSurface 同构）；shoreFoam = diff 窄带白沫（UE WaterBody
+// 岸线泡沫同构）。复用 bilateral 邻域 diff，零新 pass/零新资源。
+static constexpr float kWaterFadeDist = 2.2f;     // 平坦池底 diff~1.5m → fade~0.7 交界可见过渡
+static constexpr float kWaterShoreFoamDist = 2.5f; // 需 > 池深视线差 1.5m，窄带才打开
+static constexpr float kWaterShoreFoamGain = 1.0f;
+
 bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
                      const char* vsEntry, const char* psEntry,
-                     const char* nmeshFile, bool frustumCull, std::string& outError) {
+                     const char* nmeshFile, bool frustumCull, std::string& outError,
+                     bool waterEnable) {
     shaderSuffix_ = shaderSuffix;   // M-P3：供 dbgLines_.ensure 定位 debug_line 字节码
     frustumCull_ = frustumCull;
     cullTimer_.setLabel("cull");   // M4.2：resolve 日志标明这是 cull pass 实例
     // ---- 1. shader 对（cull 专用入口 vsCull/psCull）。DX12 入口名被忽略，Vulkan 恒 main ----
     auto shaderPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/model." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/model." + artifact + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(shaderPath("vscull").c_str(), vsBlob) ||
         !readFileBytes(shaderPath("pscull").c_str(), psBlob)) {
         outError = std::string("failed to load cull shaders (") + shaderSuffix +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc vsDesc;
@@ -456,7 +498,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
     if (!vsCull_ || !psCull_) { outError = "createShader failed for cull shaders"; return false; }
 
     // ---- 2. 读 .nmesh 资产 ----
-    const std::string assetPath = std::string(NL_MESHLET_DIR "/") + nmeshFile;
+    const std::string assetPath = std::string(nl::core::paths::meshletDir() + "/") + nmeshFile;
     nl::core::NMeshData nm;
     std::string loadError;
     if (!nl::core::loadNMesh(assetPath.c_str(), nm, loadError)) {
@@ -477,7 +519,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
         const std::string stem = std::string(nmeshFile).substr(
             0, std::string(nmeshFile).rfind(".nmesh"));  // strip ".nmesh"
         const std::string lod0Path = stem + ".lod0.nmesh";
-        const std::string lod0Full = std::string(NL_MESHLET_DIR "/") + lod0Path;
+        const std::string lod0Full = std::string(nl::core::paths::meshletDir() + "/") + lod0Path;
         nl::core::NMeshData lod0nm;
         std::string lod0err;
         if (!nl::core::loadNMesh(lod0Full.c_str(), lod0nm, lod0err)) {
@@ -544,6 +586,110 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
         clusterMeta.push_back(localBase);               // localIndexBase
         clusterMeta.push_back(clusterMaterialId[m]);   // materialId（M7.2；老文件恒 0）
     }
+
+    // ---- M-WAT1（拍板 A）：水体伪 cluster 网格追加（waterEnable 时）----
+    // 程序化网格：64×64 quad 覆盖 [-20,20]²（y=0 未位移平面，quad 0.625m），
+    // 每 64 quad = 128 tri 一簇（triId 8 位上限内）；materialId = kWaterMaterialId
+    // 保留标记（不占 GPUMaterial 表）。顶点邻簇重复存放：同 (xz,time) 位移一致
+    // → 波面无裂缝；VS 侧 Gerstner 位移（visbuf.slang），光照侧 per-pixel 重算
+    //（material.slang / direct.slang / ssr.slang 同一 waterGerstner）。
+    // 缺省关 = 本块不执行，clusterCount_/各缓冲尺寸与既有模式逐字节同源。
+    std::uint32_t waterClusterCount = 0;
+    float waterMaxAmp = 0.0f;
+    const float waterSphereR = 32.0f * (40.0f / 64.0f) * 1.5f;  // 64-quad 块半对角保守上界
+    if (waterEnable) {
+        constexpr float kHalf = 20.0f;                  // 覆盖 [-kHalf, kHalf]²
+        constexpr std::uint32_t kTrisPerCluster = 128;  // = 64 quad / 簇
+        const float step = (2.0f * kHalf) / 64.0f;      // 每边 64 quad，quad 0.625m
+        const std::uint32_t quadsTotal = 64u * 64u;
+        const std::uint32_t quadsPerCluster = kTrisPerCluster / 2;
+        for (const auto& w : kWaterWaves) waterMaxAmp += w.amp;
+
+        for (std::uint32_t q0 = 0; q0 < quadsTotal; q0 += quadsPerCluster) {
+            const std::uint32_t vertexBase =
+                static_cast<std::uint32_t>(vertexPool.size() / 8u);
+            const std::uint32_t localBase =
+                static_cast<std::uint32_t>(localIndices.size());
+            for (std::uint32_t q = 0; q < quadsPerCluster; ++q) {
+                const std::uint32_t quad = q0 + q;
+                const std::uint32_t gx = quad % 64u;
+                const std::uint32_t gz = quad / 64u;
+                const float x0 = -kHalf + static_cast<float>(gx) * step;
+                const float z0 = -kHalf + static_cast<float>(gz) * step;
+                const float xs[2] = {x0, x0 + step};
+                const float zs[2] = {z0, z0 + step};
+                for (int j = 0; j < 2; ++j)
+                    for (int i2 = 0; i2 < 2; ++i2) {
+                        vertexPool.push_back(xs[i2]);   // pos（未位移，y=0）
+                        vertexPool.push_back(0.0f);
+                        vertexPool.push_back(zs[j]);
+                        vertexPool.push_back(0.0f);     // normal (0,1,0)（水体分支不消费）
+                        vertexPool.push_back(1.0f);
+                        vertexPool.push_back(0.0f);
+                        vertexPool.push_back(0.0f);     // uv（水体分支不消费）
+                        vertexPool.push_back(0.0f);
+                    }
+                const std::uint32_t v = q * 4u;         // 簇内局部号
+                // 两三角（CCW 于 +y 视角）；光栅 depth-test + atomicMin 兜序。
+                localIndices.push_back(v + 0u); localIndices.push_back(v + 2u); localIndices.push_back(v + 3u);
+                localIndices.push_back(v + 0u); localIndices.push_back(v + 3u); localIndices.push_back(v + 1u);
+            }
+            clusterMeta.push_back(vertexBase);
+            clusterMeta.push_back(kTrisPerCluster);
+            clusterMeta.push_back(localBase);
+            clusterMeta.push_back(kWaterMaterialId);
+            ++waterClusterCount;
+        }
+        // ---- M-WAT2：水下池底（验收 §6.2「水下物体折射扭曲可见」的参照物）。
+        // y=-1.5 大平面 [-26,26]²（比水面 [-20,20]² 大 6m 环带——水面完全遮挡
+        // 与其重叠的部分：vis 只记最近表面，环带才是 vis/bilateral 可达的池底
+        // 像素 = UE 水塘边缘同构）。40×40 quad（3200 tri / 128 per cluster = 25
+        // 簇），materialId = 0（Suzanne 材质 0 贴图 = 折射扭曲天然参照）。
+        // waterEnable 时追加；关 = 零漂移。
+        {
+            constexpr std::uint32_t kFloorQuads = 40u;   // 平面参数用 kWaterFloorY/Half（单源）
+            const float fstep = (2.0f * kWaterFloorHalf) / static_cast<float>(kFloorQuads);
+            const std::uint32_t quadsPerClusterFloor = kTrisPerCluster / 2;
+            for (std::uint32_t q0 = 0; q0 < kFloorQuads * kFloorQuads;
+                 q0 += quadsPerClusterFloor) {
+                const std::uint32_t vertexBase =
+                    static_cast<std::uint32_t>(vertexPool.size() / 8u);
+                const std::uint32_t localBase =
+                    static_cast<std::uint32_t>(localIndices.size());
+                for (std::uint32_t q = 0; q < quadsPerClusterFloor; ++q) {
+                    const std::uint32_t quad = q0 + q;
+                    const std::uint32_t gx = quad % kFloorQuads;
+                    const std::uint32_t gz = quad / kFloorQuads;
+                    const float x0 = -kWaterFloorHalf + static_cast<float>(gx) * fstep;
+                    const float z0 = -kWaterFloorHalf + static_cast<float>(gz) * fstep;
+                    const float xs[2] = {x0, x0 + fstep};
+                    const float zs[2] = {z0, z0 + fstep};
+                    for (int j = 0; j < 2; ++j)
+                        for (int i2 = 0; i2 < 2; ++i2) {
+                            vertexPool.push_back(xs[i2]);
+                            vertexPool.push_back(kWaterFloorY);
+                            vertexPool.push_back(zs[j]);
+                            vertexPool.push_back(0.0f);      // normal (0,1,0)
+                            vertexPool.push_back(1.0f);
+                            vertexPool.push_back(0.0f);
+                            vertexPool.push_back(xs[i2] * 0.25f);   // uv 世界缩放（贴图重复）
+                            vertexPool.push_back(zs[j] * 0.25f);
+                        }
+                    const std::uint32_t v = q * 4u;
+                    localIndices.push_back(v + 0u); localIndices.push_back(v + 2u); localIndices.push_back(v + 3u);
+                    localIndices.push_back(v + 0u); localIndices.push_back(v + 3u); localIndices.push_back(v + 1u);
+                }
+                clusterMeta.push_back(vertexBase);
+                clusterMeta.push_back(kTrisPerCluster);
+                clusterMeta.push_back(localBase);
+                clusterMeta.push_back(0u);                   // 材质槽 0
+                ++waterClusterCount;
+            }
+        }
+        if (maxTriCount < kTrisPerCluster) maxTriCount = kTrisPerCluster;
+        clusterCount_ = clusterCount + waterClusterCount;
+    }
+
     const std::uint32_t stride = maxTriCount * 3;       // identity 索引缓冲长度
     maxTriPerCluster_ = maxTriCount;                    // M7.0：visbuf triId 8 位断言
     nmeshSubmeshCount_ = nm.submeshesPresent             // M7.2：visbuf 材质数对账
@@ -560,6 +706,30 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
             clusterSpheres.push_back(b.sphere[1]);
             clusterSpheres.push_back(b.sphere[2]);
             clusterSpheres.push_back(b.sphere[3]);
+        }
+        // M-WAT1：水体簇球（半径含 maxAmp 膨胀——位移出锥防误剔）。仅
+        // frustumCull 路径消费（pulling 链 frustumCull=false 不建 spheres）。
+        // M-WAT2：[0,64) = 水面簇（y≈0 波面）；[64, waterClusterCount) =
+        // 池底簇（y=-1.5，32×32 quad / 8×8 per cluster = 4×4 布局）。
+        for (std::uint32_t w = 0; w < waterClusterCount; ++w) {
+            if (w < 64u) {
+                const std::uint32_t q0 = w * 64u;           // 簇首 quad
+                const float stepW = 40.0f / 64.0f;
+                const float cx = -20.0f + (static_cast<float>((q0 % 4096u) % 64u) + 32.0f) * stepW;
+                const float cz = -20.0f + (static_cast<float>((q0 % 4096u) / 64u) + 1.0f) * stepW;
+                clusterSpheres.push_back(cx);
+                clusterSpheres.push_back(waterMaxAmp * 0.5f);
+                clusterSpheres.push_back(cz);
+                clusterSpheres.push_back(waterSphereR + waterMaxAmp);
+            } else {
+                const std::uint32_t f = w - 64u;            // 池底簇 5×5 布局
+                const float fcx = -26.0f + (static_cast<float>(f % 5u) * 8.0f + 4.0f) * 1.3f;
+                const float fcz = -26.0f + (static_cast<float>(f / 5u) * 8.0f + 4.0f) * 1.3f;
+                clusterSpheres.push_back(fcx);
+                clusterSpheres.push_back(-1.5f);
+                clusterSpheres.push_back(fcz);
+                clusterSpheres.push_back(waterSphereR);
+            }
         }
     }
 
@@ -620,7 +790,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
     // 用例踩到）。frustum off 时列表内容 = 恒等映射，VS 寻址与 M4.0 直通等价。
     {
         nvrhi::BufferDesc vlDesc;
-        vlDesc.byteSize = clusterCount * sizeof(std::uint32_t);
+        vlDesc.byteSize = clusterCount_ * sizeof(std::uint32_t);   // M-WAT1：含水体伪簇
         vlDesc.structStride = 4;
         vlDesc.canHaveUAVs = true;
         // keepInitialState：动态状态跟踪不跨命令列表，每条列表从 CopyDest 重新出发，
@@ -708,12 +878,12 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!triCounter_) { outError = "createBuffer failed for tri counter"; return false; }
 
         auto cullShaderPath = [shaderSuffix](const char* artifact) {
-            return std::string(NL_SHADER_DIR) + "/cull." + artifact + "." + shaderSuffix;
+            return nl::core::paths::shaderDir() + "/cull." + artifact + "." + shaderSuffix;
         };
         std::vector<std::uint8_t> csBlob;
         if (!readFileBytes(cullShaderPath("cs").c_str(), csBlob)) {
             outError = std::string("failed to load cull compute shader (") + shaderSuffix +
-                       ") from " NL_SHADER_DIR;
+                       ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc csDesc;
@@ -801,9 +971,11 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
         upload->setPermanentBufferState(clusterSpheres_, nvrhi::ResourceStates::ShaderResource);
     }
     // M5.1：恒等列表恒上传——frustum off 时 VS 经它直通（M4.0 语义）。
+    // M-WAT1：用成员 clusterCount_（= 网格簇 + 水体伪簇）——局部 clusterCount
+    // 只有网格簇，水簇会被截掉不画（首拍实锤）。
     {
-        std::vector<std::uint32_t> identityClusters(clusterCount);
-        for (std::uint32_t i = 0; i < clusterCount; ++i) identityClusters[i] = i;
+        std::vector<std::uint32_t> identityClusters(clusterCount_);
+        for (std::uint32_t i = 0; i < clusterCount_; ++i) identityClusters[i] = i;
         // M4.1：可见列表不钉 permanent 态——同一帧内 compute 写 UAV、VS 读 SRV、
         // 由状态跟踪动态晋升（permanent 态会报 "doesn't have the right state bits"）。
         upload->beginTrackingBufferState(visibleList_, nvrhi::ResourceStates::CopyDest);
@@ -813,7 +985,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
 
     nvrhi::DrawIndexedIndirectArguments args;
     args.setIndexCount(stride)
-        .setInstanceCount(frustumCull_ ? 0u : clusterCount)
+        .setInstanceCount(frustumCull_ ? 0u : clusterCount_)
         .setStartIndexLocation(0)
         .setBaseVertexLocation(0)
         .setStartInstanceLocation(0);
@@ -883,13 +1055,13 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
 
     // ---- 1. shader：vsCull/psCull 与 M4 同一份；compute 读 dag.cs.<suffix> ----
     auto shaderPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/model." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/model." + artifact + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(shaderPath("vscull").c_str(), vsBlob) ||
         !readFileBytes(shaderPath("pscull").c_str(), psBlob)) {
         outError = std::string("failed to load cull shaders (") + shaderSuffix +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc vsDesc;
@@ -913,7 +1085,7 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     constexpr int kMaxLevels = 16;
     std::vector<nl::core::NMeshData> levels;
     for (int L = 0; L < kMaxLevels; ++L) {
-        const std::string path = std::string(NL_MESHLET_DIR "/") + stem + ".lod" +
+        const std::string path = std::string(nl::core::paths::meshletDir() + "/") + stem + ".lod" +
                                  std::to_string(L) + ".nmesh";
         nl::core::NMeshData nm;
         std::string err;
@@ -922,7 +1094,7 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
         levels.push_back(std::move(nm));
     }
     if (levels.size() < 2) {
-        outError = "dag scene needs >= 2 consecutive <stem>.lodN.nmesh levels under " NL_MESHLET_DIR;
+        outError = "dag scene needs >= 2 consecutive <stem>.lodN.nmesh levels under " + nl::core::paths::meshletDir();
         return false;
     }
     for (std::size_t L = 0; L < levels.size(); ++L) {
@@ -1239,12 +1411,12 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
 
     {
         auto dagShaderPath = [shaderSuffix](const char* artifact) {
-            return std::string(NL_SHADER_DIR) + "/dag." + artifact + "." + shaderSuffix;
+            return nl::core::paths::shaderDir() + "/dag." + artifact + "." + shaderSuffix;
         };
         std::vector<std::uint8_t> csBlob;
         if (!readFileBytes(dagShaderPath("cs").c_str(), csBlob)) {
             outError = std::string("failed to load dag compute shader (") + shaderSuffix +
-                       ") from " NL_SHADER_DIR;
+                       ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc csDesc;
@@ -1418,14 +1590,14 @@ bool Scene::initHiz(nvrhi::IDevice* device, const char* shaderSuffix,
     cullTimer_.setLabel("hiz");   // 计时段 = 遍历 + 深度预通道 + 金字塔（resolve 日志区分）
 
     auto hizPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/hiz." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/hiz." + artifact + "." + shaderSuffix;
     };
     auto loadShader = [&](const char* artifact, nvrhi::ShaderType type,
                           nvrhi::ShaderHandle& out) -> bool {
         std::vector<std::uint8_t> blob;
         if (!readFileBytes(hizPath(artifact).c_str(), blob)) {
             outError = std::string("failed to load hiz shader ") + artifact +
-                       " (" + shaderSuffix + ") from " NL_SHADER_DIR;
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc desc;
@@ -1574,8 +1746,11 @@ bool Scene::initHiz(nvrhi::IDevice* device, const char* shaderSuffix,
 // ============================================================================
 bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
                        const char* vsEntry, const char* psEntry,
-                       const char* nmeshFile, bool pulling, std::string& outError) {
-    if (!initCull(device, shaderSuffix, vsEntry, psEntry, nmeshFile, false, outError))
+                       const char* nmeshFile, bool pulling, std::string& outError,
+                       bool waterEnable) {
+    waterEnable_ = waterEnable;
+    if (!initCull(device, shaderSuffix, vsEntry, psEntry, nmeshFile, false, outError,
+                  waterEnable))
         return false;
     visbuf_ = true;
     visbufDevice_ = device;
@@ -1593,14 +1768,14 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
     }
 
     auto visPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/visbuf." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/visbuf." + artifact + "." + shaderSuffix;
     };
     auto loadVisShader = [&](const char* artifact, nvrhi::ShaderType type,
                              nvrhi::ShaderHandle& out) -> bool {
         std::vector<std::uint8_t> blob;
         if (!readFileBytes(visPath(artifact).c_str(), blob)) {
             outError = std::string("failed to load visbuf shader ") + artifact +
-                       " (" + shaderSuffix + ") from " NL_SHADER_DIR;
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc desc;
@@ -1627,6 +1802,23 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
     visConstants_ = device->createBuffer(vcDesc);
     if (!visConstants_) { outError = "createBuffer failed for vis constants"; return false; }
 
+    // M-WAT1：WaterConstants（288B volatile，见 water_common.slangh 头注布局规范）。
+    // 恒建恒绑恒写：DX12 root signature 要求 shader 声明的 CB 槽位在 layout 全绑定
+    //（漏槽 = CreateGraphicsPipelineState 失败，首拍实锤）；--water 关 = 无水簇
+    // 分支不进 + CB 内容不消费（writeWaterConstants 照写），全链 bytes 保形。
+    {
+        nvrhi::BufferDesc wcDesc;
+        wcDesc.byteSize = 352;   // M-WAT3：336 → 352（wcH 岸线软化/泡沫参数）
+        wcDesc.isConstantBuffer = true;
+        wcDesc.isVolatile = true;
+        wcDesc.maxVersions = 16;
+        wcDesc.debugName = "WaterConstants";
+        waterConstants_ = device->createBuffer(wcDesc);
+        if (!waterConstants_) { outError = "createBuffer failed for water constants"; return false; }
+        if (waterEnable_)
+            nl::core::log::infoCh("scene", "water: gerstner grid ready (8 waves, 64x64 quads, 64 clusters)");
+    }
+
     // §2.7：每条管线必须单一 BindingSet。raster = b0+b1+t1..t4+u0，
     // viz = b1+t0（同一块 u64 buffer 的 SRV 视角），各自一个 set。
     // Vulkan 下 b→256、t→0、u→384 的 shift 由 CMake 编译参数保证。
@@ -1639,6 +1831,7 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(4))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(0));
+    rDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2));   // M-WAT1：水体 CB 恒绑（DX12 漏槽 = PSO 建败）
     visRasterLayout_ = device->createBindingLayout(rDesc);
     if (!visRasterLayout_) { outError = "createBindingLayout failed for vis raster"; return false; }
 
@@ -1664,7 +1857,7 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
             glb.replace(glb.size() - kNm.size(), kNm.size(), ".glb");
         else
             glb += ".glb";
-        const std::string glbPath = std::string(NL_ASSET_DIR "/") + glb;
+        const std::string glbPath = std::string(nl::core::paths::assetDir() + "/") + glb;
 
         nl::core::SceneMeshData meshData;
         std::string loadWarning;
@@ -1805,14 +1998,14 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         }
 
         auto matPath = [shaderSuffix](const char* artifact) {
-            return std::string(NL_SHADER_DIR) + "/material." + artifact + "." + shaderSuffix;
+            return nl::core::paths::shaderDir() + "/material." + artifact + "." + shaderSuffix;
         };
         auto loadMatShader = [&](const char* artifact, nvrhi::ShaderType type,
                                  nvrhi::ShaderHandle& out) -> bool {
             std::vector<std::uint8_t> blob;
             if (!readFileBytes(matPath(artifact).c_str(), blob)) {
                 outError = std::string("failed to load material shader ") + artifact +
-                           " (" + shaderSuffix + ") from " NL_SHADER_DIR;
+                           " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
                 return false;
             }
             nvrhi::ShaderDesc desc;
@@ -1853,6 +2046,7 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         // M-WEA2：matResolve 专属 b4 RasterFog（共享槽位表不加——volatile CB
         // 上限 6 约束，2026-11-14 实测；纯 graphics 无 M10.3 跨阶段前科面）。
         mDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(4));
+        mDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(5));   // M-WAT1：水体 CB 恒绑（5 槽 ≤ 6 上限）
         matResolveLayout_ = device->createBindingLayout(mDesc);
         if (!matResolveLayout_) { outError = "createBindingLayout failed for mat resolve"; return false; }
 
@@ -2374,7 +2568,7 @@ bool Scene::ensureTlasProbe(nvrhi::ICommandList* cmd) {
     nvrhi::IDevice* device = cmd->getDevice();
     if (probeReady_ || probeFailed_) return probeReady_;
     std::vector<std::uint8_t> csBlob;
-    const std::string path = std::string(NL_SHADER_DIR) + "/tlas_probe.cs." + shaderSuffix_;
+    const std::string path = nl::core::paths::shaderDir() + "/tlas_probe.cs." + shaderSuffix_;
     if (!readFileBytes(path.c_str(), csBlob)) {
         nl::core::log::warnCh("scene", "tlas probe: failed to load shader from ", path, " — probe disabled");
         probeFailed_ = true;
@@ -2462,6 +2656,137 @@ void Scene::pollTlasProbe(nvrhi::IDevice* device) {
         nl::core::log::infoCh("scene", "tlas probe: seq=", ready, " t=", t);
 }
 
+// M14C1 诊断：place atlas 全 4 级 staging 回读轮询（--probe-place-readback）。
+// 同 pollTlasProbe 两帧延迟窗口；slot = parity（copy 帧 N parity p → 轮询帧
+// N+2 parity p 读回帧 N 数据）。每次成功 map 覆写落盘：uint32 levels(4) 头 +
+// 每级 [w h + h 行 RGBA32_FLOAT（rowPitch 对齐行）]。仅供离线对拍脚本消费。
+void Scene::pollPlaceReadback(nvrhi::IDevice* device) {
+    if (placeReadbackPath_.empty() || !placeReadbackStaging_[0][0] ||
+        placeReadbackSubmitted_ < 2 || !probeAtlas_[0][0])
+        return;
+    const std::uint32_t ready = placeReadbackSubmitted_ - 2;
+    const std::uint32_t slot = ready & 1u;
+    // 逐帧落盘（不覆写）：文件名带帧号，供跨 run 同帧对照与分叉帧序列分析。
+    const std::string frameTag = ".f" + std::to_string(ready);
+    std::ofstream f(placeReadbackPath_ + frameTag, std::ios::binary);
+    if (!f) return;
+    const std::uint32_t nLevels = 4;
+    f.write(reinterpret_cast<const char*>(&nLevels), sizeof(nLevels));
+    for (std::uint32_t level = 0; level < 4; ++level) {
+        size_t rowPitch = 0;
+        void* p = device->mapStagingTexture(placeReadbackStaging_[slot][level],
+                                            nvrhi::TextureSlice(),
+                                            nvrhi::CpuAccessMode::Read, &rowPitch);
+        if (!p) return;
+        const nvrhi::TextureDesc ad = probeAtlas_[0][level]->getDesc();
+        f.write(reinterpret_cast<const char*>(&ad.width), sizeof(ad.width));
+        f.write(reinterpret_cast<const char*>(&ad.height), sizeof(ad.height));
+        for (std::uint32_t y = 0; y < ad.height; ++y) {
+            const auto* row = reinterpret_cast<const std::uint8_t*>(p) + y * rowPitch;
+            f.write(reinterpret_cast<const char*>(row),
+                    static_cast<std::streamsize>(ad.width) * 16);
+        }
+        device->unmapStagingTexture(placeReadbackStaging_[slot][level]);
+    }
+    // gatherLinear_ 段：RGBA16F 全屏，落 <path>.gather（uint32 w/h + w*h×4 half）。
+    if (gatherReadbackStaging_[0] && gatherReadbackSubmitted_ >= 2) {
+        const std::uint32_t gReady = gatherReadbackSubmitted_ - 2;
+        const std::uint32_t gSlot = gReady & 1u;
+        size_t gPitch = 0;
+        void* gp = device->mapStagingTexture(gatherReadbackStaging_[gSlot],
+                                             nvrhi::TextureSlice(),
+                                             nvrhi::CpuAccessMode::Read, &gPitch);
+        if (gp) {
+            const nvrhi::TextureDesc gd = gatherLinear_->getDesc();
+            std::ofstream gf(placeReadbackPath_ + frameTag + ".gather", std::ios::binary);
+            if (gf) {
+                const std::uint32_t dims[2] = { gd.width, gd.height };
+                gf.write(reinterpret_cast<const char*>(dims), sizeof(dims));
+                for (std::uint32_t y = 0; y < gd.height; ++y) {
+                    const auto* row = reinterpret_cast<const std::uint8_t*>(gp) + y * gPitch;
+                    gf.write(reinterpret_cast<const char*>(row),
+                             static_cast<std::streamsize>(gd.width) * 8);
+                }
+            }
+            device->unmapStagingTexture(gatherReadbackStaging_[gSlot]);
+        }
+    }
+    // hdrSceneColor_ 段：RGBA16F 全屏，落 <path>.hdr。
+    if (hdrReadbackStaging_[0] && hdrReadbackSubmitted_ >= 2) {
+        const std::uint32_t hReady = hdrReadbackSubmitted_ - 2;
+        const std::uint32_t hSlot = hReady & 1u;
+        size_t hPitch = 0;
+        void* hp = device->mapStagingTexture(hdrReadbackStaging_[hSlot],
+                                             nvrhi::TextureSlice(),
+                                             nvrhi::CpuAccessMode::Read, &hPitch);
+        if (hp) {
+            const nvrhi::TextureDesc hd = hdrSceneColor_->getDesc();
+            std::ofstream hf(placeReadbackPath_ + frameTag + ".hdr", std::ios::binary);
+            if (hf) {
+                const std::uint32_t dims[2] = { hd.width, hd.height };
+                hf.write(reinterpret_cast<const char*>(dims), sizeof(dims));
+                for (std::uint32_t y = 0; y < hd.height; ++y) {
+                    const auto* row = reinterpret_cast<const std::uint8_t*>(hp) + y * hPitch;
+                    hf.write(reinterpret_cast<const char*>(row),
+                             static_cast<std::streamsize>(hd.width) * 8);
+                }
+            }
+            device->unmapStagingTexture(hdrReadbackStaging_[hSlot]);
+        }
+    }
+    // irradAtlas_ 段：RGBA16F × 4 级，落 <path>.f{n}.irrad（levels 头同 place 格式）。
+    if (irradReadbackStaging_[0][0] && irradReadbackSubmitted_ >= 2) {
+        const std::uint32_t iReady = irradReadbackSubmitted_ - 2;
+        const std::uint32_t iSlot = iReady & 1u;
+        const std::string iTag = ".f" + std::to_string(iReady) + ".irrad";
+        std::ofstream inf(placeReadbackPath_ + iTag, std::ios::binary);
+        if (inf) {
+            const std::uint32_t nLevels = 4;
+            inf.write(reinterpret_cast<const char*>(&nLevels), sizeof(nLevels));
+            for (std::uint32_t level = 0; level < 4; ++level) {
+                size_t iP = 0;
+                void* ip = device->mapStagingTexture(irradReadbackStaging_[iSlot][level],
+                                                     nvrhi::TextureSlice(),
+                                                     nvrhi::CpuAccessMode::Read, &iP);
+                if (!ip) return;
+                const nvrhi::TextureDesc ad = irradAtlas_[level]->getDesc();
+                inf.write(reinterpret_cast<const char*>(&ad.width), sizeof(ad.width));
+                inf.write(reinterpret_cast<const char*>(&ad.height), sizeof(ad.height));
+                for (std::uint32_t y = 0; y < ad.height; ++y) {
+                    const auto* row = reinterpret_cast<const std::uint8_t*>(ip) + y * iP;
+                    inf.write(reinterpret_cast<const char*>(row),
+                              static_cast<std::streamsize>(ad.width) * 8);
+                }
+                device->unmapStagingTexture(irradReadbackStaging_[iSlot][level]);
+            }
+        }
+    }
+    // probeDepth_ 段：D32 单通道 float，落 <path>.f{n}.depth（uint32 w/h + w*h float）。
+    if (depthReadbackStaging_[0] && depthReadbackSubmitted_ >= 2) {
+        const std::uint32_t dReady = depthReadbackSubmitted_ - 2;
+        const std::uint32_t dSlot = dReady & 1u;
+        size_t dP = 0;
+        void* dp = device->mapStagingTexture(depthReadbackStaging_[dSlot],
+                                             nvrhi::TextureSlice(),
+                                             nvrhi::CpuAccessMode::Read, &dP);
+        if (dp) {
+            const nvrhi::TextureDesc dd = probeDepth_->getDesc();
+            std::ofstream df(placeReadbackPath_ + ".f" + std::to_string(dReady) + ".depth",
+                             std::ios::binary);
+            if (df) {
+                const std::uint32_t dims[2] = { dd.width, dd.height };
+                df.write(reinterpret_cast<const char*>(dims), sizeof(dims));
+                for (std::uint32_t y = 0; y < dd.height; ++y) {
+                    const auto* row = reinterpret_cast<const std::uint8_t*>(dp) + y * dP;
+                    df.write(reinterpret_cast<const char*>(row),
+                             static_cast<std::streamsize>(dd.width) * 4);
+                }
+            }
+            device->unmapStagingTexture(depthReadbackStaging_[dSlot]);
+        }
+    }
+}
+
 // ============================================================================
 // M8.2（S8.2）：Ray Query 调试射线闭环（S8-PLAN M8.2 t1~t3）
 // compute 每像素从相机发 1 条射线打 TLAS（bevy_solari trace_ray 口径：TMin
@@ -2481,14 +2806,14 @@ bool Scene::initRtPresent(nvrhi::IDevice* device, const char* shaderSuffix,
                           std::string& outError) {
     rtDevice_ = device;
     auto rtPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/rt." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/rt." + artifact + "." + shaderSuffix;
     };
     auto loadPresent = [&](const char* artifact, nvrhi::ShaderType type,
                            nvrhi::ShaderHandle& out) -> bool {
         std::vector<std::uint8_t> blob;
         if (!readFileBytes(rtPath(artifact).c_str(), blob)) {
             outError = std::string("failed to load rt shader ") + artifact +
-                       " (" + shaderSuffix + ") from " NL_SHADER_DIR;
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc desc;
@@ -2514,11 +2839,20 @@ bool Scene::initRtPresent(nvrhi::IDevice* device, const char* shaderSuffix,
 
     // T0：blit / tonemap 布局（每 pass 单一 BindingSet，§2.7；shift 沿用 §2.5 set 0）。
     // t0 = 只读 SRV（blit 绑 rtTarget_、tonemap 绑 hdrSceneColor_）。
+    // M-NL0：tonemap 扩 t2（bloomA_ 复合 SRV）+ b2（BloomConstants）——M15.0 先例：
+    // layout/set 无条件扩槽，旗标关 = 权重 0 复合恒等，缺省态 bytes 保形。
     nvrhi::BindingLayoutDesc t0LayoutDesc;
     t0LayoutDesc.setVisibility(nvrhi::ShaderType::All)
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0));
     blitLayout_ = device->createBindingLayout(t0LayoutDesc);
-    tonemapLayout_ = device->createBindingLayout(t0LayoutDesc);
+    nvrhi::BindingLayoutDesc tmLayoutDesc;
+    tmLayoutDesc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2))
+        .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+    tonemapLayout_ = device->createBindingLayout(tmLayoutDesc);
     if (!blitLayout_ || !tonemapLayout_) {
         outError = "createBindingLayout failed for T0 blit/tonemap";
         return false;
@@ -2587,6 +2921,34 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
     const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
     cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::ShaderResource);
+    // M-NL0/M-NL1：tonemap set 无条件绑 BloomConstants（b2）——volatile CB 必须
+    // 在绑定前每帧全量写（未写先绑 = NVRHI validation error，M-NL0 教训）。
+    // 32B = {threshold, bloomWeight, 1/halfW, 1/halfH} + {godraysWeight, 0,0,0}；
+    // 旗标关 = 权重 0 → psTonemap 复合 IEEE 恒等（bytes 保形）。
+    {
+        const float halfW = (t0W_ > 0) ? 1.0f / static_cast<float>((t0W_ + 1u) / 2u) : 0.0f;
+        const float halfH = (t0H_ > 0) ? 1.0f / static_cast<float>((t0H_ + 1u) / 2u) : 0.0f;
+        const float bc[8] = {
+            bloomThreshold_, bloomEnable_ ? bloomWeight_ : 0.0f,
+            bloomEnable_ ? halfW : 0.0f, bloomEnable_ ? halfH : 0.0f,
+            (godraysEnable_ && godLightVisible_) ? godraysWeight_ : 0.0f,
+            0.0f, 0.0f, 0.0f};
+        cmd->writeBuffer(bloomConstants_, bc, sizeof(bc));
+    }
+    // M-NL0：bloom 链（extract→blurH→blurV ping-pong），旗标关 = 整体跳过
+    //（hdr 已是 SRV 态，直通路径与改动前逐指令一致）。失败不拦路：回落无 bloom。
+    if (bloomEnable_) {
+        std::string bloomErr;
+        if (!applyBloom(cmd, viewport, bloomErr))
+            nl::core::log::deviceError("bloom", bloomErr);
+    }
+    // M-NL1：godrays 链（遮挡预渲 → radial blur），旗标开 + 当帧光源可见才进；
+    // 失败不拦路（log 后回落；accum 残帧 × 权重，1 帧陈旧可接受）。
+    if (godraysEnable_ && godLightVisible_) {
+        std::string grErr;
+        if (!applyGodRays(cmd, grErr))
+            nl::core::log::deviceError("godrays", grErr);
+    }
     if (!tonemapPSO_) {
         const nvrhi::FramebufferInfo info = framebuffer->getFramebufferInfo();
         nvrhi::GraphicsPipelineDesc pDesc;
@@ -2615,6 +2977,283 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
     nvrhi::DrawArguments vargs; vargs.setVertexCount(4);   // triangle-strip 覆盖四边形
     noteDraw();  // M-TR0 K1: draw-call counter
     cmd->draw(vargs);
+    return true;
+}
+
+// M-NL0：bloom 链（--bloom）。前提：hdrSceneColor_ 已处于 SRV（presentTonemap
+// 开头已转）；旗标关时本函数整体不进（零状态变化 + 复合恒等，bytes 保形）。
+// 状态序（§2.15/§2.19，A/B 不设 permanent，每帧 beginTracking 声明上帧末态 SRV，
+// 创建态 SRV+keepInitialState 与之对齐避首帧 ECL 错位——hdr 同款纪律）：
+//   A: SRV → RT(extract 写) → SRV(blurH 读) → RT(blurV 写) → SRV(复合读，收尾)
+//   B: SRV → RT(blurH 写) → SRV(blurV 读)
+// 半分辨率 pass 的 viewport = 半尺寸（fb 匹配，否则光栅化错位）；uv 仍 [0,1] 归一。
+bool Scene::applyBloom(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                       std::string& outError) {
+    if (!bloomA_ || !bloomB_ || !bloomFbA_ || !bloomFbB_ || !bloomConstants_ ||
+        !bloomSetHdr_ || !bloomSetA_ || !bloomSetB_ || !bloomLayout_) {
+        outError = "applyBloom: resources not ready";
+        return false;
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                             0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    const std::uint32_t halfW = (t0W_ + 1u) / 2u;
+    const std::uint32_t halfH = (t0H_ + 1u) / 2u;
+    nvrhi::Viewport halfVp;
+    halfVp.minX = 0.f; halfVp.minY = 0.f;
+    halfVp.maxX = static_cast<float>(halfW);
+    halfVp.maxY = static_cast<float>(halfH);
+    halfVp.minZ = 0.f; halfVp.maxZ = 1.f;
+    // volatile CB（b2 g_bloom）改由 presentTonemap 统一全量写（32B 含 g_gr）——
+    // 本函数只画（M-NL1：单一写点防 volatile 多版本半写）。
+
+    cmd->beginTrackingTextureState(bloomA_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->beginTrackingTextureState(bloomB_, allSub, nvrhi::ResourceStates::ShaderResource);
+    // 三 PSO 懒建（t0Device_，blit 同款全屏拷贝 renderState：关深度/模板 + None cull）。
+    if (!bloomExtractPSO_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsRtPresent_)
+             .setFragmentShader(psBloomExtract_)
+             .addBindingLayout(bloomExtractLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        bloomExtractPSO_ = t0Device_->createGraphicsPipeline(pDesc, bloomFbA_->getFramebufferInfo());
+        if (!bloomExtractPSO_) { outError = "createGraphicsPipeline failed for bloom extract"; return false; }
+    }
+    if (!bloomBlurHPSO_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsRtPresent_)
+             .setFragmentShader(psBloomBlurH_)
+             .addBindingLayout(bloomLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        bloomBlurHPSO_ = t0Device_->createGraphicsPipeline(pDesc, bloomFbB_->getFramebufferInfo());
+        if (!bloomBlurHPSO_) { outError = "createGraphicsPipeline failed for bloom blurH"; return false; }
+    }
+    if (!bloomBlurVPSO_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsRtPresent_)
+             .setFragmentShader(psBloomBlurV_)
+             .addBindingLayout(bloomLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        bloomBlurVPSO_ = t0Device_->createGraphicsPipeline(pDesc, bloomFbA_->getFramebufferInfo());
+        if (!bloomBlurVPSO_) { outError = "createGraphicsPipeline failed for bloom blurV"; return false; }
+    }
+    // extract：hdr(t0 SRV) → A(RT)
+    cmd->setTextureState(bloomA_, allSub, nvrhi::ResourceStates::RenderTarget);
+    {
+        nvrhi::GraphicsState pstate;
+        pstate.setPipeline(bloomExtractPSO_).setFramebuffer(bloomFbA_)
+              .addBindingSet(bloomSetHdr_);
+        pstate.viewport.addViewportAndScissorRect(halfVp);
+        cmd->setGraphicsState(pstate);
+        nvrhi::DrawArguments vargs; vargs.setVertexCount(4);
+        noteDraw();
+        cmd->draw(vargs);
+    }
+    // blurH：A(SRV) → B(RT)
+    cmd->setTextureState(bloomA_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(bloomB_, allSub, nvrhi::ResourceStates::RenderTarget);
+    {
+        nvrhi::GraphicsState pstate;
+        pstate.setPipeline(bloomBlurHPSO_).setFramebuffer(bloomFbB_)
+              .addBindingSet(bloomSetA_);
+        pstate.viewport.addViewportAndScissorRect(halfVp);
+        cmd->setGraphicsState(pstate);
+        nvrhi::DrawArguments vargs; vargs.setVertexCount(4);
+        noteDraw();
+        cmd->draw(vargs);
+    }
+    // blurV：B(SRV) → A(RT)
+    cmd->setTextureState(bloomB_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(bloomA_, allSub, nvrhi::ResourceStates::RenderTarget);
+    {
+        nvrhi::GraphicsState pstate;
+        pstate.setPipeline(bloomBlurVPSO_).setFramebuffer(bloomFbA_)
+              .addBindingSet(bloomSetB_);
+        pstate.viewport.addViewportAndScissorRect(halfVp);
+        cmd->setGraphicsState(pstate);
+        nvrhi::DrawArguments vargs; vargs.setVertexCount(4);
+        noteDraw();
+        cmd->draw(vargs);
+    }
+    // 收尾：A → SRV（tonemap t2 复合读 + 下帧 beginTracking 声明对齐）；B 保持 SRV。
+    cmd->setTextureState(bloomA_, allSub, nvrhi::ResourceStates::ShaderResource);
+    return true;
+}
+
+// M-NL1：godrays 三段链（--godrays + 当帧最强点光源可见才被调用）。前提：
+// hdrSceneColor_ 已 SRV（presentTonemap 开头）；occl/quad 写 godMask_+godDepth_，
+// radial 写 godAccum_（tonemap t3 复合读）。状态序（§2.15/§2.19，不设 permanent，
+// 帧首 beginTracking 声明上帧末态；创建态 SRV/DepthWrite+keepInitialState 对齐）：
+//   mask:  SRV → RT(quad 白 + occl 黑) → SRV(radial 读，收尾)
+//   depth: DepthRead → DepthWrite(clear + quad/occl) → DepthRead(收尾)
+//   accum: SRV → RT(radial 写) → SRV(tonemap 复合读，收尾)
+// 半分辨率 viewport 与 fb 匹配（applyBloom 同款）。几何 pass 复用 shadowLightCB_
+//（b0 = 当帧相机 mvp——阴影 pass 已写完，重写安全；volatile 每写一版，版本数
+// = shadowCount_+2 ≤ 16）与 batch.shadowSet（t5 实例）——零新 batch set。
+bool Scene::applyGodRays(nvrhi::ICommandList* cmd, std::string& outError) {
+    if (!godMask_ || !godAccum_ || !godDepth_ || !godMaskFb_ || !godAccumFb_ ||
+        !godCB_ || !godQuadSet_ || !godRadialSet_ || !godQuadLayout_ || !godRadialLayout_ ||
+        !vsShadow_ || !shadowInputLayout_ || !shadowBindingLayout_ || !shadowLightCB_ ||
+        !psGodraysBlack_ || !vsGodraysQuad_ || !psGodraysQuad_ ||
+        !vsGodraysFull_ || !psGodraysRadial_) {
+        outError = "applyGodRays: resources not ready";
+        return false;
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                             0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    const std::uint32_t halfW = (t0W_ + 1u) / 2u;
+    const std::uint32_t halfH = (t0H_ + 1u) / 2u;
+    nvrhi::Viewport halfVp;
+    halfVp.minX = 0.f; halfVp.minY = 0.f;
+    halfVp.maxX = static_cast<float>(halfW);
+    halfVp.maxY = static_cast<float>(halfH);
+    halfVp.minZ = 0.f; halfVp.maxZ = 1.f;
+
+    // volatile CB（GodraysConstants 64B，godrays.slang b0）：
+    //   A = {weight(记账，复合端生效), density 0.9, decay 0.96, exposure 0.1}
+    //   B = {lightUv.xy, radNdcX, radNdcY}
+    //   C = {color.rgb, lightNdcX}   D = {lightNdcY, lightNdcZ, 0, 0}
+    //（density 是采样路径长度系数：<1 时 32 步穿不到发射体 → 无光束
+    //（侧视实测教训）；0.9 = 采样覆盖 90% 路径成束。exposure 三轮收敛。）
+    const float gr[16] = {
+        godraysWeight_, 0.9f, 0.96f, 0.1f,
+        godLightUv_[0], godLightUv_[1], godLightRadNdc_[0], godLightRadNdc_[1],
+        godLightColor_[0], godLightColor_[1], godLightColor_[2], godLightNdc_[0],
+        godLightNdc_[1], godLightNdc_[2], 0.0f, 0.0f};
+    cmd->writeBuffer(godCB_, gr, sizeof(gr));
+
+    // ---- 三 PSO 懒建（布局与 shader 静态引用严格对齐——M15.0 铁律）：
+    //   godQuadPSO_   = vsGodraysQuad/psGodraysQuad，{b0}，深度 Always+写深
+    //   godOcclPSO_   = vsShadow_/psGodraysBlack_，{b0,t5}，深度 LessOrEqual+不写深
+    //   godRadialPSO_ = vsGodraysFull/psGodraysRadial，{b0,t0,s0}，关深度
+    if (!godQuadPSO_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsGodraysQuad_)
+             .setFragmentShader(psGodraysQuad_)
+             .addBindingLayout(godQuadLayout_);   // 无 input layout（SV_VertexID 生成，blit 同款）
+        pDesc.renderState.rasterState
+            .setFrontCounterClockwise(true)
+            .setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .enableDepthTest()
+            .enableDepthWrite()
+            .setDepthFunc(nvrhi::ComparisonFunc::Always)
+            .disableStencil();
+        godQuadPSO_ = t0Device_->createGraphicsPipeline(pDesc, godMaskFb_->getFramebufferInfo());
+        if (!godQuadPSO_) { outError = "createGraphicsPipeline failed for godrays quad"; return false; }
+    }
+    if (!godOcclPSO_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+             .setInputLayout(shadowInputLayout_)
+             .setVertexShader(vsShadow_)
+             .setFragmentShader(psGodraysBlack_)
+             .addBindingLayout(shadowBindingLayout_);
+        pDesc.renderState.rasterState
+            .setFrontCounterClockwise(true)
+            .setFillMode(nvrhi::RasterFillMode::Solid)
+            .setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .enableDepthTest()
+            .disableDepthWrite()
+            .setDepthFunc(nvrhi::ComparisonFunc::LessOrEqual)
+            .disableStencil();
+        godOcclPSO_ = t0Device_->createGraphicsPipeline(pDesc, godMaskFb_->getFramebufferInfo());
+        if (!godOcclPSO_) { outError = "createGraphicsPipeline failed for godrays occl"; return false; }
+    }
+    if (!godRadialPSO_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsGodraysFull_)
+             .setFragmentShader(psGodraysRadial_)
+             .addBindingLayout(godRadialLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        godRadialPSO_ = t0Device_->createGraphicsPipeline(pDesc, godAccumFb_->getFramebufferInfo());
+        if (!godRadialPSO_) { outError = "createGraphicsPipeline failed for godrays radial"; return false; }
+    }
+
+    // ---- pass 1：遮挡预渲（mask 清黑 → 光源 quad 渲白 → 几何渲染黑）。
+    cmd->beginTrackingTextureState(godMask_, allSub, nvrhi::ResourceStates::ShaderResource);
+    // godDepth_：keepInitialState=DepthWrite 永驻态（t0Depth_ 同款——声明恒为
+    // DepthWrite、末态不改；每帧本 pass 先行 clear 1.0）。
+    cmd->beginTrackingTextureState(godDepth_, allSub, nvrhi::ResourceStates::DepthWrite);
+    cmd->clearTextureFloat(godMask_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+    cmd->clearDepthStencilTexture(godDepth_, allSub, true, 1.0f, false, 0);
+    cmd->setTextureState(godMask_, allSub, nvrhi::ResourceStates::RenderTarget);
+    cmd->setTextureState(godDepth_, allSub, nvrhi::ResourceStates::DepthWrite);
+    // 光源 quad（白，深度 = 光源 NDC z，Always + 写深——后续几何用 LESS 区分前后）。
+    {
+        nvrhi::GraphicsState pstate;
+        pstate.setPipeline(godQuadPSO_).setFramebuffer(godMaskFb_)
+              .addBindingSet(godQuadSet_);
+        pstate.viewport.addViewportAndScissorRect(halfVp);
+        cmd->setGraphicsState(pstate);
+        nvrhi::DrawArguments vargs; vargs.setVertexCount(4);
+        noteDraw();
+        cmd->draw(vargs);
+    }
+    // 场景几何渲染黑（vsShadow + 黑 PS；深度测试 LessOrEqual——光源前的遮挡体
+    // 覆盖白 quad，光源后的几何测试失败不遮——GPU Gems 3 正确性关键）。
+    // b0 = 当帧相机 mvp（shadowLightCB_ 重写；阴影 pass 本帧已写完）。
+    {
+        SceneConstants ocb{};
+        std::memcpy(ocb.mvp, godViewProj_, sizeof(ocb.mvp));
+        cmd->writeBuffer(shadowLightCB_, &ocb, sizeof(ocb));
+    }
+    for (const SceneMeshBatch& b : sceneBatches_) {
+        nvrhi::GraphicsState state;
+        state.setPipeline(godOcclPSO_)
+             .setFramebuffer(godMaskFb_)
+             .addBindingSet(b.shadowSet)
+             .addVertexBuffer(nvrhi::VertexBufferBinding()
+                 .setBuffer(b.vb).setSlot(0).setOffset(0))
+             .setIndexBuffer(nvrhi::IndexBufferBinding()
+                 .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+        state.viewport.addViewportAndScissorRect(halfVp);
+        cmd->setGraphicsState(state);
+        nvrhi::DrawArguments args;
+        args.setVertexCount(b.indexCount)
+            .setInstanceCount(b.instanceCount);
+        noteDraw();
+        cmd->drawIndexed(args);
+    }
+    // ---- pass 2：radial blur（mask SRV → accum RT）。
+    cmd->setTextureState(godMask_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->beginTrackingTextureState(godAccum_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(godAccum_, allSub, nvrhi::ResourceStates::RenderTarget);
+    {
+        nvrhi::GraphicsState pstate;
+        pstate.setPipeline(godRadialPSO_).setFramebuffer(godAccumFb_)
+              .addBindingSet(godRadialSet_);
+        pstate.viewport.addViewportAndScissorRect(halfVp);
+        cmd->setGraphicsState(pstate);
+        nvrhi::DrawArguments vargs; vargs.setVertexCount(4);
+        noteDraw();
+        cmd->draw(vargs);
+    }
+    // 收尾：mask/accum → SRV（radial 读 + tonemap t3 复合读 + 下帧声明对齐）；
+    // depth 保持 DepthWrite 永驻态（下帧声明对齐，t0Depth_ 同款）。
+    cmd->setTextureState(godMask_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(godAccum_, allSub, nvrhi::ResourceStates::ShaderResource);
     return true;
 }
 
@@ -2660,11 +3299,11 @@ bool Scene::initShadow(nvrhi::IDevice* device, const char* shaderSuffix,
     // 不碰 BLAS / TLAS / rtComputeSet_。
     if (!initRtPresent(device, shaderSuffix, outError)) return false;
 
-    const std::string csPath = std::string(NL_SHADER_DIR) + "/direct.cs." + shaderSuffix;
+    const std::string csPath = nl::core::paths::shaderDir() + "/direct.cs." + shaderSuffix;
     std::vector<std::uint8_t> blob;
     if (!readFileBytes(csPath.c_str(), blob)) {
         outError = "failed to load direct.cs (" + std::string(shaderSuffix) +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc desc;
@@ -2675,11 +3314,11 @@ bool Scene::initShadow(nvrhi::IDevice* device, const char* shaderSuffix,
     // M15.1：csDirectVsm（direct.csvsm）——--vsm 直光 pass 专用 blob。拆双入口
     // （2026-11-13 用户拍板 B）：纯净 csDirect blob 与 s9 冻结基线 bytes 一致，
     // VSM 查表代码（b6/t14/t15）隔离进 csvsm，重编译扰动不再波及关闭帧。
-    const std::string csvsmPath = std::string(NL_SHADER_DIR) + "/direct.csvsm." + shaderSuffix;
+    const std::string csvsmPath = nl::core::paths::shaderDir() + "/direct.csvsm." + shaderSuffix;
     std::vector<std::uint8_t> csvsmBlob;
     if (!readFileBytes(csvsmPath.c_str(), csvsmBlob)) {
         outError = "failed to load direct.csvsm (" + std::string(shaderSuffix) +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     csDirectVsm_ = device->createShader(desc, csvsmBlob.data(), csvsmBlob.size());
@@ -2706,6 +3345,7 @@ bool Scene::initShadow(nvrhi::IDevice* device, const char* shaderSuffix,
     nvrhi::BindingLayoutDesc cDesc;
     addResolveLayoutItems(cDesc);
     cDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(3))
+         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(7))   // M-WAT1：水体 CB 恒绑（DX12 漏槽 = PSO 建败）
          .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
          .addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(13));
     directComputeLayout_ = device->createBindingLayout(cDesc);
@@ -2715,6 +3355,7 @@ bool Scene::initShadow(nvrhi::IDevice* device, const char* shaderSuffix,
     nvrhi::BindingLayoutDesc cvDesc;
     addResolveLayoutItems(cvDesc);
     cvDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(3))
+          .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(7))   // M-WAT1 恒绑
           .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
           .addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(13))
           .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(6))
@@ -2762,14 +3403,14 @@ bool Scene::initRt(nvrhi::IDevice* device, const char* shaderSuffix,
 
     // ---- compute shader（hiz 模式 loadShader lambda 同款）----
     auto rtPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/rt." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/rt." + artifact + "." + shaderSuffix;
     };
     auto loadRtShader = [&](const char* artifact, nvrhi::ShaderType type,
                             nvrhi::ShaderHandle& out) -> bool {
         std::vector<std::uint8_t> blob;
         if (!readFileBytes(rtPath(artifact).c_str(), blob)) {
             outError = std::string("failed to load rt shader ") + artifact +
-                       " (" + shaderSuffix + ") from " NL_SHADER_DIR;
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc desc;
@@ -2836,6 +3477,17 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
     if (rtTarget_ && hdrSceneFb_ && rtW_ == w && rtH_ == h) return true;
     rtW_ = w;
     rtH_ = h;
+
+    // M-NL1：sampler_ 懒建兜底——tonemap set 无条件绑 s0（bloom/godrays 复合采样），
+    // scene 光栅路径此前不建 sampler（probe/rt 各 init 自建），首帧建 set 时为 null
+    // → NVRHI「Null resource bindings are not allowed for samplers」。各 init 已建
+    // 时守卫跳过（同型复用先例）。
+    if (!sampler_) {
+        nvrhi::SamplerDesc sDesc;
+        sDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Wrap);
+        sampler_ = device->createSampler(sDesc);
+        if (!sampler_) { outError = "createSampler failed for post-chain"; return false; }
+    }
 
     // 调试目标：RGBA32_FLOAT 全尺寸单 mip（DX12 typed UAV store / Vulkan mandatory
     // storage image 双后端安全）。initialState=UnorderedAccess + keepInitialState：
@@ -2936,15 +3588,87 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         if (!hdrSceneFb_) { outError = "createFramebuffer failed for hdrSceneFb"; return false; }
     }
 
+    // M-NL0：bloom 半分辨率 ping-pong（RGBA16_FLOAT——模糊中间值，无 FP32 往返
+    // 保形需求；不进 bytes 基线往返链）。创建态 SRV + keepInitialState（hdr 同款，
+    // 与帧首 beginTracking 声明的上帧末态对齐，否则首帧 DX12 ECL 布局错位）。
+    // 旗标关 = 全帧零绑定零状态变化（常驻 SRV），渲染路径零扰动。
+    {
+        const std::uint32_t bw = (w + 1u) / 2u;
+        const std::uint32_t bh = (h + 1u) / 2u;
+        nvrhi::TextureDesc bd;
+        bd.width = bw; bd.height = bh;
+        bd.format = nvrhi::Format::RGBA16_FLOAT;
+        bd.isRenderTarget = true;
+        bd.initialState = nvrhi::ResourceStates::ShaderResource;
+        bd.keepInitialState = true;
+        bd.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        bd.debugName = "BloomA";
+        bloomA_ = device->createTexture(bd);
+        bd.debugName = "BloomB";
+        bloomB_ = device->createTexture(bd);
+        if (!bloomA_ || !bloomB_) { outError = "createTexture failed for bloom"; return false; }
+        nvrhi::FramebufferDesc fa;
+        fa.addColorAttachment(bloomA_);
+        bloomFbA_ = device->createFramebuffer(fa);
+        nvrhi::FramebufferDesc fbB;
+        fbB.addColorAttachment(bloomB_);
+        bloomFbB_ = device->createFramebuffer(fbB);
+        if (!bloomFbA_ || !bloomFbB_) { outError = "createFramebuffer failed for bloom"; return false; }
+    }
+
+    // M-NL1：godrays 纹理（无条件建——tonemap set 无条件绑 godAccum_ t3，
+    // 旗标关也要资源在位；旗标关 = 全帧零状态变化 + 复合权重 0，保形同 bloom）。
+    // mask = R8_UNORM（0/1 二值遮挡）；accum = RGBA16F（radial 累积 >1）；深度 =
+    // D32 半分辨率（quad 写光源 NDC z，几何 LESS 区分前后）。
+    {
+        const std::uint32_t gw = (w + 1u) / 2u;
+        const std::uint32_t gh = (h + 1u) / 2u;
+        nvrhi::TextureDesc md;
+        md.width = gw; md.height = gh;
+        md.isRenderTarget = true;
+        md.initialState = nvrhi::ResourceStates::ShaderResource;
+        md.keepInitialState = true;
+        md.format = nvrhi::Format::R8_UNORM;
+        md.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+        md.debugName = "GodraysMask";
+        godMask_ = device->createTexture(md);
+        md.format = nvrhi::Format::RGBA16_FLOAT;
+        md.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        md.debugName = "GodraysAccum";
+        godAccum_ = device->createTexture(md);
+        nvrhi::TextureDesc gd;
+        gd.width = gw; gd.height = gh;
+        gd.format = nvrhi::Format::D32;
+        gd.isRenderTarget = true;
+        gd.initialState = nvrhi::ResourceStates::DepthWrite;
+        gd.keepInitialState = true;
+        gd.debugName = "GodraysDepth";
+        godDepth_ = device->createTexture(gd);
+        if (!godMask_ || !godAccum_ || !godDepth_) {
+            outError = "createTexture failed for godrays";
+            return false;
+        }
+        nvrhi::FramebufferDesc gf;
+        gf.addColorAttachment(godMask_);
+        gf.setDepthAttachment(godDepth_);
+        godMaskFb_ = device->createFramebuffer(gf);
+        nvrhi::FramebufferDesc ga;
+        ga.addColorAttachment(godAccum_);
+        godAccumFb_ = device->createFramebuffer(ga);
+        if (!godMaskFb_ || !godAccumFb_) { outError = "createFramebuffer failed for godrays"; return false; }
+    }
+
     // T0：raster 主路径不经 initRtPresent（那是 rt/shadow 的 init）——blit/tonemap
     // 的 shader 与 layout 在此懒建（rt/shadow 已建时 null 守卫跳过；SPIR-V 恒 main、
     // DX12 忽略 entryName，§2.4/§2.5）。raster 只用 tonemap（场景直渲 hdrSceneColor_），
     // blit 系一并备好供 rt/shadow 复用。
-    if (!vsRtPresent_ || !psBlitToHdr_ || !psTonemap_) {
+    if (!vsRtPresent_ || !psBlitToHdr_ || !psTonemap_ ||
+        !psBloomExtract_ || !psBloomBlurH_ || !psBloomBlurV_ ||
+        !psGodraysBlack_ || !vsGodraysQuad_ || !psGodraysQuad_ || !vsGodraysFull_ || !psGodraysRadial_) {
         nvrhi::ShaderDesc t0sdesc;
         auto loadT0Shader = [&](const char* artifact, nvrhi::ShaderType type,
                                 nvrhi::ShaderHandle& out) -> bool {
-            const std::string path = std::string(NL_SHADER_DIR) + "/rt." +
+            const std::string path = nl::core::paths::shaderDir() + "/rt." +
                                      artifact + "." + shaderSuffix_;
             std::vector<std::uint8_t> blob;
             if (!readFileBytes(path.c_str(), blob)) return false;
@@ -2954,8 +3678,33 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         };
         if (!loadT0Shader("vsrtpresent", nvrhi::ShaderType::Vertex, vsRtPresent_) ||
             !loadT0Shader("psblittohdr", nvrhi::ShaderType::Pixel, psBlitToHdr_) ||
-            !loadT0Shader("pstonemap", nvrhi::ShaderType::Pixel, psTonemap_)) {
-            outError = "failed to load T0 blit/tonemap shaders";
+            !loadT0Shader("pstonemap", nvrhi::ShaderType::Pixel, psTonemap_) ||
+            // M-NL0：bloom 三入口（artifact 名 = rt.psbloomextract/psbloomblurh/psbloomblurv）
+            !loadT0Shader("psbloomextract", nvrhi::ShaderType::Pixel, psBloomExtract_) ||
+            !loadT0Shader("psbloomblurh", nvrhi::ShaderType::Pixel, psBloomBlurH_) ||
+            !loadT0Shader("psbloomblurv", nvrhi::ShaderType::Pixel, psBloomBlurV_)) {
+            outError = "failed to load T0 blit/tonemap/bloom shaders";
+            return false;
+        }
+        // M-NL1：godrays 五入口（独立文件 godrays.slang；黑 PS 与 model.slang
+        // vsShadow 在 PSO 层配对，签名仅 SV_Position）。
+        auto loadGodShader = [&](const char* artifact, nvrhi::ShaderType type,
+                                 nvrhi::ShaderHandle& out) -> bool {
+            const std::string path = nl::core::paths::shaderDir() + "/godrays." +
+                                     artifact + "." + shaderSuffix_;
+            std::vector<std::uint8_t> blob;
+            if (!readFileBytes(path.c_str(), blob)) return false;
+            nvrhi::ShaderDesc gsdesc;
+            gsdesc.setShaderType(type).setEntryName("main");
+            out = device->createShader(gsdesc, blob.data(), blob.size());
+            return out != nullptr;
+        };
+        if (!loadGodShader("psgodraysblack", nvrhi::ShaderType::Pixel, psGodraysBlack_) ||
+            !loadGodShader("vsgodraysquad", nvrhi::ShaderType::Vertex, vsGodraysQuad_) ||
+            !loadGodShader("psgodraysquad", nvrhi::ShaderType::Pixel, psGodraysQuad_) ||
+            !loadGodShader("vsgodraysfull", nvrhi::ShaderType::Vertex, vsGodraysFull_) ||
+            !loadGodShader("psgodraysradial", nvrhi::ShaderType::Pixel, psGodraysRadial_)) {
+            outError = "failed to load godrays shaders";
             return false;
         }
     }
@@ -2964,11 +3713,82 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         t0LayoutDesc.setVisibility(nvrhi::ShaderType::All)
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0));
         blitLayout_ = device->createBindingLayout(t0LayoutDesc);
-        tonemapLayout_ = device->createBindingLayout(t0LayoutDesc);
+        // M-NL0：tonemap 扩 t2（bloomA_ 复合）+ b2（BloomConstants）+ s0（复合采样），
+        // M15.0 扩槽先例；布局与 psTonemap 静态引用（t0/t2/b2/s0）严格对齐。
+        nvrhi::BindingLayoutDesc tmLayoutDesc;
+        tmLayoutDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        tonemapLayout_ = device->createBindingLayout(tmLayoutDesc);
         if (!blitLayout_ || !tonemapLayout_) {
             outError = "createBindingLayout failed for T0 blit/tonemap";
             return false;
         }
+    }
+    // M-NL0：bloom 布局 + volatile CB（refConstants_ 同款 16B）。
+    // 布局与 shader 静态引用严格对齐（DX12 root sig 全绑定校验，漏槽 = PSO 失败
+    //——M15.0 实锤；extract 引 t0/b2、blur 引 t2/b2/s0、tonemap 引 t0/t2/b2/s0）。
+    if (!bloomLayout_ || !bloomExtractLayout_) {
+        nvrhi::BindingLayoutDesc beLayoutDesc;
+        beLayoutDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2));
+        bloomExtractLayout_ = device->createBindingLayout(beLayoutDesc);
+        nvrhi::BindingLayoutDesc bLayoutDesc;
+        bLayoutDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        bloomLayout_ = device->createBindingLayout(bLayoutDesc);
+        if (!bloomLayout_ || !bloomExtractLayout_) {
+            outError = "createBindingLayout failed for bloom";
+            return false;
+        }
+    }
+    if (!bloomConstants_) {
+        nvrhi::BufferDesc bcDesc;
+        // M-NL1：16→32B（g_bloom + g_gr 两 float4；CPU 每帧全量写 32B，铁律
+        // 「分配 ≥ 声明」——dxc 反汇编 cbuffer Size = 32 对齐）。
+        bcDesc.byteSize = 32;
+        bcDesc.isConstantBuffer = true;
+        bcDesc.isVolatile = true;
+        bcDesc.maxVersions = 16;
+        bcDesc.debugName = "BloomConstants";
+        bloomConstants_ = device->createBuffer(bcDesc);
+        if (!bloomConstants_) { outError = "createBuffer failed for bloom constants"; return false; }
+    }
+
+    // M-NL1：godrays 布局 + volatile CB（64B = 4×float4）。quad 引 b0；radial 引
+    // b0/t0/s0——布局与 shader 静态引用严格对齐（M15.0 漏槽铁律）；occl 几何
+    // pass 复用 shadowBindingLayout_（b0/t5）与 batch.shadowSet，不另建。
+    if (!godQuadLayout_ || !godRadialLayout_) {
+        nvrhi::BindingLayoutDesc gqLayoutDesc;
+        gqLayoutDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+        godQuadLayout_ = device->createBindingLayout(gqLayoutDesc);
+        nvrhi::BindingLayoutDesc grLayoutDesc;
+        grLayoutDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        godRadialLayout_ = device->createBindingLayout(grLayoutDesc);
+        if (!godQuadLayout_ || !godRadialLayout_) {
+            outError = "createBindingLayout failed for godrays";
+            return false;
+        }
+    }
+    if (!godCB_) {
+        nvrhi::BufferDesc gcDesc;
+        gcDesc.byteSize = 64;
+        gcDesc.isConstantBuffer = true;
+        gcDesc.isVolatile = true;
+        gcDesc.maxVersions = 16;
+        gcDesc.debugName = "GodraysConstants";
+        godCB_ = device->createBuffer(gcDesc);
+        if (!godCB_) { outError = "createBuffer failed for godrays constants"; return false; }
     }
 
     // M9.0 T5：compute set 依赖 tlas_（M8.1 每帧 rebuild 的同一对象），只有 rt
@@ -2994,11 +3814,55 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
     }
     if (!blitSet_) { outError = "createBindingSet failed for T0 blit"; return false; }
     {
+        // M-NL0：tonemap set 扩 t2 = bloomA_（复合源）+ b2 = BloomConstants
+        //（M15.0 无条件扩槽先例；旗标关时权重 0，采样结果 ×0 不改像素）。
+        // M-NL1：+t3 = godAccum_（godrays 复合源，同款无条件绑定 + 权重 0 保形）。
         nvrhi::BindingSetDesc td;
-        td.addItem(nvrhi::BindingSetItem::Texture_SRV(0, hdrSceneColor_));
+        td.addItem(nvrhi::BindingSetItem::Texture_SRV(0, hdrSceneColor_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(2, bloomA_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(3, godAccum_))
+           .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, bloomConstants_))
+           .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_));
         tonemapSet_ = device->createBindingSet(td, tonemapLayout_);
     }
     if (!tonemapSet_) { outError = "createBindingSet failed for T0 tonemap"; return false; }
+    // M-NL1：godrays set 两件——quad（b0 = godCB_）+ radial（b0/t0/s0）。
+    {
+        nvrhi::BindingSetDesc gq;
+        gq.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, godCB_));
+        godQuadSet_ = device->createBindingSet(gq, godQuadLayout_);
+        nvrhi::BindingSetDesc gr;
+        gr.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, godCB_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(0, godMask_))
+           .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_));
+        godRadialSet_ = device->createBindingSet(gr, godRadialLayout_);
+    }
+    if (!godQuadSet_ || !godRadialSet_) {
+        outError = "createBindingSet failed for godrays";
+        return false;
+    }
+    // M-NL0：bloom set 三件——extract（t0 = hdrSceneColor_，bloomExtractLayout_）
+    // + blur 源 A/B（t2，bloomLayout_）。
+    {
+        nvrhi::BindingSetDesc eh;
+        eh.addItem(nvrhi::BindingSetItem::Texture_SRV(0, hdrSceneColor_))
+           .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, bloomConstants_));
+        bloomSetHdr_ = device->createBindingSet(eh, bloomExtractLayout_);
+        nvrhi::BindingSetDesc sa;
+        sa.addItem(nvrhi::BindingSetItem::Texture_SRV(2, bloomA_))
+           .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, bloomConstants_))
+           .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_));
+        bloomSetA_ = device->createBindingSet(sa, bloomLayout_);
+        nvrhi::BindingSetDesc sb;
+        sb.addItem(nvrhi::BindingSetItem::Texture_SRV(2, bloomB_))
+           .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, bloomConstants_))
+           .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_));
+        bloomSetB_ = device->createBindingSet(sb, bloomLayout_);
+    }
+    if (!bloomSetHdr_ || !bloomSetA_ || !bloomSetB_) {
+        outError = "createBindingSet failed for bloom";
+        return false;
+    }
 
     // M9.2：reference 呈现 set（t1 SRV + b1 RefConstants），随 rtTarget_ 同步重建。
     if (reference_) {
@@ -3124,6 +3988,7 @@ void Scene::drawShadow(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffe
         nvrhi::BindingSetDesc sd;
         addResolveSetItems(sd);
         sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(3, directConstants_))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(7, waterConstants_))   // M-WAT1 恒绑
           .addItem(nvrhi::BindingSetItem::Texture_UAV(0, rtTarget_,
                                                       nvrhi::Format::RGBA32_FLOAT))
           .addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(13, tlas_));
@@ -3147,6 +4012,7 @@ void Scene::drawShadow(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffe
           // VSM 三槽（csDirectVsm blob 静态引用，布局漏槽 = PSO 失败 §2.7 口径）。
           // M15.1 b6 = 272B 采样常量（4 级 MVP）。
           .addItem(nvrhi::BindingSetItem::ConstantBuffer(6, vsmSampleConstants_))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(7, waterConstants_))   // M-WAT1 恒绑
           .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(14, vsmPageTable_))
           .addItem(nvrhi::BindingSetItem::Texture_SRV(15, vsmPagePool_));
         directVsmSet_ = rtDevice_->createBindingSet(sd, directVsmLayout_);
@@ -3163,6 +4029,7 @@ void Scene::drawShadow(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffe
     // shadow 参数：x = bias（世界尺度法线偏移，防 proxy 粗代理自遮挡）；y = tMax
     //（阴影射线有限最大距离，保精度；场景半径 ~1，50 足以覆盖全部遮挡物）。
     writeResolveConstants(cmd, params);
+    writeWaterConstants(cmd, params);   // M-WAT1：b7 恒写（volatile CB 写前用禁）
     // M-WEA2：[8..15] 雾 fogA=(density/height/wetness/0) + fogB=(地平线色 rgb/0)——
     // 天气关缺省 density=0/wetness=0 → T≡1 + 湿化恒等 → 逐像素 bytes 保形（Q-WE5 闸门）。
     // M-WEA3（Q-W3-1=A2）：fogA.z = 地面湿度（湿材质直光侧消费）。
@@ -3213,11 +4080,11 @@ bool Scene::initReference(nvrhi::IDevice* device, const char* shaderSuffix,
     if (!initRtPresent(device, shaderSuffix, outError)) return false;
 
     // csReference（direct.csref）：与 csDirect 同文件、同资源槽位族，仅入口不同。
-    const std::string csPath = std::string(NL_SHADER_DIR) + "/direct.csref." + shaderSuffix;
+    const std::string csPath = nl::core::paths::shaderDir() + "/direct.csref." + shaderSuffix;
     std::vector<std::uint8_t> blob;
     if (!readFileBytes(csPath.c_str(), blob)) {
         outError = "failed to load direct.csref (" + std::string(shaderSuffix) +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc desc;
@@ -3228,11 +4095,11 @@ bool Scene::initReference(nvrhi::IDevice* device, const char* shaderSuffix,
     // M10.3（Q14-1）：direct.csrefgi —— GI 参考入口。同文件同槽位族，绑定面与
     // csReference 完全一致（差异全在 RefConstants 32B 扩容段），管线同 layout。
     {
-        const std::string giPath = std::string(NL_SHADER_DIR) + "/direct.csrefgi." + shaderSuffix;
+        const std::string giPath = nl::core::paths::shaderDir() + "/direct.csrefgi." + shaderSuffix;
         std::vector<std::uint8_t> giBlob;
         if (!readFileBytes(giPath.c_str(), giBlob)) {
             outError = "failed to load direct.csrefgi (" + std::string(shaderSuffix) +
-                       ") from " NL_SHADER_DIR;
+                       ") from " + nl::core::paths::shaderDir();
             return false;
         }
         csReferenceGI_ = device->createShader(desc, giBlob.data(), giBlob.size());
@@ -3306,14 +4173,14 @@ bool Scene::initReference(nvrhi::IDevice* device, const char* shaderSuffix,
 
     // psRefPresent（rt.psrefpresent）：÷samplesDone 再 gamma 的全屏呈现（复用 vsRtPresent_）。
     auto rtPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/rt." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/rt." + artifact + "." + shaderSuffix;
     };
     auto loadRefPresent = [&](const char* artifact, nvrhi::ShaderType type,
                               nvrhi::ShaderHandle& out) -> bool {
         std::vector<std::uint8_t> pb;
         if (!readFileBytes(rtPath(artifact).c_str(), pb)) {
             outError = std::string("failed to load rt shader ") + artifact +
-                       " (" + shaderSuffix + ") from " NL_SHADER_DIR;
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc pdesc;
@@ -3393,6 +4260,7 @@ void Scene::drawReference(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
     }
 
     writeResolveConstants(cmd, params);
+    writeWaterConstants(cmd, params);   // M-WAT1：b7 恒写（volatile CB 写前用禁）
     // M-WEA2：[8..15] 雾 fogA=(density/height/wetness/0) + fogB=(地平线色 rgb/0)——
     // 天气关缺省 density=0/wetness=0 → T≡1 + 湿化恒等 → 逐像素 bytes 保形（Q-WE5 闸门）。
     // M-WEA3（Q-W3-1=A2）：fogA.z = 地面湿度（湿材质直光侧消费）。
@@ -3552,9 +4420,9 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
     if (!psCompare_ || !compareSet_) {
         if (!psCompare_) {
             std::vector<std::uint8_t> pb, vb;
-            const std::string psPath = std::string(NL_SHADER_DIR) + "/rt.pscompare." +
+            const std::string psPath = nl::core::paths::shaderDir() + "/rt.pscompare." +
                                        shaderSuffix_;
-            const std::string vsPath = std::string(NL_SHADER_DIR) + "/rt.vsrtpresent." +
+            const std::string vsPath = nl::core::paths::shaderDir() + "/rt.vsrtpresent." +
                                        shaderSuffix_;
             if (!readFileBytes(psPath.c_str(), pb) || !readFileBytes(vsPath.c_str(), vb)) {
                 nl::core::log::deviceError("compare", "failed to load rt.pscompare/vsrtpresent");
@@ -3643,6 +4511,227 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
 }
 
 // ============================================================================
+// M-RT0（S8.3）：后视镜 render-to-texture（--mirror，缺省整组不建）
+//   分工：drawMirror 复用 sceneBatches_ + pipelineSceneBack_ 把背面视角画进独立
+//   半分辨率 RT；presentMirror 用 rt.psmirror 把 RT 贴到屏幕右下角。
+//   格式勘误（Q3 默认 RGBA8 → 实做 RGBA32F）：scene PSO 锁 RGBA32F+D32，换格式
+//   要重建整套 PSO/set；同格式零新管线、半分辨率仍省 3/4 像素。
+//   状态纪律：mirrorTex_ 不设 permanent，逐帧 beginTracking(RenderTarget→SRV)，
+//   与 hdrSceneColor_ 同款（§2.15/§2.19）；深度自带、不碰后端永驻 depth_。
+// ============================================================================
+void Scene::drawMirror(nvrhi::ICommandList* cmd, const FrameParams& params,
+                       float viewportW, float viewportH, std::string& outError) {
+    if (!params.mirrorEnable || !sceneMode_ || sceneBatches_.empty() || !pipelineSceneBack_)
+        return;
+    nvrhi::IDevice* dev = t0Device_ ? t0Device_ : rtDevice_;
+    if (!dev) return;
+    if (mirrorFailed_) return;
+
+    const std::uint32_t w = std::max(1u, static_cast<std::uint32_t>(viewportW * 0.5f + 0.5f));
+    const std::uint32_t h = std::max(1u, static_cast<std::uint32_t>(viewportH * 0.5f + 0.5f));
+    if (mirrorTex_ && mirrorFb_ && mirrorW_ == w && mirrorH_ == h) {
+        // 复用；资源随视口 resize 懒重建（同 ensureRtTargets 口径）。
+    } else {
+        // 先释放旧句柄（device 存活期，S15 UAF 纪律）；逆序：fb → tex → depth。
+        mirrorFb_ = nullptr;
+        mirrorTex_ = nullptr;
+        mirrorDepth_ = nullptr;
+        mirrorW_ = w; mirrorH_ = h; mirrorTexSRV_ = false;
+
+        nvrhi::TextureDesc td;
+        td.width = w; td.height = h;
+        td.format = nvrhi::Format::RGBA32_FLOAT;   // 与 scene PSO hdrInfo 同格式（复用 pipelineSceneBack_）
+        td.isRenderTarget = true;
+        td.initialState = nvrhi::ResourceStates::ShaderResource;
+        td.keepInitialState = true;
+        td.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        td.debugName = "MirrorColor";
+        mirrorTex_ = dev->createTexture(td);
+        nvrhi::TextureDesc dd;
+        dd.width = w; dd.height = h;
+        dd.format = nvrhi::Format::D32;
+        dd.isRenderTarget = true;
+        dd.initialState = nvrhi::ResourceStates::DepthWrite;
+        dd.keepInitialState = true;
+        dd.setClearValue(nvrhi::Color(1.0f));
+        dd.debugName = "MirrorDepth";
+        mirrorDepth_ = dev->createTexture(dd);
+        if (!mirrorTex_ || !mirrorDepth_) {
+            nl::core::log::deviceError("mirror", "createTexture failed for mirror RT");
+            mirrorFailed_ = true; return;
+        }
+        nvrhi::FramebufferDesc fbd;
+        fbd.addColorAttachment(mirrorTex_);
+        fbd.setDepthAttachment(mirrorDepth_);
+        mirrorFb_ = dev->createFramebuffer(fbd);
+        if (!mirrorFb_) {
+            nl::core::log::deviceError("mirror", "createFramebuffer failed");
+            mirrorFailed_ = true; return;
+        }
+    }
+
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    // 状态范式严格照抄 beginHdrSceneTarget（双后端零错误验证过）：资源
+    // initialState=SRV+keepInitialState → 每帧列表开头恒 SRV，故 beginTracking
+    // 恒声明 SRV（不可用 mirrorTexSRV_ 条件值——首帧 false 会声明 RT 与真实
+    // 布局错位，DX12 ClearRenderTargetView 报 barrier access deviceErrors=2）。
+    cmd->beginTrackingTextureState(mirrorTex_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->clearTextureFloat(mirrorTex_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+    cmd->clearDepthStencilTexture(mirrorDepth_, nvrhi::TextureSubresourceSet(),
+                                  true, 1.0f, false, 0);
+    cmd->setTextureState(mirrorTex_, allSub, nvrhi::ResourceStates::RenderTarget);
+
+    // mirrorMvp 写进同一 constants_（主 pass 已完成，本帧不再画主场景，无冲突）。
+    // b2 阴影常量 / sceneLights 状态已由主 pass 登记，复用即可。
+    SceneConstants cb{};
+    std::memcpy(cb.mvp, params.mirrorMvp, sizeof(cb.mvp));
+    const float identity[16] = { 1.f,0.f,0.f,0.f, 0.f,1.f,0.f,0.f,
+                                 0.f,0.f,1.f,0.f, 0.f,0.f,0.f,1.f };
+    std::memcpy(cb.model, identity, sizeof(cb.model));
+    std::memcpy(cb.lightDir, params.lightDir, sizeof(cb.lightDir));
+    cmd->writeBuffer(constants_, &cb, sizeof(cb));
+
+    // 逐 batch 绘制（与 sceneMode 主 pass 完全同款，只换 fb + viewport + mvp）。
+    const nvrhi::Viewport mView(static_cast<float>(w), static_cast<float>(h));
+    for (const SceneMeshBatch& b : sceneBatches_) {
+        nvrhi::GraphicsState bs;
+        bs.setPipeline(pipelineSceneBack_)
+          .setFramebuffer(mirrorFb_)
+          .addBindingSet(b.set)
+          .addVertexBuffer(nvrhi::VertexBufferBinding()
+              .setBuffer(b.vb).setSlot(0).setOffset(0))
+          .setIndexBuffer(nvrhi::IndexBufferBinding()
+              .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+        bs.viewport.addViewportAndScissorRect(mView);
+        cmd->setGraphicsState(bs);
+        nvrhi::DrawArguments args;
+        args.setVertexCount(b.indexCount).setInstanceCount(b.instanceCount);
+        noteDraw();
+        cmd->drawIndexed(args);
+    }
+    mirrorTexSRV_ = false;   // 本列表末态 = RenderTarget（presentMirror 会切回 SRV）
+    static bool mirrorLogged = false;
+    if (!mirrorLogged) {
+        mirrorLogged = true;
+        nl::core::log::infoCh("mirror", "mirror pass ready: ", w, "x", h,
+                              " batches=", sceneBatches_.size());
+    }
+}
+
+void Scene::presentMirror(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
+                          const nvrhi::Viewport& fullViewport) {
+    // 调用守卫在 backend（仅 frame.mirrorEnable 时调）；本函数只查资源就绪。
+    if (!mirrorTex_ || !mirrorFb_ || !framebuffer || mirrorFailed_) return;
+    nvrhi::IDevice* dev = t0Device_ ? t0Device_ : rtDevice_;
+    if (!dev) return;
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    // mirrorTex_ 末态：drawMirror 收尾是 RenderTarget → 切 SRV 供 blit 采样。
+    cmd->setTextureState(mirrorTex_, allSub, nvrhi::ResourceStates::ShaderResource);
+    mirrorTexSRV_ = true;
+
+    if (!psMirror_ || !vsRtPresent_) {
+        // vsRtPresent_ 通常由 T0 ensurePipelines 加载；t0 回落直渲时可能为空，
+        // 这里照 compare 懒建范式补齐（两后端共用同一 ps/vs 字节码）。
+        std::vector<std::uint8_t> pb, vb;
+        const std::string psPath = nl::core::paths::shaderDir() + "/rt.psmirror." + shaderSuffix_;
+        if (!readFileBytes(psPath.c_str(), pb)) {
+            nl::core::log::deviceError("mirror", "failed to load rt.psmirror");
+            mirrorFailed_ = true; return;
+        }
+        nvrhi::ShaderDesc sd;
+        sd.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        if (!psMirror_) psMirror_ = dev->createShader(sd, pb.data(), pb.size());
+        if (!vsRtPresent_) {
+            const std::string vsPath = nl::core::paths::shaderDir() + "/rt.vsrtpresent." + shaderSuffix_;
+            if (readFileBytes(vsPath.c_str(), vb)) {
+                sd.setShaderType(nvrhi::ShaderType::Vertex);
+                vsRtPresent_ = dev->createShader(sd, vb.data(), vb.size());
+            }
+        }
+        if (!psMirror_ || !vsRtPresent_) {
+            nl::core::log::deviceError("mirror", "createShader failed"); mirrorFailed_ = true; return;
+        }
+    }
+    if (!mirrorSampler_) {
+        nvrhi::SamplerDesc samDesc;
+        samDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);
+        mirrorSampler_ = dev->createSampler(samDesc);
+        if (!mirrorSampler_) { mirrorFailed_ = true; return; }
+    }
+    if (!mirrorPresentLayout_) {
+        nvrhi::BindingLayoutDesc ld;
+        ld.setVisibility(nvrhi::ShaderType::All)
+          .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+          .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        mirrorPresentLayout_ = dev->createBindingLayout(ld);
+        if (!mirrorPresentLayout_) { mirrorFailed_ = true; return; }
+    }
+    if (!mirrorPresentSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, mirrorTex_))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, mirrorSampler_));
+        mirrorPresentSet_ = dev->createBindingSet(sd, mirrorPresentLayout_);
+        if (!mirrorPresentSet_) {
+            // mirrorTex_ 换了句柄（resize 重建）→ set 要跟着重建：先清再建。
+            mirrorPresentSet_ = nullptr;
+            sd = nvrhi::BindingSetDesc();
+            sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, mirrorTex_))
+              .addItem(nvrhi::BindingSetItem::Sampler(0, mirrorSampler_));
+            mirrorPresentSet_ = dev->createBindingSet(sd, mirrorPresentLayout_);
+            if (!mirrorPresentSet_) { mirrorFailed_ = true; return; }
+        }
+    }
+    if (!mirrorPresentPSO_) {
+        const nvrhi::FramebufferInfo info = framebuffer->getFramebufferInfo();
+        nvrhi::GraphicsPipelineDesc pd;
+        pd.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+          .setVertexShader(vsRtPresent_)
+          .setFragmentShader(psMirror_)
+          .addBindingLayout(mirrorPresentLayout_);
+        pd.renderState.rasterState
+          .setFrontCounterClockwise(true)
+          .setFillMode(nvrhi::RasterFillMode::Solid)
+          .setCullMode(nvrhi::RasterCullMode::None);
+        pd.renderState.depthStencilState.disableDepthTest().disableDepthWrite().disableStencil();
+        mirrorPresentPSO_ = dev->createGraphicsPipeline(pd, info);
+        if (!mirrorPresentPSO_) { mirrorFailed_ = true; return; }
+    }
+    nvrhi::GraphicsState gs;
+    gs.setPipeline(mirrorPresentPSO_).setFramebuffer(framebuffer).addBindingSet(mirrorPresentSet_);
+    // 右下角贴片 = 视口的 1/4 宽 × 1/4 高，留 2% 边距。
+    // NVRHI Viewport 的 y 向下增大（minY=屏幕顶），故底边 = maxY 一侧——
+    // 第一版误用 minY 锚把贴片放到了右上角（截图实测发现，此处勘误）。
+    const float w = fullViewport.maxX - fullViewport.minX;
+    const float h = fullViewport.maxY - fullViewport.minY;
+    const float mw = w * 0.25f, mh = h * 0.25f;
+    const float mx0 = fullViewport.maxX - mw - w * 0.02f;
+    const float my0 = fullViewport.maxY - mh - h * 0.02f;
+    const nvrhi::Viewport corner(mx0, mx0 + mw, my0, my0 + mh, 0.0f, 1.0f);
+    gs.viewport.addViewportAndScissorRect(corner);
+    cmd->setGraphicsState(gs);
+    nvrhi::DrawArguments vargs; vargs.setVertexCount(4);
+    noteDraw();
+    cmd->draw(vargs);
+}
+
+void Scene::shutdownMirror() {
+    // device 存活期释放（S15 UAF）；逆序：present set → PSO → shader → layout/sampler → fb → tex/depth。
+    mirrorPresentSet_ = nullptr;
+    mirrorPresentPSO_ = nullptr;
+    psMirror_ = nullptr;
+    mirrorPresentLayout_ = nullptr;
+    mirrorSampler_ = nullptr;
+    mirrorFb_ = nullptr;
+    mirrorTex_ = nullptr;
+    mirrorDepth_ = nullptr;
+    mirrorW_ = 0; mirrorH_ = 0;
+    mirrorTexSRV_ = false;
+    mirrorFailed_ = false;
+}
+
+// ============================================================================
 // M10.0（S10）：--mode probe-place —— 屏幕探针 cascade 布点（Q10-1/Q10-2 拍板
 // UE 口径）。复用面（S10-PLAN「复用决策」同 shadow/reference 口径）：
 //   * initVisbuf(pulling=true)：M7.1/7.2 全套 vis + 材质资源（M10.1 直光查表机器
@@ -3662,14 +4751,14 @@ bool Scene::initProbe(nvrhi::IDevice* device, const char* shaderSuffix,
     shaderSuffix_ = shaderSuffix;   // M-P3：dbgLines_.ensure 定位字节码（同 initRt）
 
     auto probePath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/" + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/" + artifact + "." + shaderSuffix;
     };
     auto loadShader = [&](const char* artifact, nvrhi::ShaderType type,
                           nvrhi::ShaderHandle& out) -> bool {
         std::vector<std::uint8_t> blob;
         if (!readFileBytes(probePath(artifact).c_str(), blob)) {
             outError = std::string("failed to load shader ") + artifact +
-                       " (" + shaderSuffix + ") from " NL_SHADER_DIR;
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc desc;
@@ -3691,6 +4780,16 @@ bool Scene::initProbe(nvrhi::IDevice* device, const char* shaderSuffix,
         !loadShader("filter_spatial.csfilterspatial", nvrhi::ShaderType::Compute, csFilterSpatial_) ||
         !loadShader("probe_viz.vsprobedots", nvrhi::ShaderType::Vertex, vsProbeDots_) ||
         !loadShader("probe_viz.psprobedots", nvrhi::ShaderType::Pixel, psProbeDots_))
+        return false;
+    // M14C1（S14-C）：自适应 Mark/Spawn 两入口（Q-C1A/C2A 拍板）——只在
+    // probe-adaptive 模式加载。2026-11-14 Vulkan teardown 崩溃根修（5/5
+    // C0000005，dmp = ComputePipeline destroy → nvoglv64 INVALID_POINTER_READ；
+    // vsm 同源 exe 无 M14C1 干净退出实锤 M14C1 新资源为根因）：非 adaptive
+    // 模式（probe/filter/restir）不再创建任何 Mark/Spawn 资源。
+    if (probeAdaptiveMode_ &&
+        (!loadShader("probe.csadaptivemark", nvrhi::ShaderType::Compute, csAdaptiveMark_) ||
+         !loadShader("probe.csadaptivespawn", nvrhi::ShaderType::Compute, csAdaptiveSpawn_) ||
+         !loadShader("probe.csadaptiveskyfixup", nvrhi::ShaderType::Compute, csAdaptiveSkyFixup_)))
         return false;
 
     // probeCB_（192B volatile）：布点 + viz 两管线共用一份 CB（全字段每帧覆写，
@@ -3735,7 +4834,7 @@ bool Scene::initProbe(nvrhi::IDevice* device, const char* shaderSuffix,
     // gatherCB_（144B volatile，M10.2 112B → M-WEA1 +2×float4 天穹）：probe_gather.slang 布局
     //（[0..15] invViewProj float4x4 / [16..19] eye / [20..23] params / [24..27] mat·MIN）。
     nvrhi::BufferDesc gcbDesc;
-    gcbDesc.byteSize = 176;   // M10.2：112→128B（+g_gLevels）；M-WEA1：128→160B（+天穹 2×float4）；M-WEA2：160→176B（+雾 1×float4）
+    gcbDesc.byteSize = 192;   // M10.2：112→128B（+g_gLevels）；M-WEA1：128→160B（+天穹 2×float4）；M-WEA2：160→176B（+雾 1×float4）；M14C1 merge 后：176→192B（+g_gAdaptive 1×float4，槽位 [44..47]，天气 [32..43] 在前）
     gcbDesc.isConstantBuffer = true;
     gcbDesc.isVolatile = true;
     gcbDesc.maxVersions = 16;
@@ -3779,6 +4878,66 @@ bool Scene::initProbe(nvrhi::IDevice* device, const char* shaderSuffix,
         .addItem(nvrhi::BindingLayoutItem::Texture_UAV(4));
     placeLayout_ = device->createBindingLayout(pDesc);
     if (!placeLayout_) { outError = "createBindingLayout failed for probe place"; return false; }
+
+    // ---- M14C1：csAdaptiveMark/csAdaptiveSpawn 布局（拆两套，见 scene.hpp
+    // 成员段注释：同一 mask buffer 双状态同 set = nvrhi 状态固化 → Mark UAV
+    // 写丢失）。Mark：b0 + t0 probeDepth + t2..t5 place atlas SRV（读候选
+    // corner）+ u5 mask UAV。Spawn：b0 + t0 + t6 mask SRV + u0..u3 atlas UAV。
+    // layout 项多于各 PSO 反射无害（root sig 反射铁律：漏了才建不了 PSO）。
+    // 只在 probe-adaptive 模式创建（2026-11-14 teardown 根修，见 shader 加载处）。
+    if (probeAdaptiveMode_) {
+    nvrhi::BindingLayoutDesc amDesc;
+    amDesc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(4))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(5))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(5));
+    adaptiveMarkLayout_ = device->createBindingLayout(amDesc);
+    if (!adaptiveMarkLayout_) { outError = "createBindingLayout failed for probe adaptive mark"; return false; }
+    nvrhi::BindingLayoutDesc asLDesc;
+    asLDesc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(6))
+        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
+        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1))
+        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(2))
+        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(3));
+    adaptiveSpawnLayout_ = device->createBindingLayout(asLDesc);
+    if (!adaptiveSpawnLayout_) { outError = "createBindingLayout failed for probe adaptive spawn"; return false; }
+
+    // ---- M14C3：csAdaptiveSkyFixup 布局。b0（probeCB_ 复用）+ t7..t10 irrad
+    // SRV + u0..u3 place atlas UAV（写 spawn 槽 probe.w）。槽位号与 probe.slang
+    // register 声明一一对应（t7..t10 只被 fixup 入口引用，其余入口 slang 消除）。
+    nvrhi::BindingLayoutDesc sfLDesc;
+    sfLDesc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+    for (std::uint32_t s = 7; s < 11; ++s)
+        sfLDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(s));
+    for (std::uint32_t s = 0; s < 4; ++s)
+        sfLDesc.addItem(nvrhi::BindingLayoutItem::Texture_UAV(s));
+    adaptiveSkyFixupLayout_ = device->createBindingLayout(sfLDesc);
+    if (!adaptiveSkyFixupLayout_) { outError = "createBindingLayout failed for probe adaptive sky fixup"; return false; }
+
+    // ---- M14C1：自适应 mask buffer（512 uint 过量分配：res_eff ≤ 16 时
+    // Σ res_l² = 256+64+16+4 = 340 ≤ 512）。CopyDest 起点与 keepInitialState =
+    // wc 表同款纪律：每帧 writeBuffer 清零（Mark 是 InterlockedMin 最小 idx 收敛语义），
+    // Mark require UAV 自动晋升、Spawn require SRV 自动转换、下帧回到 CopyDest。
+    {
+        nvrhi::BufferDesc mDesc;
+        mDesc.byteSize = 512 * 4;
+        mDesc.structStride = 4;
+        mDesc.canHaveUAVs = true;
+        mDesc.initialState = nvrhi::ResourceStates::CopyDest;
+        mDesc.keepInitialState = true;
+        mDesc.debugName = "ProbeAdaptiveMask";
+        adaptiveMask_ = device->createBuffer(mDesc);
+        if (!adaptiveMask_) { outError = "createBuffer failed for probe adaptive mask"; return false; }
+    }
+    } // probeAdaptiveMode_ guard（layout+mask buffer）
 
     // ---- dots 布局：b0 + t0..t4 SRV + t5..t8 irradiance SRV（M10.1）。
     nvrhi::BindingLayoutDesc dDesc;
@@ -3867,6 +5026,24 @@ bool Scene::initProbe(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     if (!placePSO_) { outError = "createComputePipeline failed for probe place"; return false; }
 
+    // ---- M14C1：自适应 Mark/Spawn PSO（各自 layout，见 scene.hpp 成员段）----
+    // 只在 probe-adaptive 模式创建（2026-11-14 Vulkan teardown 根修：非 adaptive
+    // 模式零新增资源；根因本体 = shutdown 清单漏登，本守卫是第二道防线）。
+    if (probeAdaptiveMode_) {
+        nvrhi::ComputePipelineDesc cpDesc;
+        cpDesc.setComputeShader(csAdaptiveMark_).addBindingLayout(adaptiveMarkLayout_);
+        adaptiveMarkPSO_ = device->createComputePipeline(cpDesc);
+        nvrhi::ComputePipelineDesc cpDesc2;
+        cpDesc2.setComputeShader(csAdaptiveSpawn_).addBindingLayout(adaptiveSpawnLayout_);
+        adaptiveSpawnPSO_ = device->createComputePipeline(cpDesc2);
+        // M14C3：fixup PSO（spawn 探针级天空质量门，PLAN §11 拍板 A）。
+        nvrhi::ComputePipelineDesc cpDesc3;
+        cpDesc3.setComputeShader(csAdaptiveSkyFixup_).addBindingLayout(adaptiveSkyFixupLayout_);
+        adaptiveSkyFixupPSO_ = device->createComputePipeline(cpDesc3);
+        if (!adaptiveMarkPSO_ || !adaptiveSpawnPSO_ || !adaptiveSkyFixupPSO_)
+            { outError = "createComputePipeline failed for probe adaptive"; return false; }
+    }
+
     {
         nvrhi::ComputePipelineDesc cpDesc;
         cpDesc.setComputeShader(csTrace_).addBindingLayout(traceLayout_);
@@ -3915,14 +5092,21 @@ bool Scene::ensureProbeTargets(nvrhi::IDevice* device, float viewportW, float vi
                                std::uint32_t baseRes, std::string& outError) {
     const std::uint32_t w = static_cast<std::uint32_t>(viewportW + 0.5f);
     const std::uint32_t h = static_cast<std::uint32_t>(viewportH + 0.5f);
-    const std::uint32_t res = baseRes < 4u ? 4u : (baseRes > 32u ? 32u : baseRes);
+    const std::uint32_t rawRes = baseRes < 4u ? 4u : (baseRes > 32u ? 32u : baseRes);
+    // M14C1（Q-C3B 拍板）：adaptive 模式均匀网格减半——res_eff = baseRes/2，
+    // atlas 高度 ×2（预留区），trace dispatch 线程数与 probe 模式恒等
+    //（(res_eff·10) × (2·res_eff·10) = (baseRes·10)²）。probe/filter/restir
+    // 模式 res = baseRes（保形：atlas 尺寸/绑定/dispatch 全不变）。
+    const std::uint32_t res = probeAdaptiveMode_ ? (rawRes >> 1u) : rawRes;
+    const std::uint32_t adaptiveId = probeAdaptiveMode_ ? 1u : 0u;
     if (w == 0 || h == 0) { outError = "probe: zero viewport"; return false; }
     if (probeDepth_ && velocityFb_ && probeW_ == w && probeH_ == h &&
-        probeBaseRes_ == res)
+        probeBaseRes_ == res && probeAdaptiveId_ == adaptiveId)
         return true;
     probeW_ = w;
     probeH_ = h;
     probeBaseRes_ = res;
+    probeAdaptiveId_ = adaptiveId;
 
     // probeDepth_（D32）：velocity prepass 的深度附件（写）+ csPlace 的 SRV（读）。
     // 不设 permanent——逐帧 DepthWrite↔SRV tracking（§2.15/§2.19；共享 backend
@@ -3958,7 +5142,10 @@ bool Scene::ensureProbeTargets(nvrhi::IDevice* device, float viewportW, float vi
             const std::uint32_t res_l = res >> level;
             nvrhi::TextureDesc aDesc;
             aDesc.width = res_l;
-            aDesc.height = res_l;
+            // M14C1（Q-C2A）：adaptive 模式高度 ×2——[0,res) 均匀区 +
+            // [res,2res) 预留区（Spawn 写自适应探针，槽位 (x, res+y) 与均匀
+            // 格位一一对应）。probe 模式高度 = res（保形）。
+            aDesc.height = probeAdaptiveMode_ ? (res_l * 2u) : res_l;
             aDesc.format = nvrhi::Format::RGBA32_FLOAT;   // typed UAV store 双后端安全（rtTarget_ 先例）
             aDesc.isUAV = true;
             aDesc.initialState = nvrhi::ResourceStates::ShaderResource;
@@ -3989,7 +5176,8 @@ bool Scene::ensureProbeTargets(nvrhi::IDevice* device, float viewportW, float vi
         const std::uint32_t res_l = (res >> level) * 10u;
         nvrhi::TextureDesc iDesc;
         iDesc.width = res_l;
-        iDesc.height = res_l;
+        // M14C1：adaptive 模式高度 ×2（每探针 10×10 八面体图，预留区行同映射）。
+        iDesc.height = probeAdaptiveMode_ ? (res_l * 2u) : res_l;
         iDesc.format = nvrhi::Format::RGBA16_FLOAT;    // HDR 颜色 16F 足够（位置才用 32F）
         iDesc.isUAV = true;
         iDesc.initialState = nvrhi::ResourceStates::ShaderResource;
@@ -4041,6 +5229,55 @@ bool Scene::ensureProbeTargets(nvrhi::IDevice* device, float viewportW, float vi
         psDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(4, probePrevDelta_));
         placeSet_[parity] = device->createBindingSet(psDesc, placeLayout_);
         if (!placeSet_[parity]) { outError = "createBindingSet failed for probe place"; return false; }
+
+        // M14C1：adaptive Mark/Spawn 拆两套 set（scene.hpp 成员段注释：同一
+        // buffer 双状态同 set = nvrhi 状态固化 → Mark UAV 写丢失）。Mark set：
+        // t0 probeDepth + t2..t5 atlas SRV + u5 mask UAV；Spawn set：t0 +
+        // t6 mask SRV + u0..u3 atlas UAV。mask buffer 恒绑定（512 项，
+        // initProbe 已建）；Mark/Spawn 只在 adaptive 模式 dispatch，probe
+        // 模式此 set 不消费（保形）。set 也只在 adaptive 模式创建
+        //（2026-11-14 teardown 根修：引用 adaptiveMask_，非 adaptive 模式
+        // 该 buffer 不存在，创建会拿空句柄）。
+        if (probeAdaptiveMode_) {
+        {
+            nvrhi::BindingSetDesc amSetDesc;
+            amSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, probeCB_))
+                     .addItem(nvrhi::BindingSetItem::Texture_SRV(0, probeDepth_));
+            for (std::uint32_t level = 0; level < 4; ++level)
+                amSetDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(2 + level,
+                                                                    probeAtlas_[parity][level]));
+            amSetDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(5, adaptiveMask_));
+            adaptiveMarkSet_[parity] = device->createBindingSet(amSetDesc, adaptiveMarkLayout_);
+            if (!adaptiveMarkSet_[parity])
+                { outError = "createBindingSet failed for probe adaptive mark"; return false; }
+        }
+        {
+            nvrhi::BindingSetDesc asSetDesc;
+            asSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, probeCB_))
+                     .addItem(nvrhi::BindingSetItem::Texture_SRV(0, probeDepth_))
+                     .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(6, adaptiveMask_));
+            for (std::uint32_t level = 0; level < 4; ++level)
+                asSetDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(level,
+                                                                   probeAtlas_[parity][level]));
+            adaptiveSpawnSet_[parity] = device->createBindingSet(asSetDesc, adaptiveSpawnLayout_);
+            if (!adaptiveSpawnSet_[parity])
+                { outError = "createBindingSet failed for probe adaptive spawn"; return false; }
+        }
+        // M14C3：fixup set。t7..t10 irrad atlas（非 parity 级，trace 输出 4 张共
+        // 享）+ u0..u3 place atlas（parity 级，写 spawn 槽 probe.w）。
+        {
+            nvrhi::BindingSetDesc sfSetDesc;
+            sfSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, probeCB_));
+            for (std::uint32_t level = 0; level < 4; ++level)
+                sfSetDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(7 + level, irradAtlas_[level]));
+            for (std::uint32_t level = 0; level < 4; ++level)
+                sfSetDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(level,
+                                                                    probeAtlas_[parity][level]));
+            adaptiveSkyFixupSet_[parity] = device->createBindingSet(sfSetDesc, adaptiveSkyFixupLayout_);
+            if (!adaptiveSkyFixupSet_[parity])
+                { outError = "createBindingSet failed for probe adaptive sky fixup"; return false; }
+        }
+        } // probeAdaptiveMode_ guard（adaptive mark/spawn sets）
 
         nvrhi::BindingSetDesc dsDesc;
         dsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, probeCB_));
@@ -4295,7 +5532,11 @@ void Scene::drawProbeFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
         nl::math::Mat4 vp{};
         std::memcpy(vp.m, params.viewProj, sizeof(vp.m));
         const nl::math::Mat4 invVP = nl::math::inverseMat4(vp);
-        float gcb[44] = {};
+        float gcb[48] = {};   // M14C1 收口实锤：gcb 数组长度 = CB byteSize/4（SSC §2.7
+                              // 「volatile CB 每帧全量覆写」铁律——旧 float gcb[32] +
+                              // sizeof(gcb)=128B 只覆写前段，尾部字段读到上传堆残留
+                              // 垃圾）。merge 后 192B = 48 floats（天气 [32..43] +
+                              // g_gAdaptive [44..47]）。
         std::memcpy(gcb, invVP.m, sizeof(invVP.m));   // [0..15] invViewProj
         gcb[16] = params.eye[0];
         gcb[17] = params.eye[1];
@@ -4320,6 +5561,15 @@ void Scene::drawProbeFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
         gcb[36] = params.weatherHorizon[0]; gcb[37] = params.weatherHorizon[1]; gcb[38] = params.weatherHorizon[2]; gcb[39] = 0.0f;
         // M-WEA2：[40..43] 高度雾（density/height/zw 预留；缺省 0 保形）
         gcb[40] = params.weatherFogDensity; gcb[41] = params.weatherFogHeight; gcb[42] = 0.0f; gcb[43] = 0.0f;
+        // M14C1：[44..47] g_gAdaptive——x = 自适应探针插值池 4→8 开关（非 adaptive
+        // 恒 0，csGather 走原 4 池逐值一致——冻结基线零漂）。
+        gcb[44] = probeAdaptiveMode_ ? 1.0f : 0.0f;
+        // M14C2（拍板 A）：y = 2tan(fovY/2)（spacing 门降级的深度×角尺寸估算因子，
+        // FrameParams.projYScale = 1/tan(fovY/2) 同源）；z = spawn 池总开关
+        //（--probe-adaptive-nospawn 置 0，禁 spawn adaptive ≡ u8 逐位一致 = 冻结
+        // 路径保形验收仪表）；w = 预留。
+        gcb[45] = 2.0f / params.projYScale;
+        gcb[46] = params.probeAdaptiveNoSpawn ? 0.0f : 1.0f;
         cmd->writeBuffer(gatherCB_, gcb, sizeof(gcb));
     }
 
@@ -4342,10 +5592,44 @@ void Scene::drawProbeFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
         std::memcpy(probePrevViewProj_, params.viewProj, sizeof(probePrevViewProj_));
     }
 
+    // ---- (1.1) M14C1 诊断：probeDepth_（velocity prepass D32）回读 copy
+    //（--probe-place-readback 复用 flag；slot = parity 环形防覆盖）。
+    // M14C2 实测：VULKAN 上 staging 环形第 3 周期段错误（先 depth 通道 map 崩，
+    // depth 限界后整体仍在 f5 dump 后崩——slot0/slot1 第 3 次 map 前后，RGBA16F
+    // 同崩；DX12 同代码全程正常）。定性 = NVRHI vk 侧 staging 复用内部问题，
+    // 诊断基建限界 DX12-only（五通道 DX12 验证稳定；vk 旗标打 notice 跳过）。
+    const bool readbackOk = placeReadbackPath_.empty()
+        || probeDevice_->getGraphicsAPI() != nvrhi::GraphicsAPI::VULKAN;
+    if (!placeReadbackPath_.empty() && probeDepth_ && readbackOk) {
+        if (!depthReadbackStaging_[0]) {
+            const nvrhi::TextureDesc dd = probeDepth_->getDesc();
+            for (auto& st : depthReadbackStaging_) {
+                auto sDesc = nvrhi::TextureDesc()
+                    .setWidth(dd.width).setHeight(dd.height)
+                    .setFormat(dd.format).setDebugName("ProbeDepthReadback");
+                sDesc.mipLevels = 1;
+                sDesc.arraySize = 1;
+                sDesc.sampleCount = 1;
+                st = probeDevice_->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+            }
+        }
+        if (depthReadbackStaging_[probeParity_]) {
+            cmd->setTextureState(probeDepth_, nvrhi::TextureSubresourceSet(0, 1, 0, 1),
+                                 nvrhi::ResourceStates::CopySource);
+            cmd->copyTexture(depthReadbackStaging_[probeParity_], nvrhi::TextureSlice(),
+                             probeDepth_, nvrhi::TextureSlice());
+            cmd->setTextureState(probeDepth_, nvrhi::TextureSubresourceSet(0, 1, 0, 1),
+                                 nvrhi::ResourceStates::DepthWrite);
+            ++depthReadbackSubmitted_;
+        }
+    }
+
     // ---- (2) csPlace cascade 布点 dispatch（depth/velocity/prevDelta/atlas 的
     // SRV↔UAV 转换由绑定 require 自动插 barrier）。
     // M-PERF1：csPlace pass 计时。
-    {
+    // M14B1：restir 模式不布点不探针追踪（per-pixel 候选，探针 atlas 全程不
+    // 参与），velocity prepass 与 CB 覆写保留（restir 读 probeDepth_/velocity_）。
+    if (!restirMode_) {
         const bool ptPlace = passTimers_.begin(cmd, PassTimers::kPassPlace);
         nvrhi::ComputeState cstate;
         cstate.setPipeline(placePSO_).addBindingSet(placeSet_[probeParity_]);
@@ -4354,24 +5638,174 @@ void Scene::drawProbeFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
         if (ptPlace) passTimers_.end(cmd, PassTimers::kPassPlace);
     }
 
+    // ---- (2.5) M14C1：自适应 Mark → Spawn（仅 probe-adaptive 模式）----
+    // Mark：每格位 16 个固定 Hammersley 采样点判「插值覆盖不足」（UE 判据，
+    // 权重函数与 csGather 同口径）→ InterlockedMin mask（帧首 writeBuffer 清零，
+    // CopyDest 起点纪律同 wc 表）。Spawn：mask 置位格位选最低置位采样点反投影
+    // 写 atlas 预留区槽位 (x, res+y)，空槽 a=0（trace probe.w>0 判据黑写早退）。
+    // trace.slang / traceLayout / traceSet 零改动（Q-C2A 结构保证）。
+    if (probeAdaptiveMode_ && !restirMode_) {
+        // mask 状态跟踪建立（一次性，wc 表 M11.2 同款纪律）：beginTracking
+        // 缺失时 nvrhi 对该 buffer 无跟踪信息 → set require 的 CopyDest→UAV→SRV
+        // 转换从未插 → Mark 的 InterlockedMin 写丢（spawn=0 收口根因 #3，实锤
+        // DIAG-C5：Spawn 写通 + 读 mask 恒 0）。参数 = 当前态（首帧 = initialState
+        // CopyDest）；跟踪建立后帧首 writeBuffer / Mark UAV / Spawn SRV 全自动。
+        if (!probeAdaptiveMaskTracked_) {
+            cmd->beginTrackingBufferState(adaptiveMask_, nvrhi::ResourceStates::CopyDest);
+            probeAdaptiveMaskTracked_ = true;
+        }
+        // mask 帧首复位为「无失效」哨兵 0xffffffff（Mark 上一帧的 InterlockedMin
+        // 残留必须复位）。⚠️ 不能清 0：Mark 用 InterlockedMin 收敛最小失效 idx，
+        // min(0, x) = 0 恒成立 → 起始值 0 会把原子收敛永久压死在 0（收口根因
+        // #4，DIAG-C6/C7 实锤：普通 store 可达 + atomic 恒 0 + DXIL emission
+        // 正确）。UE 原型同口径（Mark 前置 MAXUINT 初始化）。
+        {
+            const std::vector<std::uint32_t> ffs(512, 0xffffffffu);
+            cmd->writeBuffer(adaptiveMask_, ffs.data(), ffs.size() * 4);
+        }
+        {
+            const bool ptMark = passTimers_.begin(cmd, PassTimers::kPassAdaptiveMark);
+            nvrhi::ComputeState mstate;
+            mstate.setPipeline(adaptiveMarkPSO_).addBindingSet(adaptiveMarkSet_[probeParity_]);
+            cmd->setComputeState(mstate);
+            cmd->dispatch(probeBaseRes_, probeBaseRes_, 4u);   // 16x16 组 = 每组 1 格位
+            if (ptMark) passTimers_.end(cmd, PassTimers::kPassAdaptiveMark);
+        }
+        {
+            const bool ptSpawn = passTimers_.begin(cmd, PassTimers::kPassAdaptiveSpawn);
+            nvrhi::ComputeState sstate;
+            sstate.setPipeline(adaptiveSpawnPSO_).addBindingSet(adaptiveSpawnSet_[probeParity_]);
+            cmd->setComputeState(sstate);
+            cmd->dispatch((probeBaseRes_ + 7u) / 8u, (probeBaseRes_ + 7u) / 8u, 4u);
+            if (ptSpawn) passTimers_.end(cmd, PassTimers::kPassAdaptiveSpawn);
+        }
+        if (!probeAdaptiveLogged_) {
+            nl::core::log::infoCh("scene", "probe-adaptive: active (res_eff=", probeBaseRes_,
+                                  ", spawn budget=1 per tile, Hammersley16 mark, UE MIN 0.01)");
+            probeAdaptiveLogged_ = true;
+        }
+    }
+
+    // ---- (2.6) M14C1 诊断：place atlas level0 全精度回读 copy（--probe-place-readback）。
+    // place/spawn 写完 → copy 进 staging（slot = parity），pollPlaceReadback 两帧后
+    // map 落盘。UAV→CopySource 显式转换，copy 完转回 UAV——后续 trace set require
+    // SRV 自动插 barrier 的基线行为不变（诊断代码零语义扰动）。
+    if (!params.probePlaceReadback.empty() && probeAtlas_[probeParity_][0]) {
+        // M14C2：vk staging 复用第 3 周期段错误（见 (1.1) 段注释）——readback
+        // 基建限界 DX12-only，vk 清空路径 + notice，全部 copy/poll 块自动失效。
+        if (probeDevice_->getGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN) {
+            if (!probeReadbackVkNotice_) {
+                nl::core::log::infoCh("scene",
+                    "--probe-place-readback: DX12-only (vk staging reuse segfault, see scene.cpp (1.1)); flag ignored");
+                probeReadbackVkNotice_ = true;
+            }
+        } else {
+        placeReadbackPath_ = params.probePlaceReadback;
+        if (!placeReadbackStaging_[0][0]) {
+            for (std::uint32_t level = 0; level < 4; ++level) {
+                const nvrhi::TextureDesc ad = probeAtlas_[probeParity_][level]->getDesc();
+                for (auto& st : placeReadbackStaging_) {
+                    auto sDesc = nvrhi::TextureDesc()
+                        .setWidth(ad.width).setHeight(ad.height)
+                        .setFormat(ad.format).setDebugName("PlaceAtlasReadback");
+                    sDesc.mipLevels = 1;
+                    sDesc.arraySize = 1;
+                    sDesc.sampleCount = 1;
+                    st[level] = probeDevice_->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+                }
+            }
+        }
+        bool allOk = true;
+        for (std::uint32_t level = 0; level < 4; ++level)
+            allOk = allOk && placeReadbackStaging_[probeParity_][level] != nullptr;
+        if (allOk) {
+            for (std::uint32_t level = 0; level < 4; ++level) {
+                const nvrhi::TextureSubresourceSet mipSub(0, 1, 0, 1);
+                cmd->setTextureState(probeAtlas_[probeParity_][level], mipSub,
+                                     nvrhi::ResourceStates::CopySource);
+                // 4 级是独立纹理（probeAtlas_[parity][level] 各 1 mip），不是单纹理
+                // 的 mip 链——slice 全默认（mip 0），level 只当选纹理下标。
+                cmd->copyTexture(placeReadbackStaging_[probeParity_][level],
+                                 nvrhi::TextureSlice(),
+                                 probeAtlas_[probeParity_][level], nvrhi::TextureSlice());
+                cmd->setTextureState(probeAtlas_[probeParity_][level], mipSub,
+                                     nvrhi::ResourceStates::UnorderedAccess);
+            }
+            ++placeReadbackSubmitted_;
+        }
+        }
+    }
+
     // ---- (3) csTrace 探针追踪 dispatch（M10.1）：place atlas cur parity SRV ←
     // 刚写完 → irradiance atlas UAV 写；SRV↔UAV 转换由 trace set require 自动插。
     // TLAS 未就绪（无 RT / 无 fallback 几何）→ 一次性日志后跳过（probe-place
     // 的布点/点可视化不受影响，M10.0 行为保形；shadow 模式同口径降级）。
-    if (tlasReady_) {
+    // M14C1：adaptive 模式 dispatch 高度 ×2（预留区段 = 自适应探针；空槽
+    // probe.w>0 判据黑写早退）——线程总数与 probe 模式恒等（Q-C3B 守恒面）。
+    if (tlasReady_ && !restirMode_) {
         const std::uint32_t store = 10u;
+        const std::uint32_t resRows = probeAdaptiveMode_ ? (probeBaseRes_ * 2u) : probeBaseRes_;
         // M-PERF1：csTraceProbe pass 计时。
         const bool ptTrace = passTimers_.begin(cmd, PassTimers::kPassTrace);
         nvrhi::ComputeState tstate;
         tstate.setPipeline(tracePSO_).addBindingSet(traceSet_[probeParity_]);
         cmd->setComputeState(tstate);
         cmd->dispatch(((probeBaseRes_ * store) + 7u) / 8u,
-                      ((probeBaseRes_ * store) + 7u) / 8u, 4u);
+                      ((resRows * store) + 7u) / 8u, 4u);
         if (ptTrace) passTimers_.end(cmd, PassTimers::kPassTrace);
+
+        // ---- (3.2) M14C3：spawn 探针级天空质量门（PLAN §11 拍板 A）----
+        // trace 写完 spawn texel 的 miss 标记（a=0）→ fixup 统计每 spawn 探针
+        // 100 texel 有效占比，< 0.4 → 清 place atlas spawn 槽 probe.w=0 →
+        // gather 既有「probe.w<=0 权重 0」语义自动剔除（gather 零改动）。
+        // 条件：adaptive + spawn 池开着 + fixup 旗标没关。nospawn 模式 spawn
+        // 池本身关闭，fixup 无服务对象 → 跳过（保形门不受扰动）。probe/filter/
+        // restir 模式 fixup 资源（adaptive guard 内）未创建 → 也必须跳过。
+        if (probeAdaptiveMode_ && !params.probeAdaptiveNoSpawn
+            && !params.probeSkyFixupOff) {
+            const bool ptFixup = passTimers_.begin(cmd, PassTimers::kPassAdaptiveSkyFixup);
+            nvrhi::ComputeState fstate;
+            fstate.setPipeline(adaptiveSkyFixupPSO_).addBindingSet(adaptiveSkyFixupSet_[probeParity_]);
+            cmd->setComputeState(fstate);
+            cmd->dispatch((probeBaseRes_ + 7u) / 8u, (probeBaseRes_ + 7u) / 8u, 4u);
+            if (ptFixup) passTimers_.end(cmd, PassTimers::kPassAdaptiveSkyFixup);
+        }
     } else if (!probeTraceLogged_) {
         nl::core::log::infoCh("scene", "probe: TLAS not ready (no RT support or no fallback "
                             "geometry) -- probe tracing disabled");
         probeTraceLogged_ = true;
+    }
+
+    // ---- (3.1) M14C1 诊断：irradAtlas_[0..3] trace 输出回读 copy
+    //（--probe-place-readback 复用 flag；slot = parity 环形防覆盖）。
+    if (!placeReadbackPath_.empty() && irradAtlas_[0]) {
+        if (!irradReadbackStaging_[0][0]) {
+            for (std::uint32_t level = 0; level < 4; ++level) {
+                const nvrhi::TextureDesc ad = irradAtlas_[level]->getDesc();
+                for (auto& st : irradReadbackStaging_) {
+                    auto sDesc = nvrhi::TextureDesc()
+                        .setWidth(ad.width).setHeight(ad.height)
+                        .setFormat(ad.format).setDebugName("IrradReadback");
+                    sDesc.mipLevels = 1;
+                    sDesc.arraySize = 1;
+                    sDesc.sampleCount = 1;
+                    st[level] = probeDevice_->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+                }
+            }
+        }
+        bool irradOk = true;
+        for (std::uint32_t level = 0; level < 4; ++level)
+            irradOk = irradOk && irradReadbackStaging_[probeParity_][level] != nullptr;
+        if (irradOk) {
+            const nvrhi::TextureSubresourceSet oneMip(0, 1, 0, 1);
+            for (std::uint32_t level = 0; level < 4; ++level) {
+                cmd->setTextureState(irradAtlas_[level], oneMip, nvrhi::ResourceStates::CopySource);
+                cmd->copyTexture(irradReadbackStaging_[probeParity_][level],
+                                 nvrhi::TextureSlice(), irradAtlas_[level], nvrhi::TextureSlice());
+                cmd->setTextureState(irradAtlas_[level], oneMip, nvrhi::ResourceStates::UnorderedAccess);
+            }
+            ++irradReadbackSubmitted_;
+        }
     }
 }
 
@@ -4426,6 +5860,32 @@ bool Scene::drawProbeGather(nvrhi::ICommandList* cmd, const nvrhi::Viewport& vie
         if (ptGather) passTimers_.end(cmd, PassTimers::kPassGather);
     }
 
+    // ---- (1.4b) M14C1 诊断：gatherLinear_（csGather 原始输出，RGBA16F）回读
+    // copy——compose/tonemap 链非线性变换会污染 diag PNG 测量，全精度对拍必须
+    // 读本纹理。UAV→CopySource→copy→UAV，slot = parity 同 place readback。
+    if (!placeReadbackPath_.empty() && gatherLinear_) {
+        if (!gatherReadbackStaging_[0]) {
+            const nvrhi::TextureDesc gd = gatherLinear_->getDesc();
+            for (auto& st : gatherReadbackStaging_) {
+                auto sDesc = nvrhi::TextureDesc()
+                    .setWidth(gd.width).setHeight(gd.height)
+                    .setFormat(gd.format).setDebugName("GatherLinearReadback");
+                sDesc.mipLevels = 1;
+                sDesc.arraySize = 1;
+                sDesc.sampleCount = 1;
+                st = probeDevice_->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+            }
+        }
+        if (gatherReadbackStaging_[probeParity_]) {
+            const nvrhi::TextureSubresourceSet gSub(0, 1, 0, 1);
+            cmd->setTextureState(gatherLinear_, gSub, nvrhi::ResourceStates::CopySource);
+            cmd->copyTexture(gatherReadbackStaging_[probeParity_], nvrhi::TextureSlice(),
+                             gatherLinear_, nvrhi::TextureSlice());
+            cmd->setTextureState(gatherLinear_, gSub, nvrhi::ResourceStates::UnorderedAccess);
+            ++gatherReadbackSubmitted_;
+        }
+    }
+
     // ---- (1.5) S12 M12.0（T5 保形硬边界）：仅 filter 态在 csGather 与
     // csGatherCompose 之间插入时域累积——它把 gatherLinear_ 原地换成累积 GI，
     // compose 的绑定 / 执行顺序 / shader 全部一字不动（M11.1 冻结基线实锤）。
@@ -4462,11 +5922,222 @@ bool Scene::drawProbeGather(nvrhi::ICommandList* cmd, const nvrhi::Viewport& vie
         cmd->dispatch((std::uint32_t(vpW) + 7u) / 8u, (std::uint32_t(vpH) + 7u) / 8u, 1u);
         if (ptCompose) passTimers_.end(cmd, PassTimers::kPassGatherCompose);
     }
+    // ---- (2.1) M14C1 诊断：hdrSceneColor_（compose 末态 = 直光 enc + gather）
+    // 回读 copy，落 <path>.hdr——PNG 层测量被 compose/tonemap 非线性链污染，
+    // 直光 enc 是否模式相关只能在此层判定。
+    if (!placeReadbackPath_.empty() && hdrSceneColor_) {
+        if (!hdrReadbackStaging_[0]) {
+            const nvrhi::TextureDesc hd = hdrSceneColor_->getDesc();
+            for (auto& st : hdrReadbackStaging_) {
+                auto sDesc = nvrhi::TextureDesc()
+                    .setWidth(hd.width).setHeight(hd.height)
+                    .setFormat(hd.format).setDebugName("HdrReadback");
+                sDesc.mipLevels = 1;
+                sDesc.arraySize = 1;
+                sDesc.sampleCount = 1;
+                st = probeDevice_->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+            }
+        }
+        if (hdrReadbackStaging_[probeParity_]) {
+            cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::CopySource);
+            cmd->copyTexture(hdrReadbackStaging_[probeParity_], nvrhi::TextureSlice(),
+                             hdrSceneColor_, nvrhi::TextureSlice());
+            cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+            ++hdrReadbackSubmitted_;
+        }
+    }
     if (!probeGatherLogged_) {
         nl::core::log::infoCh("scene", "probe: gather active (depth-banded cascade levels, "
                             "UE bilinear corner x plane-depth weights, ambient "
                             "replaced by gather)");
         probeGatherLogged_ = true;
+    }
+    return true;
+}
+
+// ---- M14B1（S14-B）：ReSTIR GI 两 pass（restir.slang，Q-B1~B3 拍板）----
+// 调用点 = matResolve 之后、presentTonemap 之前（gather 同槽）；复用 probe 链
+// probeDepth_ / velocity_ / TLAS / 世界缓存。reservoirA/B 固定角色跨帧 ping-pong
+// （pass1 读 A 写 B，pass2 读 B 写 A），keepInitialState UAV 口径（indirectArgs_
+// 同款：NVRHI 状态跟踪跨列表不持久）。
+bool Scene::drawRestirFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                            const FrameParams& params, std::string& outError) {
+    if (!probe_ || probeFailed_ || !tlasReady_ || !hdrSceneColor_) {
+        if (!restirLogged_ && probe_ && !tlasReady_)
+            nl::core::log::infoCh("scene", "restir: disabled (TLAS not ready, pure "
+                                "direct light this frame)");
+        restirLogged_ = true;
+        return true;
+    }
+    if (restirFailed_) return true;
+
+    nvrhi::IDevice* device = cmd->getDevice();
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    const float vpW = viewport.maxX - viewport.minX;
+    const float vpH = viewport.maxY - viewport.minY;
+    const std::uint32_t rw = std::uint32_t(vpW);
+    const std::uint32_t rh = std::uint32_t(vpH);
+
+    // ---- 懒建（视口变化重建 reservoir，probe atlas 懒建同款口径）。
+    if (!restirReady_ || restirResW_ != rw || restirResH_ != rh) {
+        auto restirPath = [this](const char* artifact) {
+            // B1 双层解析（M-PKG0）：不再直读 NL_SHADER_DIR 宏——M-PKG0 把该宏迁到
+            // nl_core PRIVATE 后 nl_renderer 侧看不见（首次全量编译炸出的主仓遗留）。
+            return nl::core::paths::shaderDir() + "/" + artifact + "." + shaderSuffix_;
+        };
+        auto loadRestirShader = [&](const char* artifact, nvrhi::ShaderHandle& out) -> bool {
+            std::vector<std::uint8_t> blob;
+            if (!readFileBytes(restirPath(artifact).c_str(), blob)) {
+                outError = std::string("failed to load shader ") + artifact;
+                return false;
+            }
+            nvrhi::ShaderDesc desc;
+            desc.setShaderType(nvrhi::ShaderType::Compute).setEntryName("main");  // §2.4
+            out = device->createShader(desc, blob.data(), blob.size());
+            return out != nullptr;
+        };
+        if (!loadRestirShader("restir.cstemporal", csRestirTemporal_) ||
+            !loadRestirShader("restir.csspatial", csRestirSpatial_)) {
+            nl::core::log::deviceError("restir", outError);
+            restirFailed_ = true;
+            return true;
+        }
+
+        // restirCB_（volatile 160B；shader 声明 9×float4 = 144B，过量分配防
+        // dxc Size 耦合——filterCB_ 同款纪律）。
+        nvrhi::BufferDesc rcbDesc;
+        rcbDesc.byteSize = 160;
+        rcbDesc.isConstantBuffer = true;
+        rcbDesc.isVolatile = true;
+        rcbDesc.maxVersions = 16;
+        rcbDesc.debugName = "RestirConstants";
+        restirCB_ = device->createBuffer(rcbDesc);
+
+        // reservoir 双缓冲（64B/项 × w×h）：跨帧复用 → keepInitialState UAV。
+        nvrhi::BufferDesc resDesc;
+        resDesc.byteSize = 64 * rw * rh;
+        resDesc.structStride = 64;
+        resDesc.canHaveUAVs = true;
+        resDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+        resDesc.keepInitialState = true;
+        resDesc.debugName = "RestirReservoirA";
+        reservoirA_ = device->createBuffer(resDesc);
+        resDesc.debugName = "RestirReservoirB";
+        reservoirB_ = device->createBuffer(resDesc);
+
+        // 布局：b0 + t0..t5（t2=TLAS / t3,t4=SSBO）+ u0..u2（u0,u1=SSBO）。
+        // 类型逐槽照 traceLayout_ 口径：AS 走 RayTracingAccelStruct、结构化缓冲走
+        // StructuredBuffer_*——Texture_* 类型错配在 DX12 恰好容错、Vulkan 直接
+        // device lost（M14B1 实测教训）。
+        nvrhi::BindingLayoutDesc rlDesc;
+        rlDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+            .addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(2))
+            .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3))
+            .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(4))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(5))
+            .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(0))
+            .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(2));
+        restirLayout_ = device->createBindingLayout(rlDesc);
+
+        nvrhi::BindingSetDesc rsDesc;
+        rsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, restirCB_));
+        rsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, probeDepth_));
+        rsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, velocity_));
+        rsDesc.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(2, tlas_));
+        rsDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, wcChecksums_));
+        rsDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(4, wcRadiance_));
+        rsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(5, hdrSceneColor_));
+        rsDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0, reservoirA_));
+        rsDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(1, reservoirB_));
+        rsDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(2, hdrSceneColor_));
+        restirSet_ = device->createBindingSet(rsDesc, restirLayout_);
+
+        { nvrhi::ComputePipelineDesc p; p.setComputeShader(csRestirTemporal_)
+            .addBindingLayout(restirLayout_);
+          restirPSOTemporal_ = device->createComputePipeline(p); }
+        { nvrhi::ComputePipelineDesc p; p.setComputeShader(csRestirSpatial_)
+            .addBindingLayout(restirLayout_);
+          restirPSOSpatial_ = device->createComputePipeline(p); }
+
+        if (!restirCB_ || !reservoirA_ || !reservoirB_ || !restirSet_
+            || !restirPSOTemporal_ || !restirPSOSpatial_) {
+            outError = "restir: resource creation failed";
+            nl::core::log::deviceError("restir", outError);
+            restirFailed_ = true;
+            return true;
+        }
+        restirResW_ = rw;
+        restirResH_ = rh;
+        restirReady_ = true;
+        nl::core::log::infoCh("scene", "restir: ready (reservoir 64B x ", rw, "x", rh,
+                            " x2, Q-B3 ping-pong; M=1 + temporal/spatial reuse)");
+    }
+
+    // ---- restirCB_ 每帧全量覆写（40 float）：[0..15] invViewProj /
+    // [16..19] 灯向 / [20..23] 灯色·强度 / [24..27] albedo·ambient /
+    // [28..31] bias·tMax·W·H / [32..35] cacheOn·radius·cap·frame /
+    // [36..38] eye。灯参数与 traceCB_/gatherCB_ 同源（2.5×ls，--probe-light-scale）。
+    {
+        nl::math::Mat4 vp{};
+        std::memcpy(vp.m, params.viewProj, sizeof(vp.m));
+        const nl::math::Mat4 invVP = nl::math::inverseMat4(vp);
+        float rcb[40] = {};
+        std::memcpy(rcb, invVP.m, sizeof(invVP.m));
+        const float ls = params.probeLightScale;
+        rcb[16] = params.lightDir[0];
+        rcb[17] = params.lightDir[1];
+        rcb[18] = params.lightDir[2];
+        rcb[20] = 1.0f; rcb[21] = 1.0f; rcb[22] = 1.0f;
+        rcb[23] = 2.5f * ls;
+        rcb[24] = 0.45f; rcb[25] = 0.39f; rcb[26] = 0.30f;   // albedo 暖灰（同 traceCB）
+        rcb[27] = 0.01f;                                     // ambient（同 traceCB .a）
+        rcb[28] = 0.01f;                                     // shadowBias（M9.1 同值）
+        rcb[29] = 50.0f;                                     // shadowTMax（M9.1 同值）
+        rcb[30] = vpW;
+        rcb[31] = vpH;
+        rcb[32] = (params.probeCacheBounce || cacheFrame_ > 0) ? 1.0f : 0.0f;
+        rcb[33] = 30.0f;                                     // spatial radius px（bevy 口径）
+        rcb[34] = 20.0f;                                     // confidence cap（B2 调参面）
+        rcb[35] = static_cast<float>(cacheFrame_ % 64u);     // 确定性帧号
+        rcb[36] = params.eye[0];
+        rcb[37] = params.eye[1];
+        rcb[38] = params.eye[2];
+        rcb[39] = 0.5f;   // B2 misLambda cap（M14B2；调参面留 M14C1 拍板再接参数）
+        cmd->writeBuffer(restirCB_, rcb, sizeof(rcb));
+    }
+
+    // ---- pass1 csRestirTemporal（读 A 上帧末态 → 写 B）：reservoir 帧初态 =
+    // 上一帧末态 UAV（keepInitialState，首帧即创建态，无 SRV 分支问题）。
+    {
+        const bool ptRestir = passTimers_.begin(cmd, PassTimers::kPassRestirTemporal);
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(restirPSOTemporal_).addBindingSet(restirSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((rw + 7u) / 8u, (rh + 7u) / 8u, 1u);
+        if (ptRestir) passTimers_.end(cmd, PassTimers::kPassRestirTemporal);
+    }
+
+    // ---- pass2 csRestirSpatial（读 B → 写 A + hdr RMW）：hdr 当前态 =
+    // RenderTarget（matResolve 刚写完）→ 显式转 UAV（drawProbeGather 4010 行
+    // 同款口径）；presentTonemap 自己转回 SRV。
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        const bool ptRestir = passTimers_.begin(cmd, PassTimers::kPassRestirSpatial);
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(restirPSOSpatial_).addBindingSet(restirSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((rw + 7u) / 8u, (rh + 7u) / 8u, 1u);
+        if (ptRestir) passTimers_.end(cmd, PassTimers::kPassRestirSpatial);
+    }
+    if (!restirLogged_) {
+        nl::core::log::infoCh("scene", "restir: active (M=1 cosine candidate + temporal "
+                            "+ spatial reuse, cache bounce direct + fallback)");
+        restirLogged_ = true;
     }
     return true;
 }
@@ -4644,13 +6315,13 @@ bool Scene::ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffi
                                  std::string& outError) {
     if (cacheFillPSO_) return true;
     auto cachePath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/" + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/" + artifact + "." + shaderSuffix;
     };
     auto loadCacheShader = [&](const char* artifact, nvrhi::ShaderHandle& out) -> bool {
         std::vector<std::uint8_t> blob;
         if (!readFileBytes(cachePath(artifact).c_str(), blob)) {
             outError = std::string("failed to load shader ") + artifact +
-                       " (" + shaderSuffix + ") from " NL_SHADER_DIR;
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc desc;
@@ -5042,6 +6713,542 @@ bool Scene::drawIrradDump(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewp
 }
 
 
+// ============================================================================
+// M-WAT0（water 轨）：SSR 屏幕空间反射本体。口径详见 ssr.slang 文件头与
+// docs/WATER-PLAN.md §9b。结构：
+//   ensureSsrTargets   —— 金字塔/场景色链/ssrColor_（POT 化，随视口懒建重建）
+//   ensureSsrPipelines —— 五 compute 的 shader/PSO/布局/CB（尺寸无关）
+//   drawSSR            —— 深度 → min 链 → 均值链 → march → 合成（tonemap 前）
+// ============================================================================
+
+// 懒建 SSR 目标。金字塔 POT 化口径照抄 ensureHizTargets（M6.0 教训：非 POT
+// 视口的 ceil 对半链超 mip 上限——DX12 debug layer 报错 / Vulkan 静默建坏）。
+bool Scene::ensureSsrTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                             std::string& outError) {
+    const std::uint32_t w = static_cast<std::uint32_t>(viewportW + 0.5f);
+    const std::uint32_t h = static_cast<std::uint32_t>(viewportH + 0.5f);
+    if (w == 0 || h == 0) { outError = "ssr: zero viewport"; return false; }
+    if (ssrDistPyramid_ && ssrW_ == w && ssrH_ == h) return true;   // 懒建判据按视口尺寸
+
+    // 金字塔 POT 化（hiz 同款）。
+    std::uint32_t pw = 1, ph = 1;
+    while (pw < w) pw <<= 1;
+    while (ph < h) ph <<= 1;
+    ssrW_ = w;
+    ssrH_ = h;
+    std::uint32_t m = std::max(pw, ph);
+    ssrPyrMips_ = 1;
+    while (m > 1) { m = (m + 1) / 2; ++ssrPyrMips_; }
+
+    // 径向距离 **min** 金字塔：R32F 全 mip，UAV 可写（逐级 compute 写）。
+    // 语义/算子与 S6 hizPyramid_ 相反（max=遮挡 vs min=跳步），见 ssr.slang 头。
+    {
+        nvrhi::TextureDesc d;
+        d.width = pw; d.height = ph;
+        d.format = nvrhi::Format::R32_FLOAT;
+        d.mipLevels = ssrPyrMips_;
+        d.isUAV = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        // 非渲染目标（纯 UAV/SRV 链）禁 setClearValue——D3D12 明确要求
+        // pOptimizedClearValue 仅 RT/DS 可带（CreateCommittedResource3 实锤
+        // 0x80070057）。mip0 未写区域由 csSSRDepth 的 1e9 写入兜底。
+        d.debugName = "SsrDistPyramid";
+        ssrDistPyramid_ = device->createTexture(d);
+        if (!ssrDistPyramid_) { outError = "createTexture failed for ssr dist pyramid"; return false; }
+    }
+    // 场景色均值链：RGBA32F 视口尺寸 ×7 mip（mip0 不用，mip1..6 = 半→1/64；
+    // 均值链从 mip1 起建——mip0 若做拷贝需另一入口，march colorMip 直接映射
+    // mipStart+1，见 ssr.slang §4）。
+    {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::RGBA32_FLOAT;
+        d.mipLevels = kSsrChainMips + 1;
+        d.isUAV = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "SsrSceneMip";
+        ssrSceneMip_ = device->createTexture(d);
+        if (!ssrSceneMip_) { outError = "createTexture failed for ssr scene mip"; return false; }
+    }
+    // march 输出：RGBA32F 单 mip（rgb = 反射辐射，a = 权重；RGBA32 口径同
+    // rtTarget_——FP32 中间格式才字节精确，16F 在半步边界翻转有前科）。
+    {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::RGBA32_FLOAT;
+        d.isUAV = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "SsrColor";
+        ssrColor_ = device->createTexture(d);
+        if (!ssrColor_) { outError = "createTexture failed for ssr color"; return false; }
+    }
+    // M-WAT2（拍板 Q-WA7=A）：折射背景副本（hdrSceneColor_ 同格式同尺寸；水像素
+    // 黑占位 = 天然「无水体场景」，UE SceneWithoutWater copy 同构）。仅 waterEnable_
+    // 时被 copy/composite 消费；--water 关 = 不建不绑（SSR 链 alone 零漂移）。
+    if (waterEnable_) {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::RGBA32_FLOAT;
+        d.isUAV = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "WaterSceneWithoutWater";
+        waterBg_ = device->createTexture(d);
+        if (!waterBg_) { outError = "createTexture failed for water background copy"; return false; }
+    }
+
+    // 逐级绑定集（纹理重建即重建；[0] 未用占位）。
+    ssrDownSets_.assign(ssrPyrMips_, nullptr);
+    for (std::uint32_t L = 1; L < ssrPyrMips_; ++L) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(5, ssrDownCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(16, ssrDistPyramid_,
+                      nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(L - 1, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(1, ssrDistPyramid_,
+                      nvrhi::Format::R32_FLOAT,
+                      nvrhi::TextureSubresourceSet(L, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)));
+        ssrDownSets_[L] = device->createBindingSet(sd, ssrDownLayout_);
+        if (!ssrDownSets_[L]) { outError = "createBindingSet failed for ssr down level"; return false; }
+    }
+    ssrMipSets_.assign(kSsrChainMips + 1, nullptr);
+    // L=1：源 = hdrSceneColor_ mip0（视口尺寸），目标 = 链 mip1。
+    // L≥2：源 = 链 mip(L-1)，目标 = 链 mip L。
+    for (std::uint32_t L = 1; L <= kSsrChainMips; ++L) {
+        nvrhi::BindingSetDesc sd;
+        const nvrhi::TextureHandle src = (L == 1) ? hdrSceneColor_ : ssrSceneMip_;
+        const std::uint32_t srcLevel = (L == 1) ? 0u : (L - 1u);
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(5, ssrDownCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(17, src,
+                      nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(srcLevel, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(2, ssrSceneMip_,
+                      nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(L, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)));
+        ssrMipSets_[L] = device->createBindingSet(sd, ssrMipLayout_);
+        if (!ssrMipSets_[L]) { outError = "createBindingSet failed for ssr mip level"; return false; }
+    }
+    // 纹理句柄已换新：绑定集全部失效重置（set 是不可变对象，drawSSR 懒建重建）。
+    ssrDepthSet_ = nullptr;
+    ssrSet_ = nullptr;
+    ssrComposeSet_ = nullptr;
+    waterCompositeSet_ = nullptr;   // M-WAT2：waterBg_/hdr 句柄换新 → set 重建
+    return true;
+}
+
+// 懒建 SSR 管线（shader ×5 / PSO ×5 / 布局 ×5 / CB ×4；尺寸无关不随视口重建）。
+bool Scene::ensureSsrPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                               std::string& outError) {
+    if (ssrPSO_) return true;   // 已建判据（全组一起建/一起败）
+    auto ssrPath = [shaderSuffix](const char* artifact) {
+        return nl::core::paths::shaderDir() + "/ssr." + artifact + "." + shaderSuffix;
+    };
+    auto loadSsr = [&](const char* artifact, nvrhi::ShaderHandle& out) -> bool {
+        std::vector<std::uint8_t> blob;
+        if (!readFileBytes(ssrPath(artifact).c_str(), blob)) {
+            outError = std::string("failed to load ssr shader ") + artifact +
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(nvrhi::ShaderType::Compute).setEntryName("main");
+        out = device->createShader(desc, blob.data(), blob.size());
+        if (!out) outError = std::string("createShader failed for ssr ") + artifact;
+        return out != nullptr;
+    };
+    if (!loadSsr("csssrdepth", csSsrDepth_) ||
+        !loadSsr("csssrdown", csSsrDown_) ||
+        !loadSsr("csssrmip", csSsrMip_) ||
+        !loadSsr("csssr", csSsr_) ||
+        !loadSsr("csssrcompose", csSsrCompose_))
+        return false;
+    // M-WAT2：折射背景 copy + 水体全链合成（waterEnable_ 时才消费；
+    // blob 恒加载——water 关时 PSO 建了不用，调度一行不进 = 零漂移）。
+    if (waterEnable_ &&
+        (!loadSsr("cswatercopy", csWaterCopy_) ||
+         !loadSsr("cswatercomposite", csWaterComposite_)))
+        return false;
+
+    // CB（volatile，逐帧/逐级全量覆写；版本数 ≥ 每帧写次数，M11.2 cache 同款）。
+    {
+        nvrhi::BufferDesc d;
+        d.byteSize = 96; d.isConstantBuffer = true; d.isVolatile = true; d.maxVersions = 16;
+        d.debugName = "SsrDepthConstants";
+        ssrDepthCB_ = device->createBuffer(d);
+        d.byteSize = 16; d.maxVersions = 32; d.debugName = "SsrDownConstants";
+        ssrDownCB_ = device->createBuffer(d);
+        d.byteSize = 208; d.maxVersions = 16; d.debugName = "SsrConstants";
+        ssrConstantsCB_ = device->createBuffer(d);
+        d.byteSize = 16; d.maxVersions = 16; d.debugName = "SsrComposeConstants";
+        ssrComposeCB_ = device->createBuffer(d);
+        if (!ssrDepthCB_ || !ssrDownCB_ || !ssrConstantsCB_ || !ssrComposeCB_) {
+            outError = "createBuffer failed for ssr constants"; return false;
+        }
+    }
+
+    // 布局：槽位分配见 ssr.slang 文件头（避开 resolve 表 t0..t12/s0、b0..b2；
+    // march 布局复用 addResolveLayoutItems + b3/t13/t14/u0）。
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(4))
+            .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        ssrDepthLayout_ = device->createBindingLayout(d);
+    }
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(5))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(16))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1));
+        ssrDownLayout_ = device->createBindingLayout(d);
+        // mip / compose 布局形制相同，仅槽位不同，各建一份。
+        nvrhi::BindingLayoutDesc m;
+        m.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(5))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(17))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(2));
+        ssrMipLayout_ = device->createBindingLayout(m);
+        nvrhi::BindingLayoutDesc c;
+        c.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(5))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(18))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(3));
+        ssrComposeLayout_ = device->createBindingLayout(c);
+    }
+    {
+        nvrhi::BindingLayoutDesc d;
+        addResolveLayoutItems(d);
+        d.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(3))
+         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(13))
+         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(14))
+         .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        d.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(6));   // M-WAT1：水体 CB 恒绑
+        ssrLayout_ = device->createBindingLayout(d);
+    }
+    // M-WAT2：composite 布局 = resolve 表 + b3 + b6 + t13/t14/t18/t19 + u3
+    //（t18 = ssrColor_ 反射源 / t19 = waterBg_ 折射背景 / u3 = hdrSceneColor_）。
+    if (waterEnable_) {
+        nvrhi::BindingLayoutDesc d;
+        addResolveLayoutItems(d);
+        d.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(3))
+         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(6))
+         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(13))
+         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(14))
+         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(18))
+         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(19))
+         .addItem(nvrhi::BindingLayoutItem::Texture_UAV(3));
+        waterCompositeLayout_ = device->createBindingLayout(d);
+    }
+    if (!ssrDepthLayout_ || !ssrDownLayout_ || !ssrMipLayout_ ||
+        !ssrComposeLayout_ || !ssrLayout_) {
+        outError = "createBindingLayout failed for ssr"; return false;
+    }
+
+    {
+        // 五个 PSO 各自独立 desc——addBindingLayout 是**追加**语义，复用同一
+        // desc 会把前面的 layout 全带上（NVRHI 实锤：down/mip/compose 同占 b5
+        // → "Same bindings defined by more than one layout"，pipeline 建败）。
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csSsrDepth_).addBindingLayout(ssrDepthLayout_);
+        ssrDepthPSO_ = device->createComputePipeline(p);
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csSsrDown_).addBindingLayout(ssrDownLayout_);
+        ssrDownPSO_ = device->createComputePipeline(p);
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csSsrMip_).addBindingLayout(ssrMipLayout_);
+        ssrMipPSO_ = device->createComputePipeline(p);
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csSsr_).addBindingLayout(ssrLayout_);
+        ssrPSO_ = device->createComputePipeline(p);
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csSsrCompose_).addBindingLayout(ssrComposeLayout_);
+        ssrComposePSO_ = device->createComputePipeline(p);
+    }
+    // M-WAT2：copy PSO（布局形制 = ssrComposeLayout_ 换 t20/u4，独立 desc 防
+    // addBindingLayout 追加坑）+ composite PSO。
+    if (waterEnable_) {
+        {
+            nvrhi::BindingLayoutDesc d;
+            d.setVisibility(nvrhi::ShaderType::All)
+                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(5))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(20))
+                .addItem(nvrhi::BindingLayoutItem::Texture_UAV(4));
+            waterCopyLayout_ = device->createBindingLayout(d);
+        }
+        {
+            nvrhi::ComputePipelineDesc p;
+            p.setComputeShader(csWaterCopy_).addBindingLayout(waterCopyLayout_);
+            waterCopyPSO_ = device->createComputePipeline(p);
+        }
+        {
+            nvrhi::ComputePipelineDesc p;
+            p.setComputeShader(csWaterComposite_).addBindingLayout(waterCompositeLayout_);
+            waterCompositePSO_ = device->createComputePipeline(p);
+        }
+        if (!waterCopyLayout_ || !waterCompositeLayout_ ||
+            !waterCopyPSO_ || !waterCompositePSO_) {
+            outError = "createBindingLayout/Pipeline failed for water composite"; return false;
+        }
+    }
+    if (!ssrDepthPSO_ || !ssrDownPSO_ || !ssrMipPSO_ || !ssrPSO_ || !ssrComposePSO_) {
+        outError = "createComputePipeline failed for ssr"; return false;
+    }
+    return true;
+}
+
+// SSR 全链（pulling 分支、params.ssr 开时调用；cache-viz 之后 tonemap 之前）。
+// 状态流：金字塔 UAV(UAV→SRV) / hdr RT→SRV(链读)→UAV(合成) / ssrColor_ UAV→SRV。
+// presentTonemap 自己把 hdr 转回 SRV（cache-viz 同款收尾口径）。
+bool Scene::drawSSR(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                    const FrameParams& params, std::string& outError) {
+    if (ssrFailed_) return true;   // 失败过：静默跳过（日志锚只打一次）
+    if (!t0Device_) { outError = "ssr: device not captured"; return false; }
+
+    // 懒建（管线一次；目标随视口）。
+    if (!ssrPSO_) {
+        if (!ensureSsrPipelines(t0Device_, shaderSuffix_.c_str(), outError)) {
+            ssrFailed_ = true;
+            nl::core::log::deviceError("ssr", outError);
+            return false;
+        }
+    }
+    {
+        std::string tErr;
+        if (!ensureSsrTargets(t0Device_, viewport.maxX - viewport.minX,
+                              viewport.maxY - viewport.minY, tErr)) {
+            ssrFailed_ = true;
+            nl::core::log::deviceError("ssr", tErr);
+            return false;
+        }
+    }
+
+    const std::uint32_t w = ssrW_, h = ssrH_;
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+
+    // ---- 常量写入（每帧全量覆写；volatile 纪律禁整块 memcpy 之外的字段重排）。
+    nl::math::Mat4 mvp{}, invMvp{}, vp{};
+    std::memcpy(mvp.m, params.mvp, sizeof(mvp.m));
+    invMvp = nl::math::inverseMat4(mvp);
+    std::memcpy(vp.m, params.viewProj, sizeof(vp.m));
+
+    {
+        float dc[24];
+        std::memcpy(dc, invMvp.m, sizeof(invMvp.m));               // [0..15]
+        dc[16] = params.eye[0]; dc[17] = params.eye[1]; dc[18] = params.eye[2];
+        dc[19] = 0.0f;
+        dc[20] = static_cast<float>(w); dc[21] = static_cast<float>(h);
+        dc[22] = 0.0f; dc[23] = 0.0f;
+        cmd->writeBuffer(ssrDepthCB_, dc, sizeof(dc));
+    }
+    {
+        float mc[52];
+        std::memcpy(mc, vp.m, sizeof(vp.m));                       // [0..15] fwdViewProj
+        std::memcpy(mc + 16, invMvp.m, sizeof(invMvp.m));          // [16..31] invMvpM
+        mc[32] = params.eye[0]; mc[33] = params.eye[1]; mc[34] = params.eye[2];
+        mc[35] = 24.0f;                                            // w = maxDist（米，演示场景量级）
+        mc[36] = 16.0f;                                            // x = 步数（8/12/16 档取 16）
+        mc[37] = 0.25f;                                            // y = 容差带 band（米）
+        mc[38] = 4.0f;                                             // z = mipScale（roughness×4 → 起始 mip）
+        mc[39] = static_cast<float>(ssrPyrMips_);                  // w = 金字塔 mip 数
+        mc[40] = static_cast<float>(kSsrChainMips + 1);            // x = 场景色链总 mip 数
+        mc[41] = 0.0f; mc[42] = 0.0f; mc[43] = 0.0f;
+        mc[44] = params.weatherZenith[0]; mc[45] = params.weatherZenith[1];
+        mc[46] = params.weatherZenith[2]; mc[47] = 0.0f;
+        mc[48] = params.weatherHorizon[0]; mc[49] = params.weatherHorizon[1];
+        mc[50] = params.weatherHorizon[2]; mc[51] = 0.0f;
+        cmd->writeBuffer(ssrConstantsCB_, mc, sizeof(mc));
+    }
+    const float cc[4] = {static_cast<float>(w), static_cast<float>(h), 0.0f, 0.0f};
+    cmd->writeBuffer(ssrComposeCB_, cc, sizeof(cc));
+
+    // ---- (1) 深度 → mip0（vis SRV 读；matResolve 已把 vis 置 SRV 态）。
+    if (!ssrDepthSet_ ) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(4, ssrDepthCB_))
+          .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0, visBuffer_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, ssrDistPyramid_,
+                      nvrhi::Format::R32_FLOAT,
+                      nvrhi::TextureSubresourceSet(0, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)));
+        ssrDepthSet_ = t0Device_->createBindingSet(sd, ssrDepthLayout_);
+        if (!ssrDepthSet_) { outError = "createBindingSet failed for ssr depth"; return false; }
+    }
+    cmd->setTextureState(ssrDistPyramid_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(ssrDepthPSO_).addBindingSet(ssrDepthSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+    }
+    // ---- (2) 金字塔 min 链（逐级 dispatch；b5 常量逐级覆写；ComputeState
+    // 循环内新建——addBindingSet 追加语义同 PSO desc 坑）。
+    std::uint32_t pw = 1, ph = 1;
+    while (pw < w) pw <<= 1;
+    while (ph < h) ph <<= 1;
+    for (std::uint32_t L = 1; L < ssrPyrMips_; ++L) {
+        const float dc2[4] = {
+            static_cast<float>(pw >> (L - 1)), static_cast<float>(ph >> (L - 1)),
+            static_cast<float>(pw >> L),       static_cast<float>(ph >> L)};
+        cmd->writeBuffer(ssrDownCB_, dc2, sizeof(dc2));
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(ssrDownPSO_).addBindingSet(ssrDownSets_[L]);
+        cmd->setComputeState(cstate);
+        const std::uint32_t tw = pw >> L, th = ph >> L;
+        if (tw == 0 || th == 0) break;
+        cmd->dispatch((tw + 7u) / 8u, (th + 7u) / 8u, 1u);
+    }
+    cmd->setTextureState(ssrDistPyramid_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (3) 场景色均值链（hdr 当前态 = RenderTarget（matResolve 刚写完）
+    // → SRV 读 mip0 → 写链 mip1..N；NVRHI set require 自动补 UAV barrier）。
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(ssrSceneMip_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    for (std::uint32_t L = 1; L <= kSsrChainMips; ++L) {
+        const std::uint32_t srcW = (L == 1) ? w : (w >> (L - 1));
+        const std::uint32_t srcH = (L == 1) ? h : (h >> (L - 1));
+        const std::uint32_t tw = w >> L, th = h >> L;
+        if (tw == 0 || th == 0) break;
+        const float dc2[4] = {static_cast<float>(srcW), static_cast<float>(srcH),
+                              static_cast<float>(tw), static_cast<float>(th)};
+        cmd->writeBuffer(ssrDownCB_, dc2, sizeof(dc2));
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(ssrMipPSO_).addBindingSet(ssrMipSets_[L]);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((tw + 7u) / 8u, (th + 7u) / 8u, 1u);
+    }
+    cmd->setTextureState(ssrSceneMip_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (4) march（set 懒建：纹理句柄可能因 resize 重建）。
+    if (!ssrSet_) {
+        nvrhi::BindingSetDesc sd;
+        addResolveSetItems(sd);
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(3, ssrConstantsCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(13, ssrDistPyramid_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(14, ssrSceneMip_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, ssrColor_));
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(6, waterConstants_));   // M-WAT1 恒绑
+        ssrSet_ = t0Device_->createBindingSet(sd, ssrLayout_);
+        if (!ssrSet_) { outError = "createBindingSet failed for ssr march"; return false; }
+    }
+    cmd->setTextureState(ssrColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(ssrPSO_).addBindingSet(ssrSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+    }
+    cmd->setTextureState(ssrColor_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (5) 合成叠加回 hdrSceneColor_（UAV 全替换先例；hdr 留 UAV 态，
+    // presentTonemap 自己转回 SRV）。
+    if (!ssrComposeSet_ || ssrComposeSetHdr_ != hdrSceneColor_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(5, ssrComposeCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(18, ssrColor_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(3, hdrSceneColor_,
+                      nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(0, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)));
+        ssrComposeSet_ = t0Device_->createBindingSet(sd, ssrComposeLayout_);
+        if (!ssrComposeSet_) { outError = "createBindingSet failed for ssr compose"; return false; }
+        ssrComposeSetHdr_ = hdrSceneColor_;
+    }
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(ssrComposePSO_).addBindingSet(ssrComposeSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+    }
+
+    // ---- (6)+(7) M-WAT2（拍板 Q-WA7=A）：折射背景 copy + 水体全链合成。
+    // 仅 waterEnable_ 进（--ssr alone 到此为止 = M-WAT0 bytes 零漂移）；此时
+    // hdrSceneColor_ 水像素 = 黑占位（psMatResolve/csDirect 拍板 A 改写）。
+    if (waterEnable_) {
+        // (6) hdr → waterBg_：hdr 当前 UAV 态 → SRV 读；waterBg_ UAV 写。
+        // compose 之后 hdr 已含普通材质 SSR 反射叠加（合成插点口径不变）。
+        if (!waterCopySet_ || waterCopySetHdr_ != hdrSceneColor_) {
+            nvrhi::BindingSetDesc sd;
+            sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(5, ssrComposeCB_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(20, hdrSceneColor_))
+              .addItem(nvrhi::BindingSetItem::Texture_UAV(4, waterBg_));
+            waterCopySet_ = t0Device_->createBindingSet(sd, waterCopyLayout_);
+            if (!waterCopySet_) { outError = "createBindingSet failed for water copy"; return false; }
+            waterCopySetHdr_ = hdrSceneColor_;
+        }
+        cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::ShaderResource);
+        cmd->setTextureState(waterBg_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+        {
+            nvrhi::ComputeState cstate;
+            cstate.setPipeline(waterCopyPSO_).addBindingSet(waterCopySet_);
+            cmd->setComputeState(cstate);
+            cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+        }
+        cmd->setTextureState(waterBg_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+        // (7) csWaterComposite：反解 vis buffer 判水像素 → 折射/吸收/Fresnel/
+        // SSR 反射/泡沫 → 整体替换写回 hdrSceneColor_（UAV）。
+        if (!waterCompositeSet_ || waterCompositeSetBg_ != waterBg_) {
+            nvrhi::BindingSetDesc sd;
+            addResolveSetItems(sd);
+            sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(3, ssrConstantsCB_))
+              .addItem(nvrhi::BindingSetItem::ConstantBuffer(6, waterConstants_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(13, ssrDistPyramid_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(14, ssrSceneMip_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(18, ssrColor_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(19, waterBg_))
+              .addItem(nvrhi::BindingSetItem::Texture_UAV(3, hdrSceneColor_,
+                          nvrhi::Format::UNKNOWN,
+                          nvrhi::TextureSubresourceSet(0, 1, 0,
+                              nvrhi::TextureSubresourceSet::AllArraySlices)));
+            waterCompositeSet_ = t0Device_->createBindingSet(sd, waterCompositeLayout_);
+            if (!waterCompositeSet_) { outError = "createBindingSet failed for water composite"; return false; }
+            waterCompositeSetBg_ = waterBg_;
+        }
+        cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+        {
+            nvrhi::ComputeState cstate;
+            cstate.setPipeline(waterCompositePSO_).addBindingSet(waterCompositeSet_);
+            cmd->setComputeState(cstate);
+            cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+        }
+        // hdr 留 UAV 态（presentTonemap 自己转回 SRV，compose 同款收尾口径）。
+
+        if (!waterCompositeLogged_) {
+            nl::core::log::infoCh("scene", "water: composite ready (refract+absorb+fresnel+ssr+foam)");
+            waterCompositeLogged_ = true;
+        }
+    }
+
+    if (!ssrLogged_) {
+        nl::core::log::infoCh("scene", "ssr: march chain ready ", w, "x", h,
+                            " pyrMips=", ssrPyrMips_,
+                            " chainMips=", kSsrChainMips + 1u,
+                            " steps=16 band=0.25m");
+        ssrLogged_ = true;
+    }
+    return true;
+}
+
+
 // M10.0：探针点可视化（tonemap 之后、swapchain 上）。PSO 对 swapchain 格式懒建
 //（blitPSO_ 同款）；atlas/prevDelta 的 UAV→SRV 转换由 dots set require 自动插。
 void Scene::drawProbeDots(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
@@ -5075,10 +7282,13 @@ void Scene::drawProbeDots(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
          .addBindingSet(dotsSet_[probeParity_]);
     state.viewport.addViewportAndScissorRect(viewport);
     cmd->setGraphicsState(state);
-    const std::uint32_t total = probeBaseRes_ * probeBaseRes_ +
-                                (probeBaseRes_ >> 1) * (probeBaseRes_ >> 1) +
-                                (probeBaseRes_ >> 2) * (probeBaseRes_ >> 2) +
-                                (probeBaseRes_ >> 3) * (probeBaseRes_ >> 3);
+    // M14C1：adaptive 模式实例数 ×2（预留区段；非 adaptive CPU 只发均匀区
+    // 实例，vsProbeDots 的 ×2 映射后半段永不命中 → 品红分支不可达，保形）。
+    const std::uint32_t perLevel = probeBaseRes_ * probeBaseRes_ +
+                                   (probeBaseRes_ >> 1) * (probeBaseRes_ >> 1) +
+                                   (probeBaseRes_ >> 2) * (probeBaseRes_ >> 2) +
+                                   (probeBaseRes_ >> 3) * (probeBaseRes_ >> 3);
+    const std::uint32_t total = probeAdaptiveMode_ ? (perLevel * 2u) : perLevel;
     nvrhi::DrawArguments args;
     args.setVertexCount(4)          // triangle-strip quad
         .setInstanceCount(total);
@@ -5228,7 +7438,7 @@ void expandClusterData(const nl::core::NMeshData& nm, const std::vector<char>* i
 bool Scene::uploadClusterMesh(nvrhi::IDevice* device, const char* nmeshFile,
                               std::string& outError) {
     // ---- 1. 读 .nmesh 资产（M1.2 的 loadNMesh 已校验 magic/版本/截断/窗口越界）----
-    const std::string assetPath = std::string(NL_MESHLET_DIR "/") + nmeshFile;
+    const std::string assetPath = std::string(nl::core::paths::meshletDir() + "/") + nmeshFile;
     nl::core::NMeshData nm;
     std::string loadError;
     if (!nl::core::loadNMesh(assetPath.c_str(), nm, loadError)) {
@@ -5268,7 +7478,7 @@ bool Scene::uploadClusterMesh(nvrhi::IDevice* device, const char* nmeshFile,
 bool Scene::setDagCut(nvrhi::IDevice* device, const char* topFile, const char* childFile,
                       int drillGroup, std::string& outError) {
     const auto load = [&outError](const char* file, nl::core::NMeshData& out) -> bool {
-        const std::string path = std::string(NL_MESHLET_DIR "/") + file;
+        const std::string path = std::string(nl::core::paths::meshletDir() + "/") + file;
         std::string err;
         if (!nl::core::loadNMesh(path.c_str(), out, err)) {
             outError = std::string(file) + ": " + err;
@@ -5595,6 +7805,51 @@ void Scene::addResolveSetItems(nvrhi::BindingSetDesc& desc) const {
     desc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(12, materialTable_));
 }
 
+// M-WAT1：WaterConstants（288B）每帧全量覆写（volatile CB 铁律）。波形参数 =
+// kWaterWaves 静态表（确定性常量）；time = params.waterTime（viewer 固定步进
+// 累积，GameClock::kStep 锚）。ω = √(g·k) 深水色散。--water 关不建不写本 CB。
+// 调用点 = visbuf 帧序列 raster 之前（VS 位移消费必须先于首次绑定使用）。
+void Scene::writeWaterConstants(nvrhi::ICommandList* cmd, const FrameParams& params) {
+    // 恒写：DX12 下绑定了 volatile CB 不写 = 「before it was written」错误；
+    // --water 关时内容无消费方（无水簇），time 走 params.waterTime 缺省 0。
+    // M-WAT3：21 → 22 × float4（wcH 岸线软化/泡沫参数；wcE/wcF/wcG 承 M-WAT2）。
+    float wc[88];   // 22 × float4
+    for (int i = 0; i < 8; ++i) {
+        const auto& w = kWaterWaves[i];
+        const float k = 6.2831853f / w.lambda;
+        const float omega = 3.1321f * sqrtf(k);   // √9.81 ≈ 3.1321（√(g·k)）
+        wc[i * 8 + 0] = w.dir[0]; wc[i * 8 + 1] = w.dir[1];
+        wc[i * 8 + 2] = w.amp;    wc[i * 8 + 3] = k;
+        wc[i * 8 + 4] = omega;    wc[i * 8 + 5] = w.steep;
+        wc[i * 8 + 6] = 0.0f;     wc[i * 8 + 7] = 0.0f;
+    }
+    wc[64] = params.waterTime;
+    wc[65] = kWaterBaseColor[0]; wc[66] = kWaterBaseColor[1]; wc[67] = kWaterBaseColor[2];
+    wc[68] = kWaterAmbient; wc[69] = kWaterSpecPow;
+    wc[70] = kWaterSpecGain;
+    float maxAmp = 0.0f;
+    for (const auto& w : kWaterWaves) maxAmp += w.amp;
+    wc[71] = maxAmp;
+    // M-WAT2：wcE = (ior, refractStrength, foamThreshold, foamGain)
+    wc[72] = kWaterIor;             wc[73] = kWaterRefractStrength;
+    wc[74] = kWaterFoamThreshold;   wc[75] = kWaterFoamGain;
+    // wcF = (absorb.rgb, thickMeters)
+    wc[76] = kWaterAbsorb[0]; wc[77] = kWaterAbsorb[1]; wc[78] = kWaterAbsorb[2];
+    wc[79] = kWaterThickMeters;
+    // wcG = (noReflect, floorY, floorHalf, 0)——noReflect = --water-noreflect
+    // 验收旗标（反射项归零）；floorY/Half = composite 池底解析折射平面参数。
+    wc[80] = params.waterNoReflect ? 1.0f : 0.0f;
+    wc[81] = kWaterFloorY; wc[82] = kWaterFloorHalf;
+    wc[83] = params.waterNoRefract ? 1.0f : 0.0f;
+    // wcH = (fadeDist, shoreFoamDist, shoreFoamGain, noShore)——M-WAT3 岸线
+    // 软化/泡沫参数；noShore = --water-noshore 验收旗标（fade 归 1 = 关闭）。
+    wc[84] = kWaterFadeDist;
+    wc[85] = kWaterShoreFoamDist;
+    wc[86] = kWaterShoreFoamGain;
+    wc[87] = params.waterNoShore ? 1.0f : 0.0f;
+    cmd->writeBuffer(waterConstants_, wc, sizeof(wc));
+}
+
 void Scene::writeResolveConstants(nvrhi::ICommandList* cmd, const FrameParams& params) {
     // 写 b1 光照常量 + b2 尺寸常量（每帧；原 pulling 分支逐字搬移，两链共享）。
     LightConstants lc{};
@@ -5663,6 +7918,7 @@ bool Scene::ensureVisbufTargets(nvrhi::IDevice* device, float viewportW, float v
         .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, clusterMeta_))
         .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(4, visibleList_))
         .addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0, visBuffer_));
+    rSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(2, waterConstants_));   // M-WAT1 恒绑
     visRasterSet_ = device->createBindingSet(rSet, visRasterLayout_);
     if (!visRasterSet_) { outError = "createBindingSet failed for vis raster"; return false; }
 
@@ -5682,6 +7938,7 @@ bool Scene::ensureVisbufTargets(nvrhi::IDevice* device, float viewportW, float v
         nvrhi::BindingSetDesc mSet;
         addResolveSetItems(mSet);
         mSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(4, rasterFogCB_));   // M-WEA2 raster 直光雾
+        mSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(5, waterConstants_));   // M-WAT1 恒绑
         matResolveSet_ = device->createBindingSet(mSet, matResolveLayout_);
         if (!matResolveSet_) { outError = "createBindingSet failed for mat resolve"; return false; }
     }
@@ -5713,7 +7970,8 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
     // M-E1b.0：ECS 场景 pipeline（vsScene_/psScene_/sceneInputLayout_）。
     // 深度/格式/fillMode/cullMode 与既有 pipeline 建法完全同款（2×2 组合）。
     if (sceneMode_) {
-        if (pipelineSceneBack_ && pipelineSceneNone_ && pipelineSceneWireBack_ && pipelineSceneWireNone_)
+        if (pipelineSceneBack_ && pipelineSceneNone_ && pipelineSceneWireBack_ && pipelineSceneWireNone_ &&
+            pipelineSkyBg_)
             return true;
         pipelineSceneBack_ = nullptr;
         pipelineSceneNone_ = nullptr;
@@ -5741,6 +7999,24 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
                 else
                     (i == 0 ? pipelineSceneWireBack_ : pipelineSceneWireNone_) = pipeline;
             }
+        }
+        // M-NL2-C：天穹背景 PSO——全屏大三角无顶点输入（SV_VertexID，无 inputLayout），
+        // 独立 skyBgLayout_（b0 volatile，与 scene 布局槽位不同）。cull=None（视口 Y
+        // 翻转朝向坑见 init 注释），深度测试/写入全关（背景在几何前画，不碰后端永驻
+        // 态 depth，t0Depth_ 永驻态注释同口径）。
+        {
+            nvrhi::GraphicsPipelineDesc sDesc;
+            sDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+                 .setVertexShader(vsSkyBg_)
+                 .setFragmentShader(psSkyBg_)
+                 .addBindingLayout(skyBgLayout_);
+            sDesc.renderState.rasterState
+                .setFrontCounterClockwise(true)
+                .setFillMode(nvrhi::RasterFillMode::Solid)
+                .setCullMode(nvrhi::RasterCullMode::None);
+            sDesc.renderState.depthStencilState.disableDepthTest().disableDepthWrite();
+            pipelineSkyBg_ = device->createGraphicsPipeline(sDesc, hdrInfo);
+            if (!pipelineSkyBg_) { outError = "createGraphicsPipeline failed for sky bg"; return false; }
         }
         return true;
     }
@@ -5772,7 +8048,9 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
             .setFrontCounterClockwise(true)
             .setFillMode(nvrhi::RasterFillMode::Solid)
             .setCullMode(nvrhi::RasterCullMode::None);
-        // 深度测试/写入关（缺省即关）：覆盖层画在主场景之上，只读金字塔。
+        // 深度测试/写入实际未关（NVRHI DepthStencilState 缺省 depthTestEnable=
+        // true + Less，nvrhi.h:1250 实锤）——靠 VS z=0.0 过清屏深度 1.0 才工作
+        //（M-NL2-C 勘误；覆盖层画在主场景之上，只读金字塔）。
         vizPSO_ = device->createGraphicsPipeline(vDesc, hdrInfo);
         if (!vizPSO_) { outError = "createGraphicsPipeline failed for hiz viz"; return false; }
     }
@@ -5813,7 +8091,8 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
         if (!visVizPSO_) { outError = "createGraphicsPipeline failed for vis viz"; return false; }
 
         // M7.1（S7.1）：材质反解全屏 pass（pulling 模式替换 viz）。全屏三角形，
-        // 深度测试/写入关、cull none——与 viz 同款屏幕覆盖，只是片元改走材质着色。
+        // cull none——与 viz 同款屏幕覆盖（深度同为「未关靠 z=0 过 Less」口径，
+        // 见 vizPSO 处勘误），只是片元改走材质着色。
         if (pulling_) {
             nvrhi::GraphicsPipelineDesc mDesc;
             mDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
@@ -5913,6 +8192,7 @@ void Scene::invalidatePipelines() {
     pipelineSceneNone_ = nullptr;
     pipelineSceneWireBack_ = nullptr;
     pipelineSceneWireNone_ = nullptr;
+    pipelineSkyBg_ = nullptr;          // M-NL2-C：天穹背景 PSO 同格式锁定随重建
     pipelineBack_ = nullptr;
     pipelineNone_ = nullptr;
     pipelineWireBack_ = nullptr;
@@ -5933,13 +8213,13 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     // ---- 1. 同一份 model.slang 字节码：CPU 蒙皮后的顶点就是普通 POS/NORM/UV 流，
     //         管线/常量布局与 init 完全共用，不新增 shader（一份 .slang 单源纪律）----
     auto shaderPath = [shaderSuffix](const char* stage) {
-        return std::string(NL_SHADER_DIR) + "/model." + stage + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/model." + stage + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(shaderPath("vs").c_str(), vsBlob) ||
         !readFileBytes(shaderPath("ps").c_str(), psBlob)) {
         outError = std::string("failed to load model shader (") + shaderSuffix +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc vsDesc;
@@ -5951,7 +8231,7 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     if (!vs_ || !ps_) { outError = "createShader failed for model shaders"; return false; }
 
     // ---- 2. rigged GLB：骨架 + clips + 绑定 + bind 空间网格（nl::anim 纯逻辑层）----
-    const std::string modelPath = std::string(NL_ASSET_DIR "/") + modelFile;
+    const std::string modelPath = std::string(nl::core::paths::assetDir() + "/") + modelFile;
     nl::anim::SkinnedMeshData meshData;
     std::string err;
     if (!nl::anim::loadGltfSkinnedModel(modelPath, skinSkeleton_, skinClips_,
@@ -6130,23 +8410,9 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
 // 文件头 M-E1b.0 段（资源布局；多灯 = 方向灯数组，Carrot ModelRenderSystem 蓝本）。
 // ---------------------------------------------------------------------------
 
-// .glb 白名单：与 renderer.cpp 的 validAssetFileName 同一套逻辑（实现锁在那边
-// 的匿名 namespace 里，这里复制语义，两处注释互相指向不许漂移）。viewer 侧
-// 收集 SceneObjectDesc 时已按同规则校验，这里兜底拒绝脏数据（不静默）。
-static bool validGlbAssetName(const char* name) {
-    if (!name || !*name) return false;
-    const std::string s(name);
-    if (s.find('/') != std::string::npos || s.find('\\') != std::string::npos) return false;
-    if (s.find("..") != std::string::npos) return false;
-    const std::string ext = ".glb";
-    if (s.size() < ext.size() + 1 || s.compare(s.size() - ext.size(), ext.size(), ext) != 0)
-        return false;
-    for (const char c : s) {
-        const auto u = static_cast<unsigned char>(c);
-        if (u < 0x21 || u > 0x7E) return false;   // 可打印 ASCII，不含空格
-    }
-    return true;
-}
+// .glb 白名单：M-SC7 起实现单源 = nl::scene::validGlbAssetName（AssetName.hpp；
+// 本函数为历史语义复制点，收编后删除——viewer 侧收集 SceneObjectDesc 时已按
+// 同一 helper 校验，这里兜底拒绝脏数据（不静默）的口径不变）。
 
 // ---- M-E1b.4：阴影 CPU 数学辅助（全部纯 CPU、列主序、D3D 深度 z∈[0,1] 约定，
 // 与 nl::core::Matrix4 的口径一致；core 层相机只做轨道透视，这里独立实现
@@ -6235,7 +8501,7 @@ bool Scene::ensureVsmTargets(nvrhi::IDevice* device, const char* nmeshFile,
     {
         // nmeshFile 是 assets/meshlets/ 下的裸文件名（viewer 白名单校验同口径），
         // 与 initVisbuf/lod0 回退一致补前缀；独立重读不碰基线路径。
-        const std::string fullPath = std::string(NL_MESHLET_DIR "/") + nmeshFile;
+        const std::string fullPath = std::string(nl::core::paths::meshletDir() + "/") + nmeshFile;
         nl::core::NMeshData nm;
         std::string err;
         if (!nl::core::loadNMesh(fullPath.c_str(), nm, err)) {
@@ -6513,10 +8779,10 @@ bool Scene::ensureVsmTargets(nvrhi::IDevice* device, const char* nmeshFile,
         // 剔除 set：b1+t4/t5/t7+u2 cullBufs+u3 args；hzbBuf 跨 set SRV/UAV 分绑）。
         struct CullEntry { const char* file; nvrhi::ComputePipelineHandle* pso; };
         const std::string entryPaths[4] = {
-            std::string(NL_SHADER_DIR) + "/vsm.cshzb." + shaderSuffix,
-            std::string(NL_SHADER_DIR) + "/vsm.cscullcount." + shaderSuffix,
-            std::string(NL_SHADER_DIR) + "/vsm.cscullscan." + shaderSuffix,
-            std::string(NL_SHADER_DIR) + "/vsm.cscullfill." + shaderSuffix,
+            nl::core::paths::shaderDir() + "/vsm.cshzb." + shaderSuffix,
+            nl::core::paths::shaderDir() + "/vsm.cscullcount." + shaderSuffix,
+            nl::core::paths::shaderDir() + "/vsm.cscullscan." + shaderSuffix,
+            nl::core::paths::shaderDir() + "/vsm.cscullfill." + shaderSuffix,
         };
         nvrhi::ShaderHandle cullShaders[4];
         for (int i = 0; i < 4; ++i) {
@@ -6583,13 +8849,13 @@ bool Scene::ensureVsmTargets(nvrhi::IDevice* device, const char* nmeshFile,
     }
 
     // ---- 深度 pass shader（vsm.vs/ps；_ENTRIES_DEFAULT 双目标产物）----
-    const std::string vsPath = std::string(NL_SHADER_DIR) + "/vsm.vs." + shaderSuffix;
-    const std::string psPath = std::string(NL_SHADER_DIR) + "/vsm.ps." + shaderSuffix;
+    const std::string vsPath = nl::core::paths::shaderDir() + "/vsm.vs." + shaderSuffix;
+    const std::string psPath = nl::core::paths::shaderDir() + "/vsm.ps." + shaderSuffix;
     std::vector<std::uint8_t> vsmVsBlob, vsmPsBlob;
     if (!readFileBytes(vsPath.c_str(), vsmVsBlob) ||
         !readFileBytes(psPath.c_str(), vsmPsBlob)) {
         outError = std::string("failed to load vsm shaders (") + shaderSuffix +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc vsDesc;
@@ -6661,13 +8927,13 @@ bool Scene::ensureVsmTargets(nvrhi::IDevice* device, const char* nmeshFile,
     // 全屏三角形。新分配页先清后画——MIN 混合（min(1, stale)=stale）无法重置旧
     // 占用者深度，清页必须走覆写。
     {
-        const std::string vclrPath = std::string(NL_SHADER_DIR) + "/vsm.vsclear." + shaderSuffix;
-        const std::string pclrPath = std::string(NL_SHADER_DIR) + "/vsm.psclear." + shaderSuffix;
+        const std::string vclrPath = nl::core::paths::shaderDir() + "/vsm.vsclear." + shaderSuffix;
+        const std::string pclrPath = nl::core::paths::shaderDir() + "/vsm.psclear." + shaderSuffix;
         std::vector<std::uint8_t> vclrBlob, pclrBlob;
         if (!readFileBytes(vclrPath.c_str(), vclrBlob) ||
             !readFileBytes(pclrPath.c_str(), pclrBlob)) {
             outError = std::string("failed to load vsm clear shaders (") + shaderSuffix +
-                       ") from " NL_SHADER_DIR;
+                       ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc vsCDesc;
@@ -6698,11 +8964,11 @@ bool Scene::ensureVsmTargets(nvrhi::IDevice* device, const char* nmeshFile,
     // ---- M15.1：标页管线（csMark）----
     // 单一 BindingSet：t0 visBuffer_（deviceZ 高位，u64/px）+ u0 位图 + b6 常量。
     {
-        const std::string markPath = std::string(NL_SHADER_DIR) + "/vsm.cs." + shaderSuffix;
+        const std::string markPath = nl::core::paths::shaderDir() + "/vsm.cs." + shaderSuffix;
         std::vector<std::uint8_t> markBlob;
         if (!readFileBytes(markPath.c_str(), markBlob)) {
             outError = std::string("failed to load vsm.cs (") + shaderSuffix +
-                       ") from " NL_SHADER_DIR;
+                       ") from " + nl::core::paths::shaderDir();
             return false;
         }
         nvrhi::ShaderDesc csDesc;
@@ -7210,10 +9476,18 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                       const SceneObjectDesc* objects, std::uint32_t objectCount,
                       const SceneLightDesc* lights, std::uint32_t lightCount,
                       float ambient, const char* sceneName, std::string& outError) {
+    // M-SC7：可重入闸（拍板方案 A）。首次调用 = 释放空集（no-op）；脚本运行期
+    // attach/detach 后 viewer 帧边界重跑本函数，先释放上一份 GPU 资源再重建
+    //（此前 initScene 不可重入，二次调用会整份泄漏——本行就是防泄漏落点）。
+    shutdownEcsScene();
     shaderSuffix_ = shaderSuffix;   // M-P3：供 dbgLines_.ensure 定位 debug_line 字节码
     sceneMode_ = true;
     sceneAmbient_ = ambient;
     sceneLightCount_ = lightCount;
+    // M-NL1：CPU 持久副本（POD 拷贝）——Scene::draw 每帧选「最强点光源」投影用
+    //（initScene 后 lights 指针由调用方管理，不可跨帧依赖）。
+    if (lightCount > 0 && lights)
+        sceneLightDescs_.assign(lights, lights + lightCount);
     // 入参兜底校验（viewer 侧已过滤；这里显式拒绝，绝不静默画空场景）。
     if (!objects || objectCount == 0 || (lightCount > 0 && !lights)) {
         outError = "initScene: objects must be non-empty (lights null iff lightCount==0)";
@@ -7222,13 +9496,13 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
 
     // ---- 1. model.vsscene/pscene 双目标字节码（照 Scene::init 第 1 步）----
     auto shaderPath = [shaderSuffix](const char* artifact) {
-        return std::string(NL_SHADER_DIR) + "/model." + artifact + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/model." + artifact + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(shaderPath("vsscene").c_str(), vsBlob) ||
         !readFileBytes(shaderPath("pscene").c_str(), psBlob)) {
         outError = std::string("failed to load ecs scene shaders (") + shaderSuffix +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc vsDesc;
@@ -7239,11 +9513,57 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     psScene_ = device->createShader(psDesc, psBlob.data(), psBlob.size());
     if (!vsScene_ || !psScene_) { outError = "createShader failed for ecs scene shaders"; return false; }
 
+    // ---- 1b. M-NL2-C：天穹背景 pass 资源（--sky-bg 消费；缺省关 = 路径零变化）。
+    // 独立 blob（sky_bg.vsskybg/psskybg）——psScene 冻结 blob 零扰动（M15.1 同款
+    // 理由）。CB 144B volatile 每帧全量覆写；单一 BindingSet（b0，§2.7）。
+    {
+        const auto skyPath = [shaderSuffix](const char* artifact) {
+            return nl::core::paths::shaderDir() + "/sky_bg." + artifact + "." + shaderSuffix;
+        };
+        std::vector<std::uint8_t> skyVsBlob, skyPsBlob;
+        if (!readFileBytes(skyPath("vsskybg").c_str(), skyVsBlob) ||
+            !readFileBytes(skyPath("psskybg").c_str(), skyPsBlob)) {
+            outError = std::string("failed to load sky_bg shaders (") + shaderSuffix +
+                       ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        // 入口名传 "main"：SPIR-V 恒 main（§721 口径）。VK makeShaderStageCreateInfo
+        // 用 entryName 匹配 OpEntryPoint，传函数名 → 驱动层 VK_ERROR_INVALID_SHADER_NV
+        // 静默拒建 PSO（DX12 忽略 entryName，所以 DX12 正常 VK 失败——双后端差异根因）。
+        nvrhi::ShaderDesc skyVsDesc;
+        skyVsDesc.setShaderType(nvrhi::ShaderType::Vertex).setEntryName("main");
+        nvrhi::ShaderDesc skyPsDesc;
+        skyPsDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        vsSkyBg_ = device->createShader(skyVsDesc, skyVsBlob.data(), skyVsBlob.size());
+        psSkyBg_ = device->createShader(skyPsDesc, skyPsBlob.data(), skyPsBlob.size());
+        if (!vsSkyBg_ || !psSkyBg_) { outError = "createShader failed for sky_bg shaders"; return false; }
+
+        nvrhi::BufferDesc skyCbDesc;
+        skyCbDesc.byteSize = 144;
+        skyCbDesc.isConstantBuffer = true;
+        skyCbDesc.isVolatile = true;
+        skyCbDesc.maxVersions = 16;
+        skyCbDesc.debugName = "SkyBgCB";
+        skyBgCB_ = device->createBuffer(skyCbDesc);
+        if (!skyBgCB_) { outError = "createBuffer failed for SkyBgCB"; return false; }
+
+        nvrhi::BindingLayoutDesc skyLDesc;
+        skyLDesc.setVisibility(nvrhi::ShaderType::All)   // 缺省 None 会被 NVRHI 拒绝
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+        skyBgLayout_ = device->createBindingLayout(skyLDesc);
+        if (!skyBgLayout_) { outError = "createBindingLayout failed for sky bg"; return false; }
+
+        nvrhi::BindingSetDesc skySDesc;
+        skySDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, skyBgCB_));
+        skyBgSet_ = device->createBindingSet(skySDesc, skyBgLayout_);
+        if (!skyBgSet_) { outError = "createBindingSet failed for sky bg"; return false; }
+    }
+
     // ---- 2. meshFile 白名单 + 按文件分组（保持首次出现序，稳定确定）----
     std::vector<std::string> batchFiles;
     std::vector<std::vector<std::uint32_t>> batchObjects;
     for (std::uint32_t i = 0; i < objectCount; ++i) {
-        if (!validGlbAssetName(objects[i].meshFile)) {
+        if (!nl::scene::validGlbAssetName(objects[i].meshFile)) {
             outError = std::string("invalid meshFile '") +
                        (objects[i].meshFile ? objects[i].meshFile : "<null>") +
                        "' (expected an ASCII *.glb file name in assets/models/)";
@@ -7289,7 +9609,7 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     std::vector<PreparedBatch> prepared;
     std::vector<std::uint32_t> batchPrimFile;    // batch b ← 文件组号
     for (std::size_t b = 0; b < batchFiles.size(); ++b) {
-        const std::string modelPath = std::string(NL_ASSET_DIR "/") + batchFiles[b];
+        const std::string modelPath = std::string(nl::core::paths::assetDir() + "/") + batchFiles[b];
         nl::core::SceneMeshData meshData;
         std::string loadWarning;
         if (!nl::core::loadGltfScene(modelPath.c_str(), meshData, loadWarning)) {
@@ -7641,6 +9961,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     // [0].w = 点光数量，仅作 uniform 分支判据（无点光时走 M-E1b.0 原表达式）。
     lightData[2] = (sumIntensity > 0.0f) ? (1.0f / sumIntensity) : 0.0f;
     lightData[3] = static_cast<float>(pointCount);
+    // M-NL2 后续（拍板 B）：头部快照——天气 ambient 昼因子调制每帧重组用。
+    sceneLightInvSumI_    = lightData[2];
+    sceneLightPointCount_ = pointCount;
 
     // ---- M-E1b.4：场景联合 AABB（世界空间）→ 每阴影灯的正交 lightViewProj ----
     // 逐实例：batch 局部包围球经世界矩阵变换（中心变换 + 半径按最大列长放大），
@@ -7749,7 +10072,7 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!readFileBytes(shaderPath("vsshadow").c_str(), shVsBlob) ||
             !readFileBytes(shaderPath("psshadow").c_str(), shPsBlob)) {
             outError = std::string("failed to load shadow shaders (") + shaderSuffix +
-                       ") from " NL_SHADER_DIR;
+                       ") from " + nl::core::paths::shaderDir();
             return false;
         }
         // 入口名 "main"：SPIR-V 恒 main；DX12 忽略 setEntryName、直接用 blob 唯一
@@ -7905,7 +10228,14 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     upload->beginTrackingBufferState(sceneLights_, nvrhi::ResourceStates::CopyDest);
     upload->writeBuffer(sceneLights_, lightData.data(), lightData.size() * sizeof(float));
-    upload->setPermanentBufferState(sceneLights_, nvrhi::ResourceStates::ShaderResource);
+    // M-NL2 后续（拍板 B）：**不设 permanent**（E1b.5 instances 同款教训：SRV 冻结
+    // 会让每帧 ambient 昼因子 copyBuffer 的 require(CopyDest) 直接报错——NVRHI 对
+    // permanent buffer 不插 barrier）。改走 tracking：draw 列表 require(SRV) 从
+    // tracked 末态自动插 barrier；天气路径在 draw 内显式 CopyDest→copy→SRV。
+    // （editor 轨 M-E7 合并注：updateLights 运行时改灯的 writeBuffer
+    // require(CopyDest) 由上行 beginTrackingBufferState 初值覆盖，原 permanent
+    // SRV|CopyDest 方案被本 tracking 模型 supersedes——permanent 不插 barrier
+    // 与天气链 barrier 需求冲突，editor 侧运行时改灯语义不变。）
     upload->close();
     device->executeCommandList(upload);
 
@@ -8045,9 +10375,93 @@ bool Scene::updateObjects(nvrhi::IDevice* device,
     return true;
 }
 
+// M-E7（Q-E7-1 拍板 A）：灯缓冲按需更新。与 updateObjects 严格同构：单 upload
+// 命令列表 writeBuffer；灯缓冲 permanent 位 = ShaderResource|CopyDest（initScene
+// 扩展，写路径免 barrier）。数据打包与 initScene 7597~7643 段同一规则（shadow
+// 槽位重排 / sumIntensity 只算方向灯 / pointCount）——灯数不变约束下 buffer 尺寸
+// 与 t6 绑定完全兼容。阴影灯方向变化不重算 shadowViewProj_（preview 场景无阴影
+// 灯；阴影调参属后续范围）。viewer 在 renderFrame 之前调用（同 updateObjects 时序）。
+bool Scene::updateLights(nvrhi::IDevice* device,
+                         const SceneLightDesc* lights, std::uint32_t lightCount,
+                         float ambient, std::string& outError) {
+    if (!device) { outError = "updateLights: device null"; return false; }
+    if (!sceneLights_) {
+        outError = "updateLights: scene lights not initialized (initScene first)";
+        return false;
+    }
+    if (lightCount != sceneLightCount_ || (lightCount > 0 && !lights)) {
+        outError = "updateLights: lightCount mismatch (initScene " +
+                   std::to_string(sceneLightCount_) + " vs update " +
+                   std::to_string(lightCount) + ")";
+        return false;
+    }
+    const std::uint32_t lightFloats = (1u + lightCount * 3u) * 4u;
+    std::vector<float> lightData(lightFloats, 0.0f);
+    lightData[0] = static_cast<float>(lightCount);
+    lightData[1] = ambient;
+    sceneAmbient_ = ambient;
+    std::vector<std::int32_t> lightShadowSlot(lightCount, -1);
+    std::uint32_t shadowSlotCount = 0;
+    for (std::uint32_t i = 0; i < lightCount; ++i) {
+        if (lights[i].type != 0 || !lights[i].shadow) continue;
+        if (shadowSlotCount >= Scene::kMaxShadowLights) {
+            outError = "updateLights: too many shadow-casting directional lights (max 4)";
+            return false;
+        }
+        lightShadowSlot[i] = static_cast<std::int32_t>(shadowSlotCount++);
+    }
+    shadowCount_ = shadowSlotCount;
+    float sumIntensity = 0.0f;     // 只统计方向灯：点光按绝对强度独立累加
+    std::uint32_t pointCount = 0u;
+    for (std::uint32_t i = 0; i < lightCount; ++i) {
+        float* d0 = lightData.data() + (1u + i * 3u) * 4u;
+        float* d1 = d0 + 4;
+        float* d2 = d0 + 8;
+        d0[0] = lights[i].dir[0]; d0[1] = lights[i].dir[1]; d0[2] = lights[i].dir[2];
+        d0[3] = lights[i].intensity;
+        d1[0] = lights[i].color[0]; d1[1] = lights[i].color[1]; d1[2] = lights[i].color[2];
+        d1[3] = static_cast<float>(lights[i].type);
+        d2[0] = lights[i].position[0]; d2[1] = lights[i].position[1];
+        d2[2] = lights[i].position[2];
+        if (lights[i].type == 0)
+            d2[3] = static_cast<float>(lightShadowSlot[i] + 1);
+        else
+            d2[3] = (lights[i].range > 0.0f) ? (1.0f / lights[i].range) : 0.0f;
+        if (lights[i].type == 0) sumIntensity += lights[i].intensity;
+        else ++pointCount;
+    }
+    lightData[2] = (sumIntensity > 0.0f) ? (1.0f / sumIntensity) : 0.0f;
+    lightData[3] = static_cast<float>(pointCount);
+
+    // §2.8 铁律同 updateObjects：单 upload 命令列表一次 open/close/execute，
+    // 帧内不开第二列表（viewer 帧首调用，renderFrame 随后才开 frameCmd_）。
+    nvrhi::CommandListHandle upload = device->createCommandList();
+    upload->open();
+    // editor 轨 M-E7 合并修正：initScene 的 permanent SRV|CopyDest 已被 M-NL2-C
+    // tracking 模型 supersedes（permanent 不插 barrier 与天气链冲突）——本直刷
+    // 列表须自行声明 tracking 初值 = CopyDest（writeBuffer require 覆盖；列表
+    // 末态 CopyDest，draw 列表 require(SRV) 自动插 barrier。M-E7 探针
+    // "Unknown prior state of buffer SceneLights" → Device Removed 实锤）。
+    upload->beginTrackingBufferState(sceneLights_, nvrhi::ResourceStates::CopyDest);
+    upload->writeBuffer(sceneLights_, lightData.data(), lightData.size() * sizeof(float));
+    upload->close();
+    device->executeCommandList(upload);
+    return true;
+}
+
 void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                  const nvrhi::Viewport& viewport, const FrameParams& params) {
     if (!ready() || !framebuffer) return;
+    // M-NL0：bloom 帧参数成员化——presentTonemap 7 处调用点零签名改动，
+    // raster/rt/shadow 全链共用（applyBloom 在 presentTonemap 内部一处生效）。
+    bloomEnable_ = params.bloomEnable;
+    bloomThreshold_ = params.bloomThreshold;
+    bloomWeight_ = params.bloomWeight;
+    // M-NL1：godrays 帧参数成员化；光源可见性每帧重算（rt/shadow 链不进
+    // sceneMode_ 分支 → 恒 false → 复合权重 0，呈现路径零扰动）。
+    godraysEnable_ = params.godraysEnable;
+    godraysWeight_ = params.godraysWeight;
+    godLightVisible_ = false;
     // M-TR0 K1: reset happens in backend recordFrame (frame start).
     // M-PERF1：--pass-timing 单向锁存（开了不关；query 由 pollPassTimers 懒建，
     // 晚一帧可接受）。开关关 = 一行都不执行 = 渲染路径零变化（Q-P5 零基线扰动）。
@@ -8095,6 +10509,81 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     // 不设 startInstanceLocation：DX12 不把 StartInstanceLocation 计入 SV_InstanceID，
     // 旧实现多 batch 时所有批次都读实例槽 0（详见第 5 步与 MILESTONES 踩坑）。
     if (sceneMode_) {
+        // ---- M-NL1：最强点光源屏幕投影（单光源首版，草案 §M-NL1 拍板口径）。
+        // 得分 = intensity × 亮度权重（Rec.709）；clip = mvp·p（列主序，
+        // vsScene 的 mul(g_mvp, float4(world,1)) 同式）。视锥外/相机后 → 当帧
+        // 不可见 = 复合权重 0（radial 结果不作数）。
+        if (godraysEnable_ && !sceneLightDescs_.empty()) {
+            const SceneLightDesc* best = nullptr;
+            float bestScore = -1.0f;
+            for (const SceneLightDesc& l : sceneLightDescs_) {
+                if (l.type != 1) continue;
+                const float lum = 0.2126f * l.color[0] + 0.7152f * l.color[1]
+                                + 0.0722f * l.color[2];
+                const float score = l.intensity * lum;
+                if (score > bestScore) { bestScore = score; best = &l; }
+            }
+            if (best) {
+                const float* m = params.mvp;   // 列主序 m[col*4+row]
+                const float x = best->position[0], y = best->position[1], z = best->position[2];
+                const float cx = m[0]*x + m[4]*y + m[8]*z + m[12];
+                const float cy = m[1]*x + m[5]*y + m[9]*z + m[13];
+                const float cz = m[2]*x + m[6]*y + m[10]*z + m[14];
+                const float cw = m[3]*x + m[7]*y + m[11]*z + m[15];
+                if (cw > 1e-6f) {
+                    const float nx = cx / cw, ny = cy / cw, nz = cz / cw;
+                    // NDC z ∈ (0,1)（0=近 1=远，D3D 口径）；xy 留 0.3 出屏余量
+                    //（光源略出屏仍有光束贡献）。
+                    if (nz > 0.0f && nz < 1.0f &&
+                        std::fabs(nx) < 1.3f && std::fabs(ny) < 1.3f) {
+                        // M-NL2 诊断：首帧光源入选快照（uv/ndc/半径），定位
+                        // 「--godrays 静默无效」族（后续项：放宽出屏余量拍板）。
+                        static bool godDiagLogged_ = false;
+                        if (!godDiagLogged_) {
+                            // writeCh 是 stream 风格（os << ...），禁 printf 格式串。
+                            std::ostringstream godOs;
+                            godOs << "light picked: pos=(" << x << "," << y << "," << z
+                                  << ") ndc=(" << nx << "," << ny << "," << nz << ")";
+                            nl::core::log::infoCh("godrays", godOs.str());
+                            godDiagLogged_ = true;
+                        }
+                        godLightNdc_[0] = nx; godLightNdc_[1] = ny; godLightNdc_[2] = nz;
+                        godLightUv_[0] = nx * 0.5f + 0.5f;
+                        godLightUv_[1] = 0.5f - ny * 0.5f;
+                        const float dx = x - params.eye[0], dy = y - params.eye[1],
+                                    dz = z - params.eye[2];
+                        const float dist = std::sqrt(dx*dx + dy*dy + dz*dz);
+                        // 角半径：光源发射体是小灯珠（range 是衰减半径不是发光
+                        // 面尺寸）——按 range/dist 的 1/6 缩放并 clamp 到小带
+                        //（0.06 上限实测仍过大：方形核心淹没模型，二次收敛）；
+                        // x 轴按视口纵横比换算保屏幕圆。
+                        float radY = (dist > 1e-4f)
+                            ? best->range * params.projYScale / dist * 0.1667f : 0.02f;
+                        radY = std::min(std::max(radY, 0.008f), 0.03f);
+                        const float vpW = viewport.maxX - viewport.minX;
+                        const float vpH = viewport.maxY - viewport.minY;
+                        const float radX = (vpW > 1e-4f) ? radY * (vpH / vpW) : radY;
+                        godLightRadNdc_[0] = radX; godLightRadNdc_[1] = radY;
+                        godLightColor_[0] = best->color[0];
+                        godLightColor_[1] = best->color[1];
+                        godLightColor_[2] = best->color[2];
+                        // 当帧相机 mvp 快照（occl 几何 pass 的 b0；applyGodRays 消费）
+                        std::memcpy(godViewProj_, params.mvp, sizeof(godViewProj_));
+                        godLightVisible_ = true;
+                    } else {
+                        // M-NL2 诊断：拒绝原因首帧一次（NDC 出界族定位）。
+                        static bool godRejLogged_ = false;
+                        if (!godRejLogged_) {
+                            std::ostringstream godOs;
+                            godOs << "light rejected: pos=(" << x << "," << y << "," << z
+                                  << ") cw=" << cw << " ndc=(" << nx << "," << ny << "," << nz << ")";
+                            nl::core::log::infoCh("godrays", godOs.str());
+                            godRejLogged_ = true;
+                        }
+                    }
+                }
+            }
+        }
         // ---- M-E1b.5：instances 状态如实登记（不设 permanent，见 initScene 注释）。
         // 跟踪态不跨命令列表（NVRHI commandListSubmitted 清空），每个新列表必须在
         // 首次绑定前声明当前态；SRV 绑定的 require 由 tracker 插 barrier，列表
@@ -8175,6 +10664,26 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         cb.options[0] = 0.0f;   // psScene 不读 options；保持 0
         cmd->writeBuffer(constants_, &cb, sizeof(cb));   // volatile CB 每帧写一版（maxVersions=16）
 
+        // M-NL2 后续（拍板 B）：sceneLights_ 不设 permanent（E1b.5 instances 同款
+        // 教训）——跟踪态不跨命令列表，每个新列表在首次绑定前声明当前态。
+        cmd->beginTrackingBufferState(sceneLights_,
+            sceneLightsSRV_ ? nvrhi::ResourceStates::ShaderResource
+                            : nvrhi::ResourceStates::CopyDest);
+        // 天气激活时 scene 链 ambient 随昼因子调制——灯缓冲头 [0].y =
+        // sceneAmbient_ × scale（psScene 的 g_lights[0].y 唯一 ambient 源）。
+        // scale==1（非天气/白天全量）时零写入：灯缓冲保持 init upload 值，历史
+        // 用例 bytes 保形。writeBuffer 对非 hostAccessible buffer 走 NVRHI 内部
+        // upload 暂存 + CopyBufferRegion（require CopyDest 插 barrier）——最初
+        // 直接报错是 init 设了 permanent 拦截 require，非 writeBuffer 能力问题。
+        if (params.weatherAmbientScale != 1.0f) {
+            const float head[4] = { static_cast<float>(sceneLightCount_),
+                                    sceneAmbient_ * params.weatherAmbientScale,
+                                    sceneLightInvSumI_,
+                                    static_cast<float>(sceneLightPointCount_) };
+            cmd->writeBuffer(sceneLights_, head, sizeof(head));
+        }
+        sceneLightsSRV_ = true;   // 本列表末态 = SRV（绑定 require / 显式转换已插 barrier）
+
         // M-E1b.3：b1 每帧写相机世界坐标（psScene 视向量 V 来源）。其余字段 E1b 不用。
         LightConstants lc{};
         lc.cameraPos[0] = params.eye[0];
@@ -8186,6 +10695,43 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             ? (params.cullBack ? pipelineSceneWireBack_ : pipelineSceneWireNone_)
             : (params.cullBack ? pipelineSceneBack_ : pipelineSceneNone_);
         if (!pipeline) return;
+
+        // ---- M-NL2-C：--sky-bg 天穹背景（clear 之后、几何之前；Q14-4 probe 链
+        // 同口径：远平面反投影 → skyGradientParams → applyHeightFog，直写不调
+        // gamma）。仅 t0Active（HDR 离屏链）生效——直渲 swapchain 回落态跳过
+        //（PSO 与 hdr 格式锁定）。缺省关 = 整块不执行，历史基线一像素不动。
+        if (t0Active && params.sceneSkyBg && pipelineSkyBg_) {
+            // 一次性条件锚（只在 pass 实跑时打——缺省关的用例日志零变化）。
+            static bool skyCondLogged = false;
+            if (!skyCondLogged) {
+                skyCondLogged = true;
+                nl::core::log::infoCh("scene", "skybg pass on: t0=1 pso=1");
+            }
+            nl::math::Mat4 vp{};
+            std::memcpy(vp.m, params.mvp, sizeof(vp.m));   // scene 链 g_mvp = viewProj
+            const nl::math::Mat4 invVP = nl::math::inverseMat4(vp);
+            float skySc[36] = {};
+            std::memcpy(skySc, invVP.m, sizeof(invVP.m));     // [0..15]
+            skySc[16] = params.eye[0]; skySc[17] = params.eye[1]; skySc[18] = params.eye[2];   // [16..19]
+            skySc[20] = params.weatherZenith[0]; skySc[21] = params.weatherZenith[1];
+            skySc[22] = params.weatherZenith[2];                                          // [20..23]
+            skySc[24] = params.weatherHorizon[0]; skySc[25] = params.weatherHorizon[1];
+            skySc[26] = params.weatherHorizon[2];                                         // [24..27]
+            skySc[28] = params.weatherFogDensity; skySc[29] = params.weatherFogHeight;       // [28..31]
+            skySc[32] = viewport.maxX - viewport.minX;
+            skySc[33] = viewport.maxY - viewport.minY;                                    // [32..35]
+            cmd->writeBuffer(skyBgCB_, skySc, sizeof(skySc));
+            nvrhi::GraphicsState sstate;
+            sstate.setPipeline(pipelineSkyBg_)
+                  .setFramebuffer(sceneFb)
+                  .addBindingSet(skyBgSet_);
+            sstate.viewport.addViewportAndScissorRect(viewport);
+            cmd->setGraphicsState(sstate);
+            nvrhi::DrawArguments sargs;
+            sargs.setVertexCount(3);   // 全屏大三角（matResolve 同款）
+            noteDraw();  // M-TR0 K1: draw-call counter
+            cmd->draw(sargs);
+        }
 
         for (const SceneMeshBatch& b : sceneBatches_) {
             nvrhi::GraphicsState state;
@@ -8205,6 +10751,15 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             cmd->drawIndexed(args);
         }
         instanceTrackSRV_ = true;   // 本列表末态 = SRV（所有绑定 require 已插 barrier）
+        // M-RT0：后视镜二次绘制——主 pass 已用 constants_ 画完，这里以 mirrorMvp
+        // 覆写同一 CB 把 sceneBatches_ 再画一遍到半分辨率 mirrorFb_（旗标关 = 整块
+        // 不进，逐字节保形）。present 阶段由 backend 调 presentMirror 贴角落。
+        if (params.mirrorEnable) {
+            std::string mirrorErr;
+            drawMirror(cmd, params, viewport.maxX - viewport.minX,
+                       viewport.maxY - viewport.minY, mirrorErr);
+            if (!mirrorErr.empty()) nl::core::log::deviceError("mirror", mirrorErr);
+        }
         // T0 T2：HDR 场景色 → swapchain 直通合成（HUD/overlay 在其后叠加）。
         if (t0Active) {
             std::string tmErr;
@@ -8253,6 +10808,11 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 const float vc[4] = {static_cast<float>(visW_), static_cast<float>(visH_),
                                      static_cast<float>(params.visVizMode), 0.f};
                 cmd->writeBuffer(visConstants_, vc, sizeof(vc));
+
+                // M-WAT1：水体 CB（288B）——必须在 raster 之前写（vsVisRaster
+                // 的 Gerstner 位移是该 CB 的首次绑定消费；写晚了 NVRHI 报
+                // 「volatile constant buffer before it was written」实锤）。
+                writeWaterConstants(cmd, params);
 
                 // (3) clear = max。clearBufferUInt 把整块 buffer 的每个 u32 写成
                 // 0xFFFFFFFF → 每个 u64 = 0xFFFFFFFFFFFFFFFF = VIS_EMPTY；
@@ -8311,7 +10871,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     // trace 之后填表供下一帧命中。前移填表会破坏 csCacheFill 依赖本帧
                     // probeDepth_ 的契约（probeDepth_ 在 drawProbeFrame 的 velocity
                     // prepass 才写好），故缓存填表必须落在 drawProbeFrame 之后。
-                    if (probe_ && (params.cacheViz || params.probeCacheBounce))
+                    if (probe_ && (params.cacheViz || params.probeCacheBounce || restirMode_))
                         drawCacheFrame(cmd, viewport, params);
                     // M11.2 验收（--probe-atlas-dump）：跳过 gather，把 irradAtlas_[0]
                     // 直出到画面做开关开/关自比（合成图在该场景读不到 M11.2 增量）。
@@ -8320,10 +10880,18 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         if (!drawIrradDump(cmd, viewport, params, adErr))
                             nl::core::log::deviceError("irrad-dump", adErr);
                     }
+                    // M14B1（S14-B）：restir 模式在 gather 同槽跑 ReSTIR GI 两 pass
+                    //（reservoir 时空重用 + RMW 合成；Q-B1~B3 拍板）。
+                    if (probe_ && restirMode_ && tlasReady_) {
+                        std::string rErr;
+                        if (!drawRestirFrame(cmd, viewport, params, rErr))
+                            nl::core::log::deviceError("restir", rErr);
+                    }
                     // M10.2（Q13-3）：gather 态 = 全屏探针插值 + 直光合成（hdr 同
                     // 纹理 RMW，ambient 已置零）；无点叠加。非 gather 态保持
                     // M10.0/M10.1 点可视化保形。
-                    if (probe_ && params.probeGather && !params.probeAtlasDump && tlasReady_) {
+                    if (probe_ && params.probeGather && !params.probeAtlasDump
+                        && !restirMode_ && tlasReady_) {
                         std::string gErr;
                         if (!drawProbeGather(cmd, viewport, params, gErr))
                             nl::core::log::deviceError("probe-gather", gErr);
@@ -8334,6 +10902,14 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         std::string cvErr;
                         if (!drawCacheViz(cmd, viewport, params, cvErr))
                             nl::core::log::deviceError("cache-viz", cvErr);
+                    }
+                    // M-WAT0（water 轨）：SSR 反射全链——合成叠加写回
+                    // hdrSceneColor_（UAV 全替换），presentTonemap 转回 SRV。
+                    // 关（缺省）= 一行不执行 = 冻结基线 bytes。
+                    if (params.ssr) {
+                        std::string sErr;
+                        if (!drawSSR(cmd, viewport, params, sErr))
+                            nl::core::log::deviceError("ssr", sErr);
                     }
                     // T0 T2：HDR → swapchain 直通合成（reference/shadow 走自己的
                     // 呈现路径，tonemap 只挂在本分支，避免双重呈现）。
@@ -8346,7 +10922,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     // 深度关——全探针可见，布点覆盖性证据优先于遮挡正确性）。
                     // M10.2：gather 态跳过（Q13-3 无点叠加）。
                     // S11 M11.0：cache-viz 无点叠加（伪彩即最终画面）。
-                    if (probe_ && !params.cacheViz &&
+                    if (probe_ && !params.cacheViz && !restirMode_ &&
                         !(params.probeGather && tlasReady_) && !params.probeAtlasDump)
                         drawProbeDots(cmd, framebuffer, viewport, params);
                 } else {
@@ -8800,7 +11376,7 @@ bool DebugLines::ensure(nvrhi::IDevice* device, const nvrhi::FramebufferInfo& in
 
     // 加载 debug_line 双目标字节码（同一份 .slang 出 spv/dxil）。
     auto path = [shaderSuffix](const char* stage) {
-        return std::string(NL_SHADER_DIR) + "/debug_line." + stage + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/debug_line." + stage + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(path("vs").c_str(), vsBlob) ||
@@ -9016,7 +11592,7 @@ bool Particles::ensure(nvrhi::IDevice* device, const nvrhi::FramebufferInfo& inf
 
     // 加载 particles 双目标字节码（同一份 .slang 出 spv/dxil）。
     auto path = [shaderSuffix](const char* stage) {
-        return std::string(NL_SHADER_DIR) + "/particles." + stage + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/particles." + stage + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(path("vs").c_str(), vsBlob) ||
@@ -9130,10 +11706,10 @@ bool Particles::ensure(nvrhi::IDevice* device, const nvrhi::FramebufferInfo& inf
 // （强制 4 通道 RGBA8）→ 建空 RGBA8_UNORM 纹理 + 像素暂存（draw 里 writeTexture
 // 上传——建纹时无 cmd list 可用）。颜色口径：原样采样不做 sRGB 转换，与引擎粒子
 // 颜色线性直接算的既有口径一致（M-PT0 起全链无 gamma）。
-// 注意 NL_ASSET_DIR 注入的是 assets/models（M0.7 model 白名单口径），粒子资产
+// 注意 nl::core::paths::assetDir() 注入的是 assets/models（M0.7 model 白名单口径），粒子资产
 // 在 assets/efx——取其父目录拼 efx/textures。
 bool Particles::ensureTexture(nvrhi::IDevice* device, std::string& outError) {
-    const std::string path = std::string(NL_ASSET_DIR "/../efx/textures/") + textureBasename_;
+    const std::string path = std::string(nl::core::paths::assetDir() + "/../efx/textures/") + textureBasename_;
     std::vector<std::uint8_t> buf;
     if (!readFileBytes(path.c_str(), buf)) {
         outError = "nfx texture not found: " + path;
@@ -9758,6 +12334,55 @@ void Scene::drawParticles(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
     particles_.draw(cmd, framebuffer, viewport, params, shaderSuffix_.c_str());
 }
 
+// M-SC7：ECS 场景资源子集释放（shutdownEcsScene）。清单 = initScene 建立的
+// 全部句柄（场景管线/batch/灯缓冲/中性兜底纹理/阴影链 + 计数归零）。两个消费点：
+//   1. Scene::shutdown()（原 M-E1b.0 块原位收编，语义逐位不变）；
+//   2. Scene::initScene() 开头（可重入：运行期脚本 attach/detach 后 viewer 帧边界
+//      整场景重建，拍板方案 A——initScene 曾不可重入，重复调用会泄漏 GPU 资源）。
+// device 存活期调用纪律不变（P9 V2 中性纹理 UAF 口径，见块内注释）。
+void Scene::shutdownEcsScene() {
+    sceneMode_ = false;
+    vsScene_ = nullptr;
+    psScene_ = nullptr;
+    sceneLights_ = nullptr;
+    sceneInputLayout_ = nullptr;
+    sceneBindingLayout_ = nullptr;
+    // M-NL2-C：天穹背景资源（set 引用 layout+CB，按声明逆序 = set 先置空）。
+    vsSkyBg_ = nullptr;
+    psSkyBg_ = nullptr;
+    skyBgSet_ = nullptr;
+    skyBgLayout_ = nullptr;
+    skyBgCB_ = nullptr;
+    pipelineSkyBg_ = nullptr;
+    // P9 V2：中性 PBR 兜底纹理同样必须在 device 存活期释放——漏在此置空会拖到
+    // Scene 析构（晚于 vkDestroyDevice）→ vkDestroyImage on dead device → UAF →
+    // 退出段错误（139）。与上方 T0 离屏链同机理（2026-11-13 bisect 实锤：
+    // 仅创建不绑定不写入也复现，删创建即 clean）。
+    sceneNeutralNormal_ = nullptr;
+    sceneNeutralMR_ = nullptr;
+    sceneNeutralOccl_ = nullptr;
+    sceneNeutralEmissive_ = nullptr;
+    sceneBatches_.clear();
+    pipelineSceneBack_ = nullptr;
+    pipelineSceneNone_ = nullptr;
+    pipelineSceneWireBack_ = nullptr;
+    pipelineSceneWireNone_ = nullptr;
+    // M-E1b.4：阴影资源随场景一并清空（数组句柄置空 + 计数/矩阵归零）。
+    vsShadow_ = nullptr;
+    psShadow_ = nullptr;
+    shadowInputLayout_ = nullptr;
+    shadowBindingLayout_ = nullptr;
+    shadowLightCB_ = nullptr;
+    shadowConstants_ = nullptr;
+    shadowMap_ = nullptr;
+    for (auto& fb : shadowFb_) fb = nullptr;
+    pipelineShadow_ = nullptr;
+    shadowCount_ = 0;
+    sceneAmbient_ = 0.28f;
+    sceneLightCount_ = 0;
+    sceneInstanceCount_ = 0;
+}
+
 void Scene::shutdown() {
     // M8.1：TLAS 资源（AS 句柄 + 探针管线，device 存活期释放）。
     tlasReady_ = false;
@@ -9861,6 +12486,46 @@ void Scene::shutdown() {
     refPresentLayout_ = nullptr;
     refPresentSet_ = nullptr;
     refConstants_ = nullptr;
+    // M-NL0：bloom 资源（同 device 存活期释放口径；漏登记 = 析构晚于 vkDestroyDevice UAF）。
+    bloomA_ = nullptr;
+    bloomB_ = nullptr;
+    bloomFbA_ = nullptr;
+    bloomFbB_ = nullptr;
+    psBloomExtract_ = nullptr;
+    psBloomBlurH_ = nullptr;
+    psBloomBlurV_ = nullptr;
+    bloomExtractPSO_ = nullptr;
+    bloomBlurHPSO_ = nullptr;
+    bloomBlurVPSO_ = nullptr;
+    bloomLayout_ = nullptr;
+    bloomExtractLayout_ = nullptr;
+    bloomSetA_ = nullptr;
+    bloomSetB_ = nullptr;
+    bloomSetHdr_ = nullptr;
+    bloomConstants_ = nullptr;
+    // M-NL1：godrays 资源 19 项逐一对照成员名单（S15 UAF 铁律：漏一项 = VULKAN
+    // 退出崩；M-NL0 bloomExtractLayout_ 漏登先例）。GPU 句柄 17 + CPU 副本 1 +
+    // 无遗漏核对：mask/accum/depth/fb×2/CB/ps×5/pso×3/layout×2/set×2 = 17 ✓。
+    godMask_ = nullptr;
+    godAccum_ = nullptr;
+    godDepth_ = nullptr;
+    godMaskFb_ = nullptr;
+    godAccumFb_ = nullptr;
+    godCB_ = nullptr;
+    psGodraysBlack_ = nullptr;
+    vsGodraysQuad_ = nullptr;
+    psGodraysQuad_ = nullptr;
+    vsGodraysFull_ = nullptr;
+    psGodraysRadial_ = nullptr;
+    godOcclPSO_ = nullptr;
+    godQuadPSO_ = nullptr;
+    godRadialPSO_ = nullptr;
+    godQuadLayout_ = nullptr;
+    godRadialLayout_ = nullptr;
+    godQuadSet_ = nullptr;
+    godRadialSet_ = nullptr;
+    sceneLightDescs_.clear();
+    sceneLightDescs_.shrink_to_fit();
     // M10.0：probe-place 资源（velocity/probe/dots 三管线 + 自建深度 + atlas
     // ping-pong，device 存活期释放——T0 教训：漏登记 = 析构晚于 vkDestroyDevice UAF）。
     probe_ = false;
@@ -9913,6 +12578,40 @@ void Scene::shutdown() {
     csFilterSpatial_ = nullptr;
     filterSpatialLayout_ = nullptr;
     filterSpatialPSO_ = nullptr;
+    // M14B1（S14-B）：restir 链句柄同批释放（同上口径）。
+    csRestirTemporal_ = nullptr;
+    csRestirSpatial_ = nullptr;
+    restirCB_ = nullptr;
+    restirLayout_ = nullptr;
+    restirSet_ = nullptr;
+    restirPSOTemporal_ = nullptr;
+    restirPSOSpatial_ = nullptr;
+    reservoirA_ = nullptr;
+    reservoirB_ = nullptr;
+    restirReady_ = false;
+    // M14C1（S14-C）：自适应探针链句柄同批释放（同上口径）。2026-11-14 实锤：
+    // 初版漏登 9 句柄 → adaptive 模式退出段错误 139（~Scene 析构晚于
+    // vkDestroyDevice → nvoglv64 INVALID_POINTER_READ，dmp 符号化
+    // ComputePipeline::{dtor} → vkDestroyPipeline）；probe/restir 模式因
+    // 创建守卫句柄为空侥幸不崩——S15 教训「Scene 新增资源必须同步进
+    // shutdown 清单」原样复发，本次入台账。
+    csAdaptiveMark_ = nullptr;
+    csAdaptiveSpawn_ = nullptr;
+    // M14C3：fixup 链句柄同批释放（M14C1 shutdown 教训同款纪律）。
+    csAdaptiveSkyFixup_ = nullptr;
+    adaptiveSkyFixupLayout_ = nullptr;
+    adaptiveSkyFixupSet_[0] = nullptr;
+    adaptiveSkyFixupSet_[1] = nullptr;
+    adaptiveSkyFixupPSO_ = nullptr;
+    adaptiveMask_ = nullptr;
+    adaptiveMarkLayout_ = nullptr;
+    adaptiveSpawnLayout_ = nullptr;
+    adaptiveMarkSet_[0] = nullptr;
+    adaptiveMarkSet_[1] = nullptr;
+    adaptiveSpawnSet_[0] = nullptr;
+    adaptiveSpawnSet_[1] = nullptr;
+    adaptiveMarkPSO_ = nullptr;
+    adaptiveSpawnPSO_ = nullptr;
     filterSpatialSet_[0] = nullptr;
     filterSpatialSet_[1] = nullptr;
     filterHistoryCur_ = nullptr;
@@ -9994,34 +12693,13 @@ void Scene::shutdown() {
     clusterBlas_.clear();
     clusterBlasVB_ = nullptr;
     clusterBlasIB_ = nullptr;
-    // M-E1b.0：ECS 场景资源（先于既有路径清空；任何模式下都安全）。
-    sceneMode_ = false;
-    vsScene_ = nullptr;
-    psScene_ = nullptr;
-    sceneLights_ = nullptr;
-    sceneInputLayout_ = nullptr;
-    sceneBindingLayout_ = nullptr;
-    // P9 V2：中性 PBR 兜底纹理同样必须在 device 存活期释放——漏在此置空会拖到
-    // Scene 析构（晚于 vkDestroyDevice）→ vkDestroyImage on dead device → UAF →
-    // 退出段错误（139）。与上方 T0 离屏链同机理（2026-11-13 bisect 实锤：
-    // 仅创建不绑定不写入也复现，删创建即 clean）。
-    sceneNeutralNormal_ = nullptr;
-    sceneNeutralMR_ = nullptr;
-    sceneNeutralOccl_ = nullptr;
-    sceneNeutralEmissive_ = nullptr;
-    sceneBatches_.clear();
-    pipelineSceneBack_ = nullptr;
-    pipelineSceneNone_ = nullptr;
-    pipelineSceneWireBack_ = nullptr;
-    pipelineSceneWireNone_ = nullptr;
-    // M-E1b.4：阴影资源随场景一并清空（数组句柄置空 + 计数/矩阵归零）。
-    vsShadow_ = nullptr;
-    psShadow_ = nullptr;
-    shadowInputLayout_ = nullptr;
-    shadowBindingLayout_ = nullptr;
-    shadowLightCB_ = nullptr;
-    shadowConstants_ = nullptr;
-    shadowMap_ = nullptr;
+    // M-SC7：ECS 场景资源子集释放（清单单源在 shutdownEcsScene，initScene
+    // 可重入与 shutdown 共用同一份——见该方法注释）。M-E1b.0/E1b.4/P9 V2
+    // 中性纹理与阴影组已收编其内（merge 冲突解）；master 侧 S15 VSM/HZB/分配器
+    // 组不在其内，就地保留。
+    shutdownEcsScene();
+    // M-RT0：后视镜 RT/present 资源（device 存活期释放，S15 UAF 纪律）。
+    shutdownMirror();
     // M15.0：VSM 资源随场景一并清空。
     vsmPagePool_ = nullptr;
     vsmPageTable_ = nullptr;
@@ -10068,12 +12746,6 @@ void Scene::shutdown() {
     vsmLightInit_ = false;
     vsmReady_ = false;
     vsmLogged_ = false;
-    for (auto& fb : shadowFb_) fb = nullptr;
-    pipelineShadow_ = nullptr;
-    shadowCount_ = 0;
-    sceneAmbient_ = 0.28f;
-    sceneLightCount_ = 0;
-    sceneInstanceCount_ = 0;
     pipelineBack_ = nullptr;
     pipelineNone_ = nullptr;
     pipelineWireBack_ = nullptr;
@@ -10184,6 +12856,7 @@ void Scene::shutdown() {
     visVizLayout_ = nullptr;
     visBuffer_ = nullptr;
     visConstants_ = nullptr;
+    waterConstants_ = nullptr;   // M-WAT1（Scene 新增 GPU 资源必须同步 shutdown 清单）
     vsVisRaster_ = nullptr;
     psVisRaster_ = nullptr;
     vsVisViz_ = nullptr;
@@ -10205,6 +12878,54 @@ void Scene::shutdown() {
     for (auto& t : matBaseColor_) t = nullptr;
     for (auto& t : matMR_) t = nullptr;
     materialTable_ = nullptr;
+    // M-WAT0（water 轨）：SSR 资源 shutdown 清单同步（铁律：Scene 新增 GPU
+    // 资源必须进 shutdown——S15 UAF 教训，~Scene 时 device 已死）。
+    ssrDistPyramid_ = nullptr;
+    ssrSceneMip_ = nullptr;
+    ssrColor_ = nullptr;
+    // M-WAT2：折射背景 copy + composite 资源同步进 shutdown 清单（S15 UAF 教训：
+    // Scene 新增 GPU 资源必须在此释放——~Scene 时 VK device 已死）。
+    waterBg_ = nullptr;
+    waterCompositeSet_ = nullptr;
+    waterCopySet_ = nullptr;
+    waterCompositeSetBg_ = nullptr;
+    waterCopySetHdr_ = nullptr;
+    ssrDownSets_.clear();
+    ssrMipSets_.clear();
+    csSsrDepth_ = nullptr;
+    csSsrDown_ = nullptr;
+    csSsrMip_ = nullptr;
+    csSsr_ = nullptr;
+    csSsrCompose_ = nullptr;
+    csWaterCopy_ = nullptr;          // M-WAT2 shutdown 清单
+    csWaterComposite_ = nullptr;
+    ssrDepthLayout_ = nullptr;
+    ssrDownLayout_ = nullptr;
+    ssrMipLayout_ = nullptr;
+    ssrComposeLayout_ = nullptr;
+    ssrLayout_ = nullptr;
+    waterCopyLayout_ = nullptr;      // M-WAT2 shutdown 清单
+    waterCompositeLayout_ = nullptr;
+    ssrDepthPSO_ = nullptr;
+    ssrDownPSO_ = nullptr;
+    ssrMipPSO_ = nullptr;
+    ssrPSO_ = nullptr;
+    ssrComposePSO_ = nullptr;
+    waterCopyPSO_ = nullptr;         // M-WAT2 shutdown 清单
+    waterCompositePSO_ = nullptr;
+    ssrDepthSet_ = nullptr;
+    ssrSet_ = nullptr;
+    ssrComposeSet_ = nullptr;
+    ssrComposeSetHdr_ = nullptr;
+    ssrDepthCB_ = nullptr;
+    ssrDownCB_ = nullptr;
+    ssrConstantsCB_ = nullptr;
+    ssrComposeCB_ = nullptr;
+    ssrW_ = 0;
+    ssrH_ = 0;
+    ssrPyrMips_ = 0;
+    ssrFailed_ = false;
+    ssrLogged_ = false;
     for (auto& b : modelBatches_) {
         b.set = nullptr;
         b.lightConstants = nullptr;

@@ -6,6 +6,7 @@
 #include "nl/renderer/editor.hpp"  // T1：材质图编辑器窗口（--editor 时由 HudFrame.editor 挂入）
 
 #include "nl/core/log.hpp"
+#include "nl/core/paths.hpp"  // 发版打包：路径双层解析（B1 拍板 2026-11-15）
 
 #include <imgui.h>
 
@@ -53,13 +54,13 @@ bool Hud::init(nvrhi::IDevice* device, const char* shaderSuffix,
     device_ = device;
 
     auto shaderPath = [shaderSuffix](const char* stage) {
-        return std::string(NL_SHADER_DIR) + "/hud." + stage + "." + shaderSuffix;
+        return nl::core::paths::shaderDir() + "/hud." + stage + "." + shaderSuffix;
     };
     std::vector<std::uint8_t> vsBlob, psBlob;
     if (!readFileBytes(shaderPath("vs").c_str(), vsBlob) ||
         !readFileBytes(shaderPath("ps").c_str(), psBlob)) {
         outError = std::string("failed to load hud shader (") + shaderSuffix +
-                   ") from " NL_SHADER_DIR;
+                   ") from " + nl::core::paths::shaderDir();
         return false;
     }
     nvrhi::ShaderDesc vsDesc;
@@ -396,8 +397,8 @@ void Hud::build(HudFrame& frame) {
     // M-PERF1：per-pass GPU 计时面板（Q-P5；--pass-timing 才 show，默认关 =
     // 既有 --hud 基线零布局变化）。行名 = PassTimers::name(i)（ASCII），
     // 数值 = pollPassTimers 写回；本帧未跑/未 resolve 的 pass 显示 "--"。
-    static_assert(PassTimers::kPassCount == 13,
-                  "HudFrame.passTimingMs/Valid table size (13) mismatch");
+    static_assert(PassTimers::kPassCount == 18,
+                  "HudFrame.passTimingMs/Valid table size (18) mismatch");
     if (frame.passTimingShow) {
         ImGui::Separator();
         for (int i = 0; i < PassTimers::kPassCount; ++i) {
@@ -517,6 +518,7 @@ void Hud::build(HudFrame& frame) {
     if (frame.navPanel) frame.navPanel->drawWindow(frame.navPanelState);
     // P8 M-T5：信号相位监视（--signal-hud；additive 独立窗口，null = 不画）。
     if (frame.signalPanel) frame.signalPanel->drawWindow(frame.signalPanelState);
+    if (frame.propPanel) frame.propPanel->drawWindow(frame.propPanelState);   // P8 M-SC10
     // P8 M-C1：开发者控制台（` 呼出的独立窗口）。含 GLFW->ImGuiKey 输入映射与
     // wantCaptureKeyboard 回写；consoleOpen=false 时仍同步按键状态但零布局。
     drawConsoleWindow(frame);

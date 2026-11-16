@@ -70,6 +70,46 @@ struct GPUMaterial {
 static_assert(sizeof(GPUMaterial) == 32, "GPUMaterial must be 32B and match shader");
 inline constexpr std::uint32_t kMaxVisMaterials = 4;
 
+// M-WAT1（water 轨，拍板 A）：水体伪 cluster 的保留 materialId 标记（clusterMeta
+// 槽 3）。GPUMaterial 间接表不占位（kMaxVisMaterials 只装真实材质），shader 侧
+// NL_WATER_MATERIAL_ID（water_common.slangh）同值；命中标记 = 水体分支。
+inline constexpr std::uint32_t kWaterMaterialId = 0xFFFFu;
+
+// M-WAT1：Gerstner 波形参数 CPU 侧结构（osgw 式显式数组；shader 侧布局规范 =
+// water_common.slangh 头注 WaterConstants，352B volatile CB；M-WAT3 扩 336→352）。
+struct WaterWaveParams {
+    float dir[2];    // 波向 xy（单位向量）
+    float amp;       // 振幅 A（米）
+    float lambda;    // 波长 λ（米）；k = 2π/λ
+    float steep;     // 陡度 Q（osgw 逐波口径，水平位移 = Q·A·cosφ）
+};
+struct WaterConstantsCB {
+    WaterWaveParams waves[8];   // 固定 8 波（unused 波 amp=0 精确零贡献）
+    float time;                  // 固定步进累积（GameClock::kStep 锚，禁 wall-clock）
+    float baseColor[3];          // 深水基色（线性 RGB）
+    float ambient;               // 环境因子
+    float specPow;               // 太阳 Blinn-Phong 幂
+    float specGain;              // 太阳高光增益
+    float maxAmp;                // ΣA（clusterSphere 半径膨胀用）
+    // M-WAT2（拍板 Q-WA7=A）：折射/吸收/泡沫参数（wcE/wcF/wcG）。
+    float ior;                   // 水体折射率（1.333）
+    float refractStrength;       // 折射出射距离系数（米/米厚）
+    float foamThreshold;         // 泡沫波高占比阈值
+    float foamGain;              // 泡沫增益
+    float absorb[3];             // Beer-Lambert 消光系数（1/m，RGB）
+    float thickMeters;           // bilateral 无邻居时的缺省厚度（米）
+    float noReflect;             // --water-noreflect 验收旗标（1 = 反射项归零）
+    float floorY;                // 池底平面高度（composite 解析折射 ray-plane）
+    float floorHalf;             // 池底半边长（命中判定 [-floorHalf, floorHalf]²）
+    float noRefract;             // --water-norefract 验收旗标（1 = 折射路径关闭）
+    float shoreFadeDist;         // 岸线软化淡出距离（米，M-WAT3）
+    float shoreFoamDist;         // 岸线泡沫窄带宽度（米，M-WAT3）
+    float shoreFoamGain;         // 岸线泡沫增益（M-WAT3）
+    float noShore;               // --water-noshore 验收旗标（1 = fade 归 1 关闭）
+    // 布局对齐 352B = 22×float4（WC 侧 wcA[8]+wcB[8]+wcC+wcD+wcE+wcF+wcG+wcH）；
+    // CPU 结构体不直接 memcpy 上传——draw() 逐字段写 float4 数组（字节级同序）。
+};
+
 // M-E1b.4：与 model.slang 的 ShadowConstants cbuffer（b2，psScene 专用）逐字节对应。
 // 每阴影灯一个正交 lightViewProj（列主序，D3D z∈[0,1]）；params = enabled/bias/mapSize/未用。
 struct ShadowConstantsCB {
@@ -350,7 +390,8 @@ public:
     // shaderSuffix = "dxil" / "spv"；vsEntry/psEntry 按后端传（SPIR-V 恒为 main）。
     // modelFile = assets/models/ 下的 .glb 文件名（M0.7 起由 --model 传入，
     // 上层已做白名单校验）；默认仍是 Suzanne.glb，历史基线不受影响。
-    // 资产路径用 CMake 注入的 NL_ASSET_DIR / NL_SHADER_DIR，不依赖当前工作目录。
+    // 资产/字节码路径经 nl::core::paths 双层解析（exe 相对优先 / 编译期绝对路径兜底，
+    // B1 拍板 2026-11-15），不依赖当前工作目录。
     bool init(nvrhi::IDevice* device, const char* shaderSuffix,
               const char* vsEntry, const char* psEntry,
               const char* modelFile, std::string& outError);
@@ -373,7 +414,10 @@ public:
     // 行为与 M4.0 逐像素一致（s4.0 回归基线依赖这条）。
     bool initCull(nvrhi::IDevice* device, const char* shaderSuffix,
                   const char* vsEntry, const char* psEntry,
-                  const char* nmeshFile, bool frustumCull, std::string& outError);
+                  const char* nmeshFile, bool frustumCull, std::string& outError,
+                  // M-WAT1：true 时追加水面伪 cluster（仅 pulling 链传入 true；
+                  // cull/hiz/rt/dag 模式缺省 false = 零扰动）。
+                  bool waterEnable = false);
 
     // M5.1（S5.1）：GPU DAG 遍历选层。nmeshFile 只取 stem（"Suzanne.nmesh" →
     // "Suzanne"），探测 <stem>.lod0..lodN.nmesh 全层驻留：顶点池/局部索引/簇元数据
@@ -403,7 +447,9 @@ public:
     // 64 位布局/打包函数唯一权威见 renderer/shaders/visbuf_common.slangh。
     bool initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
                     const char* vsEntry, const char* psEntry,
-                    const char* nmeshFile, bool pulling, std::string& outError);
+                    const char* nmeshFile, bool pulling, std::string& outError,
+                    // M-WAT1：水体开关（仅 --mode pulling 且 --water 时 true）。
+                    bool waterEnable = false);
 
     // M-A5：CPU 蒙皮场景——rigged GLB（skin + 动画）由 nl::anim::loadGltfSkinnedModel
     // 加载进 Scene（骨架 / clips / 绑定 / bind 空间网格），白色占位贴图（标准资产
@@ -438,6 +484,16 @@ public:
                        const SceneObjectDesc* objects, std::uint32_t objectCount,
                        std::string& outError);
 
+    // M-E7（Q-E7-1 拍板 A）：灯缓冲按需更新（light.* cvar 反射层 → 预览光照
+    // 面板实时生效）。与 updateObjects 严格同构：单 upload 命令列表 writeBuffer
+    // （灯缓冲 permanent 位含 CopyDest，写路径免 barrier）；不建/改任何 Buffer/
+    // BindingSet/管线。lightCount 必须与 initScene 一致；shadow/type 规则原样
+    // 重排（槽位数超限报错）；阴影灯方向变化不重算 shadowViewProj_（阴影调参
+    // 不在本接口范围）。
+    bool updateLights(nvrhi::IDevice* device,
+                      const SceneLightDesc* lights, std::uint32_t lightCount,
+                      float ambient, std::string& outError);
+
     // M8.0（S8.0）：BLAS 预建——Lumen 光追地基（S8-PLAN）。每个 mesh 一个 BLAS，
     // 几何 = .nmesh v3 'NFLB' fallback 段（S3 落定：S8 直接读，不重新生成）。
     // 零拷贝核对结论（M8.0 开工项）：MeshVertex 32B 交错、position 在偏移 0，
@@ -465,6 +521,8 @@ public:
     // + waitForIdle）。内存占用 = inputBytes（实际 slab 字节）+ estBytes（AS 上
     // 界估算，NVRHI 不暴露真实尺寸）双口径，日志锚 + HUD 行记录在案。
     void setClusterBlas(bool on) { clusterBlasRequested_ = on; }
+    // M-WAT1：--water 传入（backend create 阶段、Scene init 链 initVisbuf/initCull 消费）。
+    void setWaterEnable(bool on) { waterEnable_ = on; }
     // M13.1：levels 改指针+计数（initCull 链单层 &nm 直传，避免临时拷贝整份
     // NMeshData；语义不变）。
     bool initClusterBlas(nvrhi::IDevice* device,
@@ -496,6 +554,8 @@ public:
     // M13.1：可见簇列表回读消费（两帧延迟窗口，同 pollCullStats 纪律；
     // --cluster-blas 才有数据；rt 链无剔除 dispatch 时恒无数据 → TLAS 走全簇）。
     void pollClusterVisible(nvrhi::IDevice* device);
+    // M14C1 诊断：place atlas level0 staging 回读轮询（--probe-place-readback）。
+    void pollPlaceReadback(nvrhi::IDevice* device);
     bool tlasReady() const { return tlasReady_; }
     int  tlasInstanceCount() const { return tlasInstanceCount_; }
 
@@ -527,6 +587,16 @@ public:
     bool beginHdrSceneTarget(nvrhi::ICommandList* cmd, const float clearColor[4],
                              std::string& outError);
 
+    // ---- M-NL0：bloom（--bloom，缺省关，docs/nl/NL-PLAN.md）----
+    // 半分辨率 extract + 分离高斯 ping-pong（A→B→A）+ psTonemap 复合（t2=A）。
+    // 插在 presentTonemap 内部：raster 6 处 + rt/shadow presentRtTarget 全链一处生效。
+    // 旗标关 = applyBloom 整体跳过 + g_bloom.y=0 复合 IEEE 恒等（bytes 保形）。
+    bool applyBloom(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                    std::string& outError);
+    // M-NL1：godrays 三段链（遮挡预渲 → radial blur → accum），presentTonemap
+    // 在 bloom 之后调用；失败不拦路（log 后回落无 godrays，权重 0）。
+    bool applyGodRays(nvrhi::ICommandList* cmd, std::string& outError);
+
     // ---- M9.0（S9）：--mode shadow 的 compute 直光对照路径（Q4 方案 A）----
     // initShadow = initVisbuf(pulling=true) 全套 vis/材质资源 + initRtPresent 共用
     // 呈现骨架 + direct.cs compute 管线；不碰 BLAS/TLAS/rays。
@@ -554,6 +624,19 @@ public:
     bool loadCompareImage(const char* path, std::string& outError);
     void drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                           const nvrhi::Viewport& viewport);
+    // ---- M-RT0（后视镜，--mirror）：sceneMode 下独立半分辨率 RT 二次绘制 + 角落呈现 ----
+    // drawMirror：把 sceneBatches_ 用 params.mirrorMvp 再画一遍到 mirrorFb_；在
+    // Scene::draw 主 pass 完成后、presentTonemap 之前、同一 cmd list 内调用（§2.8
+    // 禁第二列表）。复用 constants_（写完 mirrorMvp 后本帧不再画主 pass，无冲突）。
+    // 缺省关 = 整块不进，历史路径逐字节不变。
+    void drawMirror(nvrhi::ICommandList* cmd, const FrameParams& params,
+                    float viewportW, float viewportH, std::string& outError);
+    // presentMirror：presentTonemap 之后、HUD 之前，把 mirrorTex_ blit 到右下角
+    // viewport（quad，rt.psmirror）。mirrorTexSRV_ 跨列表跟踪 RenderTarget↔SRV。
+    void presentMirror(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
+                       const nvrhi::Viewport& fullViewport);
+    bool mirrorReady() const { return mirrorTex_ && mirrorFb_ && !mirrorFailed_; }
+    void shutdownMirror();
     // HUD / 日志进度源（Scene::draw 不持 hud，由 backend 在 renderFrame 后取用写回）。
     bool               referenceActive() const { return reference_; }
     std::uint32_t      referenceSamplesDone() const { return samplesDone_; }
@@ -580,6 +663,16 @@ public:
     // 在 drawProbeFrame 之后、presentTonemap 之前调用（gather 读本帧 atlas）；
     // gather 态下调用方跳过 drawProbeDots（Q13-3：无点叠加）。
     bool drawProbeGather(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                         const FrameParams& params, std::string& outError);
+    // M14B1（S14-B）：ReSTIR GI 两 pass（restir.slang，Q-B1~B3 拍板）。复用
+    // probe 链资产（initProbe 的 pulling 链 + probeDepth_/velocity_/TLAS/世界
+    // 缓存），替换 place/trace/gather 为 per-pixel reservoir 重采样。restirMode_
+    // 由后端 init 置位（setRestirMode）。
+    void setRestirMode(bool on) { restirMode_ = on; }
+    // M14C1（S14-C）：--mode probe-adaptive。probeAdaptiveMode_ 由后端 init 置位；
+    // probeAdaptiveFirst_ = 一次性日志锚；atlas/mask 随 ensureProbeTargets 懒建。
+    void setProbeAdaptiveMode(bool on) { probeAdaptiveMode_ = on; }
+    bool drawRestirFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
                          const FrameParams& params, std::string& outError);
     // S12 M12.0（Q12-A）：csFilterTemporal GI 分量时域累积。仅 filter 态在
     // csGather 与 csGatherCompose 之间插入；非 filter 态 compose 的绑定与执行
@@ -614,6 +707,12 @@ public:
     // 合成图在本场景结构性读不到 GI 变化（M11.2 实锤）→ 验收对象必须是 GI 分量本身。
     bool drawGiDump(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
                     std::string& outError);
+    // drawSSR（M-WAT0，water 轨）：SSR 屏幕空间反射全链——径向距离 min 金字塔
+    //（vis deviceZ 反投影）+ 场景色均值链 + march（UE SSRT 口径）+ 合成叠加
+    // 写回 hdrSceneColor_。仅 pulling 分支、params.ssr 开时调用（cache-viz 之后、
+    // presentTonemap 之前）；关 = 一行不执行 = 冻结基线 bytes。
+    bool drawSSR(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                 const FrameParams& params, std::string& outError);
   private:
     // 懒建 cache sets（依赖 probeDepth_ / hdrSceneColor_，句柄变了就重建——
     // set 是不可变对象，纹理重建后必须换新 set）。
@@ -621,6 +720,12 @@ public:
     // 懒建 cache 管线（shader/PSO/缓冲/CB；尺寸固定不随视口重建）。
     bool ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffix,
                               std::string& outError);
+    // 懒建 SSR 目标（金字塔/场景色链/ssrColor_，随视口尺寸 POT 化懒建重建）。
+    bool ensureSsrTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                          std::string& outError);
+    // 懒建 SSR 管线（shader/PSO/CB/布局；尺寸无关不随视口重建）。
+    bool ensureSsrPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                            std::string& outError);
   public:
     // 懒建 probe 资源（D32 自建深度 / velocityFb_ / atlas×2 parity / prevDelta /
     // sets / PSO）。baseRes 变化（ImGui）→ 参数入闸 → 纹理与 set 整组重建。
@@ -634,6 +739,9 @@ public:
     void addResolveSetItems(nvrhi::BindingSetDesc& desc) const;
     // b1 LightConstants + b2 MatResolveConstants 每帧写入（pulling / shadow 共用）。
     void writeResolveConstants(nvrhi::ICommandList* cmd, const FrameParams& params);
+    // M-WAT1：水体 CB（288B）帧写入——visbuf 帧序列 raster 之前调用（VS 位移
+    // 先于首次绑定使用，否则 NVRHI 报 volatile CB 未写即用）。
+    void writeWaterConstants(nvrhi::ICommandList* cmd, const FrameParams& params);
   private:
     bool ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
                          std::string& outError);
@@ -679,6 +787,12 @@ public:
 
     // 句柄必须在 device 还活着时释放（两个后端的 shutdown 里调用）。
     void shutdown();
+
+    // M-SC7：ECS 场景资源子集释放（initScene 建立的全部句柄：场景管线/batch/
+    // 灯缓冲/中性兜底纹理/阴影链）。initScene 开头调用一次 = 可重入（运行期
+    // 脚本 attach/detach 后帧边界整场景重建，拍板方案 A）；shutdown() 复用
+    // 同一清单（不再各写一份）。仅当 device 存活期调用——T0/UAF 口径不变。
+    void shutdownEcsScene();
 
     // 用 framebuffer 的格式信息建四套 pipeline：(solid/wireframe) × (开/关背面剔除)，
     // C 键切剔除、V 键/HUD 复选框切线框；着色模式只是 cbuffer 值，与 pipeline 正交。
@@ -926,6 +1040,15 @@ private:
     bool instanceTrackSRV_ = false;
     nvrhi::GraphicsPipelineHandle pipelineSceneBack_, pipelineSceneNone_;         // solid × cull
     nvrhi::GraphicsPipelineHandle pipelineSceneWireBack_, pipelineSceneWireNone_; // wireframe × cull
+    // ---- M-NL2-C：scene 链天穹背景 pass（--sky-bg；sky_bg.slang 独立 vs/ps）----
+    // 全屏大三角画在 clear 之后、几何 draw 之前；深度测试/写入全关。缺省关 =
+    // 渲染路径零变化（历史用例 bytes 保形）。声明顺序：set 引用 layout+CB，
+    // 按声明逆序析构 = set 先死、资源后死（S15 UAF 教训口径）。
+    nvrhi::ShaderHandle        vsSkyBg_, psSkyBg_;
+    nvrhi::BindingLayoutHandle skyBgLayout_;
+    nvrhi::BufferHandle        skyBgCB_;        // volatile 144B（invVP/eye/两色/雾/宽高）
+    nvrhi::BindingSetHandle    skyBgSet_;
+    nvrhi::GraphicsPipelineHandle pipelineSkyBg_;
     // ---- M-E1b.4：方向灯 2D 阴影（最多 4 盏；R32F Texture2DArray 整数 Load 采样）----
     static constexpr std::uint32_t kMaxShadowLights = 4;
     nvrhi::ShaderHandle        vsShadow_, psShadow_;
@@ -941,7 +1064,31 @@ private:
     float shadowBias_[kMaxShadowLights] = {};
     float         sceneAmbient_ = 0.28f;
     std::uint32_t sceneLightCount_ = 0;
+    // M-NL2 后续（拍板 B）：灯缓冲头 [0] 其余槽的 init 值快照——天气 ambient 昼
+    // 因子调制时每帧重组头部（(lightCount, ambient*scale, 1/ΣI, pointCount)）。
+    float         sceneLightInvSumI_ = 0.0f;
+    std::uint32_t sceneLightPointCount_ = 0;
+    bool sceneLightsSRV_ = false;            // 跨列表态跟踪：sceneLights_ 末态（init=CopyDest，draw 后=SRV）
     std::uint32_t sceneInstanceCount_ = 0;   // instanceCount() 的数据源
+    // ---- M-RT0：后视镜 render-to-texture（--mirror，缺省整组不建）----
+    // 独立半分辨率 RT + 独立 D32 depth + fb，与主 pass 同 RGBA32F 格式 → 直接
+    // 复用 pipelineSceneBack_ 与各 batch 的 set（落码期勘误：Q3 默认 RGBA8，
+    // 但 scene PSO 锁 RGBA32F+D32，换格式须整套 PSO/set 重建，选同格式零新管线；
+    // 半分辨率仍省 3/4 像素）。mirrorMvp 在 Scene::draw 主 pass 完成后写进同一
+    // constants_（volatile CB 同列表写两版，maxVersions=16），不另建 CB。
+    // 呈现走 rt.psmirror + 独立 set/layout/sampler（角落 viewport quad blit）。
+    // 声明顺序：set 引用 tex/sampler，逆序析构 = set 先死资源后死（S15 UAF）。
+    nvrhi::TextureHandle       mirrorTex_;               // RGBA32F 半分辨率，RenderTarget↔SRV
+    nvrhi::TextureHandle       mirrorDepth_;             // D32 半分辨率（scene 深度独立）
+    nvrhi::FramebufferHandle   mirrorFb_;
+    nvrhi::SamplerHandle       mirrorSampler_;
+    nvrhi::BindingLayoutHandle mirrorPresentLayout_;     // t0 + s0（呈现）
+    nvrhi::BindingSetHandle    mirrorPresentSet_;
+    nvrhi::ShaderHandle        psMirror_;                // rt.psmirror（vsRtPresent_ 复用）
+    nvrhi::GraphicsPipelineHandle mirrorPresentPSO_;     // 角落 quad blit
+    std::uint32_t mirrorW_ = 0, mirrorH_ = 0;
+    bool mirrorFailed_ = false;                          // 失败只报一次
+    bool mirrorTexSRV_ = false;                          // 跨列表末态跟踪（类似 sceneLightsSRV_）
     nl::anim::Skeleton        skinSkeleton_;
     std::vector<nl::anim::AnimClip> skinClips_;
     nl::anim::SkinBinding     skinBinding_;
@@ -1049,6 +1196,11 @@ private:
     nvrhi::ShaderHandle          vsVisRaster_, psVisRaster_, vsVisViz_, psVisViz_;
     nvrhi::BufferHandle          visBuffer_;      // u64 buffer，宽×高
     nvrhi::BufferHandle          visConstants_;   // volatile CB 16B（b1）
+    // M-WAT1（拍板 A）：水体——init 期 true 时 initCull 追加水面伪 cluster 网格，
+    // visbuf/direct/material/ssr 四条管线条件加绑 WaterConstants（288B volatile）。
+    // 缺省 false = 网格不追加、CB 不建、layout 不变（全链 bytes 保形）。
+    bool                         waterEnable_ = false;
+    nvrhi::BufferHandle          waterConstants_; // volatile CB 288B（visbuf b2 / matResolve b5 / direct b7 / ssr b6）
     nvrhi::BindingLayoutHandle   visRasterLayout_; // b0 + b1 + t1..t4 + u0
     nvrhi::BindingSetHandle      visRasterSet_;
     nvrhi::BindingLayoutHandle   visVizLayout_;    // b1 + t0
@@ -1129,6 +1281,28 @@ private:
     std::uint32_t                probeSubmitted_ = 0;
     int                          probePolledSlot_ = -1;
 
+    // M14C1 诊断：place atlas 全 4 级 staging 回读环形（--probe-place-readback）。
+    // slot = parity（copy 发生在帧 N parity p → 轮询帧 N+2 同 parity p 读）。
+    nvrhi::StagingTextureHandle  placeReadbackStaging_[2][4];
+    std::uint32_t                placeReadbackSubmitted_ = 0;
+    std::string                  placeReadbackPath_;
+    bool                         probeReadbackVkNotice_ = false;   // M14C2：vk readback 限界 notice 一次性
+    // M14C1 诊断：gatherLinear_（csGather 原始输出 RGBA16F）回读，落
+    // <path>.gather；复用 place readback 的 flag/parity/slot 时序。
+    nvrhi::StagingTextureHandle  gatherReadbackStaging_[2];
+    std::uint32_t                gatherReadbackSubmitted_ = 0;
+    // M14C1 诊断：hdrSceneColor_（compose 末态）回读，落 <path>.hdr。
+    nvrhi::StagingTextureHandle  hdrReadbackStaging_[2];
+    std::uint32_t                hdrReadbackSubmitted_ = 0;
+    // M14C1 诊断：irradAtlas_[0..3]（csTrace 输出，单缓冲无 parity）回读，
+    // 落 <path>.f{n}.irrad——csGather 原始输出偶帧差的最后嫌疑输入。
+    nvrhi::StagingTextureHandle  irradReadbackStaging_[2][4];
+    std::uint32_t                irradReadbackSubmitted_ = 0;
+    // M14C1 诊断：probeDepth_（velocity prepass D32 深度）回读，落
+    // <path>.f{n}.depth——diag13 实锤 weights 差 = rel 差，最后嫌疑输入。
+    nvrhi::StagingTextureHandle  depthReadbackStaging_[2];
+    std::uint32_t                depthReadbackSubmitted_ = 0;
+
     // ---- M8.2：rt 模式（RayQuery 调试射线闭环）----
     bool                         rt_ = false;             // initRt 成功后置位
     nvrhi::IDevice*              rtDevice_ = nullptr;     // initRt 存（ensureRtTargets 用，同 hizDevice_）
@@ -1174,6 +1348,67 @@ private:
     nvrhi::GraphicsPipelineHandle tonemapPSO_;    // 随 swapchain framebuffer 信息建
     nvrhi::BindingLayoutHandle   tonemapLayout_;
     nvrhi::BindingSetHandle      tonemapSet_;     // t0 = hdrSceneColor_ SRV
+
+    // M-NL0 bloom（--bloom，缺省关）：半分辨率 extract/blur ping-pong + 复合。
+    // A/B 逐帧状态跟踪（§2.15/§2.19）：创建态 SRV + keepInitialState（hdr 同款），
+    // 帧序 SRV→(extract 写 A)→SRV→(blurH 读 A 写 B)→SRV→(blurV 读 B 写 A)→SRV 复合。
+    // 旗标关 = 零状态变化 + g_bloom.y=0 复合恒等（bytes 保形）；纹理随视口整组重建。
+    nvrhi::TextureHandle         bloomA_;          // 半分辨率 RGBA16_FLOAT（extract/blurV 写点 + 复合源）
+    nvrhi::TextureHandle         bloomB_;          // 半分辨率 RGBA16_FLOAT（blurH 写点）
+    nvrhi::FramebufferHandle     bloomFbA_;        // 仅 bloomA_（extract/blurV 写点，无 depth）
+    nvrhi::FramebufferHandle     bloomFbB_;        // 仅 bloomB_（blurH 写点，无 depth）
+    nvrhi::ShaderHandle          psBloomExtract_;
+    nvrhi::ShaderHandle          psBloomBlurH_;
+    nvrhi::ShaderHandle          psBloomBlurV_;
+    nvrhi::GraphicsPipelineHandle bloomExtractPSO_;
+    nvrhi::GraphicsPipelineHandle bloomBlurHPSO_;
+    nvrhi::GraphicsPipelineHandle bloomBlurVPSO_;
+    nvrhi::BindingLayoutHandle   bloomLayout_;     // t2 SRV + b2 CB + s0（blur：shader 引 t2/b2/s0）
+    nvrhi::BindingLayoutHandle   bloomExtractLayout_; // t0 SRV + b2 CB（extract：shader 引 t0/b2）
+    nvrhi::BindingSetHandle      bloomSetHdr_;     // t0 = hdrSceneColor_（extract 读）
+    nvrhi::BindingSetHandle      bloomSetA_;       // t2 = bloomA_（blurH 源）
+    nvrhi::BindingSetHandle      bloomSetB_;       // t2 = bloomB_（blurV 源）
+    nvrhi::BufferHandle          bloomConstants_;  // volatile 32B（b2：threshold/weight/1/halfW/1/halfH + M-NL1 godraysWeight）
+    bool                         bloomEnable_ = false;    // 帧参数成员（Scene::draw 从 FrameParams 存）
+    float                        bloomThreshold_ = 0.7f;
+    float                        bloomWeight_ = 0.5f;
+
+    // ---- M-NL1：屏幕空间 God Rays（--godrays，缺省关；Q-NL3 A 方案）----
+    // 三段式：遮挡预渲（occlusionMask_ R8 半分辨率清黑 → 光源 quad 渲白（深度 =
+    // 光源 NDC z，Always+写深）→ 场景几何 vsShadow+psGodraysBlack 渲黑（LESS+不
+    // 写深，只盖光源前遮挡体））→ psGodraysRadial 32 步径向累积（godraysAccum_
+    // RGBA16F）→ psTonemap 复合（t3，g_gr.x 权重 0 = IEEE 恒等保 bytes）。
+    // 单光源 = 场景最强点光源（initScene 持 CPU 副本 sceneLightDescs_，Scene::draw
+    // 投影选光；光源不在视锥/在相机后 → 当帧权重 0）。几何 pass 复用 shadowLightCB_
+    //（b0 = 当帧相机 mvp）与 batch.shadowSet（t5 实例）——零新 batch set。
+    nvrhi::TextureHandle         godMask_;         // 半分辨率 R8_UNORM（遮挡 mask）
+    nvrhi::TextureHandle         godAccum_;        // 半分辨率 RGBA16_FLOAT（radial 输出，tonemap t3）
+    nvrhi::TextureHandle         godDepth_;        // 半分辨率 D32（光源 quad 写深 + 几何 LESS）
+    nvrhi::FramebufferHandle     godMaskFb_;       // mask 颜色 + godDepth_（occl/quad 写点）
+    nvrhi::FramebufferHandle     godAccumFb_;      // 仅 accum（radial 写点，无 depth）
+    nvrhi::BufferHandle          godCB_;           // volatile 64B（GodraysConstants 4×float4）
+    nvrhi::ShaderHandle          psGodraysBlack_;
+    nvrhi::ShaderHandle          vsGodraysQuad_;
+    nvrhi::ShaderHandle          psGodraysQuad_;
+    nvrhi::ShaderHandle          vsGodraysFull_;
+    nvrhi::ShaderHandle          psGodraysRadial_;
+    nvrhi::GraphicsPipelineHandle godOcclPSO_;     // vsShadow_ + psGodraysBlack_（LESS，不写深）
+    nvrhi::GraphicsPipelineHandle godQuadPSO_;     // quad（Always，写深）
+    nvrhi::GraphicsPipelineHandle godRadialPSO_;   // 全屏 radial（关深度）
+    nvrhi::BindingLayoutHandle   godQuadLayout_;   // b0 volatile CB
+    nvrhi::BindingLayoutHandle   godRadialLayout_; // b0 volatile CB + t0 SRV + s0
+    nvrhi::BindingSetHandle      godQuadSet_;      // b0 = godCB_
+    nvrhi::BindingSetHandle      godRadialSet_;    // b0 = godCB_ + t0 = godMask_ + s0 = sampler_
+    std::vector<SceneLightDesc>  sceneLightDescs_; // initScene CPU 持久副本（选最强点光）
+    // 帧内光源投影缓存（Scene::draw 算，applyGodRays 消费；不可见 = 权重 0）
+    bool                         godLightVisible_ = false;
+    float                        godViewProj_[16] = {};   // 当帧相机 mvp 快照（occl 几何 pass b0）
+    float                        godLightUv_[2] = {0.5f, 0.5f};
+    float                        godLightNdc_[3] = {0.0f, 0.0f, 0.0f};   // x/y/z
+    float                        godLightRadNdc_[2] = {0.05f, 0.05f};    // x/y（y 已含 aspect 校正的成对值）
+    float                        godLightColor_[3] = {1.0f, 1.0f, 1.0f};
+    bool                         godraysEnable_ = false;
+    float                        godraysWeight_ = 0.4f;
 
     // ---- M9.0：shadow 模式（compute 直光对照）----
     // 与其它 mode 互斥（一个 Scene 实例只跑一种）。复用面：输出 = rtTarget_ /
@@ -1387,6 +1622,48 @@ private:
     // cascade atlas：每级一张 RGBA32_FLOAT（rgb=探针世界位置+a=deviceZ）× 2 帧
     // ping-pong（[parity][level]），上一帧探针 = parity 翻转后的另一份（Q10-2）。
     bool                         probe_ = false;
+    // ---- M14B1（S14-B）：ReSTIR GI 资源（restir.slang 双管线单 BindingSet）----
+    bool                         restirMode_ = false;
+    bool                         restirReady_ = false;
+    bool                         restirFailed_ = false;
+    bool                         restirLogged_ = false;
+    nvrhi::ShaderHandle          csRestirTemporal_;      // restir.cstemporal（pass1）
+    nvrhi::ShaderHandle          csRestirSpatial_;       // restir.csspatial（pass2）
+    nvrhi::BufferHandle          restirCB_;              // volatile 160B（声明 144B，过量分配）
+    nvrhi::BindingLayoutHandle   restirLayout_;          // b0 + t0..t5 SRV + u0..u2 UAV
+    nvrhi::BindingSetHandle      restirSet_;
+    nvrhi::ComputePipelineHandle restirPSOTemporal_;
+    nvrhi::ComputePipelineHandle restirPSOSpatial_;
+    nvrhi::BufferHandle          reservoirA_;            // 64B/项 RWStructuredBuffer（Q-B3）
+    nvrhi::BufferHandle          reservoirB_;
+    std::uint32_t                restirResW_ = 0;        // reservoir 视口尺寸（变了重建）
+    std::uint32_t                restirResH_ = 0;
+
+    // ---- M14C1（S14-C）：自适应探针资源（Q-C1A/C2A/C3B 拍板）----
+    bool                         probeAdaptiveMode_ = false;
+    bool                         probeAdaptiveLogged_ = false;
+    nvrhi::ShaderHandle          csAdaptiveMark_;        // probe.csadaptivemark
+    nvrhi::ShaderHandle          csAdaptiveSpawn_;       // probe.csadaptivespawn
+    nvrhi::BufferHandle          adaptiveMask_;          // RWBuffer<uint>（Σ res_l² ≤ 512 项过量分配）
+    // M14C1 收口修正：Mark/Spawn 拆两套 layout/set——同一 buffer 在同一
+    // BindingSet 里同时声明 SRV+UAV 时 nvrhi 把资源状态固化为单一 state，
+    // Mark 的 UAV 写落在 SRV 态上丢失（mask 恒 0，spawn=0 根因 #2）。
+    // 拆开后 Mark→Spawn 之间 UAV→SRV 状态转换由 require 自动插屏障。
+    nvrhi::BindingLayoutHandle   adaptiveMarkLayout_;    // b0+t0+t2..t5 SRV+u5 mask UAV
+    nvrhi::BindingLayoutHandle   adaptiveSpawnLayout_;   // b0+t0+t6 mask SRV+u0..u3 atlas UAV
+    nvrhi::BindingSetHandle      adaptiveMarkSet_[2];    // 每 parity 一份（atlas 绑定随 parity）
+    nvrhi::BindingSetHandle      adaptiveSpawnSet_[2];
+    nvrhi::ComputePipelineHandle adaptiveMarkPSO_;
+    nvrhi::ComputePipelineHandle adaptiveSpawnPSO_;
+    // M14C3（S14-C）：spawn 探针级天空质量门（PLAN §11 拍板 A）。fixup pass =
+    // b0（复用 probeCB_）+ t7..t10 irrad SRV + u0..u3 place atlas UAV；trace 后
+    // dispatch，sky texel 占比 > 0.6 的剪影 spawn 探针清 probe.w=0（gather 既有
+    // 剔除语义接管，gather/shader gather 侧零改动）。
+    nvrhi::ShaderHandle          csAdaptiveSkyFixup_;    // probe.csadaptiveskyfixup
+    nvrhi::BindingLayoutHandle   adaptiveSkyFixupLayout_;
+    nvrhi::BindingSetHandle      adaptiveSkyFixupSet_[2];
+    nvrhi::ComputePipelineHandle adaptiveSkyFixupPSO_;
+    bool                         probeAdaptiveMaskTracked_ = false; // mask 状态跟踪一次性建立闸（wc 表同款）
     bool                         probeLogged_ = false;   // 布点日志锚只打一次
     nvrhi::IDevice*              probeDevice_ = nullptr;
     nvrhi::ShaderHandle          vsVelocity_, psVelocity_;
@@ -1409,6 +1686,7 @@ private:
     nvrhi::TextureHandle         probePrevDelta_;        // RGBA32F baseRes²（prevUV 增量）
     std::uint32_t                probeParity_ = 0;       // atlas ping-pong 帧奇偶
     std::uint32_t                probeW_ = 0, probeH_ = 0, probeBaseRes_ = 0;
+    std::uint32_t                probeAdaptiveId_ = 0;   // M14C1：adaptive 尺寸重建闸
     bool                         probeFirstFrame_ = true; // 首帧 prevViewProj = 本帧（vel=0）
     float                        probePrevViewProj_[16] = {}; // 上一帧 viewProj
 
@@ -1445,6 +1723,42 @@ private:
     bool                         cacheFirstClear_ = true;// 首帧清零表（uninit 内存防假命中）
     bool                         cacheLogged_ = false;   // cache 日志锚只打一次
     bool                         cacheVizLogged_ = false;// viz compose 日志锚只打一次
+
+    // ---- M-WAT0（water 轨）：SSR 本体资源（懒建，详见 scene.cpp ensureSsr*）----
+    // ssrDistPyramid_ = 径向距离 **min** 金字塔（R32F POT 全 mip；度量同 S6 hiz
+    // 线性径向距离，算子与 S6 max 相反——SSR 跳步要「区域最近表面」，见
+    // ssr.slang 文件头 §2）。ssrSceneMip_ = 场景色均值链（RGBA32F POT）。
+    // ssrColor_ = march 输出（rgba：反射辐射 + 权重）。
+    nvrhi::TextureHandle         ssrDistPyramid_;
+    nvrhi::TextureHandle         ssrSceneMip_;
+    nvrhi::TextureHandle         ssrColor_;
+    nvrhi::TextureHandle         waterBg_;               // M-WAT2：折射背景副本（hdr 同格式同尺寸）
+    std::uint32_t                ssrW_ = 0, ssrH_ = 0;   // 懒建判据（视口尺寸）
+    std::uint32_t                ssrPyrMips_ = 0;        // 金字塔 mip 数（POT 链长）
+    static constexpr std::uint32_t kSsrChainMips = 6;    // 场景色链 mip 数（POT/32）
+    nvrhi::ShaderHandle          csSsrDepth_, csSsrDown_, csSsrMip_, csSsr_, csSsrCompose_;
+    // M-WAT2（拍板 Q-WA7=A）：折射背景 copy + 水体全链合成（ssr.slang 新入口）。
+    nvrhi::ShaderHandle          csWaterCopy_, csWaterComposite_;
+    nvrhi::BindingLayoutHandle   ssrDepthLayout_, ssrDownLayout_, ssrMipLayout_,
+                                 ssrLayout_, ssrComposeLayout_;
+    nvrhi::BindingLayoutHandle   waterCopyLayout_, waterCompositeLayout_;
+    nvrhi::ComputePipelineHandle ssrDepthPSO_, ssrDownPSO_, ssrMipPSO_, ssrPSO_, ssrComposePSO_;
+    nvrhi::ComputePipelineHandle waterCopyPSO_, waterCompositePSO_;
+    nvrhi::BindingSetHandle      ssrDepthSet_, ssrSet_, ssrComposeSet_;
+    nvrhi::BindingSetHandle      waterCompositeSet_;
+    nvrhi::TextureHandle         waterCompositeSetBg_;   // composite set 依赖登记（bg 重建则 set 重建）
+    nvrhi::BindingSetHandle      waterCopySet_;          // M-WAT2 copy set（hdr 重建则 set 重建）
+    nvrhi::TextureHandle         waterCopySetHdr_;       // copy set 依赖登记
+    bool                         waterCompositeLogged_ = false;  // composite 首跑日志锚
+    nvrhi::TextureHandle         ssrComposeSetHdr_;      // compose set 依赖登记（hdr 重建则 set 重建）
+    std::vector<nvrhi::BindingSetHandle> ssrDownSets_;   // [L≥1] 金字塔逐级 set
+    std::vector<nvrhi::BindingSetHandle> ssrMipSets_;    // [L≥1] 场景色链逐级 set
+    nvrhi::BufferHandle          ssrDepthCB_;            // volatile 96B（SsrDepthConstants b4）
+    nvrhi::BufferHandle          ssrDownCB_;             // volatile 16B（SsrDownConstants b5，逐级覆写）
+    nvrhi::BufferHandle          ssrConstantsCB_;        // volatile 208B（SsrConstants b3）
+    nvrhi::BufferHandle          ssrComposeCB_;          // volatile 16B（compose dims b5）
+    bool                         ssrFailed_ = false;     // 懒建失败只报一次，后续帧跳过
+    bool                         ssrLogged_ = false;     // SSR 首跑日志锚
 };
 
 } // namespace nl::renderer::detail

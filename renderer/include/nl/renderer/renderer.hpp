@@ -11,8 +11,19 @@
 #include "nl/renderer/input_debug.hpp"   // P8 M-I2：HudFrame::inputDebug 的 POD 定义
 #include "nl/renderer/nav_panel.hpp"     // P8 M-N2：HudFrame::navPanelState 的 POD 定义
 #include "nl/renderer/signal_panel.hpp"  // P8 M-T5：HudFrame::signalPanelState 的 POD 定义
+#include "nl/renderer/prop_panel.hpp"    // P8 M-SC10：HudFrame::propPanelState 的 POD 定义
+#include "nl/sprite/sprite_desc.hpp"     // M-SP0：Sprite2DFrame 只带 core 纯 POD 指针，公开头零图形符号
+
+// M-SP1-d：sprite atlas <-> RmlUi 共享通道需要 ITexture 指针签名。公开头保持
+// 零 NVRHI include 纪律——只在全局层前向声明（放 nl::renderer 内会变成嵌套
+// namespace nl::renderer::nvrhi，污染子命名空间的 nvrhi:: 查找——r2 构建实证）。
+namespace nvrhi { class ITexture; }
 
 namespace nl::renderer {
+
+// M-SP1-d：RmlUi <sprite> element 的 atlas 纹理账本 key 段（sprite textureId
+// 直接加在基数上）。0 保留 = RmlUi 「无纹理 → 白像素兜底」约定，sprite key 必非 0。
+inline constexpr std::uintptr_t kRmlSpriteTexKeyBase = std::uintptr_t(0x51000000u);
 
 struct Status {
     const char* backend;      // "dx12" / "vulkan"
@@ -25,7 +36,8 @@ Status status();
 // M0.5 HUD 的无 GPU 自检（顶点布局 / 投影矩阵 / POD 尺寸），供 --selftest 调用。
 bool hudSelfTest();
 
-// S0 第三条硬指标的机械证据：核对 NL_SHADER_DIR 下每份 .slang 都同时产出了
+// S0 第三条硬指标的机械证据：核对字节码目录（nl::core::paths::shaderDir()）下
+// 每份 .slang 都同时产出了
 // SPIR-V（魔数 0x07230203）与 DXIL（魔数 'DXBC'）的 vs/ps 四个文件，共 8 个产物。
 // report 里逐项列出文件名与字节数，--selftest 会打印出来。
 bool shaderArtifactsSelfTest(std::string& report);
@@ -55,6 +67,10 @@ struct FrameParams {
     float weatherHorizon[3] = {0.62f, 0.71f, 0.84f};   // 地平线色（终值）
     float weatherSunCol[3]  = {1.0f, 1.0f, 1.0f};      // 太阳 RGB（色温换算）
     float weatherSunIntensity = 1.0f;                  // 0..1 直光能量（×2.5 基准强度）
+    // M-NL2 后续（拍板 B）：scene 光栅链 ambient 昼因子。viewer 天气分支写
+    // sunIntensity（0..1）；scene.cpp 渲染期把灯缓冲头 [0].y 调制为
+    // sceneAmbient_ × scale。缺省 1 = 非天气路径零写入 → 历史 bytes 保形。
+    float weatherAmbientScale = 1.0f;
     // M-WEA2（Q-W2-2=C1）：高度雾参数。缺省 0 = 雾关 → T≡1 → 全链 bytes 保形。
     // 雾色不单发：消费端取 weatherHorizon 同源（D22 ②）。
     float weatherFogDensity  = 0.0f;                   // 1/m（0 = 雾关）
@@ -64,6 +80,33 @@ struct FrameParams {
     // validHistory 单帧清零，防渐变天气 GI 亮度滞后；缺省 false 保形）。
     float weatherWetness     = 0.0f;                   // 0..1（0 = 干）
     bool  weatherHistoryReject = false;                // filter 态单帧历史拒绝
+    // M-NL1（Q-NL3 A 方案）：屏幕空间 God Rays——单光源 = 场景最强点光源
+    //（CPU 投影进 CB），缺省关 = applyGodRays 整体跳过 + 复合权重 0 保 bytes。
+    bool  godraysEnable      = false;
+    float godraysWeight      = 0.4f;                   // 复合权重（tonemap 端）
+    // M-NL0：bloom post-chain 辉光（docs/nl/NL-PLAN.md）。缺省关 → psTonemap
+    // 复合 +bloom*0 IEEE 恒等 → 历史用例 bytes 保形（M-WEA0 旗标缺省关先例）。
+    bool  bloomEnable    = false;
+    float bloomThreshold = 0.7f;                       // 亮部软阈值（亮度空间）
+    float bloomWeight    = 0.5f;                       // 复合加法权重
+    // M-WAT1（water 轨，拍板 A）：水体时间（viewer 固定步进累积 = frameIdx ×
+    // GameClock::kStep，禁 wall-clock；缺省 0 = 静止水面，确定性重放逐字节）。
+    float waterTime          = 0.0f;
+    // M-WAT2（拍板 Q-WA7=A）：--water-noreflect 验收旗标（composite 反射项归零，
+    // WATER-PLAN §6.1「关反射水体感几乎不变即不合格」A/B 对比用；缺省 false）。
+    bool  waterNoReflect     = false;
+    // M-WAT2：--water-norefract 验收旗标（折射路径整体关闭，refract = in-scatter
+    // only；WATER-PLAN §6.2 折射 A/B 硬闸用；缺省 false）。
+    bool  waterNoRefract     = false;
+    // M-WAT3：--water-noshore 验收旗标（岸线软化关闭，fade 归 1；WATER-PLAN
+    // §9d 岸线 A/B 硬闸用；缺省 false）。
+    bool  waterNoShore       = false;
+    // M-RT0（后视镜，2026-11-16 拍板方案②/Q1~Q5 默认）：mirrorEnable 开 = Scene
+    // 以 mirrorMvp（后向相机 yaw+180 的 viewProj，viewer 侧算好）再画一遍 sceneBatches_
+    // 到半分辨率 RT，present 阶段 quad blit 到屏幕右下角。缺省关 = 整块不执行、
+    // mirrorMvp 全零不读 → 既有模式/基线逐字节不变（同 bloom/godrays 旗标先例）。
+    bool  mirrorEnable   = false;
+    float mirrorMvp[16]  = {};   // 列主序 viewProj（后向相机）；仅 mirrorEnable 时消费
     float options[4]  = {};
     bool  cullBack    = true;   // false = 关背面剔除，能看到内壁
     // M0.8 调试着色 / 线框：缺省值 = M0.7 行为（textured + solid），历史基线不受影响。
@@ -160,6 +203,9 @@ struct FrameParams {
                                       // 欧氏距离；HUD 滑条双向，viewer 持 local 回填）
     bool  probeSkyBg        = false;  // --sky-bg：背景从 clearColor 换解析天穹
                                       //（skyGradient 与探针 miss 同函数；默认关保形）
+    bool  sceneSkyBg        = false;  // M-NL2-C：--sky-bg 进 scene 链（sceneMode_
+                                      // clear 后插全屏解析天穹 pass，sky_bg.slang；
+                                      // 默认关 = 既有基线一像素不动）
 
     // ---- S11 M11.0：--mode cache-viz 世界缓存占用伪彩（probe 链之上叠加
     //  fill/decay/viz 三个 compute；其它模式不读，缺省 false 零扰动）。
@@ -171,6 +217,15 @@ struct FrameParams {
     bool  probeCacheDiag    = false;   // M11.2 调试：命中查缓存结果按 RGB 伪彩（红=命中/绿=占未中/蓝=空）
                                        //（关灯余晖序列用；1.0 = 老路径基线）
     bool  probeAtlasDump     = false;   // M11.2 验收：把 irradAtlas_[0] 直出画面，绕开 gather 做开关开/关自比
+    // M14C1 诊断（213.8 归因）：place atlas level0 全精度回读落盘（RGBA32_FLOAT
+    // staging，两帧延迟环形同 pollTlasProbe 纪律）。非空 = 每次成功 map 覆写该
+    // 文件（头 2×uint32 w/h + w*h*4 float RGBA）。诊断工具，非验收口径。
+    std::string probePlaceReadback;
+
+    // ---- M-WAT0（water 轨）：SSR 屏幕空间反射开关（--ssr，缺省关零扰动）----
+    // 仅 pulling（matResolve→hdrSceneColor_）分支消费：march + 合成插在
+    // cache-viz 之后、tonemap 之前；关 = 全链 bytes 保形（冻结基线口径）。
+    bool  ssr               = false;
 
     // ---- S12 M12.0：GI 分量独立时域累积（Q12-A 方案 A）----
     // 仅 --mode filter 消费；缺省全关 = 非 filter 路径零扰动（T5 保形硬边界：
@@ -184,6 +239,20 @@ struct FrameParams {
     bool  filterReject        = false;  // 拒绝层（M12.2 已实现，--filter-reject 开启）
     float rejectThreshold     = 0.01f; // M12.2：拒绝阈值（写入 g_flags.w，0 = 层关）
     bool  filterGiDump        = false;  // S12 验收：把累积后的 gatherLinear_ 直出（绕开 compose）
+    // ---- M14C1（S14-C）：--mode probe-adaptive 探针自适应加密（Q-C1A/C2A/C3B
+    // 拍板：均匀网格减半 + 每格位至多 1 个自适应探针写 atlas 预留区）。仅该模式
+    // 消费；缺省 false = probe/filter/restir 路径零扰动（s10-*/s12-*/s14b-* 保形）。
+    bool  probeAdaptive       = false;
+    // M14C2（拍板 A）：spawn 池总开关（--probe-adaptive-nospawn 置 true = g_gAdaptive.z
+    // 置 0 跳过 spawn 池）。验收仪表：禁 spawn adaptive ≡ probe base 8 逐位一致 =
+    // 冻结路径保形门；缺省 false = spawn 池照常（spacing 门降级生效）。
+    bool  probeAdaptiveNoSpawn = false;
+
+    // M14C3（PLAN §11 拍板 A）：spawn 探针级天空质量门反向关旗标（
+    // --probe-sky-fixup-off 置 true）。缺省 false = fixup 开（M14C2 miss texel
+    // 污染修复生效）；nospawn 模式 spawn 池本身关闭，fixup 自动跳过。
+    bool  probeSkyFixupOff = false;
+
     // ---- M-PERF1：per-pass GPU 计时（Q-P5，--pass-timing 开启；默认关 = 渲染
     // 路径零变化，冻结基线 bytes 不动）。Scene 侧单向锁存（开了不关），query 懒建。
     bool  passTiming          = false;
@@ -357,10 +426,10 @@ struct HudFrame {
 
     // ---- M-PERF1：per-pass GPU 计时面板（Q-P5；--pass-timing 才 show，默认关 =
     // 既有 --hud 基线零布局变化）。行名固定在 renderer 侧 PassTimers::name(i)
-    //（gpu_timer.hpp，13 项），POD 只传数值；槽位序 = PassId 枚举序。
+    //（gpu_timer.hpp，15 项），POD 只传数值；槽位序 = PassId 枚举序。
     bool  passTimingShow      = false;
-    float passTimingMs[13]    = {};
-    bool  passTimingValid[13] = {};
+    float passTimingMs[18]    = {};   // M14C3：17→18 槽（kPassAdaptiveSkyFixup）
+    bool  passTimingValid[18] = {};   // M14C3：同步扩
 
     // ---- M5.0（S5.0）：屏幕误差投影数据（世界空间；model 恒为单位阵）----
     float screenErrorPx    = 0.0f;    // viewer 算好的屏幕像素误差（只读显示）
@@ -388,6 +457,12 @@ struct HudFrame {
     // 不画，t3 既有基线一像素不动。POD 与绘制接口见 signal_panel.hpp）----
     class SignalPanel* signalPanel = nullptr;
     SignalPanel::State signalPanelState;
+
+    // P8 M-SC10：脚本属性面板（additive 独立窗口默认关；null = 不画，基线一像素
+    // 不动）。State 是值成员——viewer 帧前整份拷入、帧后整份拷回（M-T5 教训：
+    // 只挂指针不拷 State = 面板渲染全零）。
+    PropPanel* propPanel = nullptr;
+    PropPanel::State propPanelState;
     // ---- P8 M-I2：input-hud 调试面板（--mode input-hud 时 viewer 置 show；
     // false = 零布局，既有基线不动。POD 定义与绘制接口见 input_debug.hpp，
     // ImGui 符号封在 renderer/src/input_debug.cpp）----
@@ -398,10 +473,58 @@ struct HudFrame {
     VsmDebugUi vsmDebug;               // M15.1：默认关的 VSM 页池占用窗口（--vsm-panel）
 };
 
+// M-UI0：RmlUi demo 输入/开关通道（POD，viewer -> renderer 单向喂）。缺省全零 =
+// 非 --rmlui-demo 路径零扰动（backend 不建 context、不碰管线，历史基线一像素不动）。
+// 键盘/文本通道与 HudFrame::ConsoleKeyEvent 同形（GLFW 键码原值 + 修饰键），
+// viewer 直接复制同一段缓冲喂两路。
+struct RmlUiFrame {
+    bool  enabled = false;               // viewer --rmlui-demo（仅此为 true 时全链生效）
+    float displayWidth = 0.0f, displayHeight = 0.0f;
+    float deltaSeconds = 1.0f / 60.0f;
+    float mouseX = 0.0f, mouseY = 0.0f, mouseWheel = 0.0f;
+    bool  mouseLeftDown = false, mouseRightDown = false;
+    struct KeyEvent {
+        int  key = 0;                    // GLFW key code 原值
+        bool down = false;               // PRESS/REPEAT = true，RELEASE = false
+        bool ctrl = false, shift = false, alt = false;
+    };
+    KeyEvent keyEvents[16] = {};         // 本帧键盘事件（溢出丢弃最旧，同 HudFrame 口径）
+    int  keyEventCount  = 0;
+    unsigned int textChars[32] = {};     // 本帧文本字符（codepoint）
+    int  textCharCount  = 0;
+};
+
+// M-SP0：世界空间 2D 精灵帧描述（viewer -> renderer 单向喂，POD + 指针）。
+// 缺省 enabled=false = pass 完全不 draw，既有双后端基线一像素不动。
+// sprites 指向调用方稳定存储（游戏侧每帧的 SpriteDesc 数组）；renderer 只在
+// 本帧 build() 内读取，不持有。displayWidth/Height 为像素，cameraX/Y 与
+// pixelsPerUnit 定义正交投影，游戏侧可自由换算。
+//
+// M-SP1：帧内图集注册/更新。atlases 指向调用方稳定存储；renderer 在本帧
+// build 段消费后立即建纹理 + 惰性上传（pending 队列，draw 内帧列表上传），
+// 之后每帧只比对 textureId 复用已建资源。textureId 语义与 SpriteDesc 的
+// textureId 一致；textureId 0 由内置 4x4 图集兜底（未注册 id 一律落内置图集）。
+struct Sprite2DAtlasRequest {
+    std::uint32_t textureId = 0;
+    const std::uint8_t* rgba = nullptr;  // 直通 RGBA8，sprite pass 内转预乘
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+struct Sprite2DFrame {
+    bool  enabled = false;
+    const nl::sprite::SpriteDesc* sprites = nullptr;
+    std::uint32_t spriteCount = 0;
+    // M-SP1 尾部追加：帧内图集注册/更新（可每帧重推同一 textureId，幂等）。
+    const Sprite2DAtlasRequest* atlases = nullptr;
+    std::uint32_t atlasCount = 0;
+    float displayWidth = 0.0f, displayHeight = 0.0f;
+    float cameraX = 0.0f, cameraY = 0.0f;
+    float pixelsPerUnit = 32.0f;
+};
+
 // M-E1b.0：ECS 场景描述 POD（viewer 从 World 组件收集，renderer 转发 backend）。
 // 公开头只放 POD；meshFile 指向调用方稳定存储（viewer 侧字符串数组）。
-struct SceneObjectDesc {
-    float world[16];        // 列主序世界矩阵（TransformComponent::getWorldMatrix()，m[col*4+row]）
+struct SceneObjectDesc {    float world[16];        // 列主序世界矩阵（TransformComponent::getWorldMatrix()，m[col*4+row]）
     float tint[3];          // ModelComponent::tint
     float roughness = 1.0f; // M-E1b.3：逐实例 PBR 粗糙度（缺省 1=完全粗糙）
     float metallic  = 0.0f; // M-E1b.3：逐实例 PBR 金属度（缺省 0=介电质）
@@ -518,7 +641,24 @@ public:
                                             // M13.0：--cluster-blas（per-cluster BLAS
                                             // 预建；S13-PLAN M13.0，缺省关 = 既有
                                             // 模式零扰动）。
-                                            bool clusterBlas = false);
+                                            bool clusterBlas = false,
+                                            // M-WAT1（water 轨，拍板 A）：--water
+                                            // 仅 pulling 链生效（initVisbuf 追加
+                                            // 水面伪 cluster + 四管线条件加绑
+                                            // WaterConstants）；缺省 false 零扰动。
+                                            bool waterEnable = false,
+                                            // M14B1（S14-B）：--mode restir（ReSTIR GI
+                                            // 两 pass；走 initProbe 资产链 + reservoir
+                                            // 时空重用，替换 place/trace/gather）。
+                                            bool restirMode = false,
+                                            // M14C1（S14-C）：--mode probe-adaptive
+                                            //（探针自适应加密；走 initProbe 资产链，
+                                            // Mark/Spawn 两 pass + atlas 预留区）。
+                                            bool probeAdaptiveMode = false,
+                                            // M-UI0：--rmlui-demo（RmlUi UI 层；
+                                            // 缺省 false = 不建 context 不碰管线，
+                                            // 既有基线零扰动）。
+                                            bool rmluiMode = false);
     ~Renderer();
 
     Renderer(const Renderer&) = delete;
@@ -536,8 +676,11 @@ public:
     // 画一帧：清屏 + 模型绘制（MVP / 剔除开关来自 FrameParams）+（可选）ImGui HUD 叠加
     // + 可选同帧回读写 PNG + present。hud 为空时完全不碰 ImGui，历史版本的截图基线保持不变。
     // screenshotPath 非空时用 NVRHI staging texture 真回读 GPU 像素，不是 CPU 画个假图。
+    // M-SP0：sprite2d 为新增尾参且带默认值 —— 所有既有 viewer 调用点零改动，
+    // 缺省 nullptr = 2D pass 不参与本帧（历史基线不动）。
     bool renderFrame(ClearColor color, const FrameParams& frame,
-                     const char* screenshotPath = nullptr, HudFrame* hud = nullptr);
+                     const char* screenshotPath = nullptr, HudFrame* hud = nullptr,
+                     RmlUiFrame* rml = nullptr, Sprite2DFrame* sprite2d = nullptr);
 
     // 把当前后端调试层里积累的消息转成日志并返回新增的设备错误数（验收要求为 0）。
     int drainMessages();
@@ -573,6 +716,15 @@ public:
     // renderFrame 之前调用：World tick（serial/parallel）→ 收集矩阵 → 这里上传。
     bool updateEcsObjects(const SceneObjectDesc* objects, std::uint32_t objectCount);
 
+    // M-E7（Q-E7-1 用户拍板 A）：灯缓冲按需更新（light.* cvar 反射层 → 预览
+    // 光照面板实时生效）。与 updateEcsObjects 严格同构的数据缓冲更新：单 upload
+    // 命令列表 writeBuffer，不建/不改任何管线、BindingSet、Buffer；lightCount
+    // 必须与 loadEcsScene 一致。阴影灯方向变化不重算 shadowViewProj_（阴影调参
+    // 不在本接口范围）；灯缓冲 permanent 位扩为 ShaderResource|CopyDest（见
+    // initScene 注释），写路径免 barrier。viewer 在 renderFrame 之前调用。
+    bool updateEcsLights(const SceneLightDesc* lights, std::uint32_t lightCount,
+                         float ambient);
+
     // M-PT1：.nfx v1 加载端（viewer --nfx <path>）。转发 backend 的
     // scene_.loadParticlesNfx：解析 NFX1 JSON → 折进粒子模拟参数面。运行时
     // 零 Effekseer 依赖。失败返回 false（lastError() 带原因），legacy 喷泉不受影响。
@@ -583,6 +735,25 @@ public:
     // 贴参考图（present 层 quad，HUD 之下）。失败返回 false（lastError() 带原因），
     // 画面保持全 live 不受影响。
     bool loadCompareImage(const char* path);
+
+    // M-UI0：UiSink 落点转发（viewer 实现 nl::script::UiSink 时调这五个方法转发到
+    // RmlUiBackend；backend 未启用时恒失败码，Bindings 侧返回 rc）。handle 由
+    // loadDocument 发放（>0），脚本侧不透明。elementGetText 的 outText 指向
+    // backend 静态缓冲（「下次同线程调用前有效」账本，C# 侧立即拷贝）。
+    int  rmlLoadDocument(const char* path);
+    bool rmlCloseDocument(int handle);
+    bool rmlShowDocument(int handle, bool show);
+    bool rmlElementSetText(int handle, const char* elId, const char* text);
+    bool rmlElementGetText(int handle, const char* elId, const char** outText);
+
+    // M-SP1-d：sprite atlas 纹理共享进 RmlUi（<sprite> 自定义 element 通道）。
+    // key = kRmlSpriteTexKeyBase + textureId（0 保留 = RmlUi 白像素兜底约定）。
+    // 幂等：同 key 同指针跳过；指针变化重造 binding set。返回 false = 未初始化。
+    bool rmlRegisterExternalTexture(std::uintptr_t key, nvrhi::ITexture* tex);
+
+    // M-SP1-d：取 Sprite2DPass 的 atlas 纹理（未注册 id 落内置 4x4 图集）。
+    // 纹理内容为预乘 alpha——与 RmlUi 管线同语义，共享零转换。
+    nvrhi::ITexture* spriteAtlasTexture(std::uint32_t textureId);
 
 private:
     Renderer();

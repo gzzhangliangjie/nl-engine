@@ -34,8 +34,19 @@ if not exist "%CMAKE_BIN%" set "CMAKE_BIN=cmake"
 rem build\<backend> is reused so thirdparty stays incremental.
 set "BUILDDIR=%ROOT%\build\%BACKEND%"
 
+rem M-MOD0: subset build via NL_MODULES env var (semicolon list). Optional %2 =
+rem build dir suffix (e.g. "subset" -> build\DX12-subset) to keep build\<backend>
+rem cache in ALL state. Note: bat encoding must match the cmd ANSI codepage (GBK
+rem on this machine) - UTF-8 Chinese comments get misparsed; this file is written
+rem by AI tooling (always UTF-8) so it stays ASCII-only. Semicolon args also break
+rem through bash/cmd quote stripping, so env var is the only subset channel.
+set "MODULE_FLAGS="
+if not "%NL_MODULES%"=="" set "MODULE_FLAGS=-DNL_MODULES=%NL_MODULES%"
+set "BUILDDIR=%ROOT%\build\%BACKEND%"
+if not "%~2"=="" set "BUILDDIR=%ROOT%\build\%BACKEND%-%~2"
+
 echo === configure backend=%BACKEND% ===
-"%CMAKE_BIN%" -S "%ROOT%" -B "%BUILDDIR%" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DNL_GRAPHICS_BACKEND=%BACKEND%
+"%CMAKE_BIN%" -S "%ROOT%" -B "%BUILDDIR%" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DNL_GRAPHICS_BACKEND=%BACKEND% %MODULE_FLAGS%
 if errorlevel 1 exit /b 1
 
 echo === build ===
