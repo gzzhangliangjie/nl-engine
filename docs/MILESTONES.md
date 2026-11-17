@@ -4342,6 +4342,14 @@
 - **门**：`real_city selftest` PASS（坡面铺设 50m/7m→pitch=atan2(7,50)、同层零漂、10m/7m 短陡段跳过）；`--only game-m2` 6/6 bytes ALL GREEN。
 - **挂账**：**connector 几何真实化并入 M-DEM0**（真实引桥几何需要更全 OSM 匝道数据/DEM，重合 connector 的车体垂直瞬变同样挂此）；M-RD-RENDER（桥墩/箱梁）不变；信号链式关联不变。
 
+### 2026-11-17 M-BLD0：全广州建筑铺满（BBBike 全量真楼 + DEM 贴地）—— 随 M-NG1 链一并收口（tag `ng-m1`，2026-11-18）
+
+> M-BLD0 为 M-NG0/NG1 连续工作链底座：claim 同名释放（`wt_pool release --done`，close 报告 game/M-BLD0 与 game/M-NG1 同指 tag `ng-m1` @ `eeb2fb47`）。
+
+- **交付**：BBBike 自定义提取 28 块 xz ≈2900km²（19.19 万轮廓 / 73,131 栋真楼，POST 表单 + 代理 + 产物直链配方）；`scripts/geojsonseq_to_overpass.py`（GeoJSONSeq→Overpass fixture 同构）；`scripts/dem_terrarium.py`（Terrarium DEM 贴地）；`real_city.py` 全量楼替换程序化填充 → `city.scene.real.engine` **86,009 objects**（真实楼 4,134 起，多轮迭代至全要素）。
+- **验收**：场景双后端实载 rc=0；game-m2 aerial/interchange 卡基线重拍 + 锚 `objects=86009` 回填；`--ground` 地形面 1.2× 全跨。
+- **踩坑**：BBBike 轮询器首下仅 17KB 半成品（改用产物直链重下）；`cases.json game-m2 锚 objects` 未随场景增长回填（M-NG1 收口时实测回填）。
+
 ### 2026-11-17 M-NG0：城市进虚拟几何（Nanite 口径）首轮 —— **已并入 M-NG1 收口**（tag `ng-m1`，2026-11-18）
 
 > 用户拍板：「要上 Nanite，跟之前的 Lumen 口径一样，这个工程就是为了他俩存在的」+「现在是三角形盒子不代表一直是三角形盒子」（管线优先于盒体数据收益）。同轮完成全广州数据扩展（28 块 BBBike xz ≈2900km²、19.19 万轮廓、73,131 栋真楼、DEM 贴地、`--far` 远景）。
