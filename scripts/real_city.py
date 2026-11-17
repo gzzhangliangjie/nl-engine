@@ -360,7 +360,8 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                out_path: Path, seed: int, infill_step: float = 0.0,
                infill_wmin: float = 0.0, infill_max: int = 0,
                slab_max: float = 60.0, calib_paths: list[Path] | None = None,
-               dem_path: Path | None = None) -> dict:
+               dem_path: Path | None = None,
+               lane_marks_glb: str = "") -> dict:
     scene = json.loads(scene_path.read_text(encoding="utf-8"))
     roadnet = json.loads(roadnet_path.read_text(encoding="utf-8"))
     entities = scene["entities"]
@@ -751,6 +752,23 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
             except Exception as ex:   # noqa: BLE001
                 stats["terrain_grid"] = f"error: {ex}"
 
+    # --- (5) lane marks (M-LANE0): 世界坐标条带 glb 单实体（terrain 同模式），
+    #     identity transform；顶点基准 = roadnet 归一坐标系（lane_marks.py 产出）。
+    if lane_marks_glb:
+        entities.append({
+            "id": next_id, "name": "lane_marks", "flags": 0, "parent": 0,
+            "components": {
+                "Model": {"mesh": lane_marks_glb, "tint": [1.0, 1.0, 1.0]},
+                "Transform": {
+                    "position": [0.0, 0.0, 0.0],
+                    "scale": [1.0, 1.0, 1.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                },
+            },
+        })
+        next_id += 1
+        stats["lane_marks"] = lane_marks_glb
+
     scene["nextID"] = next_id
     out_path.write_text(json.dumps(scene, ensure_ascii=False, indent=1) + "\n",
                         encoding="utf-8", newline="\n")
@@ -969,6 +987,10 @@ def main(argv: list[str]) -> int:
                     help="cap on generated infill buildings (0 = uncapped)")
     ap.add_argument("--slab-max", type=float, default=60.0,
                     help="max road slab length in metres (long slabs alias)")
+    ap.add_argument("--lane-marks", default="",
+                    help="lane divider strip glb filename (lane_marks.py "
+                         "output, e.g. lane_marks_gz.glb); added as a single "
+                         "world-coord entity (M-LANE0). Empty = none.")
     a = ap.parse_args(argv)
     from glob import glob
     paths = sorted(Path(p) for p in glob(a.osm))
@@ -980,7 +1002,8 @@ def main(argv: list[str]) -> int:
     stats = build_city(Path(a.scene), Path(a.roadnet), paths, Path(a.out),
                        a.seed, a.infill_step, a.infill_width_min, a.infill_max,
                        a.slab_max, calib_paths=calib_paths,
-                       dem_path=Path(a.dem) if a.dem else None)
+                       dem_path=Path(a.dem) if a.dem else None,
+                       lane_marks_glb=a.lane_marks)
     print(f"real_city: osm_input={stats['osm_input']} "
           f"real_added={stats['real_added']} dup_scene={stats['dup_scene']} "
           f"infill={stats['infill']} "

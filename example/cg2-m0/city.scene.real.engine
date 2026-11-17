@@ -1,6 +1,6 @@
 {
  "version": 1,
- "nextID": 86008,
+ "nextID": 86009,
  "entities": [
   {
    "id": 1,
@@ -2936018,6 +2936018,40 @@
    "components": {
     "Model": {
      "mesh": "terrain_gz.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    "Transform": {
+     "position": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 86008,
+   "name": "lane_marks",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Model": {
+     "mesh": "lane_marks_gz.glb",
      "tint": [
       1.0,
       1.0,

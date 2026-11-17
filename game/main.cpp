@@ -116,6 +116,10 @@ struct Options {
     // Default 0 keeps the M-GAME0 baseline bytes untouched; --traffic 1 opts in.
     int traffic = 0;
     unsigned long long trafficSeed = 12345;
+    // M-LANE0: extra kinematic AI cars beyond the scene car_* entities
+    // (reuses the 4 car meshes; lane-graph sim only, still NOT Jolt bodies).
+    // Default 0 keeps M-GAME1 behavior/baselines byte-identical.
+    int trafficCars = 0;
     std::string cam = "chase";   // chase | free (M-GAME1 aerial verification)
     float camAtX = 0.0f, camAtZ = 0.0f;   // --cam-at X Z: free eye ground pos
     // M-BLD0: 全城航拍要看到 100km 级范围，但 setFarZ 硬编码 4000m 会把
@@ -132,6 +136,7 @@ void usage() {
         "           [--size WxH] [--seed N] [--play-script FILE] [--no-hud]\n"
         "           [--audio-realtime]  (default audio = offline, headless-safe)\n"
         "           [--traffic 0|1] [--traffic-seed N]  (M-GAME1 AI traffic)\n"
+        "           [--traffic-cars N]  (M-LANE0: N extra AI cars, 0..200)\n"
         "exit: 0 pass / 1 runtime / 2 usage\n");
 }
 
@@ -189,6 +194,10 @@ int parseArgs(int argc, char** argv, Options* o) {
         } else if (a == "--traffic-seed") {
             std::string v; if (!need("--traffic-seed", &v)) return 2;
             o->trafficSeed = std::strtoull(v.c_str(), nullptr, 10);
+        } else if (a == "--traffic-cars") {
+            std::string v; if (!need("--traffic-cars", &v)) return 2;
+            o->trafficCars = std::atoi(v.c_str());
+            if (o->trafficCars < 0 || o->trafficCars > 200) return 2;
         } else if (a == "--cam") {
             if (!need("--cam", &o->cam)) return 2;
             if (o->cam != "chase" && o->cam != "free") return 2;
@@ -472,6 +481,43 @@ bool setupTraffic(const Options& o, CityScene* cs, std::string* err) {
             id, std::make_unique<nl::scene::TrafficCarComponent>(
                     nl::scene::Entity{id, &cs->world}));
         ++carsTagged;
+    }
+    // M-LANE0: --traffic-cars N spawns N extra kinematic AI cars (scene car_*
+    // entities stay as-is). New entities are created BEFORE the flush below so
+    // TrafficCarSystem::init collects them with the scene cars. Render descs
+    // are appended to objects[] with carObjects indices — the render loop's
+    // car sync is index-agnostic. meshFiles was reserved(256) in loadCity and
+    // holds ~12 entries here, so these push_backs cannot reallocate and
+    // dangle earlier desc.meshFile pointers (M-GAME1 reserve discipline).
+    if (o.trafficCars > 0) {
+        static const char* kCarMeshes[4] = {
+            "sedan.glb", "taxi.glb", "van.glb", "police.glb"};
+        const char* carMesh[4];
+        for (int m = 0; m < 4; ++m) {
+            cs->meshFiles.push_back(kCarMeshes[m]);
+            carMesh[m] = cs->meshFiles.back().c_str();
+        }
+        for (int k = 0; k < o.trafficCars; ++k) {
+            auto ent = cs->world.newEntity(
+                "ai_car_" + std::to_string(k));
+            auto* tr = static_cast<nl::scene::TransformComponent*>(
+                &ent.addComponent(
+                    std::make_unique<nl::scene::TransformComponent>(ent)));
+            tr->local.position = {0.0f, 0.0f, 0.0f};   // sim places on first tick
+            auto* mo = static_cast<nl::scene::ModelComponent*>(
+                &ent.addComponent(
+                    std::make_unique<nl::scene::ModelComponent>(ent)));
+            mo->meshFile = carMesh[k % 4];
+            mo->tint = {1.0f, 1.0f, 1.0f};
+            ent.addComponent(
+                std::make_unique<nl::scene::TrafficCarComponent>(ent));
+            cs->carEntities.push_back(ent.getID());
+            nl::renderer::SceneObjectDesc d{};
+            d.meshFile = carMesh[k % 4];
+            cs->carObjects.push_back(static_cast<int>(cs->objects.size()));
+            cs->objects.push_back(d);
+        }
+        carsTagged += o.trafficCars;
     }
     if (carsTagged == 0) { *err = "traffic: no car_* entities in scene"; return false; }
     cs->world.flushEntityCreationAndRemoval();
@@ -895,6 +941,8 @@ int runGame(const Options& o) {
         phys.teleportVehicle(0, p, q);
         std::printf("game: physics ready: %d city collision boxes, chassis spawn (%.1f, %.1f)\n",
                     boxes, spawn[0], spawn[2]);
+        std::printf("game: cityCenter=(%.2f, %.2f) (median of %d boxes)\n",
+                    cityCenter[0], cityCenter[2], boxes);
     }
 
     // 6) GameClock + TickScheduler: 4 groups, deterministic order.

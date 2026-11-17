@@ -16394,7 +16394,7 @@
       "8"
      ],
      "expectExit": 0,
-     "expectLog": "objects=86009",
+     "expectLog": "objects=86010",
      "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at 0,0 --dist 2600 ..."
     },
     {
@@ -16439,7 +16439,7 @@
       "6"
      ],
      "expectExit": 0,
-     "expectLog": "objects=86009",
+     "expectLog": "objects=86010",
      "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at -1950,980 --dist 420 ..."
     }
    ]
@@ -16505,6 +16505,83 @@
       "vulkan": "example/ng1/ng1-city-VULKAN.png"
      },
      "command": "viewer.exe --mode pulling --model city_gz_full.nmesh --dist 900 --yaw 150 --pitch 30 --far 4000 --screenshot <out.png>"
+    }
+   ]
+  },
+  {
+   "id": "mlane0",
+   "name": "多车道车道线 + AI 车扩容 100（M-LANE0）：多车道边分界虚线几何 + --traffic-cars 扩容",
+   "tag": "lane-m0",
+   "exe": {
+    "dx12": "build/DX12/game.exe",
+    "vulkan": "build/VULKAN/game.exe"
+   },
+   "cases": [
+    {
+     "id": "selftest",
+     "name": "selftest：无头全链（分层路网 + 车流）",
+     "kind": "tool",
+     "exe": {
+      "dx12": "build/DX12/game.exe",
+      "vulkan": "build/VULKAN/game.exe"
+     },
+     "args": [
+      "--selftest"
+     ],
+     "expectExit": 0,
+     "expectLog": "game-m0 selftest: PASS",
+     "command": "game.exe --selftest"
+    },
+    {
+     "id": "lane-flow",
+     "name": "edge2776 三车道路段夜景俯瞰：车道分界虚线 + 100 辆 AI 车同路网（45s 时刻）",
+     "kind": "image",
+     "note": "M-LANE0 渲染侧证据：roadnet.real.json 9234 边含 2 车道 2528 + 3 车道 562，lane_marks.py 按车道分界铺白虚线（3m 段/4.5m 空、宽 0.3m、Y_LIFT 0.35m，1545 条多车道物理路 123,880 tri 单合批 glb）；--traffic-cars 100 扩容 AI 车（纯运动学 lane-graph sim，seed 15087 车0 起点在 edge2776 lane4022）。注意条带三角形须俯视 CCW（glTF 正面约定），首版绕序俯视 CW 被 ECS model.slang cull back 全吃（夜景/白天均 0 像素）——绕序翻转后可见。",
+     "args": [
+      "--city",
+      "{root}/example/cg2-m0",
+      "--city-scene",
+      "city.scene.real.engine",
+      "--roadnet",
+      "roadnet.real.json",
+      "--signals",
+      "osm",
+      "--traffic",
+      "1",
+      "--traffic-cars",
+      "100",
+      "--traffic-seed",
+      "15087",
+      "--cam",
+      "free",
+      "--cam-at",
+      "-552.8,3408.8",
+      "--dist",
+      "220",
+      "--pitch",
+      "-72",
+      "--yaw",
+      "0",
+      "--seed",
+      "1",
+      "--size",
+      "1280x720",
+      "--screenshot",
+      "{out}",
+      "--screenshot-frame",
+      "6",
+      "--frames",
+      "8",
+      "--steps",
+      "240"
+     ],
+     "expectExit": 0,
+     "expectLog": "traffic ready: cars=108 lanes=12886",
+     "baselines": {
+      "dx12": "example/mlane0/lane-flow.png",
+      "vulkan": "example/mlane0/lane-flow-VULKAN.png"
+     },
+     "command": "game.exe --traffic 1 --traffic-cars 100 --traffic-seed 15087 --cam free --cam-at -552.8,3408.8 --dist 220 --pitch -72 ..."
     }
    ]
   }

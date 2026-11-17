@@ -4397,3 +4397,21 @@
 - **挂账**：pulling/cluster 退出 segfault（expectExit=3221225477 已如实入卡，渲染完成 deviceErrors=0 后 shutdown 阶段 0xC0000005，双后端同症）；小河涌 26.4m/px 偏糊（8192² 可解内存 ×4）；ECS 光栅路径地形仍纯色（贴图只在虚拟几何链）；interchange/vk near 11px 噪声；全城 V4 流送不变。
 - **资产口径（拍板留档）**：`city_gz_full.glb`（100M）+ 4 份 `.nmesh`（337M）+ 链源 `terrain_gz.glb`（16M）/`water_gz.glb`（8.2M）+ `ground_gz.png`（832K）随 tag 入库（ng1 回归卡 fixture + 链可复跑，重踩 cg1 box.obj 未跟踪坑）；`city_gz.*` 旧链产物（268M，被 full 取代）与 `ng0-smoke.*`（冒烟样本）不入库。
 
+
+## NG M-LANE0 — 多车道车道线 + AI 车扩容（feat/game，2026-11-18，tag `lane-m0`）
+
+**背景**：旧挂账「多车道前提不存在（lanes_per_dir 全 1）」经实查为**过期情报**——`roadnet.real.json`（BBBike 28 块真实路网）本就含 2 车道边 2528 条（14m）+ 3 车道边 562 条（16m）；LaneGraph 展开（12,886 lanes / 40,122 连接）、TrafficSim 同 lane 拓扑跟车（`ost.lane != st.lane` 跳过，无并排几何误报——TRAFFIC-PLAN 顾虑从未落地成代码）、AI 车 A* 全图寻路均天然支持多车道。真正缺的是「看得见」（无车道线、AI 车仅 8 辆）。
+
+**落码**：
+- `scripts/lane_marks.py`（新）：多车道物理路（reverse twin 跳过，± 偏移一次覆盖双向）车道分界白虚线 → 单合批 glb。虚线 3m 段/4.5m 空、宽 0.3m、折线 = real_city.edge_points 同源（贴 slab 链）、Y_LIFT 0.35m（slab 顶 +0.146max，余量防 z-fight）。1545 条路 / 123,880 tri / 9.4MB。
+- `scripts/real_city.py`：`--lane-marks` canonical 支持（世界坐标单实体 identity transform，terrain 同模式）。
+- `game/main.cpp`：`--traffic-cars N`（0..200，缺省 0 保基线）扩容运动学 AI 车——新实体（Transform+Model 四车型轮换+TrafficCarComponent）在 flush 前创建、渲染 desc 附加 objects 尾部（meshFiles reserve(256) 纪律内 push）；cityCenter 运行时打印一行（调试锚）。
+- `example/cases.json`：mlane0 版本卡（selftest + lane-flow 夜景俯瞰卡）；game-m2 锚 objects=86009→86249（+1 lane_marks 实体）实测回填。
+
+**踩坑**：
+- **条带三角形绕序俯视 CW 被 cull back 全吃**：首版绕序从上空看是 CW，ECS model.slang 背面剔除下夜景/白天均 0 像素（triangles 统计在、画面无；PNG bytes 级相同实证）→ 翻转为俯视 CCW（glTF 正面约定）后可见。**顺带确认：`.slang` 未改动时无需删 exe 重链**（本轮 game/main.cpp 增量直通 16s）。
+- **--cam-at 是渲染空间**（objects 已减 cityCenter=碰撞楼 x/z 中位数，运行时打印实锤 (555.78,−3437.80)=1004 盒中位数）；roadnet 坐标需减 cityCenter 才是相机坐标。
+- **AI 车起步弧长散布 [0.1,0.5]·首 lane 长**（fnv "star" 派生）——「车在起点」的直觉不成立，抓拍需按 fnv 模拟精确定位。
+- **白天 --day 链路面过曝**（elev=90 I=2.11，m2 aerial 基线同款现状）：白虚线在过曝白路面上对比弱，证据图取夜景（路暗衬托白线）。
+
+**验收**：DX12 回归 game-m0/m1 bytes 不漂（exe 改动默认路径逐位保形）+ m2 锚回填后 bytes + mlane0 lane-flow 双后端；traffic ready cars=108 lanes=12886 odometer 确定性；证据图 `example/mlane0/lane-flow.png`（edge2776 三车道路段夜景俯瞰）。
