@@ -68,7 +68,11 @@ struct GPUMaterial {
     std::uint32_t mrSlot;
 };
 static_assert(sizeof(GPUMaterial) == 32, "GPUMaterial must be 32B and match shader");
-inline constexpr std::uint32_t kMaxVisMaterials = 4;
+// M-NG1：4 → 8。槽位布局同步后移（baseColor t24..t31 / MR t32..t39 / 材质表
+// t40），远离 SSR 通道已占用的 t13..t20；Vulkan 平移 t→0 仍在 128 SRV 上限内。
+// 扩容三处同步：本常量 + addResolveLayoutItems/addResolveSetItems + shader
+// 寄存器（material.slang / direct.slang / ssr.slang），见 SHADER-CONVENTIONS §2.14。
+inline constexpr std::uint32_t kMaxVisMaterials = 8;
 
 // M-WAT1（water 轨，拍板 A）：水体伪 cluster 的保留 materialId 标记（clusterMeta
 // 槽 3）。GPUMaterial 间接表不占位（kMaxVisMaterials 只装真实材质），shader 侧
@@ -1215,12 +1219,12 @@ private:
     nvrhi::ShaderHandle          vsMatResolve_, psMatResolve_;
     nvrhi::BufferHandle          matResolveConstants_;             // volatile CB 16B（b2）
     nvrhi::BufferHandle          rasterFogCB_;            // volatile CB 32B（b4：M-WEA2 raster 直光雾 fogA/fogB）
-    nvrhi::BindingLayoutHandle   matResolveLayout_;                // b0+b1+b2+t0..t3+t4..t11+t12+s0
+    nvrhi::BindingLayoutHandle   matResolveLayout_;                // b0+b1+b2+t0..t3+t24..t39+t40+s0
     nvrhi::BindingSetHandle      matResolveSet_;
     nvrhi::GraphicsPipelineHandle matResolvePSO_;
     nvrhi::TextureHandle         matBaseColor_[kMaxVisMaterials];  // 材质 i 基色贴图
     nvrhi::TextureHandle         matMR_[kMaxVisMaterials];         // 材质 i MR 贴图
-    nvrhi::BufferHandle          materialTable_;   // GPUMaterial SSBO（t12，stride 32）
+    nvrhi::BufferHandle          materialTable_;   // GPUMaterial SSBO（t40，stride 32）
     bool                         visbufFailed_ = false;  // 懒建失败只报一次
     bool ensureVisbufTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
                              std::string& outError);

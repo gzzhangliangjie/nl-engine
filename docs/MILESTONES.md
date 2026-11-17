@@ -4342,3 +4342,50 @@
 - **门**：`real_city selftest` PASS（坡面铺设 50m/7m→pitch=atan2(7,50)、同层零漂、10m/7m 短陡段跳过）；`--only game-m2` 6/6 bytes ALL GREEN。
 - **挂账**：**connector 几何真实化并入 M-DEM0**（真实引桥几何需要更全 OSM 匝道数据/DEM，重合 connector 的车体垂直瞬变同样挂此）；M-RD-RENDER（桥墩/箱梁）不变；信号链式关联不变。
 
+### 2026-11-17 M-NG0：城市进虚拟几何（Nanite 口径）首轮 —— **已并入 M-NG1 收口**（tag `ng-m1`，2026-11-18）
+
+> 用户拍板：「要上 Nanite，跟之前的 Lumen 口径一样，这个工程就是为了他俩存在的」+「现在是三角形盒子不代表一直是三角形盒子」（管线优先于盒体数据收益）。同轮完成全广州数据扩展（28 块 BBBike xz ≈2900km²、19.19 万轮廓、73,131 栋真楼、DEM 贴地、`--far` 远景）。
+
+- **落码**：
+  - `scripts/city2nanite.py`（新写）：ECS 场景实例烘焙 → 单 glb 多子网格（材质 id = 子网格序号，与 .nmesh NSUB 对账）。`--local` 保世界原点（按 bbox 居中会把珠江新城挪到 13km 外）、`--limit` 抽样、`--extra` 并入路面等额外资产（各自一个 primitive）、零体积实例（scale.y=0）跳过、零面积三角过滤（`filter_degenerate_tris`，索引 kind 可能是 'H' 须 int 转换）、`EXTRA_FALLBACK_COLOR` + `add_material_solid`（1x1 纯色 PNG 烘颜色）。
+  - `scripts/obj2glb.py`：`add_material_solid`（标准库 zlib 现做 1x1 PNG，走同一 _img_dedupe）。
+  - `viewer/main.cpp`：cluster/cull/dag 模式 `--shading` 显式优先（此前恒吞成 4=簇色）；`--far` 透传 `camera.setFarZ`（原 4000 硬编码）。
+  - `renderer/shaders/model.slang`：psScene 半球天空光（skyTint + hemi 权重，M-CITY-LIT 同轮）。
+- **产物**：`assets/models/city_gz_full.glb`（4 子网格 = tier1/2/3 立面贴图 + road_slab 纯色沥青）→ `city_gz_full.nmesh` **85,967 簇 / 1,031,928 三角** → LOD 3 层（L2 = 907,368 tri，盒体 QEM 无简化空间属预期，用户已拍板管线优先）→ **DAG 六项 PASS**（257,901 组）→ fallback 写回 lod0。
+- **运行链**：`--mode pulling --model city_gz_full.nmesh` = **城市真贴图出图**（`out/ng0-full-city2.png`：窗格/砖墙立面 + 沥青路面 + 街谷）；`--mode cull` 是白模调试路径（无贴图槽，属设计语义非 bug）。GPU 0.73ms 量级（visbuf 反解）。
+- **踩坑**：
+  ① **模式语义**：cull/cluster 的管线 SPIR-V 不含贴图槽，`--shading pbr` 只落 mode-0 白占位（1x1 白）——真材质只有 `--mode pulling`（psMatResolve visbuf 反解）。
+  ② **kMaxVisMaterials=4 硬上限**（t4..t7 baseColor / t8..t11 MR 寄存器各 4 槽，t12 材质表）：6 材质版 exit「visbuf material path allows 4」→ 地形/广州塔进虚拟几何被卡，须先扩寄存器约定（材质表挪 t16+）。
+  ③ **退化数据两连坑**（均表现「lod: group NNNN simplified to nothing」）：3 栋 OSM 高度缺失楼 scale.y=0；广州塔 glb 自带 56 个零面积三角（max 抠模遗留）——QEM 会把退化组折叠到 0 三角使整链失败。构建期过滤解决，场景/渲染基线不动。
+  ④ **无贴图材质白占位冲掉 baseColorFactor**（路面全白）→ 颜色烘进 1x1 纯色 PNG。
+  ⑤ **wt.bat build 每次无条件全量 configure**（build-m0.2.bat :48），本机要 40 分钟且常被误判卡死——**增量编译直通**：bash export 三件套（INCLUDE/LIB/PATH，MSVC 14.38 + SDK 26100）后 `cmake --build build/DX12`，10~25 分钟纯编译。
+  ⑥ **pulling/cluster 模式退出阶段 segfault**（rc=139，渲染与截图已完成、deviceErrors=0）——既有挂账。
+- **未收口项（下轮闸）**：① `model.slang`/`viewer/main.cpp`/`game/main.cpp` 改动后的**双后端基线重拍**（cg2-m0 / game-m2 等所有 psScene 卡）；② cases.json 新增 city_gz_full pulling 卡；③ 收口闸四项自查 + tag。（→ 已全部由 M-NG1 收口完成）
+- **挂账**：地形/广州塔进虚拟几何（寄存器扩容后 6 材质）；pulling 无天空 pass（黑底）；盒体簇 12-tri 无 QEM 空间（高模进来才有收益，用户已认）；全城 V4 流送不变。
+
+### 2026-11-18 M-NG1：材质槽扩容 + 地物分槽（水面真几何 / 公路独立槽 / landcover 大贴图），M-NG0 一并收官（tag `ng-m1`）
+
+> 用户链式拍板：「咋地面黑乎乎的」→ 地形烘进路面槽（A 方案）→「不一定是路面 有可能是水面 森林」→ landcover 大贴图（A）→「河流之类的可以单独优化么 不应该只作为模糊的贴图出现」→ 水面真几何（M-NG1 开工）→「公路也专门抽出来么」→ 公路独立纯沥青槽。
+
+- **修改文件清单**：
+  - `renderer/src/scene.hpp`：`kMaxVisMaterials` 4→**8**；`renderer/src/scene.cpp`：addResolveLayoutItems/addResolveSetItems 槽位后移——**baseColor t24..t31 / MR t32..t39 / 材质表 t40**（§2.14 `docs/SHADER-CONVENTIONS.md` 同步）。
+  - `renderer/shaders/material.slang` / `direct.slang` / `ssr.slang`：寄存器同步 t24/t32/t40（`model.slang` 半球光为 M-NG0 轮累积改动一并重拍）。
+  - `scripts/city2nanite.py`：`--merge src.glb:dst.glb`（源几何并进目标子网格共用材质槽，NSUB 不变）、`--static`（无场景实体的世界坐标资产）、`--ground-slot/--ground-texture/--ground-uv-world/--uv-bounds`（世界平面 UV 映射）、`winding_disagrees`+`flip_winding`（绕序自动翻转）、零尺度实例跳过。
+  - `scripts/ground_landcover.py`（新写）：gz-all28.xz 全要素（水 28k/绿 18k/耕地）+ 12,866 路 slab 足迹 → 4096² 俯视 landcover 贴图（26.4m/px，`assets/thirdparty/ground/ground_gz.png`）；标定锚必须 q* fixture（zjx-bld-all28 id 语义不同会炸 72m 残差）。
+  - `scripts/water_mesh.py`（新写）：OSM 水面 19,190 要素 → DP 简化（闭合环弦长零坑：拆对角两段）→ 洞桥接 → 耳切 → **166,621 tri `water_gz.glb`**；逐顶点 DEM+0.5m 抬水；纯蓝 1x1 + roughness 0.15。
+  - `scripts/obj2glb.py`：`add_material_solid` 加 roughness/metallic 参数。
+  - `scripts/citygen2engine.py`：`_BOX_UV` 每面独立 4 vt（修复 20/24 面落 (0,1) 兜底）+ selftest 断言 4→24 同步。
+  - `example/cases.json`：新增 `ng1` 版本（dag 校验卡 + pulling 全城材质卡）；game-m2 双卡锚 `objects=16410→86009` 回填。
+  - `tools/reshoot_ng1.py`（新工具）：按卡重拍双后端基线（showcase 同语义 exe_for/build_argv/cwd）。
+- **最终材质槽布局（6/8）**：tier1/2/3 立面贴图 + 地形 landcover 4096² 大贴图 + 公路纯沥青 1x1 + 水面纯蓝 1x1（roughness 0.15）。
+- **链证据**：L0 **1,768,005 tri / 105,454 簇**（tier1 585,960 + tier2 197,088 + tier3 94,488 + 路 154,392 + 地形 570,240 + 水 165,837）→ LOD 3 层 → **DAG 六项 PASS**（299,718 组）；`--mode pulling` 出图 `out/ng1-city-final.png`（水面锐边 + SSR 高光 + 公路/地形分色）。
+- **门**：ctest **184/184 × 2 后端**；regression **game-m0 6/6 + game-m1 6/6 + game-m2 6/6（interchange/vk near 11px 已知 GPU 噪声档）+ ng1 4/4 + cg2-m0 8/8** 全 bytes；VK 重编（删 exe 重链）+ 双后端基线重拍 10/10 OK（reshoot_ng1）；锚 `materials=6` / `objects=86009`（86,009 objects 全要素场景回填）/ `acyclic (DFS) : PASS`。
+- **踩坑**：
+  ① **寄存器 overlap 两连**：第一版材质表 t16 撞 SSR t14..t20（dxc overlap 报错）→ 整体后移 t24/t32/t40；`slangc` 单测预验比全量编译快一个量级。
+  ② **meshlet 锥剔除按几何法线**：地形/水面 glb 绕序全反（real_city.py 发 OBJ 时绕序反）→ 从上空整簇背面剔除 → 地面全黑；ECS 光栅不剔背面所以从未暴露。winding_disagrees 采样检测 + flip_winding（翻索引 + 反法线）。
+  ③ **改 .slang 必删两棵 viewer.exe 再重链**（同秒 mtime 跳重链）——VK 侧 19:47 旧 exe 曾漏。
+  ④ **cases.json 卡锚随场景增长失效**：86,009 objects 后 m2 锚 16410 全部失真，重拍时按实测回填（勿凭记忆拍数）。
+  ⑤ **cg2-m0 selftest 断言过期**：UV 修复后 `obj 4 uvs` → `obj 24 uvs`，断言与实现同步改。
+- **挂账**：pulling/cluster 退出 segfault（expectExit=3221225477 已如实入卡，渲染完成 deviceErrors=0 后 shutdown 阶段 0xC0000005，双后端同症）；小河涌 26.4m/px 偏糊（8192² 可解内存 ×4）；ECS 光栅路径地形仍纯色（贴图只在虚拟几何链）；interchange/vk near 11px 噪声；全城 V4 流送不变。
+- **资产口径（拍板留档）**：`city_gz_full.glb`（100M）+ 4 份 `.nmesh`（337M）+ 链源 `terrain_gz.glb`（16M）/`water_gz.glb`（8.2M）+ `ground_gz.png`（832K）随 tag 入库（ng1 回归卡 fixture + 链可复跑，重踩 cg1 box.obj 未跟踪坑）；`city_gz.*` 旧链产物（268M，被 full 取代）与 `ng0-smoke.*`（冒烟样本）不入库。
+

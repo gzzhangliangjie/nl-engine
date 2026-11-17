@@ -194,10 +194,10 @@ Vulkan 没有 b/t/s 三套独立寄存器命名空间，NVRHI 用 `VulkanBinding
 ### 2.14 ⚠️ vis buffer 材质间接表（2026-11-10，M7.2；S9/S10/S13 复用纪律）
 
 - **材质归属构建期随簇记录，渲染期不猜**：`.nmesh` 'NSUB' 尾段（v3 只加不改）存子网格簇区间（clusterFirst/clusterCount 8B/项），`clusterMeta[3]` = materialId（子网格序号）；加载期按区间展开成逐簇 id 数组，渲染期一次 SRV 查表。UE 同口径（簇编码带 MaterialTableOffset/Length，`NaniteDataDecode.ush:116-117`）；无 NSUB 的旧文件恒 materialId=0。
-- **间接表布局（§2.7 单一 BindingSet 内）**：`GPUMaterial[4]` SSBO t12（32B/项：baseColorFactor float4 + mrFactor float2 + 贴图槽号 uint2）+ 贴图**固定槽数组** `g_baseColorTex[4]`(t4..t7) / `g_mrTex[4]`(t8..t11)。槽位在 Scene init 时静态分配（材质 0 沿用 texture_/mrTexture_ 句柄），空槽绑 1x1 dummy 纹理——**NVRHI 拒绝空纹理绑定**，即使 shader 逻辑上不会命中（NSUB 对账保证 materialId < materialCount）。
+- **间接表布局（§2.7 单一 BindingSet 内）**：`GPUMaterial[8]` SSBO t40（32B/项：baseColorFactor float4 + mrFactor float2 + 贴图槽号 uint2）+ 贴图**固定槽数组** `g_baseColorTex[8]`(t24..t31) / `g_mrTex[8]`(t32..t39)。槽位在 Scene init 时静态分配（材质 0 沿用 texture_/mrTexture_ 句柄），空槽绑 1x1 dummy 纹理——**NVRHI 拒绝空纹理绑定**，即使 shader 逻辑上不会命中（NSUB 对账保证 materialId < materialCount）。
 - **materialId 逐像素非一致 → 资源数组选槽必须 `NonUniformResourceIndex`**：全屏三角形材质 pass 相邻像素可属不同子网格，裸下标会触发未定义行为/错误层级展开。Slang 双目标实测通过（DXIL 产出 `NVN`/dot 路径、SPIR-V 产出 `OpCompositeExtract` 非一致修饰），产物进 `_SM66_ARTIFACTS`。
 - **两个渲染路径共用同一份因子**：vis 路径因子在 GPUMaterial 表里；传统直画路径 per-prim 批次（共享 VB/IB 按 `startIndexLocation` 区间）把同值写进各自 b1 volatile CB——**volatile CB 全量覆写语义**（§2.5），光照/相机同值 + 各批因子必须在**每次 draw 前整块重写**，漏写因子=首帧后随机 tint。`model.slang` 零改动是多材质对照组的硬指标。
-- **`kMaxVisMaterials=4` 是渲染侧上限**（贴图槽 t4..t11 + 表项 4），不是 .nmesh 格式上限（NSUB 段无子网格数限制）；扩容 = 槽位数组 + GPUMaterial 数组 + dummy 绑定三处同步，且 initCull 对账检查 `materialCount == nmeshSubmeshCount_` 显式报错。
+- **`kMaxVisMaterials=8` 是渲染侧上限**（M-NG1：4→8，贴图槽 t24..t39 + 表项 8，原 t4..t11/t12 布局已废弃——SSR 通道占 t13..t20，数组整体后移），不是 .nmesh 格式上限（NSUB 段无子网格数限制）；扩容 = 槽位数组 + GPUMaterial 数组 + dummy 绑定三处同步，且 initCull 对账检查 `materialCount == nmeshSubmeshCount_` 显式报错。
 
 
 ### 2.15 ⚠️ NVRHI buffer 每帧写回：permanent 冻结与跨列表跟踪（2026-11-09，M-E1b.5 渲染链）
@@ -258,14 +258,17 @@ build/<backend>/viewer.exe --screenshot inner.png --dist 0.6 --cull none
 | b2 | MatResolveConstants 16B | (width, height, 0, 0) |
 | t0 | vis buffer SRV (u64) | 与 raster 的 u0 是同一块 buffer 的两个视图 |
 | t1..t3 | vertexPool / localIndices / clusterMeta | M4 vertex pulling 同源 |
-| t4..t7 | baseColor 贴图数组 [kMaxVisMaterials] | `NonUniformResourceIndex` 选槽 → DXIL SM6.6 |
-| t8..t11 | metallicRoughness 贴图数组 | |
-| t12 | GPUMaterial 间接表 | §2.14，S9/S10/S13 复用 |
+| t4..t7 | ~~已废弃~~（M-NG1 后移） | 历史：原 baseColor 数组位 |
+| t13 | GI probe TLAS（M-GI） | |
+| t14..t20 | SSR 通道自有资源 | g_ssrChain/g_ssrInput/g_waterBg/g_hdrSrc 等 |
+| t24..t31 | baseColor 贴图数组 [kMaxVisMaterials] | M-NG1；`NonUniformResourceIndex` 选槽 → DXIL SM6.6 |
+| t32..t39 | metallicRoughness 贴图数组 | M-NG1 |
+| t40 | GPUMaterial 间接表 | §2.14，S9/S10/S13 复用（M-NG1 起） |
 | s0 | sampler | |
 | **b3** | **DirectConstants 16B** | **仅 direct.slang**：当帧清屏色 |
 | **u0** | **RGBA32_FLOAT UAV** | **仅 direct.slang**：复用 M8.2 `rtTarget_`，不新建资源 |
 
-- 两条链各自一个 BindingSet（§2.7）：material = b0/b1/b2 + t0..t12 + s0；direct = 同表 + b3 + u0。`Scene::writeResolveConstants` 是 b1/b2 每帧写入的唯一入口（两链共用）。
+- 两条链各自一个 BindingSet（§2.7）：material = b0/b1/b2 + t0..t3+t24..t40 + s0；direct = 同表 + b3 + u0。`Scene::writeResolveConstants` 是 b1/b2 每帧写入的唯一入口（两链共用）。
 - **空像素语义**：PS 用 `discard` 让 framebuffer 清屏色透出；`psRtPresent` 全屏覆盖会盖掉 clear，故 CS 必须把当帧清屏色写进 u0 的空像素。`Renderer::renderFrame` 从 `ClearColor` 填 `FrameParams::clearColor[4]`（默认 `(0.05,0.08,0.15,1)`，**不是黑色**）；`--color` 四档可切，双后端 `pulling` vs `shadow` 逐字节一致实测。
 - **尺寸一致性**：`g_width/g_height` 来自 `visW_/visH_`，dispatch 尺寸来自 `rtW_/rtH_`，两者独立取整 → `drawShadow` 显式断言相等，`directComputeSet_` 带尺寸版本闸（resize 重建，别复用 `rtComputeSet_`，它依赖 TLAS）。
 - **新增 shader 入口必须登记 `shaderArtifactsSelfTest` 的 `kArtifacts`**（`renderer/src/renderer.cpp`）：清单只查列出项，漏登 = 产物丢失仍全绿（M8.1 已踩过一次）。M9.0 由 64 → 66（`direct.cs` 双目标）。

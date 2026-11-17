@@ -36,6 +36,7 @@ import json
 import re
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 # glTF enums we emit.
@@ -225,6 +226,41 @@ class GlbBuilder:
             "material": material,
             "mode": TRIANGLES,
         }
+
+    def add_material_solid(self, name, base_color, roughness=0.9, metallic=0.0):
+        # M-NG0b：无贴图材质的 1x1 纯色 PNG——psMatResolve 对无基色资产 fallback
+        # 到 1x1 白占位纹理，baseColorFactor 被冲掉（实测路面全白），把颜色烘进
+        # 纹理才是稳的。1x1 PNG 用标准库 zlib 现做（几十字节）。
+        # M-NG1：roughness/metallic 可调（水面 0.15 拿镜面高光）。
+        rgb = tuple(max(0, min(255, int(round(c * 255.0))))
+                    for c in base_color[:3])
+        raw = bytes([0, rgb[0], rgb[1], rgb[2]])   # filter 0 + RGB
+        ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+
+        def chunk(typ, data):
+            return (struct.pack(">I", len(data)) + typ + data +
+                    struct.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF))
+        data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+                chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+        if not hasattr(self, "_img_dedupe"):
+            self._img_dedupe = {}
+        if data in self._img_dedupe:
+            texture = self._img_dedupe[data]
+        else:
+            view = self.add_view(data)
+            image = len(self.doc["images"])
+            self.doc["images"].append({"bufferView": view, "mimeType": "image/png"})
+            texture = len(self.doc["textures"])
+            self.doc["textures"].append({"sampler": 0, "source": image})
+            self._img_dedupe[data] = texture
+        pbr = {
+            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+            "metallicFactor": metallic,
+            "roughnessFactor": roughness,
+            "baseColorTexture": {"index": texture},
+        }
+        self.doc["materials"].append({"name": name, "pbrMetallicRoughness": pbr})
+        return len(self.doc["materials"]) - 1
 
     def add_material(self, name, base_color, texture_path):
         pbr = {

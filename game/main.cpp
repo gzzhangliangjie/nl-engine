@@ -118,6 +118,10 @@ struct Options {
     unsigned long long trafficSeed = 12345;
     std::string cam = "chase";   // chase | free (M-GAME1 aerial verification)
     float camAtX = 0.0f, camAtZ = 0.0f;   // --cam-at X Z: free eye ground pos
+    // M-BLD0: 全城航拍要看到 100km 级范围，但 setFarZ 硬编码 4000m 会把
+    // 4km 外整座城切掉（实测 7km 高度航拍只剩天空）。--far 只在显式给出时
+    // 覆盖远裁面，缺省 4000 让 M-GAME0/1 街景基线逐位不变。
+    float farZ = 4000.0f;
 };
 
 void usage() {
@@ -221,6 +225,9 @@ int parseArgs(int argc, char** argv, Options* o) {
             std::string v; if (!need("--pitch", &v)) return 2; o->pitch = std::atof(v.c_str());
         } else if (a == "--dist") {
             std::string v; if (!need("--dist", &v)) return 2; o->dist = std::atof(v.c_str());
+        } else if (a == "--far") {
+            std::string v; if (!need("--far", &v)) return 2; o->farZ = std::atof(v.c_str());
+            if (!(o->farZ > 10.0f)) return 2;
         } else if (a == "--help" || a == "-h") { usage(); return 2; }
         else { std::printf("unknown option: %s\n", a.c_str()); return 2; }
     }
@@ -789,7 +796,7 @@ int runGame(const Options& o) {
                                           : nl::core::CameraDirector::Mode::Chase);
     camera.setAspect(float(resolved.width) / float(resolved.height));
     camera.setFovYDegrees(60.0f);
-    camera.setFarZ(4000.0f);
+    camera.setFarZ(resolved.farZ);   // M-BLD0: --far 可覆盖（缺省 4000 保基线）
     camera.chase().setDistance(12.0f);      // default 6m clips the player glb
     camera.chase().setHeightOffset(3.0f);   // raise the boom: see over tier1 roofs
     camera.chase().setPitchDegrees(-14.0f); // slight downward: skyline in frame

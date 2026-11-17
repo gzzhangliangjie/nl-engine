@@ -359,14 +359,29 @@ def edge_points(e: dict, nm: dict) -> list[tuple[float, float, float]]:
 def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                out_path: Path, seed: int, infill_step: float = 0.0,
                infill_wmin: float = 0.0, infill_max: int = 0,
-               slab_max: float = 60.0) -> dict:
+               slab_max: float = 60.0, calib_paths: list[Path] | None = None,
+               dem_path: Path | None = None) -> dict:
     scene = json.loads(scene_path.read_text(encoding="utf-8"))
     roadnet = json.loads(roadnet_path.read_text(encoding="utf-8"))
     entities = scene["entities"]
     next_id = int(scene.get("nextID", len(entities) + 1))
 
     ways = load_building_ways(osm_paths)
-    A, B, C, D, res, pairs = calibrate(entities, ways)
+    calib_ways = load_building_ways(calib_paths) if calib_paths else []
+    A, B, C, D, res, pairs = calibrate(entities, ways + calib_ways)
+
+    # M-DEM0: terrain elevation sampler. Scene coords -> lon/lat via the same
+    # least-squares mapping used for placement (x = A + B*lon, z = C + D*lat).
+    dem = None
+    if dem_path is not None:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from dem_terrarium import DemSampler
+        dem = DemSampler(dem_path)
+
+    def ground_at(x: float, z: float) -> float:
+        if dem is None:
+            return 0.0
+        return dem.sample((x - A) / B, (z - C) / D)
 
     rng = random.Random(seed)
     grid = RectGrid()
@@ -413,7 +428,8 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
             "components": {
                 "Model": {"mesh": tier_for(h), "tint": [1.0, 1.0, 1.0]},
                 "Transform": {
-                    "position": [round(cx, 2), round(h / 2, 2),
+                    "position": [round(cx, 2),
+                                 round(ground_at(cx, cz) + h / 2, 2),
                                  round(cz, 2)],
                     "scale": [round(bw, 2), round(h, 2), round(depth, 2)],
                     "rotation": quat_yaw(yaw),
@@ -561,6 +577,11 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                 # 完全共面。
                 slab_y = (py0 + py1) * 0.5 + 0.05 + ((e["id"] * 7 + si * 3 + k) % 7) * 0.006
                 extra = w if (segs == 1 and nsub == 1) else min(w, max(2.0, sub * 0.5))
+                # M-RD-RENDER：高架桥面加厚 0.12 -> 1.6 m（实测 0.12 m 薄板
+                # 侧视看不出高差）。顶面保持 slab_y+0.06 不变（车体贴顶面行
+                # 驶），中心相应下移 (1.6-0.12)/2。地面 slab 不动，bytes 零漂。
+                thick = 1.6 if pitch == 0.0 and slab_y > 1.0 else 0.12
+                cx2, cz2 = (px0 + px1) / 2, (pz0 + pz1) / 2
                 entities.append({
                     "id": next_id, "name": f"road_{e['id']}"
                     + (f"_{si}_{k}" if (segs > 1 or nsub > 1) else ""),
@@ -569,10 +590,11 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                         "Model": {"mesh": "road_slab.glb",
                                   "tint": [0.22, 0.22, 0.24]},
                         "Transform": {
-                            "position": [round((px0 + px1) / 2, 2),
-                                         round(slab_y, 3),
-                                         round((pz0 + pz1) / 2, 2)],
-                            "scale": [round(sub + extra, 2), 0.12, round(w, 2)],
+                            "position": [round(cx2, 2),
+                                         round(ground_at(cx2, cz2) + slab_y
+                                               + (thick - 0.12) / 2, 3),
+                                         round(cz2, 2)],
+                            "scale": [round(sub + extra, 2), thick, round(w, 2)],
                             "rotation": (quat_pitch_yaw(yaw, pitch)
                                          if pitch != 0.0 else quat_yaw(yaw)),
                         },
@@ -580,7 +602,32 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                 })
                 if pitch != 0.0:
                     stats["ramps"] += 1
-                next_id += 1
+                elif thick > 0.5:
+                    # M-RD-RENDER：高架桥墩——每块加厚 slab 一根，从地面到
+                    # 桥底（顶面多伸 0.1 m 进桥体防缝隙露光；桥底含 6 mm
+                    # 抖动）。方柱轴对齐（复用 road_slab.glb 竖放，与
+                    # sigpole 同配方）。不进 Jolt（game.exe 只注册
+                    # city_box_tier* 为静态盒），碰撞挂账。
+                    deck_bottom = slab_y + 0.06 - thick
+                    pier_h = deck_bottom + 0.1
+                    entities.append({
+                        "id": next_id + 1, "name": f"pier_road_{e['id']}"
+                        + (f"_{si}_{k}" if (segs > 1 or nsub > 1) else ""),
+                        "flags": 0, "parent": 0,
+                        "components": {
+                            "Model": {"mesh": "road_slab.glb",
+                                      "tint": [0.18, 0.18, 0.19]},
+                            "Transform": {
+                                "position": [round(cx2, 2),
+                                             round(pier_h / 2, 2),
+                                             round(cz2, 2)],
+                                "scale": [2.5, round(pier_h, 2), 1.5],
+                                "rotation": [0.0, 0.0, 0.0, 1.0],
+                            },
+                        },
+                    })
+                    stats["piers"] = stats.get("piers", 0) + 1
+                next_id += 2 if thick > 0.5 and pitch == 0.0 else 1
                 stats["roads"] += 1
 
     # --- (3) traffic signal poles: identical to densify_city.py ---
@@ -596,7 +643,9 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                 "Model": {"mesh": "road_slab.glb",
                           "tint": [0.15, 0.15, 0.16]},
                 "Transform": {
-                    "position": [round(px, 2), 3.5, round(pz, 2)],
+                    "position": [round(px, 2),
+                                 round(ground_at(px, pz) + 3.5, 2),
+                                 round(pz, 2)],
                     "scale": [0.35, 7.0, 0.35],
                     "rotation": [0.0, 0.0, 0.0, 1.0],
                 },
@@ -611,7 +660,9 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
             "components": {
                 "Model": {"mesh": "road_slab.glb", "tint": head_tint},
                 "Transform": {
-                    "position": [round(px, 2), 7.4, round(pz, 2)],
+                    "position": [round(px, 2),
+                                 round(ground_at(px, pz) + 7.4, 2),
+                                 round(pz, 2)],
                     "scale": [1.0, 0.8, 0.5],
                     "rotation": [0.0, 0.0, 0.0, 1.0],
                 },
@@ -619,6 +670,86 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
         })
         next_id += 1
         stats["signals"] += 1
+
+    # --- (4) M-DEM0: terrain skin. Only with --dem. Without it the city keeps
+    # the legacy flat ground slab (bytes preserved). The skin is a regular grid
+    # in scene space whose Y comes from the DEM sampler, emitted as OBJ -> glb
+    # through the same obj2glb chain the tier boxes use.
+    if dem is not None:
+        xs = []
+        zs = []
+        for e in entities:
+            nm = e.get("name", "")
+            if not (nm.startswith("bld_") or nm.startswith("road_")):
+                continue
+            tr = e["components"]["Transform"]
+            xs.append(tr["position"][0])
+            zs.append(tr["position"][2])
+        if xs and zs:
+            step = 200.0
+            margin = 1500.0
+            x0 = math.floor((min(xs) - margin) / step) * step
+            x1 = math.ceil((max(xs) + margin) / step) * step
+            z0 = math.floor((min(zs) - margin) / step) * step
+            z1 = math.ceil((max(zs) + margin) / step) * step
+            nx = int((x1 - x0) / step) + 1
+            nz = int((z1 - z0) / step) + 1
+            obj_lines = ["# M-DEM0 terrain grid (real_city.py)",
+                         "mtllib terrain_gz.mtl"]
+            for iz in range(nz):
+                for ix in range(nx):
+                    px = x0 + ix * step
+                    pz = z0 + iz * step
+                    obj_lines.append("v %.2f %.2f %.2f"
+                                     % (px, ground_at(px, pz), pz))
+            for _ in range(nx * nz):
+                obj_lines.append("vn 0 1 0")
+            obj_lines.append("vt 0.0 0.0")
+            obj_lines.append("usemtl terrain_gz")
+            for iz in range(nz - 1):
+                for ix in range(nx - 1):
+                    a = iz * nx + ix + 1
+                    b = a + 1
+                    c = a + nx
+                    d = c + 1
+                    obj_lines.append("f %d/%d/%d %d/%d/%d %d/%d/%d"
+                                     % (a, 1, a, b, 1, b, d, 1, d))
+                    obj_lines.append("f %d/%d/%d %d/%d/%d %d/%d/%d"
+                                     % (a, 1, a, d, 1, d, c, 1, c))
+            td = Path(out_path).parent
+            obj_path = td / "terrain_gz.obj"
+            mtl_path = td / "terrain_gz.mtl"
+            obj_path.write_text("\n".join(obj_lines) + "\n",
+                                encoding="ascii", newline="")
+            mtl_path.write_text(
+                "# M-DEM0 terrain material\nnewmtl terrain_gz\n"
+                "Kd 0.42 0.43 0.40\n", encoding="ascii", newline="")
+            try:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import obj2glb
+                glb_out = Path(__file__).resolve().parent.parent / \
+                    "assets" / "models" / "terrain_gz.glb"
+                rc = obj2glb.main([str(obj_path), str(glb_out)])
+                if rc == 0:
+                    entities.append({
+                        "id": next_id, "name": "terrain_gz", "flags": 0,
+                        "parent": 0,
+                        "components": {
+                            "Model": {"mesh": "terrain_gz.glb",
+                                      "tint": [1.0, 1.0, 1.0]},
+                            "Transform": {
+                                "position": [0.0, 0.0, 0.0],
+                                "scale": [1.0, 1.0, 1.0],
+                                "rotation": [0.0, 0.0, 0.0, 1.0],
+                            },
+                        },
+                    })
+                    next_id += 1
+                    stats["terrain_grid"] = f"{nx}x{nz}@{step:.0f}m"
+                else:
+                    stats["terrain_grid"] = f"obj2glb rc={rc}"
+            except Exception as ex:   # noqa: BLE001
+                stats["terrain_grid"] = f"error: {ex}"
 
     scene["nextID"] = next_id
     out_path.write_text(json.dumps(scene, ensure_ascii=False, indent=1) + "\n",
@@ -774,6 +905,30 @@ def selftest() -> int:
         assert s4["ramp_skipped"] == 1, s4
         d4 = json.loads(o4.read_bytes().decode("utf-8"))
         assert not [e for e in d4["entities"] if e["name"].startswith("road_")]
+        # M-RD-RENDER: same-layer elevated edge (y=7) -> deck thickened to
+        # 1.6 m (top face kept at slab_y+0.06) + one pier to ground.
+        roadnet4 = {
+            "nodes": [{"id": 0, "x": -25.0, "z": 0.0, "y": 7.0,
+                       "kind": "intersection", "signal": False},
+                      {"id": 1, "x": 25.0, "z": 0.0, "y": 7.0,
+                       "kind": "intersection", "signal": False}],
+            "edges": [{"id": 0, "from": 0, "to": 1, "lanes_per_dir": 1,
+                       "speed_limit": 13.9, "width": 8.0}],
+        }
+        rp4 = td / "r4.json"
+        rp4.write_text(json.dumps(roadnet4), encoding="utf-8")
+        o5 = td / "o5.scene"
+        s5 = build_city(sp, rp4, [qp], o5, 20260717)
+        assert s5["roads"] == 1 and s5.get("piers") == 1, s5
+        d5 = json.loads(o5.read_bytes().decode("utf-8"))
+        deck = [e for e in d5["entities"] if e["name"].startswith("road_")]
+        piers = [e for e in d5["entities"] if e["name"].startswith("pier_")]
+        assert len(deck) == 1 and len(piers) == 1
+        trd = deck[0]["components"]["Transform"]
+        assert trd["scale"][1] == 1.6 and trd["position"][1] == 7.79, trd
+        trp = piers[0]["components"]["Transform"]
+        # deck bottom 5.51 -> pier height 5.61 (0.1 m into deck), center 2.805->2.8
+        assert trp["scale"] == [2.5, 5.61, 1.5] and trp["position"][1] == 2.8, trp
         print(f"real_city selftest: PASS (stats={s1})")
     return 0
 
@@ -791,6 +946,17 @@ def main(argv: list[str]) -> int:
                     default=str(REPO_ROOT / "example/cg2-m0/roadnet.json"))
     ap.add_argument("--osm",
                     default=str(REPO_ROOT / "modules/citygen/test/zjx-bld-q*.json"))
+    ap.add_argument("--dem",
+                    default="",
+                    help="DEM grid (.npz from scripts/dem_terrarium.py). "
+                         "Buildings/road slabs get lifted to terrain height "
+                         "(M-DEM0). Empty = flat y=0 city (legacy bytes).")
+    ap.add_argument("--calib-osm",
+                    default="",
+                    help="extra fixture(s) used ONLY for calibrate anchors "
+                         "(bld_<id> matches against scene). Needed when the "
+                         "main building fixture has no OSM ids (BBBike "
+                         "GeoJSONSeq drops id fields -> synthetic negatives).")
     ap.add_argument("--out",
                     default=str(REPO_ROOT / "example/cg2-m0/city.scene.real.engine"))
     ap.add_argument("--seed", type=int, default=20260717)
@@ -809,15 +975,19 @@ def main(argv: list[str]) -> int:
     if not paths:
         print(f"real_city: no OSM files match {a.osm}", file=sys.stderr)
         return 2
+    calib_paths = (sorted(Path(p) for p in glob(a.calib_osm))
+                   if a.calib_osm else None)
     stats = build_city(Path(a.scene), Path(a.roadnet), paths, Path(a.out),
                        a.seed, a.infill_step, a.infill_width_min, a.infill_max,
-                       a.slab_max)
+                       a.slab_max, calib_paths=calib_paths,
+                       dem_path=Path(a.dem) if a.dem else None)
     print(f"real_city: osm_input={stats['osm_input']} "
           f"real_added={stats['real_added']} dup_scene={stats['dup_scene']} "
           f"infill={stats['infill']} "
           f"skipped_overlap={stats['skipped_overlap']} "
           f"skipped_tiny={stats['skipped_tiny']} "
-          f"roads={stats['roads']} signals={stats['signals']} "
+          f"roads={stats['roads']} ramps={stats.get('ramps', 0)} "
+          f"piers={stats.get('piers', 0)} signals={stats['signals']} "
           f"calib_pairs={stats['calib_pairs']} "
           f"calib_residual={stats['calib_residual_m']}m")
     return 0

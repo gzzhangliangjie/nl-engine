@@ -8328,11 +8328,11 @@ void Scene::addResolveLayoutItems(nvrhi::BindingLayoutDesc& desc) const {
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(1))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(2))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3))
-        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(12));
-    for (std::uint32_t slot = 4; slot < 4 + kMaxVisMaterials; ++slot)
-        desc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(slot));   // t4..t7 基色
-    for (std::uint32_t slot = 8; slot < 8 + kMaxVisMaterials; ++slot)
-        desc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(slot));   // t8..t11 MR
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(40));
+    for (std::uint32_t slot = 24; slot < 24 + kMaxVisMaterials; ++slot)
+        desc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(slot));  // t24..t31 基色
+    for (std::uint32_t slot = 32; slot < 32 + kMaxVisMaterials; ++slot)
+        desc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(slot));  // t32..t39 MR
     desc.addItem(nvrhi::BindingLayoutItem::Sampler(0));
 }
 
@@ -8346,10 +8346,10 @@ void Scene::addResolveSetItems(nvrhi::BindingSetDesc& desc) const {
         .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, clusterMeta_))
         .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_));
     for (std::uint32_t i = 0; i < kMaxVisMaterials; ++i)
-        desc.addItem(nvrhi::BindingSetItem::Texture_SRV(4 + i, matBaseColor_[i]));
+        desc.addItem(nvrhi::BindingSetItem::Texture_SRV(24 + i, matBaseColor_[i]));
     for (std::uint32_t i = 0; i < kMaxVisMaterials; ++i)
-        desc.addItem(nvrhi::BindingSetItem::Texture_SRV(8 + i, matMR_[i]));
-    desc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(12, materialTable_));
+        desc.addItem(nvrhi::BindingSetItem::Texture_SRV(32 + i, matMR_[i]));
+    desc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(40, materialTable_));
 }
 
 // M-WAT1：WaterConstants（288B）每帧全量覆写（volatile CB 铁律）。波形参数 =

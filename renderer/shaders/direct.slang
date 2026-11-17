@@ -138,9 +138,9 @@ StructuredBuffer<uint64_t> g_visSRV          : register(t0);
 StructuredBuffer<float>    g_vertexPool      : register(t1);
 StructuredBuffer<uint>     g_localIndices    : register(t2);
 StructuredBuffer<uint>     g_clusterMeta     : register(t3);
-Texture2D<float4>          g_baseColorTex[kMaxVisMaterials] : register(t4);
-Texture2D<float4>          g_mrTex[kMaxVisMaterials]        : register(t8);
-StructuredBuffer<GPUMaterial> g_materialTable : register(t12);
+Texture2D<float4>          g_baseColorTex[kMaxVisMaterials] : register(t24);
+Texture2D<float4>          g_mrTex[kMaxVisMaterials]        : register(t32);
+StructuredBuffer<GPUMaterial> g_materialTable : register(t40);
 SamplerState               g_sampler          : register(s0);
 RWTexture2D<float4>        g_out              : register(u0);
 

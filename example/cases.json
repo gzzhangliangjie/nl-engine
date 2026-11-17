@@ -16394,14 +16394,14 @@
       "8"
      ],
      "expectExit": 0,
-     "expectLog": "objects=15275",
+     "expectLog": "objects=86009",
      "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at 0,0 --dist 2600 ..."
     },
     {
      "id": "interchange",
      "name": "立交区俯瞰（分层桥面，420 m）",
      "kind": "image",
-     "note": "M-RD-LAYER 渲染侧证据：桥面 slab 落在 layer*7.0 m 高度（地面 0.05 / 一层 7.05 / 二层 14.05 / 四层 28.05）。桥墩与箱梁几何挂 M-RD-RENDER。",
+     "note": "M-RD-RENDER 渲染侧证据：高架桥面加厚 1.6 m（顶面保持不变）+ 每块桥面一根桥墩（方柱，地面到桥底）。桥墩不进 Jolt（game.exe 只注册 city_box_tier* 为静态盒），碰撞挂账。",
      "baselines": {
       "dx12": "example/game-m2/game-interchange.png",
       "vulkan": "example/game-m2/game-interchange-VULKAN.png"
@@ -16439,8 +16439,72 @@
       "6"
      ],
      "expectExit": 0,
-     "expectLog": "objects=15275",
+     "expectLog": "objects=86009",
      "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at -1950,980 --dist 420 ..."
+    }
+   ]
+  },
+  {
+   "id": "ng1",
+   "name": "城市虚拟几何材质扩容：材质槽 8 + landcover 大贴图 + 水面真几何 + 公路独立槽（M-NG0+M-NG1）",
+   "tag": "ng-m1",
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "dag",
+     "name": "city_gz_full DAG 六项校验（1.77M tri / 299718 组 / 3 层）",
+     "kind": "tool",
+     "note": "M-NG0/NG1 几何链证据：tier1/2/3 + 地形 57 万 tri + 水面 16.6 万 tri + 公路 slab 并槽后 DAG membership/generation/error chain/parent error/monotonic/acyclic 六项 PASS。",
+     "exe": {
+      "dx12": "build/DX12/nanite-tools.exe",
+      "vulkan": "build/VULKAN/nanite-tools.exe"
+     },
+     "cwd": "{root}",
+     "args": [
+      "dag",
+      "assets/meshlets/city_gz_full"
+     ],
+     "expectExit": 0,
+     "expectLog": "acyclic (DFS) : PASS",
+     "command": "nanite-tools dag assets/meshlets/city_gz_full"
+    },
+    {
+     "id": "pulling-city",
+     "name": "全城 pulling 真材质俯瞰（6 材质：tier1/2/3 + 地形 landcover + 公路沥青 + 水面）",
+     "kind": "image",
+     "note": "M-NG1 渲染侧证据：kMaxVisMaterials 4→8（baseColor t24..t31 / MR t32..t39 / 材质表 t40），水面真几何锐边+SSR 高光、公路与地形分槽分色、地形 4096² landcover 大贴图。expectExit=3221225477 是 pulling 模式退出段错误既有挂账（渲染完成、截图已落盘、deviceErrors=0 之后 shutdown 阶段 0xC0000005，DX12/VK 双后端同症）。",
+     "args": [
+      "--mode",
+      "pulling",
+      "--model",
+      "city_gz_full.nmesh",
+      "--dist",
+      "900",
+      "--yaw",
+      "150",
+      "--pitch",
+      "30",
+      "--far",
+      "4000",
+      "--width",
+      "1280",
+      "--height",
+      "720",
+      "--frames",
+      "8",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectExit": 3221225477,
+     "expectLog": "materials=6",
+     "baselines": {
+      "dx12": "example/ng1/ng1-city.png",
+      "vulkan": "example/ng1/ng1-city-VULKAN.png"
+     },
+     "command": "viewer.exe --mode pulling --model city_gz_full.nmesh --dist 900 --yaw 150 --pitch 30 --far 4000 --screenshot <out.png>"
     }
    ]
   }

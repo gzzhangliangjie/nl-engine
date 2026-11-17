@@ -255,7 +255,15 @@ float4 shadePbr(float3 normal, float3 worldPos, float2 uv)
     // g_options.z 全路径空闲（g_options.y 被 frustumCull 的 clusterCount 与
     // params.options[0] pbr-naive 开关双重占用——首版误占 g_options.y 导致
     // pbr-direct/naive ambient 被误清零，全量回归实锤后挪位）。
-    const float ambientScale = (g_options.z > 0.5f) ? 0.0f : 0.03f;
+    // M-MAT0（拍板 A）：半球天空环境光。原 0.03f 是硬编码常数，场景 ambient
+    // （g_lightDir.w = scene.ambient，CPU 直传）根本没进着色 —— 背光面只剩 3%
+    // albedo，3 万栋真实楼在白天航拍里全成黑块（M-BLD0 实锤）。改为：场景
+    // ambient × 半球权重（朝上 1.0 / 水平 0.67 / 朝下 0.35 地面反弹）+ 0.03 垫底。
+    // probe gather 态（g_options.z=1）仍置零 —— 间接光由 probe_gather 补（防双重计费）。
+    const float sceneAmb = saturate(g_lightDir.w);
+    const float hemi     = saturate(0.5f + 0.5f * n.y);
+    const float ambientScale = (g_options.z > 0.5f) ? 0.0f
+                             : (sceneAmb * (0.35f + 0.65f * hemi) + 0.03f);
     float3 ambient  = ambientScale * baseColor;
 
     float alpha = g_baseColorF.a * baseTex.a;
@@ -686,7 +694,17 @@ float4 psScene(PSInputScene input) : SV_Target
     float3 emissive = input.emissiveOcc.xyz;
     if (hasEmissive)
         emissive *= srgbToLinear(g_emissiveTex.Sample(g_sampler, input.uv).rgb);
-    float3 Lo = ambient * cDiff * ao + Lo_dir * invSumIntensity + Lo_point + emissive;
+    // M-MAT0（拍板 A）：半球天空环境光。原式 = flat ambient（g_lights[0].y，
+    // 实测 0.55）× cDiff，而 cDiff 里的 albedo 已 sRGB→线性（tier 贴图均值
+    // ~0.09），乘积 ~0.05 → gamma 后仍近黑（M-BLD0 实拍黑块 2/255 实锤）。
+    // 改：ambient 乘半球权重（朝上收满 / 水平半 / 朝下地面反弹）再乘天空散射色，
+    // 让背光面读出墙面材质。放大系数经 tier 贴图亮度与 Lo_dir 量级标定：
+    // 朝上 2.0 → 楼顶不压过直光，侧面 1.45 → 墙面可辨，朝下 0.9 → 底面不发灰。
+    const float3 skyTint = float3(0.74f, 0.83f, 1.0f);   // 淡天蓝（瑞利散射压暗红）
+    const float hemi = saturate(0.5f + 0.5f * n.y);
+    const float skyScale = ambient * (0.9f + 1.1f * hemi);
+    float3 Lo = skyScale * cDiff * ao * skyTint
+              + Lo_dir * invSumIntensity + Lo_point + emissive;
     float3 encoded = pow(saturate(Lo), 1.0f / 2.2f);        // 交换链 UNORM 直写 → gamma 编码
     return float4(encoded, 1.0f);
 }

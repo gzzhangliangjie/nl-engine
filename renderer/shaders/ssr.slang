@@ -121,15 +121,15 @@ Texture2D<float4>          g_ssrInput     : register(t18);  // compose：ssrColo
 StructuredBuffer<float>    g_vertexPool   : register(t1);   // march
 StructuredBuffer<uint>     g_localIndices : register(t2);   // march
 StructuredBuffer<uint>     g_clusterMeta  : register(t3);   // march
-Texture2D<float4>          g_mrTex[kMaxVisMaterials] : register(t8);   // march
-StructuredBuffer<GPUMaterial> g_materialTable : register(t12);        // march
+Texture2D<float4>          g_mrTex[kMaxVisMaterials] : register(t32);  // march
+StructuredBuffer<GPUMaterial> g_materialTable : register(t40);        // march
 SamplerState               g_sampler      : register(s0);   // march
 
 // M-WAT2：折射背景（waterBg_ = csWaterCopy 自 hdrSceneColor_；水像素黑占位 =
 // 天然「无水体场景」，UE SceneWithoutWater copy 同构）+ copy 源（hdr mip0）。
 Texture2D<float4>          g_waterBg      : register(t19);  // composite
 Texture2D<float4>          g_hdrSrc       : register(t20);  // csWaterCopy
-Texture2D<float4>          g_baseColorTex[kMaxVisMaterials] : register(t4);  // composite：池底解析折射（材质 0）
+Texture2D<float4>          g_baseColorTex[kMaxVisMaterials] : register(t24); // composite：池底解析折射（材质 0）
 
 // ---- 输出 ----
 RWTexture2D<float>  g_pyramidMip0 : register(u0);   // csSSRDepth

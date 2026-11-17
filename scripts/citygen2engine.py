@@ -166,7 +166,12 @@ _BOX_VERTS = [
 _BOX_NORMALS = [
     (0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, -1, 0),
 ]
-_BOX_UV = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+# M-MAT0 fix: the box has 24 vertices (6 faces x 4); every face indexes its own
+# vt block (f*4+1..f*4+4). Shipping only ONE 4-entry block left faces 1..5
+# pointing at non-existent vt indices, so obj2glb filled (0,1) for 20 of 24
+# vertices -> 5 of 6 faces sampled a single texture pixel = black buildings
+# (M-BLD0 aerial). Repeat the quadrant per face.
+_BOX_UV = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] * 6
 
 
 def write_tier_obj(obj_path: Path, tier: int):
@@ -636,7 +641,7 @@ def selftest(verbose: bool) -> int:
         obj_txt = obj.read_text(encoding="ascii")
         assert_("obj 24 verts", obj_txt.count("\nv ") + obj_txt.startswith("v ") == 24)
         assert_("obj 6 normals", obj_txt.count("\nvn ") == 6)
-        assert_("obj 4 uvs", obj_txt.count("\nvt ") == 4)
+        assert_("obj 24 uvs", obj_txt.count("\nvt ") == 24)   # 每面独立 4 vt（M-NG0 UV 修复；旧 4 条块致 20/24 面落 (0,1) 兜底）
         assert_("obj 6 quads", obj_txt.count("\nf ") == 6)
         assert_("mtl map_Kd", "map_Kd tier1.jpg" in (tdp / "city_box_tier1.mtl").read_text())
         g1, g2 = tdp / "a.glb", tdp / "b.glb"

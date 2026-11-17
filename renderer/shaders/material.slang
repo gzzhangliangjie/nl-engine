@@ -19,10 +19,11 @@
 //   b2 = MatResolveConstants (16B): (width, height, _, _)
 //   t0 = vis buffer SRV（与 raster u0 同一块 u64 buffer 的 SRV 视角）
 //   t1..t3 = vertexPool / localIndices / clusterMeta（与 model.slang vsCull 同源）
-//   t4..t7 = baseColor 贴图数组 [kMaxVisMaterials]（RGBA8_UNORM，srgbToLinear 在
-//            shader 内；材质 i 用 NonUniformResourceIndex 选槽）
-//   t8..t11 = metallicRoughness 贴图数组 [kMaxVisMaterials]（G=roughness B=metallic）
-//   t12 = 材质间接表（GPUMaterial[kMaxVisMaterials]，clusterMeta[3] 的 materialId
+//   t13 = GI probe TLAS（M-GI）；t24..t31 = baseColor 贴图数组 [kMaxVisMaterials]
+//          （M-NG1 后移避开 SSR t14..t20；RGBA8_UNORM，srgbToLinear 在 shader 内；
+//          材质 i 用 NonUniformResourceIndex 选槽）
+//   t32..t39 = metallicRoughness 贴图数组 [kMaxVisMaterials]（G=roughness B=metallic）
+//   t40 = 材质间接表（GPUMaterial[kMaxVisMaterials]，clusterMeta[3] 的 materialId
 //         直接寻址；查找逻辑集中 visbuf_common.slangh，S9/S10/S13 复用）
 //   s0 = sampler
 // SPIR-V 绑定平移：b→256, t→0, s→128, u→384（本 pass 无 UAV）；DX12 用各自 slot。
@@ -89,9 +90,9 @@ StructuredBuffer<uint64_t> g_visSRV          : register(t0);
 StructuredBuffer<float>    g_vertexPool      : register(t1);
 StructuredBuffer<uint>     g_localIndices    : register(t2);
 StructuredBuffer<uint>     g_clusterMeta     : register(t3);
-Texture2D<float4>          g_baseColorTex[kMaxVisMaterials] : register(t4);
-Texture2D<float4>          g_mrTex[kMaxVisMaterials]        : register(t8);
-StructuredBuffer<GPUMaterial> g_materialTable : register(t12);
+Texture2D<float4>          g_baseColorTex[kMaxVisMaterials] : register(t24);
+Texture2D<float4>          g_mrTex[kMaxVisMaterials]        : register(t32);
+StructuredBuffer<GPUMaterial> g_materialTable : register(t40);
 SamplerState               g_sampler          : register(s0);
 
 // ============================================================================
@@ -184,7 +185,12 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     // 场景渲染走本 matResolve 管线（model.slang psMain 不参与），开关必须落在这；
     // g_options.z 全路径空闲（g_options.y 被 frustumCull clusterCount /
     // pbr-naive 开关双重占用，禁复用）。默认 0 = 既有 visbuf/pulling 用例保形。
-    float3 ambient  = ((g_options.z > 0.5f) ? 0.0f : 0.03f) * baseColor;
+    // M-MAT0（拍板 A）：与 model.slang shadePbr 同式半球天空环境光（逐字符同序）。
+    const float sceneAmb = saturate(g_lightDir.w);
+    const float hemi     = saturate(0.5f + 0.5f * n.y);
+    const float ambientScale = (g_options.z > 0.5f) ? 0.0f
+                             : (sceneAmb * (0.35f + 0.65f * hemi) + 0.03f);
+    float3 ambient  = ambientScale * baseColor;
     float alpha = mat.baseColorFactor.a * baseTex.a;
     float3 encoded = pow(saturate((diffuse + specular) * radiance + ambient), 1.0f / 2.2f);
     return float4(encoded, alpha);

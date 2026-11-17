@@ -3681,7 +3681,12 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     // M1.3：cluster 模式缺省看簇色。M2.3：lod 模式缺省 normal（几何不连续最刺眼），
     // 显式 --shading 则听用户的——注意 lod 也是 cluster 场景，必须在 cluster 缺省
     // 之后再判，否则显式 --shading normal 会被 4=cluster 静默吞掉。
-    int shading = (cluster || cullMode) ? 4 : o.shading;
+    // M-NG0：显式 --shading 优先（与 lod/dagTop 同口径）。城市几何搬进虚拟几何后
+    // 必须能开 pbr 材质解析（psMatResolve + materialTable -> tier 立面贴图）；
+    // 此前 cull/cluster 恒吞成 4=簇色，连 --shading pbr 也被静默丢弃。
+    // 缺省仍 4：既有 cluster/cull 用例要么不给 --shading、要么显式给 cluster/4
+    // （实测 example/cases.json 全量核对过），基线逐字节不动。
+    int shading = (cluster || cullMode) ? (o.shadingSet ? o.shading : 4) : o.shading;
     if (lodMode) shading = o.shadingSet ? o.shading : 1;
     // M3.2：dag-top 同 lod 模式缺省 normal（父子衔接的几何不连续最刺眼），
     // 显式 --shading 则听用户的。
