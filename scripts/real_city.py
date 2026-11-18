@@ -713,10 +713,13 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                     b = a + 1
                     c = a + nx
                     d = c + 1
+                    # CCW-from-above (glTF front face = CCW)：(b−a)×(d−b) 须 +Y。
+                    # 2026-11-19 修复：原 a/b/d、a/d/c 顺序法线朝 −Y，从上看全
+                    # 被背面剔除 → 地形从空中看消失（地下仰视才可见，实验实锤）。
                     obj_lines.append("f %d/%d/%d %d/%d/%d %d/%d/%d"
-                                     % (a, 1, a, b, 1, b, d, 1, d))
+                                     % (a, 1, a, d, 1, d, b, 1, b))
                     obj_lines.append("f %d/%d/%d %d/%d/%d %d/%d/%d"
-                                     % (a, 1, a, d, 1, d, c, 1, c))
+                                     % (a, 1, a, c, 1, c, d, 1, d))
             td = Path(out_path).parent
             obj_path = td / "terrain_gz.obj"
             mtl_path = td / "terrain_gz.mtl"
