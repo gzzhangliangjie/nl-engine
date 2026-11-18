@@ -4459,3 +4459,4 @@
 - **json.dump 半截写毁基线**：python `json.dump(..., newline=...)` 是非法参数，异常抛出时文件已被 open('w') 截断成空——city.scene.real.engine 被毁后 `git checkout -- <file>` 显式点名恢复。教训：大 JSON 改写一律先写临时文件再 os.replace，或把参数传给 open() 而非 dump()。
 - **bash 里 `MSYS2_ARG_CONV_EXCL='*'` 连 `//c` 一起保护**：cmd 收不到 `/c` 进交互模式空转 7 分钟；bat 链一律走 PowerShell `& .\xxx.bat` 直调。
 - **临时诊断日志收口前必须删**：逐 meshFile tri 数日志定位完即移除，不给基线日志留噪声。
+- **全量总闸首次暴露 feat/game 历史欠账（400/1266 FAIL，均非本轮引入）**：铁证 = ①`hwy-m0` 旧代码裸拍 s8.3 与基线漂移**逐位相同**（11549 px / maxDelta 24，与新代码同症）且**新旧代码出图 diff=0**（PiP 改动零行为变化实锤）；②m-sc4/5/6 selftest 0xC0000005、nd-day-sky/s8.3 基线过期（s8.3 基线早于 merge bf155918 的大规模天气/tonemap 变更）——本分支历代 tag 收口只跑过相关卡链，全量闸从未跑过。挂账：一次「基线重拍+锚清账」专项收编 400 FAIL。本轮验收口径（对齐 hwy-m0 先例）：pip0 8/8 + 受影响 4 卡零漂 + s8.3 新旧出图逐位一致 + ctest 184×2 全过。
