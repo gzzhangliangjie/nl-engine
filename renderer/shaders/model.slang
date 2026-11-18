@@ -703,7 +703,24 @@ float4 psScene(PSInputScene input) : SV_Target
     const float3 skyTint = float3(0.74f, 0.83f, 1.0f);   // 淡天蓝（瑞利散射压暗红）
     const float hemi = saturate(0.5f + 0.5f * n.y);
     const float skyScale = ambient * (0.9f + 1.1f * hemi);
+    // M-MAT1（缓解包②）：天空环境镜面（IBL-lite）。无 IBL/反射探针下玻璃与金属
+    // 只有直光镜面 → 远看「橡皮泥/黑棍」。UE Mobile envBRDF 近似（Karim do Aly
+    // 拟合式）+ M-MAT0 半球权重同源：reflect(-v,n) 的半球插值取代探针采样。
+    // 粗糙面视觉锚定：envF 在 rough→1 发散到 ~0.45（积分口径对白穹成立，但这里
+    // skyScale 是漫反射亮度锚），×0.4×sqrt(1-rough) 压回——玻璃（rough 0.15）
+    // 掠射仍保有 ~0.6 的天空反射，混凝土只剩 ~0.06 不发灰。
+    const float NdotVenv = max(dot(n, v), 1e-4f);
+    const float4 envC0 = float4(-1.0f, -0.0275f, -0.572f, 0.022f);
+    const float4 envC1 = float4(1.0f, 0.0425f, 1.04f, -0.04f);
+    const float4 envR = roughness * envC0 + envC1;
+    const float a004 = min(envR.x * envR.x, exp2(-9.28f * NdotVenv)) * envR.x + envR.y;
+    const float2 envAB = float2(-1.04f, 1.04f) * a004 + envR.zw;
+    const float3 envF = F0 * envAB.x + envAB.y;
+    const float hemiR = saturate(0.5f + 0.5f * reflect(-v, n).y);
+    const float3 specSky = skyTint * skyScale * envF * (0.9f + 1.1f * hemiR)
+                         * 0.4f * sqrt(max(1.0f - roughness, 0.0f)) * ao;
     float3 Lo = skyScale * cDiff * ao * skyTint
+              + specSky
               + Lo_dir * invSumIntensity + Lo_point + emissive;
     float3 encoded = pow(saturate(Lo), 1.0f / 2.2f);        // 交换链 UNORM 直写 → gamma 编码
     return float4(encoded, 1.0f);
