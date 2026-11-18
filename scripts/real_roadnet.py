@@ -238,7 +238,7 @@ def build_graph(ways: list[dict], pad_m: float = PAD_M,
                 edges.append({"from": prev, "to": nid, "lanes_per_dir": lanes,
                               "speed_limit": speed, "width": width,
                               "oneway": oneway, "way_id": w["id"],
-                              "layer": layer})
+                              "layer": layer, "cls": hw})
             prev = nid
         last_nid = prev
         if structure != STRUCT_GROUND and first_nid is not None:
@@ -363,14 +363,23 @@ def compress_chains(nodes: list[dict], edges: list[dict]) -> tuple[list, list, d
                 used[nxt[0]] = True
                 cur = nxt[1]
                 path.append(cur)
-            out_edges.append({"from": path[0], "to": path[-1],
-                              "lanes_per_dir": props["lanes_per_dir"],
-                              "speed_limit": props["speed_limit"],
-                              "width": props["width"],
-                              "way_id": props.get("way_id", 0),
-                              "oneway": props.get("oneway", False),
-                              "path": [(by_id[c]["lat"], by_id[c]["lon"])
-                                       for c in path]})
+            # M-HWY0: layer/connector/cls must survive chain folding — a folded
+            # chain stays within one way's layer (cross-layer nodes are junctions
+            # by fiat), so the start edge's props are authoritative.
+            rec = {"from": path[0], "to": path[-1],
+                   "lanes_per_dir": props["lanes_per_dir"],
+                   "speed_limit": props["speed_limit"],
+                   "width": props["width"],
+                   "way_id": props.get("way_id", 0),
+                   "oneway": props.get("oneway", False),
+                   "layer": props.get("layer", 0.0),
+                   "path": [(by_id[c]["lat"], by_id[c]["lon"])
+                            for c in path]}
+            if props.get("connector"):
+                rec["connector"] = True
+            if props.get("cls"):
+                rec["cls"] = props["cls"]
+            out_edges.append(rec)
     # 2) pure loops with no junction at all
     for ei, e in enumerate(edges):
         if used[ei]:
@@ -395,6 +404,7 @@ def compress_chains(nodes: list[dict], edges: list[dict]) -> tuple[list, list, d
                           "width": e["width"],
                           "way_id": e.get("way_id", 0),
                           "oneway": e.get("oneway", False),
+                          "layer": e.get("layer", 0.0),
                           "path": [(by_id[c]["lat"], by_id[c]["lon"])
                                    for c in path]})
     kept = sorted({e["from"] for e in out_edges} | {e["to"] for e in out_edges})
@@ -464,7 +474,12 @@ def to_engine_roadnet(nodes: list[dict], edges: list[dict], A: float, B: float,
         for (fr, to, pth, is_rev) in dirs:
             rec = {"id": len(out_edges), "from": fr, "to": to,
                    "lanes_per_dir": e["lanes_per_dir"],
-                   "speed_limit": e["speed_limit"], "width": e["width"]}
+                   "speed_limit": e["speed_limit"], "width": e["width"],
+                   "layer": round(float(e.get("layer", 0.0)), 1)}
+            if e.get("connector"):
+                rec["connector"] = True
+            if e.get("cls"):
+                rec["cls"] = e["cls"]
             if is_rev:
                 rec["reverse"] = True
             if pth and len(pth) > 2:
@@ -661,10 +676,20 @@ def selftest() -> int:
     assert len(ln) == 4 and [x["layer"] for x in ln].count(1.0) == 2, ln
     lconn = [x for x in le if x.get("connector")]
     assert len(lconn) == 2 and all(x["to"] == 1 for x in lconn), lconn
-    lrn = to_engine_roadnet(ln, le, 0.0, 111320.0, 0.0, 110540.0)
+    # M-HWY0: layer/connector must survive compress_chains (folded chains stay
+    # within one way's layer; connector endpoints are junctions by fiat).
+    lcn, lce, _ = compress_chains(ln, le)
+    assert any(e.get("connector") for e in lce), lce
+    assert any(e.get("layer", 0.0) != 0.0 for e in lce), lce
+    lrn = to_engine_roadnet(lcn, lce, 0.0, 111320.0, 0.0, 110540.0)
     lys = {x["id"]: x["y"] for x in lrn["nodes"]}
     assert set(lys.values()) == {0.0, 7.0}, lys
     assert len(lrn["edges"]) == 2 + 2 + 4, lrn["edges"]  # ground+bridge 双向、2 connector 双向
+    assert all("layer" in e for e in lrn["edges"]), lrn["edges"]
+    assert sum(1 for e in lrn["edges"] if e.get("connector")) == 4, lrn["edges"]
+    # M-HWY0: cls (OSM highway=*) survives the full pipeline for routing weight;
+    # synthetic connector edges have no way provenance, so no cls there.
+    assert all(("cls" in e) == (not e.get("connector")) for e in lrn["edges"]), lrn["edges"]
     assert way_layer({"bridge": "yes"}) == 1.0
     assert way_layer({"tunnel": "yes"}) == -1.0
     assert way_layer({"layer": "-1;0"}) == -1.0

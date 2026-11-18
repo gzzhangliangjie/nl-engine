@@ -176,7 +176,33 @@ bool buildLaneGraphFromRoadnetJson(const char* jsonBytes, size_t len,
                                                (sh.front().z - pa.z) * (sh.front().z - pa.z));
                     const float d1 = std::sqrt((sh.back().x - pb.x) * (sh.back().x - pb.x) +
                                                (sh.back().z - pb.z) * (sh.back().z - pb.z));
-                    if (d0 <= 1.0f && d1 <= 1.0f) rec.shape = std::move(sh);
+                    if (d0 <= 1.0f && d1 <= 1.0f) {
+                        // M-HWY0: shape 中间点 y 沿弧长在端点 y 之间线性插值
+                        // （real_city.edge_points / slab 同口径）。shape json 只带
+                        // [x,z]，中间点旧版写死 y=0——layer≠0 的桥/隧道边 lane
+                        // 中段塌到地面（车穿桥板）。旧全 0 路网插值仍全 0，逐位不变。
+                        float total = 0.0f;
+                        for (size_t i = 1; i < sh.size(); ++i) {
+                            const float ex = sh[i].x - sh[i - 1].x;
+                            const float ez = sh[i].z - sh[i - 1].z;
+                            total += std::sqrt(ex * ex + ez * ez);
+                        }
+                        if (total > 0.0f) {
+                            float cum = 0.0f;
+                            for (size_t i = 0; i < sh.size(); ++i) {
+                                if (i > 0) {
+                                    const float ex = sh[i].x - sh[i - 1].x;
+                                    const float ez = sh[i].z - sh[i - 1].z;
+                                    cum += std::sqrt(ex * ex + ez * ez);
+                                }
+                                sh[i].y = pa.y + (pb.y - pa.y) * (cum / total);
+                            }
+                        } else {
+                            sh.front().y = pa.y;
+                            sh.back().y = pb.y;
+                        }
+                        rec.shape = std::move(sh);
+                    }
                 }
             }
             if (!edgeIds.emplace(rec.id, edges.size()).second) {

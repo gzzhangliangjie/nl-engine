@@ -31,7 +31,19 @@ PathStatus findPathOnLanes(const LaneGraph& graph, int32_t startLane, int32_t go
         return PathStatus::BadLane;
     }
 
-    // g 值 = 起点 lane 入场到当前 lane 入场的弧长累计；parent 重建路径
+    // M-HWY0: 代价 = 行驶时间（弧长 / speedLimit），高速优先——同样两点间
+    // 27.8 m/s 的 motorway 段比 8.3 m/s 的 residential 段便宜 3.3 倍。
+    // 结构不变（线性扫 + 严格小于 = 确定性锚）；g 单位从 m 变 s，
+    // 浮点运算顺序固定 → 逐位确定性保持。
+    // h = 欧氏距离 / 全图最大 speedLimit：admissible（剩余距离÷理论最快速度
+    // ≤ 实际剩余时间），入口算一次避免每节点重复扫。
+    float maxSpeed = 0.0f;
+    for (const Lane& l : graph.lanes) {
+        if (l.speedLimit > maxSpeed) maxSpeed = l.speedLimit;
+    }
+    if (maxSpeed <= 0.0f) maxSpeed = 1.0f;   // LaneGraph 校验已拒 <=0，兜底防除零
+
+    // g 值 = 起点 lane 入场到当前 lane 入场的行驶时间累计；parent 重建路径
     std::vector<float> g(static_cast<size_t>(n), -1.0f);
     std::vector<int32_t> parent(static_cast<size_t>(n), -1);
     std::vector<uint8_t> closed(static_cast<size_t>(n), 0);
@@ -49,7 +61,8 @@ PathStatus findPathOnLanes(const LaneGraph& graph, int32_t startLane, int32_t go
         float bestF = -1.0f;
         for (size_t i = 0; i < open.size(); ++i) {
             const Lane& lane = graph.lanes[static_cast<size_t>(open[i])];
-            const float f = g[static_cast<size_t>(open[i])] + dist(laneEnd(lane), goalEnd);
+            const float f = g[static_cast<size_t>(open[i])] +
+                            dist(laneEnd(lane), goalEnd) / maxSpeed;
             if (bestF < 0.0f || f < bestF) {
                 bestF = f;
                 bestIdx = i;
@@ -67,8 +80,9 @@ PathStatus findPathOnLanes(const LaneGraph& graph, int32_t startLane, int32_t go
         for (const LaneLink& link : graph.lanes[static_cast<size_t>(cur)].outgoing) {
             const size_t d = static_cast<size_t>(link.destLane);
             if (closed[d]) continue;
+            const Lane& dl = graph.lanes[d];
             const float ng = g[static_cast<size_t>(cur)] +
-                             graph.lanes[d].length;
+                             dl.length / dl.speedLimit;
             if (g[d] < 0.0f) {
                 g[d] = ng;
                 parent[d] = cur;

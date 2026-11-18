@@ -13478,7 +13478,7 @@
       "--verbose"
      ],
      "expectExit": 0,
-     "expectLog": "traffic selftest: PASS (5244 asserts)",
+     "expectLog": "traffic selftest: PASS (5249 asserts)",
      "command": "traffic-tools selftest --verbose"
     },
     {
@@ -13548,7 +13548,7 @@
       "99"
      ],
      "expectExit": 1,
-     "expectLog": "has no lane",
+     "expectLog": "no lane resolved (from=0 to=-1",
      "command": "traffic-tools path example/t0-traffic/roadnet.json --from 0 --to 99"
     }
    ]
@@ -13594,7 +13594,7 @@
       "--verbose"
      ],
      "expectExit": 0,
-     "expectLog": "traffic selftest: PASS (5244 asserts)",
+     "expectLog": "traffic selftest: PASS (5249 asserts)",
      "command": "traffic-tools selftest --verbose"
     },
     {
@@ -13650,7 +13650,7 @@
       "99"
      ],
      "expectExit": 1,
-     "expectLog": "has no lane",
+     "expectLog": "no lane resolved (from=0 to=-1",
      "command": "traffic-tools path example/t1-traffic/signal-roadnet.json --from 0 --to 99"
     }
    ]
@@ -13696,7 +13696,7 @@
       "--verbose"
      ],
      "expectExit": 0,
-     "expectLog": "traffic selftest: PASS (5244 asserts)",
+     "expectLog": "traffic selftest: PASS (5249 asserts)",
      "command": "traffic-tools selftest --verbose"
     },
     {
@@ -13770,7 +13770,7 @@
       "99"
      ],
      "expectExit": 1,
-     "expectLog": "has no lane",
+     "expectLog": "no lane resolved (from=0 to=-1",
      "command": "traffic-tools path example/t2-traffic/gapout-roadnet.json --from 0 --to 99"
     }
    ]

@@ -4415,3 +4415,25 @@
 - **白天 --day 链路面过曝**（elev=90 I=2.11，m2 aerial 基线同款现状）：白虚线在过曝白路面上对比弱，证据图取夜景（路暗衬托白线）。
 
 **验收**：DX12 回归 game-m0/m1 bytes 不漂（exe 改动默认路径逐位保形）+ m2 锚回填后 bytes + mlane0 lane-flow 双后端；traffic ready cars=108 lanes=12886 odometer 确定性；证据图 `example/mlane0/lane-flow.png`（edge2776 三车道路段夜景俯瞰）。
+
+## NG M-HWY0 — 高速优先寻路 + 跨层数据补全（feat/game，2026-11-18，tag `hwy-m0`）
+
+**起因**：用户拍板「立项」（高速多层寻路）。调研推翻两条过期情报：①「cls 全 None」——real_roadnet.py 读 OSM 时本就按 highway=* 分速度/车道档，只是产出 json 没写 cls 字段；②「connector 762 条丢失」——磁盘 roadnet.real.json 里 connector 边的 (from,to) 一直在且被 LaneGraph 当普通边消费（跨层 A* 本就通），丢的只是 `layer`/`connector` **标记字段**。真实缺口收敛为三点：cls/layer/connector 标记落盘、A* 速度感知、桥边 lane 中段 y 塌陷。
+
+**落码**：
+- `scripts/real_roadnet.py`：compress_chains / to_engine_roadnet 补 `layer`/`connector`/`cls` 传递（1428 异层边 / 762 connector / 1052 高速类边标记全存活）；selftest 分层段补 compress 链路断言（堵住「只测 build_graph 直出」的漏检路径）。
+- `core/src/traffic/LanePath.cpp`：A* 代价从纯弧长改**行驶时间**（len/speedLimit：27.8 m/s 高速段比 8.3 m/s 便道便宜 3.3 倍）；h=欧氏距离/全图最大速（admissible）；线性扫+严格小于确定性锚不动，g 单位 m→s、运算顺序固定逐位确定。
+- `core/src/traffic/LaneGraph.cpp`：shape 中间点 y 沿弧长在端点 y 之间线性插值（real_city.edge_points 同口径）——shape json 只带 [x,z]，旧版中间点写死 y=0，layer≠0 桥/隧道边 lane 中段塌到地面（车穿桥板）；旧全 0 路网插值仍全 0 逐位不变。
+- `example/cases.json`：t0/t1/t2 selftest 锚 5244→5249、negative 锚 `has no lane`→`no lane resolved (from=0 to=-1`（M-RD-LAYER 改消息文本时漏回填的过期锚，本次清账）；t3 双卡重拍。
+
+**验证（DX12）**：
+- 节点/拓扑与旧 json 逐位一致（3411 节点 / 9234 边 / shape 全同）→ scene/slab/lane_marks/渲染基线全不动，影响面收敛到交通 sim。
+- 跨层 A* 实锤：node 420→9042，70 跳 7152.9 m，**elevation y -7.0..14.0**（穿隧道层+高架层，connector 衔接）；motorway 350 边（layer 1，27.8 m/s）在候选池。
+- lane 展开数不变（12,886 lanes / 40,122 links）；桥边 lane 中段 y 修复后全非 0。
+- traffic selftest PASS（5249 asserts）；game-m1（程序化路网 8 车）/ mlane0（real 路网 108 车）双后端 bytes 逐位不动（多数 OD 对新旧代价同解）。
+
+**踩坑**：
+- **字段丢失藏在管道中段**：build_graph 直出自测 PASS，compress_chains 才丢字段——selftest 必须覆盖完整管道。
+- **「数据缺失」要分层核实**：json 字段缺失 ≠ 引擎消费不了（connector 无标记也跑通了跨层）；先查磁盘数据实际形态再下结论，本轮两次「反转」都来自实查。
+- **过期锚跨轨漏网**：M-RD-LAYER 改 selftest 断言数/错误消息文本时只收口了 game 轨，t0~t3 轨的锚没回填、后续收口回归也未覆盖 t 轨——收口回归的范围必须覆盖「本轮改动可能波及的全部轨道」。
+- **A* 代价改时间不改结构**：确定性锚与代价定义解耦，单位变化不破逐位性。
