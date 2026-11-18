@@ -107,8 +107,8 @@ struct Options {
     int weatherSeed = -1;              // >=0 enables the chain
     double weatherT = 43200.0;         // fixed time-of-day seconds (noon default)
     std::string weatherPreset = "clear";
-    bool skyBg = false;                // analytic sky background pass
-    bool ground = false;               // M-CITY-LIT: ground slab (see loadCity)
+    bool skyBg = true;                 // analytic sky background pass（2026-11-18 默认开：城市截图不该手工带旗标）
+    bool ground = true;                // M-CITY-LIT: ground slab（默认开；场景自带 terrain*.glb 时自动跳过，见 loadCity）
     bool gi = false;                   // M-CITY-LIT: probe GI chain (--gi)
     float yaw = 28.0f, pitch = -10.0f, dist = 30.0f;  // free-cam fallback
     // M-GAME1: AI traffic (kinematic lane-graph sim, NOT Jolt bodies — cars
