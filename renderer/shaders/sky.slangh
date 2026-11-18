@@ -47,8 +47,15 @@ float heightFogTransmittance(
     const float rho0 = fogDensity * exp(-kFogFalloff * max(0.0f, originY - fogHeight));
     const float a = kFogFalloff * dir.y;
     float tau;
+    // M-RD-RENDER：a·L 必须双向 clamp ±20。原 min(a·L,20) 只夹上界（升射线），
+    // 俯视降射线 a·L 为大负数（km 级 → −数百），exp(+数百)=Inf → τ=ρ0·Inf=Inf
+    // → T≡0：高空相机（ρ0 为 denormal 非零）2km 外全部吞进雾色（2026-11-18
+    // game aerial 实锤）。双向 clamp 后 τ=ρ0·1.18e10/|a|：ρ0 大（雾内相机）
+    // 仍 → T=0 与 UE「地下雾无限厚」同口径；ρ0 denormal（雾上相机）→ τ≈0
+    // → T≈1 恢复物理正确。地面级相机既有回归用例 bytes 不变（两侧行为一致）。
+    const float al = max(min(a * L, 20.0f), -20.0f);
     if (abs(a) > 1.0e-4f)
-        tau = rho0 * (1.0f - exp(-min(a * L, 20.0f))) / a;
+        tau = rho0 * (1.0f - exp(-al)) / a;
     else
         tau = rho0 * L;
     return exp(-tau);

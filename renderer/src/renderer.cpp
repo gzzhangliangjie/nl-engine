@@ -267,9 +267,11 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
                          probeAdaptiveMode;
     // M-E1b.0：sceneMode 不加载任何白名单资产（modelFile 可为 null）——几何与
     // 灯数据全部来自 loadEcsScene 的场景描述，白名单在 viewer 侧按 meshFile 校验。
+    // M-RD-RENDER（并链）：sceneMode+pulling 组合 = 混合渲染，modelFile 是
+    // nanite 静态城（assets/meshlets/*.nmesh），按 nmesh 白名单校验。
     bool nameOk = false;
     if (sceneMode) {
-        nameOk = true;
+        nameOk = (!pullingMode || validNMeshFileName(modelFile));
     } else if (skinMode) {
         // M-A5：skin 模式吃 assets/models/ 下的 .glb（含 rigged/ 子目录——
         // 标准演示资产在 assets/models/rigged/；仍禁 ".." 与其他路径分隔符）。

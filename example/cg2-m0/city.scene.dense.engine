@@ -1,6 +1,6 @@
 {
  "version": 1,
- "nextID": 2162,
+ "nextID": 2163,
  "entities": [
   {
    "id": 1,
@@ -73547,6 +73547,41 @@
       1.0,
       0.8,
       0.5
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 2162,
+   "name": "lm_1",
+   "flags": 0,
+   "parent": 0,
+   "label": "东塔",
+   "components": {
+    "Model": {
+     "mesh": "dongta.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    "Transform": {
+     "position": [
+      25.5,
+      0.0,
+      -710.6
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
      ],
      "rotation": [
       0.0,

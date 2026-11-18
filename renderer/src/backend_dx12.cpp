@@ -170,7 +170,14 @@ public:
             // M-E1b.0：ECS 场景不在此初始化 Scene（swapchain/depth/framebuffer/
             // present 照常）；场景资源由 loadEcsScene 建立后才可绘制（ready() 为
             // false 时 draw 段跳过，与历史空场景行为一致）。
+            // M-RD-RENDER（并链）：sceneMode+pulling 组合 = 混合渲染——ECS 资产
+            // 仍由 loadEcsScene 建立，这里额外经 initVisbuf(pulling) 建 nanite
+            // 静态城资产（game --nanite-city 专用；viewer 各模式不受影响）。
             sceneOk = true;
+            if (pullingMode)
+                sceneOk = scene_.initVisbuf(device_, "dxil", "vsCull", "psCull",
+                                            modelFile, /*pulling=*/true, outError,
+                                            waterEnable);
         }
         // M9.2：reference 走 initVisbuf(pulling) 资产链 + 共用 rtTarget_ 呈现，
         // 必须排在 visbufMode 之前（同一条链，但要多建 csReference compute 管线）。
@@ -949,7 +956,10 @@ private:
         }
         // pipeline 绑定 framebuffer 格式（color + depth），建一次即可；resize 后由
         // scene_.invalidatePipelines() 触发重建。两套分别对应开/关背面剔除。
-        if (!scene_.ready() && !framebuffers_.empty() && framebuffers_[0]) {
+        // M-RD-RENDER（并链）：sceneMode+pulling 混合渲染时 ECS ready 后还要补建
+        // visbuf 管线（pipelinesComplete 覆盖两层判据）。
+        if ((!scene_.ready() || !scene_.pipelinesComplete()) && !framebuffers_.empty()
+            && framebuffers_[0]) {
             std::string err;
             if (!scene_.ensurePipelines(device_, framebuffers_[0]->getFramebufferInfo(), err))
                 nl::core::log::deviceError("DX12", err);

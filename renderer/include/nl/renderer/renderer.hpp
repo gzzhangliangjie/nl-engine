@@ -114,6 +114,18 @@ struct FrameParams {
     // 缺省关 = 整块不执行、pipMvp 全零不读 → 既有模式/基线逐字节不变。
     bool  pipEnable      = false;
     float pipMvp[16]     = {};   // 列主序 viewProj（固定机位相机）；仅 pipEnable 时消费
+    // M-RD-RENDER（并链）：sceneMode + --nanite-city 混合渲染时，nanite 静态城
+    // （roadnet 空间）与 ECS 动态实体（已减 cityCenter 的渲染空间）相差一个
+    // 平移。naniteOffset = -cityCenter：Scene::draw 混合段对 nanite 城先平移
+    // （M_pull = M_ecs * T(naniteOffset)）再走 visbuf/pulling 链，eye 同步还原
+    // 到 roadnet 空间喂雾/高光。缺省全零 = 零平移 = 既有 viewer pulling 路径
+    // 逐字节不变（混合段只在 sceneMode_ 分支内被调用）。
+    float naniteOffset[3] = {};
+    // M-RD-RENDER：eye/雾/高光用的坐标还原与 mesh 平移不是同一个量——mesh
+    // 平移 = (recentre 原点 − cityCenter)（mesh-local → ECS），eye 还原 =
+    // +cityCenter（ECS → roadnet，纯 ECS↔roadnet 刚体关系，与 mesh 原点无关）。
+    // 混用会把雾的 L 多算 recentre 原点到 CBD 的 12km（实测整帧被雾吞）。
+    float naniteEyeShift[3] = {};
     float options[4]  = {};
     bool  cullBack    = true;   // false = 关背面剔除，能看到内壁
     // M0.8 调试着色 / 线框：缺省值 = M0.7 行为（textured + solid），历史基线不受影响。

@@ -16734,6 +16734,135 @@
      "command": "game.exe --preset 1 --pip 2 --weather-seed 7 ... --screenshot {out}"
     }
    ]
+  },
+  {
+   "id": "rdr0",
+   "name": "渲染链统一（M-RD-RENDER）：game --nanite-city 静态城并 viewer nanite pulling 链，ECS 只画动态；fp.eye/雾 clamp/空间还原三根因修复",
+   "tag": "rd-render-m0",
+   "exe": {
+    "dx12": "build/DX12/game.exe",
+    "vulkan": "build/VULKAN/game.exe"
+   },
+   "cases": [
+    {
+     "id": "nanite-aerial",
+     "name": "混合链·高空全景（2600m/-55°）：nanite 静态城 + ECS 车流同帧，雾程内全城清晰（楼群/河涌/绿地/路网）",
+     "kind": "image",
+     "note": "M-RD-RENDER 渲染链统一：--nanite-city 开混合渲染——静态城（city_box/road_slab/terrain/canton_tower，86010→10 objects）走 viewer 同一条 nanite pulling 链（visRaster 簇光栅 + matResolve resolve），ECS 只画动态实体（车/玩家/灯/车道线），共享 HDR+深度。fp.eye 修复（此前从未赋值=原点，雾/高光全错）、naniteEyeShift=cityCenter−naniteOrigin（matResolve worldPos 为 nmesh 空间）、sky.slangh heightFog τ 双向 clamp±20（原 min(a*L,20) 缺下界：俯视 a*L=-数百→exp(+410)=Inf→T≡0 全帧吞雾）。drawNaniteStatic 覆写共享 volatile CB（b0 MVP/b1 light），ECS batch 前还原 params 口径。SV_Depth（ECS 遮挡）方案已回退挂账：DXIL 签名变化使 matResolve 全帧哑火，教训=shader 签名改动必跑 pulling 对照。挂账：pulling segfault 退出崩溃（s7.1 4 FAIL，先在）、ECS 遮挡待新方案。",
+     "args": [
+      "--city",
+      "{root}/example/cg2-m0",
+      "--city-scene",
+      "city.scene.real.engine",
+      "--roadnet",
+      "roadnet.real.json",
+      "--signals",
+      "osm",
+      "--day",
+      "--sky-bg",
+      "--ground",
+      "--nanite-city",
+      "city_gz_full.nmesh",
+      "--size",
+      "1280x720",
+      "--frames",
+      "8",
+      "--steps",
+      "240",
+      "--cam",
+      "chase",
+      "--preset",
+      "1",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectExit": 0,
+     "expectLog": "screenshot written",
+     "baselines": {
+      "dx12": "example/rdr-m0/cam1.png",
+      "vulkan": "example/rdr-m0/cam1-VULKAN.png"
+     },
+     "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 1 ... --screenshot {out}"
+    },
+    {
+     "id": "nanite-plaza",
+     "name": "混合链·花城广场俯瞰（220m/-72°）：贴图楼群足迹+绿地公园+珠江蓝带",
+     "kind": "image",
+     "args": [
+      "--city",
+      "{root}/example/cg2-m0",
+      "--city-scene",
+      "city.scene.real.engine",
+      "--roadnet",
+      "roadnet.real.json",
+      "--signals",
+      "osm",
+      "--day",
+      "--sky-bg",
+      "--ground",
+      "--nanite-city",
+      "city_gz_full.nmesh",
+      "--size",
+      "1280x720",
+      "--frames",
+      "8",
+      "--steps",
+      "240",
+      "--cam",
+      "chase",
+      "--preset",
+      "2",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectExit": 0,
+     "expectLog": "screenshot written",
+     "baselines": {
+      "dx12": "example/rdr-m0/cam2.png",
+      "vulkan": "example/rdr-m0/cam2-VULKAN.png"
+     },
+     "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 2 ... --screenshot {out}"
+    },
+    {
+     "id": "nanite-street",
+     "name": "混合链·街景：近景贴图立面 + ECS 动态车流遮挡关系",
+     "kind": "image",
+     "args": [
+      "--city",
+      "{root}/example/cg2-m0",
+      "--city-scene",
+      "city.scene.real.engine",
+      "--roadnet",
+      "roadnet.real.json",
+      "--signals",
+      "osm",
+      "--day",
+      "--sky-bg",
+      "--ground",
+      "--nanite-city",
+      "city_gz_full.nmesh",
+      "--size",
+      "1280x720",
+      "--frames",
+      "8",
+      "--steps",
+      "240",
+      "--cam",
+      "chase",
+      "--preset",
+      "3",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectExit": 0,
+     "expectLog": "screenshot written",
+     "baselines": {
+      "dx12": "example/rdr-m0/cam3.png",
+      "vulkan": "example/rdr-m0/cam3-VULKAN.png"
+     },
+     "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 3 ... --screenshot {out}"
+    }
+   ]
   }
  ]
 }

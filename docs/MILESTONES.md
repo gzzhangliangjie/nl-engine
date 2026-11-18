@@ -4460,3 +4460,30 @@
 - **bash 里 `MSYS2_ARG_CONV_EXCL='*'` 连 `//c` 一起保护**：cmd 收不到 `/c` 进交互模式空转 7 分钟；bat 链一律走 PowerShell `& .\xxx.bat` 直调。
 - **临时诊断日志收口前必须删**：逐 meshFile tri 数日志定位完即移除，不给基线日志留噪声。
 - **全量总闸首次暴露 feat/game 历史欠账（400/1266 FAIL，均非本轮引入）**：铁证 = ①`hwy-m0` 旧代码裸拍 s8.3 与基线漂移**逐位相同**（11549 px / maxDelta 24，与新代码同症）且**新旧代码出图 diff=0**（PiP 改动零行为变化实锤）；②m-sc4/5/6 selftest 0xC0000005、nd-day-sky/s8.3 基线过期（s8.3 基线早于 merge bf155918 的大规模天气/tonemap 变更）——本分支历代 tag 收口只跑过相关卡链，全量闸从未跑过。挂账：一次「基线重拍+锚清账」专项收编 400 FAIL。本轮验收口径（对齐 hwy-m0 先例）：pip0 8/8 + 受影响 4 卡零漂 + s8.3 新旧出图逐位一致 + ctest 184×2 全过。
+
+## RD M-RD-RENDER — 渲染链统一：game 静态城并 viewer nanite pulling 链（feat/game，2026-11-18，tag `rd-render-m0`）
+
+**起因**：用户质问「凭什么 game 就不走 nanite」「两条链的视觉合并优先做」——game.exe 的静态城（city_box 灰板/路面 slab/灰板地形/广州塔 glb）一直走 ECS 逐实体 batch，与 viewer 的贴图 nanite pulling 链（city_gz_full.nmesh，105k 簇+水体+landcover）是两套视觉。本轮把静态城从 ECS 渲染退役（86010→10 objects），`Scene::draw` 混合绘制：先 nanite 静态城后 ECS 动态实体，共享离屏 HDR+深度。
+
+**落码**：
+- `game/main.cpp`：`--nanite-city <file>`（裸文件名，assets/meshlets 解析）开混合；loadCity 静态前缀过滤；`naniteOrigin` = tier1/2/3 bbox 中点（复刻 city2nanite 口径）；`fp.naniteEyeShift = cityCenter − naniteOrigin`；**`fp.eye` 补赋值（关键修复，见踩坑①）**；`hasTerrainEntity` 时跳过灰板注入（贴图地形已烘 terrain_gz_tex.glb）；`scripts/texture_ground.py` 把 ground_gz.png 重烘进 terrain glb UV（顶点原位覆写+嵌入式 PNG 修 buffers[0].byteLength）。
+- `renderer/src/scene.cpp/.hpp`：`drawNaniteStatic`（复用 visRasterPSO_+matResolvePSO_，pull.eye 走 naniteEyeShift 还原）；draw 主分支 `visbuf_ && pulling_` 插桩；**drawNaniteStatic 覆写共享 volatile CB（b0 constants_ MVP、b1 lightConstants_）后、ECS batch 前还原 params 口径**；ensurePipelines sceneMode 分支补建 pulling 全套；`material.slang` psMatResolve 补 SV_Depth（ECS 遮挡用）——**后回退，见踩坑④**。
+- `renderer/src/renderer.cpp`：白名单放行 sceneMode+pulling 组合；backend_dx12/vulkan init 分支支持组合。
+- `renderer/shaders/sky.slangh`：heightFog τ **双向 clamp ±20**（关键修复，见踩坑②）。
+- `example/cases.json` + `example/rdr0/`（3 image 卡双后端 6 基线）。
+
+**验证**：
+- rdr0 卡 6/6（双后端 3 机位 rc=0 出图；高空 -55° 2600m 全城清晰：楼群/河涌/绿地/路网 + 正常雾况）。
+- viewer pulling 纯链对照恢复（ctrl5 var 6997）；VK 后端 aerial var 11417 同出画。
+- 回归：pip0 8/8 GREEN（基线重拍——旧基线编码了 fp.eye=0 bug）、ng1 4/4 GREEN；s7.1 4 FAIL = pulling segfault 退出崩溃（先在挂账，渲染正常）。
+
+**踩坑（三层叠加根因，每个都足以吞整帧；用户点破「无限循环」后收敛）**：
+- ① **game 的 `FrameParams::eye` 从未赋值**（`fp{}` 零初始化=世界原点）→ 雾/高光 `g_cameraPos` 全错。viewer 普通路径同样漏填（雾关不受影响，挂账）。修后 aerial var 0→3326。
+- ② **sky.slangh 雾公式 `min(a·L,20)` 只夹上界**：俯视 a·L=−数百 → `exp(+410)=Inf` → τ=ρ0·Inf=Inf → T≡0（ρ0 是 denormal 非零）→ 2km 外全部吞成地平线色。改 `clamp(a·L,−20,20)`：雾内相机 T 仍→0（UE 同口径），地面级回归 bytes 不变。
+- ③ **nmesh 空间还原**：matResolve 的 worldPos 是 nmesh-local（原点=naniteOrigin≈(12485.9,−5423.5)），pull.eye 漏减 naniteOrigin → L 差 ~12km（修前后都超雾程 → 输出逐字节相同，曾误判「修复未生效」）。
+- ④ **SV_Depth 签名改动使 pulling 链全帧哑火**：matResolve 加 SV_Depth 后（DXIL 签名变化），viewer/game pulling 全帧只剩清屏色（关雾同症）——二分锁定后整体回退，ECS 遮挡改方案挂账。**教训：shader 签名/输出结构改动必须先跑 viewer pulling 对照，勿假设「颜色路径不变=逐位不变」**。
+- **对照图判读双坑**：viewer orbit `--pitch` 语义=视点偏移，负 pitch=地底向上看（此前 viewer-ng1/p60/p80 对照全无效）；aerial2/3 老图 var=0 本来就是坏图，「俯拍已通」结论只对 hybrid-down 成立。像素 var 统计是比肉眼更早的坏图探测器。
+- **nmesh 白名单**：`--nanite-city` 传路径分隔符被 validAssetFileName 拒（rc=2）——只许裸文件名。
+- **stride 384 vs 300 虚惊**：game 强制 water=on 的水体伪簇（kTrisPerCluster=128）抬高 maxTriCount，非文件差异。
+
+**挂账**：pulling segfault（退出段错误，s7.1 4 FAIL，先在）；ECS 动态遮挡（SV_Depth 回退后暂靠 ECS 自身深度）；塔渲染缺失（并链后由 nanite 链消观感）；全量 400 FAIL 历史欠账（见 M-GAME2 条）。

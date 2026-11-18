@@ -132,6 +132,12 @@ struct Options {
     // M-GAME2: --pip N (1..4) enables the PiP (picture-in-picture) panel with
     // fixed-camera N rendered to a half-res RT and blitted top-right; -1 = off.
     int pipCam = -1;
+    // M-RD-RENDER（并链）：--nanite-city <file>（assets/meshlets/*.nmesh）开启
+    // 混合渲染——静态城走 nanite pulling 链（与 viewer 同一条链），ECS 只画
+    // 动态实体（车/玩家/灯/车道线）；city_box/road_slab/terrain/canton_tower
+    // 实体从渲染退役（物理碰撞盒不受影响）。缺省空串 = 关（seed 城与既有
+    // 基线逐字节不变）。
+    std::string naniteCity;
 };
 
 // M-GAME2: fixed camera presets in render space (= city.scene coords; Canton
@@ -170,6 +176,8 @@ void usage() {
         "           [--traffic-cars N]  (M-LANE0: N extra AI cars, 0..200)\n"
         "           [--preset N]        (M-GAME2: startup camera pose 1..4)\n"
         "           [--pip N]           (M-GAME2: picture-in-picture camera 1..4)\n"
+        "           [--nanite-city F]   (M-RD-RENDER: hybrid render, static city via\n"
+        "                                nanite pulling chain, e.g. city_gz_full.nmesh)\n"
         "exit: 0 pass / 1 runtime / 2 usage\n");
 }
 
@@ -245,6 +253,10 @@ int parseArgs(int argc, char** argv, Options* o) {
             std::string v; if (!need("--pip", &v)) return 2;
             o->pipCam = std::atoi(v.c_str());
             if (o->pipCam < -1 || o->pipCam > 4) return 2;
+        } else if (a == "--nanite-city") {
+            // M-RD-RENDER：混合渲染（nanite 静态城 + ECS 动态实体）。文件名
+            // 校验交给 Renderer::create 的 nmesh 白名单（assets/meshlets/）。
+            if (!need("--nanite-city", &o->naniteCity)) return 2;
         } else if (a == "--day") {
             // M-CITY-LIT shortcut: noon clear sky (kDayLength=600s -> t=300)
             // + analytic sky background + ground slab.
@@ -371,6 +383,10 @@ struct CityScene {
     float ambient = 0.28f;
     int buildingBoxes = 0;
     int playerObject = -1;   // index into objects[] driven by the live chassis
+    // M-RD-RENDER：nanite 城 mesh-local 原点对应的 roadnet 坐标（city2nanite
+    // recentre 口径 = tier1/2/3 实体位置 bbox 中心，仅 x/z；loadCity 混合模式
+    // 下复算）。fp.naniteOffset = (naniteOrigin - cityCenter)（y 恒 0）。
+    float naniteOrigin[2] = {0.0f, 0.0f};
     // M-GAME1: AI traffic entity -> objects[] index maps (parallel vectors).
     std::vector<nl::scene::EntityID> carEntities;   // car_* entities (TrafficCarComponent)
     std::vector<int> carObjects;                    // objects[] index per car
@@ -399,6 +415,11 @@ bool loadCity(const Options& o, CityScene* cs, std::string* err) {
     // ~30 signal lamps with headroom (M-GAME1 appends lamps post-load).
     cs->meshFiles.reserve(256);
     std::vector<nl::scene::EntityID> modelIds;
+    // M-RD-RENDER：recentre 口径复算收集器——city2nanite 用 tier1/2/3 实体位置
+    // 的 min/max 中点做 mesh-local 原点（city2nanite.py L402-411），这里同口径
+    // 收集 city_box_* 实体位置（收尾算中点写 cs->naniteOrigin）。
+    float nxMin = 0.f, nxMax = 0.f, nzMin = 0.f, nzMax = 0.f;
+    bool nxAny = false;
     for (nl::scene::EntityID id : cs->world.getEntityIDs()) {
         const auto* light = cs->world.getComponent<nl::scene::LightComponent>(id);
         if (light) {
@@ -418,9 +439,37 @@ bool loadCity(const Options& o, CityScene* cs, std::string* err) {
         }
         const auto* model = cs->world.getComponent<nl::scene::ModelComponent>(id);
         if (model && cs->world.getComponent<nl::scene::TransformComponent>(id)) {
+            const auto* t = cs->world.getComponent<nl::scene::TransformComponent>(id);
+            // M-RD-RENDER（并链）：--nanite-city 时静态城实体从渲染退役——
+            // 楼盒/路面/地形/塔已烘进 nanite 城（city2nanite --extra 同源），
+            // ECS 只留动态实体。物理碰撞盒走 addCityCollision 独立建，不受影响。
+            // canton_tower 在 nanite 链可正常渲染（ECS batch 渲染缺失是 M-CG1/CG2
+            // 遗留 bug，并链顺带消除其观感）。
+            if (!o.naniteCity.empty()) {
+                const std::string mf = model->meshFile;
+                const bool isStatic =
+                    mf.rfind("city_box", 0) == 0 || mf.rfind("road_slab", 0) == 0 ||
+                    mf.rfind("terrain", 0) == 0 || mf.rfind("canton_tower", 0) == 0;
+                if (mf.rfind("city_box", 0) == 0) {
+                    const float px = t->local.position.x, pz = t->local.position.z;
+                    if (!nxAny) { nxMin = nxMax = px; nzMin = nzMax = pz; nxAny = true; }
+                    else {
+                        nxMin = std::min(nxMin, px); nxMax = std::max(nxMax, px);
+                        nzMin = std::min(nzMin, pz); nzMax = std::max(nzMax, pz);
+                    }
+                }
+                if (isStatic) continue;
+            }
             cs->meshFiles.push_back(model->meshFile);
             modelIds.push_back(id);
         }
+    }
+    // M-RD-RENDER：recentre 中点收尾（mesh-local 原点的 roadnet 坐标）。
+    if (!o.naniteCity.empty() && nxAny) {
+        cs->naniteOrigin[0] = (nxMin + nxMax) * 0.5f;
+        cs->naniteOrigin[1] = (nzMin + nzMax) * 0.5f;
+        std::printf("game: nanite origin (roadnet) = (%.1f, %.1f)\n",
+                    cs->naniteOrigin[0], cs->naniteOrigin[1]);
     }
     // Player chassis has no render mesh in the physics scene; give it a visible
     // body by appending one extra ECS object driven per-frame by chassisState.
@@ -460,7 +509,15 @@ bool loadCity(const Options& o, CityScene* cs, std::string* err) {
     // from the building transforms (+20% margin so the horizon never ends
     // mid-block). Append AFTER the player placeholder -> car/lamp indices
     // (recorded from modelIds positions) stay valid.
-    if (o.ground) {
+    // M-GROUND0: 场景自带地形实体（terrain*.glb，landcover 贴图已在材质里）
+    // 时不再注入灰板——运行时板 top=y0 会把贴图地形整个盖住（diff=0 实证）。
+    // 物理地平面不受影响（隐式 y=0 平面照旧，板只是视觉占位）。
+    // M-RD-RENDER：--nanite-city 时同样跳过（nanite 城自带 terrain+landcover）。
+    bool hasTerrainEntity = false;
+    for (const auto& mf : cs->meshFiles) {
+        if (mf.rfind("terrain", 0) == 0) { hasTerrainEntity = true; break; }
+    }
+    if (o.ground && !hasTerrainEntity && o.naniteCity.empty()) {
         float minx = 0.f, maxx = 0.f, minz = 0.f, maxz = 0.f;
         bool any = false;
         for (nl::scene::EntityID id : modelIds) {
@@ -939,11 +996,21 @@ int runGame(const Options& o) {
     const auto native = window.framebufferSize();
     const nl::renderer::Extent extent{static_cast<std::uint32_t>(native.width),
                                       static_cast<std::uint32_t>(native.height)};
+    // M-RD-RENDER：--nanite-city 时以 sceneMode+pulling 组合建渲染器（混合渲染，
+    // backend init 额外走 initVisbuf(pulling) 建 nanite 静态城资产；水体链随
+    // nanite 城启用，M-WAT1）。缺省路径参数不变（基线零扰动）。
     auto renderer = nl::renderer::Renderer::create(
-        window.nativeHandle(), extent, false, nullptr,
+        window.nativeHandle(), extent, false,
+        resolved.naniteCity.empty() ? nullptr : resolved.naniteCity.c_str(),
         false, false, false, false, false, false,
-        /*sceneMode=*/true, false, false, false, false, false, false, false, false, false, false,
-        false);
+        /*sceneMode=*/true,
+        /*visbufMode=*/false, /*pullingMode=*/!resolved.naniteCity.empty(),
+        /*rtMode=*/false, /*shadowMode=*/false,
+        /*referenceMode=*/false, /*probeMode=*/false,
+        /*clusterBlas=*/false,
+        /*waterEnable=*/!resolved.naniteCity.empty(),
+        /*restirMode=*/false, /*probeAdaptiveMode=*/false,
+        /*rmluiMode=*/false);
     if (!renderer || !renderer->valid()) {
         std::printf("game: renderer init failed: %s\n",
                     renderer ? renderer->lastError().c_str() : "null");
@@ -1150,8 +1217,35 @@ int runGame(const Options& o) {
         nl::renderer::FrameParams fp{};
         std::memcpy(fp.mvp, vp.m, sizeof(fp.mvp));
         std::memcpy(fp.model, vp.m, sizeof(fp.model));
+        // M-RD-RENDER：fp.eye 此前从未赋值（零初始化 = 世界原点）——fog/spec 的
+        // g_cameraPos 全错（ρ0 按地面高度评估 → 高空俯瞰 2km 外 T≡0 整帧吞雾，
+        // 2026-11-18 aerial 实锤）。相机 eye 在 ECS 空间，与 ECS 几何同口径；
+        // nanite 链的 nmesh 还原在 drawNaniteStatic 内做（+naniteEyeShift）。
+        {
+            float camEye[3];
+            camera.eyePosition(camEye);
+            fp.eye[0] = camEye[0];
+            fp.eye[1] = camEye[1];
+            fp.eye[2] = camEye[2];
+        }
         fp.nearPlane = camera.nearPlane();   // M-DEPTH0：远景放大 near 同步进 dag 误差投影
         fp.cullBack = true;
+        // M-RD-RENDER（并链）：nanite 城在 mesh-local 空间（city2nanite recentre
+        // 到 tier 盒位置中心），ECS 实体已减 cityCenter → mesh→ECS 平移 =
+        // naniteOrigin − cityCenter（y 恒 0）。缺省零。
+        if (!resolved.naniteCity.empty()) {
+            fp.naniteOffset[0] = city.naniteOrigin[0] - cityCenter[0];
+            fp.naniteOffset[1] = 0.0f;
+            fp.naniteOffset[2] = city.naniteOrigin[1] - cityCenter[2];
+            // eye/雾还原（ECS→nmesh）：+cityCenter −naniteOrigin。matResolve 的
+            // worldPos 是 nmesh-local（city2nanite recentre 后原点=naniteOrigin），
+            // g_cameraPos 必须同空间，否则雾的 L 多算 |naniteOrigin|≈12km →
+            // 斜视角 T 饱和 0 整帧吞进地平线雾色（-90° 俯拍 L≈alt 在雾程内所以
+            // 侥幸可见）。与 mesh 平移（naniteOrigin−cityCenter）不是同一个量。
+            fp.naniteEyeShift[0] = cityCenter[0] - city.naniteOrigin[0];
+            fp.naniteEyeShift[1] = cityCenter[1];
+            fp.naniteEyeShift[2] = cityCenter[2] - city.naniteOrigin[1];
+        }
         // M-GAME2: PiP fixed-camera panel (renderer draws a 2nd scene pass into
         // a half-res RT, refreshes every 4 frames, blits top-right).
         if (pipIdx > 0) {

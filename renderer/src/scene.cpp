@@ -42,6 +42,92 @@ static void clusterColor(std::uint32_t id, float out[3]) {
     out[2] = static_cast<float>((h >> 16u) & 255u) / 255.0f;
 }
 
+// ---- M-SC-MIP（缓解包①）：CPU mipmap 链。ECS 场景贴图此前单 mip（TextureDesc
+// 缺省 mipLevels=1），城市资产 NPOT 大贴图缩小采样无 lod 可退 → 满屏麻点（无
+// mipmap 的 aliasing）。GPU 降采样要 pass+barrier 编排；CPU box 滤波 init 期一次
+// 预烤：sRGB 语义贴图（baseColor/emissive，shader 内 srgbToLinear）在线性空间
+// 平均后重编码（gamma 正确滤波），线性贴图（MR/normal/occl）直接均值。采样器
+// 同包升各向异性（min/mag/mip 全线性是 aniso 的 NVRHI 前提，setAllFilters 已满足）。
+static std::uint32_t mipChainCount(std::uint32_t w, std::uint32_t h) {
+    std::uint32_t n = 1;
+    while (w > 1u || h > 1u) {
+        w = (w > 1u) ? (w >> 1) : 1u;
+        h = (h > 1u) ? (h >> 1) : 1u;
+        ++n;
+    }
+    return n;
+}
+
+// 单级 box 降采样：2×2 均值，边缘 clamp（NPOT 末行/末列复用上一 texel）。
+static void downsampleMipRGBA8(const std::uint8_t* src, std::uint32_t sw, std::uint32_t sh,
+                               std::uint8_t* dst, bool srgb) {
+    const std::uint32_t dw = (sw > 1u) ? (sw >> 1) : 1u;
+    const std::uint32_t dh = (sh > 1u) ? (sh >> 1) : 1u;
+    // sRGB↔线性查表（与 slang srgbToLinear / gamma 编码同式）：decode 256 项输入查，
+    // encode 4097 项线性 bin 查（pow 换查表，2K² 贴图整链毫秒级）。
+    static float kDecode[256];
+    static std::uint8_t kEncode[4097];
+    static const bool kTablesInit = [] {
+        for (int i = 0; i < 256; ++i) {
+            const float c = static_cast<float>(i) / 255.0f;
+            kDecode[i] = (c <= 0.04045f) ? c / 12.92f
+                                         : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        for (int i = 0; i <= 4096; ++i) {
+            const float c = static_cast<float>(i) / 4096.0f;
+            const float s = (c <= 0.0031308f) ? c * 12.92f
+                        : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+            kEncode[i] = static_cast<std::uint8_t>(std::lround(
+                std::min(1.0f, std::max(0.0f, s)) * 255.0f));
+        }
+        return true;
+    }();
+    (void)kTablesInit;
+    for (std::uint32_t y = 0; y < dh; ++y) {
+        const std::uint32_t y0 = std::min(y * 2u, sh - 1u);
+        const std::uint32_t y1 = std::min(y * 2u + 1u, sh - 1u);
+        for (std::uint32_t x = 0; x < dw; ++x) {
+            const std::uint32_t x0 = std::min(x * 2u, sw - 1u);
+            const std::uint32_t x1 = std::min(x * 2u + 1u, sw - 1u);
+            const std::uint8_t* p[4] = {
+                src + (y0 * sw + x0) * 4u, src + (y0 * sw + x1) * 4u,
+                src + (y1 * sw + x0) * 4u, src + (y1 * sw + x1) * 4u };
+            std::uint8_t* o = dst + (y * dw + x) * 4u;
+            if (srgb) {
+                for (int c = 0; c < 3; ++c) {
+                    const float avg = 0.25f * (kDecode[p[0][c]] + kDecode[p[1][c]] +
+                                               kDecode[p[2][c]] + kDecode[p[3][c]]);
+                    o[c] = kEncode[static_cast<int>(avg * 4096.0f + 0.5f)];
+                }
+            } else {
+                for (int c = 0; c < 3; ++c)
+                    o[c] = static_cast<std::uint8_t>(
+                        (p[0][c] + p[1][c] + p[2][c] + p[3][c] + 2u) >> 2);
+            }
+            o[3] = static_cast<std::uint8_t>(
+                (p[0][3] + p[1][3] + p[2][3] + p[3][3] + 2u) >> 2);
+        }
+    }
+}
+
+// 整条链：mip0 = 原数据原样，逐级 downsampleMipRGBA8 到 1×1。
+static std::vector<std::vector<std::uint8_t>> buildMipChainRGBA8(
+        const std::uint8_t* mip0, std::uint32_t w, std::uint32_t h, bool srgb) {
+    std::vector<std::vector<std::uint8_t>> mips;
+    mips.emplace_back(mip0, mip0 + static_cast<std::size_t>(w) * h * 4u);
+    std::uint32_t cw = w, ch = h;
+    while (cw > 1u || ch > 1u) {
+        const std::uint32_t nw = (cw > 1u) ? (cw >> 1) : 1u;
+        const std::uint32_t nh = (ch > 1u) ? (ch >> 1) : 1u;
+        std::vector<std::uint8_t> next(static_cast<std::size_t>(nw) * nh * 4u);
+        downsampleMipRGBA8(mips.back().data(), cw, ch, next.data(), srgb);
+        mips.push_back(std::move(next));
+        cw = nw;
+        ch = nh;
+    }
+    return mips;
+}
+
 bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
                  const char* vsEntry, const char* psEntry,
                  const char* modelFile, std::string& outError) {
@@ -8741,8 +8827,12 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
     // 深度/格式/fillMode/cullMode 与既有 pipeline 建法完全同款（2×2 组合）。
     if (sceneMode_) {
         if (pipelineSceneBack_ && pipelineSceneNone_ && pipelineSceneWireBack_ && pipelineSceneWireNone_ &&
-            pipelineSkyBg_)
-            return true;
+            pipelineSkyBg_) {
+            // M-RD-RENDER（并链）：混合渲染（--nanite-city）还需 visbuf/pulling
+            // 管线——未就绪则不在此 return，落到下方 visbuf 段（自带幂等闸）。
+            if (!(visbuf_ && pulling_ && (!visRasterPSO_ || !matResolvePSO_)))
+                return true;
+        }
         pipelineSceneBack_ = nullptr;
         pipelineSceneNone_ = nullptr;
         pipelineSceneWireBack_ = nullptr;
@@ -8788,7 +8878,11 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
             pipelineSkyBg_ = device->createGraphicsPipeline(sDesc, hdrInfo);
             if (!pipelineSkyBg_) { outError = "createGraphicsPipeline failed for sky bg"; return false; }
         }
-        return true;
+        // M-RD-RENDER（并链）：纯 ECS 到此为止（原 return true 口径）；混合渲染
+        // 继续落到下方 visbuf 段建 visRaster（swapchain 格式）/matResolve（HDR
+        // 格式）——swapchain `info` 与 hdrInfo 此处都已在作用域内。
+        if (!(visbuf_ && pulling_))
+            return true;
     }
     // M6.0：hiz 管线。预通道 FramebufferInfo 直接按格式构造（R32F + D32），
     // 不依赖真实纹理——纹理/帧缓冲/绑定集随视口尺寸在 ensureHizTargets 懒建。
@@ -8873,6 +8967,10 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
                 .setFrontCounterClockwise(true)
                 .setFillMode(nvrhi::RasterFillMode::Solid)
                 .setCullMode(nvrhi::RasterCullMode::None);
+            // M-RD-RENDER：SV_Depth/深度写已整体回退（2026-11-18 二分实锤：加
+            // SV_Depth 后 pulling 链 viewer/game 全帧只剩清屏色；ECS 遮挡改走
+            // 后续方案，见 M-RD-RENDER 台账）。matResolve 保持无深度态。
+
             matResolvePSO_ = device->createGraphicsPipeline(mDesc, hdrInfo);
             if (!matResolvePSO_) { outError = "createGraphicsPipeline failed for mat resolve"; return false; }
         }
@@ -10516,6 +10614,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
 
     nvrhi::SamplerDesc samplerDesc;
     samplerDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Wrap);
+    // M-SC-MIP（缓解包①）：8x 各向异性——城市大贴图掠射角（楼面/地面）min 滤波
+    // 各向同性三线性糊成一团；aniso 是 NVRHI 下 trilinear 的超集（全线性已满足前提）。
+    samplerDesc.setMaxAnisotropy(8.0f);
 
     nvrhi::VertexAttributeDesc attrs[3] = {
         nvrhi::VertexAttributeDesc().setName("POSITION")
@@ -10596,32 +10697,39 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
 
         // t0 baseColor + t1 MR / t2 normal / t3 occl / t4 emissive：有真贴图建
         // 独立纹理，无则绑共享中性兜底（shader 按 matFlags 分支，零采样零成本）。
+        // M-SC-MIP：全链 mip（缺省 mipLevels=1 是城市贴图麻点根因）。1×1 兜底
+        // 链长=1 与旧行为逐字节一致。
         texDesc.width = pb.texWidth;
         texDesc.height = pb.texHeight;
+        texDesc.setMipLevels(mipChainCount(pb.texWidth, pb.texHeight));
         texDesc.debugName = texName.c_str();
         batch.tex = device->createTexture(texDesc);
         if (!batch.tex) { outError = "createTexture failed for ecs scene base color"; return false; }
 
         texDesc.width = (pb.hasMR && pb.mrWidth) ? pb.mrWidth : 1;
         texDesc.height = (pb.hasMR && pb.mrHeight) ? pb.mrHeight : 1;
+        texDesc.setMipLevels(mipChainCount(texDesc.width, texDesc.height));
         texDesc.debugName = (fileTag + "MR").c_str();
         batch.texMR = pb.hasMR ? device->createTexture(texDesc) : sceneNeutralMR_;
         if (!batch.texMR) { outError = "createTexture failed for ecs scene MR"; return false; }
 
         texDesc.width = (pb.hasNormalTex && pb.normalWidth) ? pb.normalWidth : 1;
         texDesc.height = (pb.hasNormalTex && pb.normalHeight) ? pb.normalHeight : 1;
+        texDesc.setMipLevels(mipChainCount(texDesc.width, texDesc.height));
         texDesc.debugName = (fileTag + "Normal").c_str();
         batch.texNormal = pb.hasNormalTex ? device->createTexture(texDesc) : sceneNeutralNormal_;
         if (!batch.texNormal) { outError = "createTexture failed for ecs scene normal"; return false; }
 
         texDesc.width = (pb.hasOcclTex && pb.occlWidth) ? pb.occlWidth : 1;
         texDesc.height = (pb.hasOcclTex && pb.occlHeight) ? pb.occlHeight : 1;
+        texDesc.setMipLevels(mipChainCount(texDesc.width, texDesc.height));
         texDesc.debugName = (fileTag + "Occl").c_str();
         batch.texOccl = pb.hasOcclTex ? device->createTexture(texDesc) : sceneNeutralOccl_;
         if (!batch.texOccl) { outError = "createTexture failed for ecs scene occlusion"; return false; }
 
         texDesc.width = (pb.hasEmissiveTex && pb.emissiveWidth) ? pb.emissiveWidth : 1;
         texDesc.height = (pb.hasEmissiveTex && pb.emissiveHeight) ? pb.emissiveHeight : 1;
+        texDesc.setMipLevels(mipChainCount(texDesc.width, texDesc.height));
         texDesc.debugName = (fileTag + "Emissive").c_str();
         batch.texEmissive = pb.hasEmissiveTex ? device->createTexture(texDesc) : sceneNeutralEmissive_;
         if (!batch.texEmissive) { outError = "createTexture failed for ecs scene emissive"; return false; }
@@ -10766,12 +10874,18 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         const float dist = radius * 2.5f + 2.0f;
         const float nearZ = std::max(0.05f, dist - radius - 0.5f);
         const float farZ = dist + radius + 0.5f;
+        // M-SC-SH：跟眼参数快照（draw 期场景半径 >500m 自动启用跟眼视锥）。
+        sceneShadowHalf_ = half;
+        sceneShadowDist_ = dist;
+        sceneShadowNear_ = nearZ;
+        sceneShadowFar_  = farZ;
         float ortho[16];
         shadowOrtho(-half, half, -half, half, nearZ, farZ, ortho);
         for (std::uint32_t i = 0; i < lightCount; ++i) {
             const std::int32_t slot = lightShadowSlot[i];
             if (slot < 0) continue;
             const float* dir = lights[i].dir;   // 光照传播方向（已归一化）
+            std::memcpy(sceneShadowDir_[slot], dir, sizeof(sceneShadowDir_[slot]));
             const float eye[3] = { center[0] - dir[0] * dist,
                                    center[1] - dir[1] * dist,
                                    center[2] - dir[2] * dist };
@@ -10971,21 +11085,51 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         upload->beginTrackingBufferState(batch.ib, nvrhi::ResourceStates::CopyDest);
         upload->writeBuffer(batch.ib, pb.indices.data(), pb.indices.size() * sizeof(std::uint32_t));
         upload->setPermanentBufferState(batch.ib, nvrhi::ResourceStates::IndexBuffer);
-        upload->writeTexture(batch.tex, 0, 0, pb.texRGBA.data(),
-                             static_cast<size_t>(pb.texWidth) * 4u);
+        // M-SC-MIP：整链 CPU 预烤 + 逐级上传。writeTexture 参数序 = (arraySlice,
+        // mipLevel)——slice 在前 mip 在后（nvrhi.h:3414 实签名）。baseColor 与
+        // emissive 是 sRGB 语义（shader 内 srgbToLinear）走 gamma 正确滤波；
+        // MR/normal/occl 是线性数据直接均值。
+        {
+            const auto chain = buildMipChainRGBA8(pb.texRGBA.data(), pb.texWidth, pb.texHeight, /*srgb=*/true);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, pb.texWidth >> m);
+                upload->writeTexture(batch.tex, 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
+        }
         // P9 V2：真贴图上传（中性兜底纹理已在创建时写好，跳过）。
-        if (pb.hasMR)
-            upload->writeTexture(batch.texMR, 0, 0, pb.mrRGBA.data(),
-                                 static_cast<size_t>(pb.mrWidth) * 4u);
-        if (pb.hasNormalTex)
-            upload->writeTexture(batch.texNormal, 0, 0, pb.normalRGBA.data(),
-                                 static_cast<size_t>(pb.normalWidth) * 4u);
-        if (pb.hasOcclTex)
-            upload->writeTexture(batch.texOccl, 0, 0, pb.occlRGBA.data(),
-                                 static_cast<size_t>(pb.occlWidth) * 4u);
-        if (pb.hasEmissiveTex)
-            upload->writeTexture(batch.texEmissive, 0, 0, pb.emissiveRGBA.data(),
-                                 static_cast<size_t>(pb.emissiveWidth) * 4u);
+        if (pb.hasMR) {
+            const auto chain = buildMipChainRGBA8(pb.mrRGBA.data(), pb.mrWidth, pb.mrHeight, /*srgb=*/false);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, pb.mrWidth >> m);
+                upload->writeTexture(batch.texMR, 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
+        }
+        if (pb.hasNormalTex) {
+            const auto chain = buildMipChainRGBA8(pb.normalRGBA.data(), pb.normalWidth, pb.normalHeight, /*srgb=*/false);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, pb.normalWidth >> m);
+                upload->writeTexture(batch.texNormal, 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
+        }
+        if (pb.hasOcclTex) {
+            const auto chain = buildMipChainRGBA8(pb.occlRGBA.data(), pb.occlWidth, pb.occlHeight, /*srgb=*/false);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, pb.occlWidth >> m);
+                upload->writeTexture(batch.texOccl, 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
+        }
+        if (pb.hasEmissiveTex) {
+            const auto chain = buildMipChainRGBA8(pb.emissiveRGBA.data(), pb.emissiveWidth, pb.emissiveHeight, /*srgb=*/true);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, pb.emissiveWidth >> m);
+                upload->writeTexture(batch.texEmissive, 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
+        }
         upload->beginTrackingBufferState(batch.instances, nvrhi::ResourceStates::CopyDest);
         upload->writeBuffer(batch.instances, batchInstanceData[b].data(),
                             batchInstanceData[b].size() * sizeof(float));
@@ -11241,6 +11385,97 @@ bool Scene::updateLights(nvrhi::IDevice* device,
     return true;
 }
 
+// ---- M-RD-RENDER（并链）：sceneMode_ 混合渲染的 nanite 静态城绘制 ----
+// 与既有 pulling 路径的「cb → visConstants → water → clear vis → visRaster →
+// writeResolveConstants → matResolve」段逐行同源（viewer 路径零改动；本入口
+// 仅由 Scene::draw 的 sceneMode_ 混合段调用）。差异只有一处：mvp/eye 来自
+// naniteOffset 平移副本（ECS 实体已减 cityCenter，nmesh 仍在 roadnet 空间）。
+bool Scene::drawNaniteStatic(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* swapchainFb,
+                             nvrhi::IFramebuffer* sceneFb,
+                             const nvrhi::Viewport& viewport, const FrameParams& params,
+                             std::string& outError) {
+    if (!visRasterPSO_ || !matResolvePSO_) {
+        outError = "visbuf/pulling pipelines not ready (init missing?)";
+        return false;
+    }
+    if (!ensureVisbufTargets(visbufDevice_, viewport.maxX - viewport.minX,
+                             viewport.maxY - viewport.minY, outError)) {
+        return false;
+    }
+
+    // 坐标系平移：clip = M_ecs * (v_roadnet + offset)，offset = -cityCenter
+    //（列主序：乘 T(offset) 只改第 4 列 = M_ecs.col3 + M_ecs.col0..2 · offset）。
+    // eye 同步还原回 roadnet 空间（writeResolveConstants 的雾/高光消费）。
+    FrameParams pull = params;
+    {
+        const float* o = params.naniteOffset;
+        const float* m = params.mvp;
+        float p[16];
+        for (int c = 0; c < 3; ++c)
+            for (int r = 0; r < 4; ++r) p[c * 4 + r] = m[c * 4 + r];
+        for (int r = 0; r < 4; ++r)
+            p[12 + r] = m[12 + r] + m[0 * 4 + r] * o[0] + m[1 * 4 + r] * o[1]
+                      + m[2 * 4 + r] * o[2];
+        std::memcpy(pull.mvp, p, sizeof(p));
+        // M-RD-RENDER：eye 还原走独立字段（ECS→roadnet = +cityCenter；与 mesh
+        // 平移是两个量——错用会把雾的 L 多算 recentre 原点偏移的 12km）。
+        pull.eye[0] = params.eye[0] + params.naniteEyeShift[0];
+        pull.eye[1] = params.eye[1] + params.naniteEyeShift[1];
+        pull.eye[2] = params.eye[2] + params.naniteEyeShift[2];
+    }
+
+    // (1) b0 MVP（visbuf.slang / material.slang 的 b0 与 model.slang 同 160B 布局）。
+    SceneConstants cb{};
+    std::memcpy(cb.mvp, pull.mvp, sizeof(cb.mvp));
+    std::memcpy(cb.model, pull.model, sizeof(cb.model));
+    std::memcpy(cb.lightDir, pull.lightDir, sizeof(cb.lightDir));
+    cb.options[0] = static_cast<float>(pull.shading);
+    if (probe_ && pull.probeGather && tlasReady_) cb.options[2] = 1.0f;
+    cmd->writeBuffer(constants_, &cb, sizeof(cb));
+
+    // (2) b1 = (宽, 高, 可视化档, 未用)。
+    const float vc[4] = {static_cast<float>(visW_), static_cast<float>(visH_),
+                         static_cast<float>(pull.visVizMode), 0.f};
+    cmd->writeBuffer(visConstants_, vc, sizeof(vc));
+
+    // M-WAT1：水体 CB（288B）必须在 raster 之前写（vsVisRaster 首次绑定消费）。
+    writeWaterConstants(cmd, pull);
+
+    // (3) clear = max（VIS_EMPTY 哨兵，同既有路径）。
+    cmd->clearBufferUInt(visBuffer_, 0xFFFFFFFFu);
+
+    // (4) 簇光栅：PS 对 u64 做 InterlockedMin，深度测试照旧。与既有路径一致，
+    // visRaster 画进 swapchain fb（PSO 按 RGBA8 info 建）；产物是 vis buffer，
+    // 颜色/深度随后被 matResolve 与 presentTonemap 覆写。
+    nvrhi::GraphicsState rstate;
+    rstate.setPipeline(visRasterPSO_)
+          .setFramebuffer(swapchainFb)
+          .addBindingSet(visRasterSet_)
+          .setIndexBuffer(nvrhi::IndexBufferBinding()
+              .setBuffer(identityIndex_).setFormat(nvrhi::Format::R32_UINT)
+              .setOffset(0));
+    rstate.viewport.addViewportAndScissorRect(viewport);
+    rstate.setIndirectParams(indirectArgs_);
+    cmd->setGraphicsState(rstate);
+    noteDraw();
+    cmd->drawIndexedIndirect(0, 1);
+
+    // (5) 材质反解：全屏大三角，逐像素 vis → 顶点拉取 → 材质着色进 HDR；
+    // 空 vis 像素 discard（天穹/clear 色透出）。
+    writeResolveConstants(cmd, pull);
+    nvrhi::GraphicsState mstate;
+    mstate.setPipeline(matResolvePSO_)
+          .setFramebuffer(sceneFb)
+          .addBindingSet(matResolveSet_);
+    mstate.viewport.addViewportAndScissorRect(viewport);
+    cmd->setGraphicsState(mstate);
+    nvrhi::DrawArguments margs;
+    margs.setVertexCount(3);
+    noteDraw();
+    cmd->draw(margs);
+    return true;
+}
+
 void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                  const nvrhi::Viewport& viewport, const FrameParams& params) {
     if (!ready() || !framebuffer) return;
@@ -11398,6 +11633,29 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         for (const SceneMeshBatch& batch : sceneBatches_)
             cmd->beginTrackingBufferState(batch.instances, instState);
 
+        // ---- M-SC-SH（缓解包③）：影锥跟眼。init 视锥包全场 AABB——城市 2~3km
+        // 尺度下 1024² 阴影图 ≈ 0.3 texel/m，楼影糊成雾（M-CITY-LIT 实拍）。场景
+        // 半径 >500m（城市场景）时每帧按 eye 重算正交视锥：半宽 clamp 到
+        // min(init half, 180m)，深度范围沿用 init AABB（局部子域必在其中），灯眼
+        // = eye - dir×initDist。小场景（ecs-e1b 基线，半径个位数）门控不触发 →
+        // shadowViewProj_ 保持 init 值 bytes 保形。shadow pass 与下方 b2 同源同帧。
+        if (shadowCount_ > 0 && sceneShadowHalf_ > 500.0f) {
+            const float half = std::min(sceneShadowHalf_, 180.0f);
+            float ortho[16];
+            shadowOrtho(-half, half, -half, half, sceneShadowNear_, sceneShadowFar_, ortho);
+            for (std::uint32_t s = 0; s < shadowCount_; ++s) {
+                const float* dir = sceneShadowDir_[s];
+                const float eyeL[3] = { params.eye[0] - dir[0] * sceneShadowDist_,
+                                        params.eye[1] - dir[1] * sceneShadowDist_,
+                                        params.eye[2] - dir[2] * sceneShadowDist_ };
+                float up[3] = { 0.0f, 1.0f, 0.0f };
+                if (std::fabs(dir[1]) > 0.99f) { up[1] = 0.0f; up[2] = 1.0f; }
+                float view[16];
+                shadowLookAt(eyeL, params.eye, up, view);
+                shadowMul(ortho, view, shadowViewProj_[s]);
+            }
+        }
+
         // ---- M-E1b.4：b2 阴影常量 + 阴影图状态登记（无条件做——主 pass 恒绑定
         // b2/t7，无阴影场景也要写零版 b2（enabled=0 → psScene 阴影分支不进、
         // factor 恒 1.0）并登记纹理状态，否则 volatile CB 未写即用 = NVRHI 报错）。
@@ -11542,6 +11800,31 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             sargs.setVertexCount(3);   // 全屏大三角（matResolve 同款）
             noteDraw();  // M-TR0 K1: draw-call counter
             cmd->draw(sargs);
+        }
+
+        // ---- M-RD-RENDER（并链）：--nanite-city 混合渲染。nanite 静态城先画
+        // （visbuf/pulling 段：visRaster 写深度 → matResolve 着色进本 HDR，空
+        // vis 像素 discard 让天穹透出），ECS batch（车/玩家/灯/车道线）随后用
+        // 共享 t0Depth_ 深度测试叠加——楼群/地形对动态实体自然遮挡。资产由
+        // backend init 在 sceneMode+pulling 组合下经 initVisbuf(pulling) 建立；
+        // 未启用（visbuf_/pulling_ 之一为 false）时整块不执行，零扰动。
+        if (visbuf_ && pulling_) {
+            std::string naniteErr;
+            if (!drawNaniteStatic(cmd, framebuffer, sceneFb, viewport, params, naniteErr))
+                nl::core::log::deviceError("nanite-static", naniteErr);
+            // drawNaniteStatic 覆写了两个共享 volatile CB（b0 constants_ 的 MVP 抄
+            // nmesh 平移副本、b1 lightConstants_ 的 cameraPos 抄 nmesh eye）；下方
+            // ECS batch（车/玩家/灯/车道线）几何在 ECS 空间，两个都要还原回
+            // params 口径再画动态实体（volatile CB maxVersions=16，每帧 3 写富余）。
+            SceneConstants cb{};
+            std::memcpy(cb.mvp, params.mvp, sizeof(cb.mvp));
+            const float identity[16] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f,
+                                         0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
+            std::memcpy(cb.model, identity, sizeof(cb.model));
+            std::memcpy(cb.lightDir, params.lightDir, sizeof(cb.lightDir));
+            cb.options[0] = 0.0f;
+            cmd->writeBuffer(constants_, &cb, sizeof(cb));
+            writeResolveConstants(cmd, params);
         }
 
         for (const SceneMeshBatch& b : sceneBatches_) {

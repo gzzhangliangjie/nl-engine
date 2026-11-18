@@ -654,6 +654,23 @@ public:
                     const nvrhi::Viewport& fullViewport);
     bool pipReady() const { return pipTex_ && pipFb_ && !pipFailed_; }
     void shutdownPip();
+    // M-RD-RENDER（并链）：sceneMode_ 分支内的 nanite 静态城绘制（混合渲染，
+    // --nanite-city 时 game 侧 initVisbuf(pulling) 建好资产后由 Scene::draw 在
+    // ECS batch 之前调用）。语义与既有 pulling 路径的「clear→raster→matResolve」
+    // 段逐行同源（viewer 路径零改动；此处为 sceneMode_ 混合专用入口）。nanite
+    // 城先写深度，ECS batch 深度测试自然遮挡；matResolve 对空 vis 像素 discard，
+    // 天穹背景透出。返回 false = 资产/管线未就绪（调用方静默跳过本帧）。
+    bool drawNaniteStatic(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* swapchainFb,
+                          nvrhi::IFramebuffer* sceneFb,
+                          const nvrhi::Viewport& viewport, const FrameParams& params,
+                          std::string& outError);
+    // M-RD-RENDER：混合渲染管线完备性（backend ensurePipeline 闸门用）。
+    // sceneMode+pulling 组合下除 ECS 管线外还要求 visRaster/matResolve PSO 就绪。
+    bool pipelinesComplete() const {
+        if (!sceneMode_) return true;   // 非 sceneMode 由 ready() 口径负责
+        if (!(visbuf_ && pulling_)) return ready();
+        return ready() && visRasterPSO_ && matResolvePSO_;
+    }
     // HUD / 日志进度源（Scene::draw 不持 hud，由 backend 在 renderFrame 后取用写回）。
     bool               referenceActive() const { return reference_; }
     std::uint32_t      referenceSamplesDone() const { return samplesDone_; }
@@ -1079,6 +1096,15 @@ private:
     std::uint32_t shadowCount_ = 0;
     float shadowViewProj_[kMaxShadowLights][16];         // CPU 预算，每帧写 b2
     float shadowBias_[kMaxShadowLights] = {};
+    // M-SC-SH（缓解包③）：影锥跟眼。init 视锥包全场 AABB（城市 2~3km 尺度下
+    // 1024² 阴影图 ≈ 0.3 texel/m，阴影糊）；init 时快照 per-slot 光方向 + 视锥
+    // 几何参数，draw 期场景半径 >500m 自动切跟眼视锥（半宽 clamp 180m），小场景
+    // （ecs-e1b 基线，半径个位数）门控不触发 → init 视锥原样 bytes 保形。
+    float sceneShadowDir_[kMaxShadowLights][3] = {};     // 每 slot 光传播方向（归一化）
+    float sceneShadowDist_ = 0.0f;                       // 灯眼距中心（init half 同源）
+    float sceneShadowNear_ = 0.0f;
+    float sceneShadowFar_ = 0.0f;
+    float sceneShadowHalf_ = 0.0f;                       // init 正交半宽（跟眼门控阈值共用）
     float         sceneAmbient_ = 0.28f;
     std::uint32_t sceneLightCount_ = 0;
     // M-NL2 后续（拍板 B）：灯缓冲头 [0] 其余槽的 init 值快照——天气 ambient 昼
