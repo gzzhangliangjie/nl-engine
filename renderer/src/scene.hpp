@@ -641,6 +641,19 @@ public:
                        const nvrhi::Viewport& fullViewport);
     bool mirrorReady() const { return mirrorTex_ && mirrorFb_ && !mirrorFailed_; }
     void shutdownMirror();
+    // ---- M-GAME2（固定机位画中画，--pip）：mirror 平行第二槽位 ----
+    // drawPip：把 sceneBatches_ 用 params.pipMvp 再画一遍到 pipFb_（独立半分辨率
+    // RT，RGBA32F+D32 同 mirror 格式勘误结论）；每 4 帧重画一次（pipFrameTick_
+    // 计数，skip 帧仍做 beginTracking 保状态跟踪口径一致）。同一 cmd list、
+    // 复用 constants_（mirror 之后覆写 cb.mvp，本帧不再画 mirror/主 pass）。
+    void drawPip(nvrhi::ICommandList* cmd, const FrameParams& params,
+                 float viewportW, float viewportH, std::string& outError);
+    // presentPip：presentTonemap 之后、HUD 之前，把 pipTex_ blit 到右上角
+    // viewport（quad，rt.psmirror 复用；vsRtPresent_/psMirror_/sampler 共用）。
+    void presentPip(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
+                    const nvrhi::Viewport& fullViewport);
+    bool pipReady() const { return pipTex_ && pipFb_ && !pipFailed_; }
+    void shutdownPip();
     // HUD / 日志进度源（Scene::draw 不持 hud，由 backend 在 renderFrame 后取用写回）。
     bool               referenceActive() const { return reference_; }
     std::uint32_t      referenceSamplesDone() const { return samplesDone_; }
@@ -1093,6 +1106,17 @@ private:
     std::uint32_t mirrorW_ = 0, mirrorH_ = 0;
     bool mirrorFailed_ = false;                          // 失败只报一次
     bool mirrorTexSRV_ = false;                          // 跨列表末态跟踪（类似 sceneLightsSRV_）
+    // M-GAME2：PiP 槽位（与 mirror 平行；present 资源复用 mirrorSampler_ /
+    // psMirror_ / vsRtPresent_，只有 RT/depth/fb/set/PSO 各自一套）。
+    nvrhi::TextureHandle       pipTex_;                  // RGBA32F 半分辨率，RenderTarget↔SRV
+    nvrhi::TextureHandle       pipDepth_;                // D32 半分辨率
+    nvrhi::FramebufferHandle   pipFb_;
+    nvrhi::BindingSetHandle    pipPresentSet_;
+    nvrhi::GraphicsPipelineHandle pipPresentPSO_;        // 右上角 quad blit
+    std::uint32_t pipW_ = 0, pipH_ = 0;
+    bool pipFailed_ = false;
+    bool pipTexSRV_ = false;
+    std::uint32_t pipFrameTick_ = 0;                     // 每 4 帧重画一次 RT
     nl::anim::Skeleton        skinSkeleton_;
     std::vector<nl::anim::AnimClip> skinClips_;
     nl::anim::SkinBinding     skinBinding_;

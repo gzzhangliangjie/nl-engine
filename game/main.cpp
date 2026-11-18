@@ -126,6 +126,37 @@ struct Options {
     // 4km 外整座城切掉（实测 7km 高度航拍只剩天空）。--far 只在显式给出时
     // 覆盖远裁面，缺省 4000 让 M-GAME0/1 街景基线逐位不变。
     float farZ = 4000.0f;
+    // M-GAME2: --preset N (1..4) startup camera pose from the fixed preset
+    // table (kCamPresets below); 0 = off (existing --cam behavior unchanged).
+    int preset = 0;
+    // M-GAME2: --pip N (1..4) enables the PiP (picture-in-picture) panel with
+    // fixed-camera N rendered to a half-res RT and blitted top-right; -1 = off.
+    int pipCam = -1;
+};
+
+// M-GAME2: fixed camera presets in render space (= city.scene coords; Canton
+// Tower at (-356.5, 0, -1832)). Presets 0/1/2 reuse coordinates already
+// calibrated by live screenshots (game-m2 aerial / mlane0 traffic-overhead /
+// game-m2 street card); preset 3 was calibrated live for this milestone.
+// nearZ follows the M-DEPTH0 gate (alt > 200 -> alt/64, else 0.1).
+struct CamPreset {
+    const char* name;
+    float eye[3];
+    float yawDeg;
+    float pitchDeg;
+    float nearZ;
+};
+constexpr CamPreset kCamPresets[4] = {
+    // 1: 高空全景（game-m2 aerial 卡实拍坐标）
+    { "aerial",      { 0.0f, 2600.0f, 0.0f },        30.0f, -55.0f, 2600.0f / 64.0f },
+    // 2: 车流俯瞰·花城广场（mlane0 卡实拍坐标）
+    { "plaza-top",   { -552.8f, 220.0f, 3408.8f },    0.0f, -72.0f, 220.0f / 64.0f },
+    // 3: 街景（game-m2 street 卡实拍坐标）
+    { "street",      { -1950.0f, 420.0f, 980.0f },   55.0f, -32.0f, 420.0f / 64.0f },
+    // 4: CBD 南望（渲染空间 (-555,-3437) 附近楼群密集区实测；朝北看 CBD）。
+    //    注：广州塔 entity 渲染缺失是 M-CG1/CG2 遗留 bug（batch 44178 tri 已
+    //    上传 GPU 但实例不显示，见 M-GAME2 台账挂账），机位先落已验证楼群区。
+    { "cbd-south",   { -555.0f, 180.0f, -3437.0f },  0.0f, -12.0f, 0.1f },
 };
 
 void usage() {
@@ -137,6 +168,8 @@ void usage() {
         "           [--audio-realtime]  (default audio = offline, headless-safe)\n"
         "           [--traffic 0|1] [--traffic-seed N]  (M-GAME1 AI traffic)\n"
         "           [--traffic-cars N]  (M-LANE0: N extra AI cars, 0..200)\n"
+        "           [--preset N]        (M-GAME2: startup camera pose 1..4)\n"
+        "           [--pip N]           (M-GAME2: picture-in-picture camera 1..4)\n"
         "exit: 0 pass / 1 runtime / 2 usage\n");
 }
 
@@ -204,6 +237,14 @@ int parseArgs(int argc, char** argv, Options* o) {
         } else if (a == "--cam-at") {
             std::string v; if (!need("--cam-at", &v)) return 2;
             if (std::sscanf(v.c_str(), "%f,%f", &o->camAtX, &o->camAtZ) != 2) return 2;
+        } else if (a == "--preset") {
+            std::string v; if (!need("--preset", &v)) return 2;
+            o->preset = std::atoi(v.c_str());
+            if (o->preset < 0 || o->preset > 4) return 2;
+        } else if (a == "--pip") {
+            std::string v; if (!need("--pip", &v)) return 2;
+            o->pipCam = std::atoi(v.c_str());
+            if (o->pipCam < -1 || o->pipCam > 4) return 2;
         } else if (a == "--day") {
             // M-CITY-LIT shortcut: noon clear sky (kDayLength=600s -> t=300)
             // + analytic sky background + ground slab.
@@ -858,6 +899,35 @@ int runGame(const Options& o) {
         const float nearZ = (alt > 200.0f) ? std::max(0.1f, alt / 64.0f) : 0.1f;
         camera.free().setNearZ(nearZ);
     }
+    // M-GAME2: --preset N jumps the camera straight to a fixed pose (table
+    // above); existing --cam paths untouched when omitted.
+    const char* presetName = nullptr;
+    if (resolved.preset > 0) {
+        const CamPreset& p = kCamPresets[resolved.preset - 1];
+        camera.setMode(nl::core::CameraDirector::Mode::Free);
+        camera.free().setPose(p.eye, p.yawDeg, p.pitchDeg);
+        camera.free().setNearZ(p.nearZ);
+        presetName = p.name;
+    }
+    // M-GAME2: PiP fixed camera (independent FreeCamera; square aspect = the
+    // top-right 1/4 patch). pipIdx 0 = off, 1..4 = kCamPresets index. Hotkeys:
+    // 1..4 main-camera preset jump (edge), 5..8 PiP toggle (edge, same key
+    // closes). Raw keyDown read-only queries; screenshot/replay runs never see
+    // key events, so determinism is untouched.
+    nl::core::FreeCamera pipCamera;
+    pipCamera.setAspect(1.0f);   // PiP patch is square (1/4 x 1/4 viewport)
+    pipCamera.setFovYDegrees(60.0f);
+    pipCamera.setFarZ(resolved.farZ);
+    int pipIdx = resolved.pipCam > 0 ? resolved.pipCam : 0;
+    const char* pipName = nullptr;
+    auto applyPipPose = [&](int idx) {
+        const CamPreset& p = kCamPresets[idx - 1];
+        pipCamera.setPose(p.eye, p.yawDeg, p.pitchDeg);
+        pipCamera.setNearZ(p.nearZ);
+        pipName = p.name;
+    };
+    if (pipIdx > 0) applyPipPose(pipIdx);
+    bool prevDigit[8] = {};
 
     // 5) Window + renderer (sceneMode, like viewer runScene).
     nl::core::WindowDesc wd;
@@ -992,6 +1062,27 @@ int runGame(const Options& o) {
     std::string shot;
     for (; rendered < resolved.frames && !window.shouldClose(); ++rendered) {
         window.pollEvents();
+        // M-GAME2: hotkeys — GLFW printable-ASCII key codes match '1'..'8'.
+        // 1..4 = main camera preset jump; 5..8 = PiP camera toggle (same key
+        // closes). Edge-detected via prev state; rawKeyDown consumes nothing.
+        for (int k = 0; k < 8; ++k) {
+            const bool down = window.rawKeyDown('1' + k);
+            if (down && !prevDigit[k]) {
+                if (k < 4) {
+                    const CamPreset& p = kCamPresets[k];
+                    camera.setMode(nl::core::CameraDirector::Mode::Free);
+                    camera.free().setPose(p.eye, p.yawDeg, p.pitchDeg);
+                    camera.free().setNearZ(p.nearZ);
+                    presetName = p.name;
+                } else {
+                    const int idx = k - 3;   // key 5->preset 1 .. key 8->preset 4
+                    pipIdx = (pipIdx == idx) ? 0 : idx;
+                    if (pipIdx > 0) applyPipPose(pipIdx);
+                    else pipName = nullptr;
+                }
+            }
+            prevDigit[k] = down;
+        }
         // Advance the fixed-step clock for this rendered frame.
         for (int s = 0; s < stepsPerFrame && logicFrame < resolved.steps; ++s)
             clock.tick(nl::core::GameClock::kStep * 1000.0);
@@ -1061,6 +1152,13 @@ int runGame(const Options& o) {
         std::memcpy(fp.model, vp.m, sizeof(fp.model));
         fp.nearPlane = camera.nearPlane();   // M-DEPTH0：远景放大 near 同步进 dag 误差投影
         fp.cullBack = true;
+        // M-GAME2: PiP fixed-camera panel (renderer draws a 2nd scene pass into
+        // a half-res RT, refreshes every 4 frames, blits top-right).
+        if (pipIdx > 0) {
+            fp.pipEnable = true;
+            const auto pvp = pipCamera.viewProjection();
+            std::memcpy(fp.pipMvp, pvp.m, sizeof(fp.pipMvp));
+        }
         fp.shading = 0;        // textured (ECS scene GLBs carry baked facade tiers)
         // M-CITY-LIT: weather chain (viewer M-WEA1 same fields; fixed t =
         // deterministic bytes). Sun dir/energy/col + sky two colors + fog.
@@ -1100,7 +1198,18 @@ int runGame(const Options& o) {
         hud.panelShow = !resolved.noHud;
         hud.deterministic = true;
         char modeTag[64];
-        std::snprintf(modeTag, sizeof(modeTag), "city | hits=%d", fb.hits);
+        // M-GAME2: preset / PiP names in the HUD mode line (ASCII only).
+        if (presetName && pipName)
+            std::snprintf(modeTag, sizeof(modeTag), "city | %s | pip:%s | hits=%d",
+                          presetName, pipName, fb.hits);
+        else if (presetName)
+            std::snprintf(modeTag, sizeof(modeTag), "city | %s | hits=%d",
+                          presetName, fb.hits);
+        else if (pipName)
+            std::snprintf(modeTag, sizeof(modeTag), "city | pip:%s | hits=%d",
+                          pipName, fb.hits);
+        else
+            std::snprintf(modeTag, sizeof(modeTag), "city | hits=%d", fb.hits);
         hud.mode = modeTag;
         shot = resolved.screenshot;
         const int shotAt = resolved.screenshotFrame >= 0

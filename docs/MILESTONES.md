@@ -4437,3 +4437,25 @@
 - **「数据缺失」要分层核实**：json 字段缺失 ≠ 引擎消费不了（connector 无标记也跑通了跨层）；先查磁盘数据实际形态再下结论，本轮两次「反转」都来自实查。
 - **过期锚跨轨漏网**：M-RD-LAYER 改 selftest 断言数/错误消息文本时只收口了 game 轨，t0~t3 轨的锚没回填、后续收口回归也未覆盖 t 轨——收口回归的范围必须覆盖「本轮改动可能波及的全部轨道」。
 - **A* 代价改时间不改结构**：确定性锚与代价定义解耦，单位变化不破逐位性。
+
+## GAME M-GAME2 — 预设镜头 + 固定机位画中画（feat/game，2026-11-18，tag `pip-m0`）
+
+**起因**：用户要求「预设镜头快速预览广州场景 + 固定机位快速看渲染效果」。AskUserQuestion 拍板：副屏路线选 **B 主窗口画中画**（不走第二进程/双窗口），机位先做 3~4 个。调研发现 S8.3 `--mirror`（真后向相机 + 半分辨率 RT + 角落贴片）已是完整先例，PiP 复刻其模式做**平行第二槽位**。
+
+**落码**：
+- `renderer/include/nl/renderer/renderer.hpp`：FrameParams 加 `pipEnable`/`pipMvp[16]`（缺省关 = 整块不进、全零不读，既有基线逐字节不变——同 bloom/godrays 旗标先例）。
+- `renderer/src/scene.hpp/.cpp`：`drawPip`/`presentPip`/`shutdownPip` 与 mirror 平行（独立半分辨率 RGBA32F+D32 RT/depth/fb/present set/PSO；复用 `pipelineSceneBack_` + `rt.psmirror`/`vsRtPresent_`/sampler；RT 每 4 帧重画，skip 帧仍 `beginTrackingTextureState` 保状态口径——常驻 frameCmd_ 跨帧 tracking 漏声明会让采样态不确定；贴片右上角 1/4 与 mirror 右下避让）。`shutdownPip` 挂进 shutdown 清单（S15 UAF 纪律）；backend DX12/Vulkan present 段各加守卫调用。
+- `game/main.cpp`：`kCamPresets[4]` 机位表（渲染空间 = loadCity 减 cityCenter (555.78,−3437.80) 后；1 高空全景/2 车流俯瞰/3 街景复用 game-m2·m2·mlane0 卡已实拍坐标，4 CBD 南望实测）+ `--preset N`/`--pip N` + 键位 1~4 主镜头切换 / 5~8 PiP 开关（`rawKeyDown` 只读查询边沿检测，重放/截图路径收不到键事件，确定性不受扰动）+ HUD mode 行带机位名（缺省格式不变保基线）。
+- `example/cases.json` + `example/pip0/`（run.bat + 3 image 卡 + selftest 卡，双后端基线 6 PNG）。
+
+**验证**：
+- pip0 卡 8/8 ALL GREEN（bytes 8 / near 0 / FAIL 0，双后端逐位一致——preset 链与 PiP 贴片 VK/DX12 同图）。
+- 受影响 4 卡零漂：m2/aerial、ng1/ng1-city、mlane0/lane-flow、t3-traffic-city 全部 bytes 逐字节不变（PiP 缺省路径零扰动实锤）。
+- ctest 双后端全量在 tag 收口总闸跑（见下）。
+
+**踩坑**：
+- **坐标空间三次踩坑**：scene JSON 实体坐标是**km 级 roadnet 空间**（西塔 x=−1047、楼群跨 ±60km 全广州），塔/车/路 slab 的 JSON 值已是渲染局部值，loadCity 统一减 cityCenter 后两类实体同空间；塔真实渲染位 = JSON − cityCenter ≈ (−912, −5269)。机位坐标必须按「减完」的空间给，不能直接抄 JSON。
+- **发现遗留 bug（挂账未修）**：广州塔 entity **渲染缺失**——mesh tris 诊断实锤 batch 44178 tri 已上传 GPU、加载无报错，但任何机位/任何位置（含搬运到镜头正前 300m + tint 红实验）都不可见。属 M-CG1/CG2 遗留（当时验收图 cg2-top/street 里塔也不在画面），独立挂账立项修。
+- **json.dump 半截写毁基线**：python `json.dump(..., newline=...)` 是非法参数，异常抛出时文件已被 open('w') 截断成空——city.scene.real.engine 被毁后 `git checkout -- <file>` 显式点名恢复。教训：大 JSON 改写一律先写临时文件再 os.replace，或把参数传给 open() 而非 dump()。
+- **bash 里 `MSYS2_ARG_CONV_EXCL='*'` 连 `//c` 一起保护**：cmd 收不到 `/c` 进交互模式空转 7 分钟；bat 链一律走 PowerShell `& .\xxx.bat` 直调。
+- **临时诊断日志收口前必须删**：逐 meshFile tri 数日志定位完即移除，不给基线日志留噪声。

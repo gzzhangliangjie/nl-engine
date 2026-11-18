@@ -4883,6 +4883,229 @@ void Scene::shutdownMirror() {
 }
 
 // ============================================================================
+// M-GAME2（固定机位画中画，--pip）：mirror 平行第二槽位。
+//   drawPip 复用 sceneBatches_ + pipelineSceneBack_ 把固定机位视角画进独立
+//   半分辨率 RT（RGBA32F+D32 同 mirror 格式勘误结论）；presentPip 用 rt.psmirror
+//   （共用）把 RT 贴到屏幕右上角。每 4 帧重画一次 RT（pipFrameTick_ 计数）：
+//   skip 帧仍做 beginTrackingTextureState 保持状态跟踪口径一致（常驻 frameCmd_
+//   跨帧 tracking，漏声明会让 presentPip 采样态不确定），只是不 clear 不重画，
+//   RT 保留上一次内容。状态纪律与 mirror 完全同款（不设 permanent）。
+// ============================================================================
+void Scene::drawPip(nvrhi::ICommandList* cmd, const FrameParams& params,
+                    float viewportW, float viewportH, std::string& outError) {
+    if (!params.pipEnable || !sceneMode_ || sceneBatches_.empty() || !pipelineSceneBack_)
+        return;
+    nvrhi::IDevice* dev = t0Device_ ? t0Device_ : rtDevice_;
+    if (!dev) return;
+    if (pipFailed_) return;
+
+    // RT 懒建/换尺寸重建（mirror 同款）：主视口半分辨率，cap 1 防 0 尺寸。
+    const int w = std::max(1, static_cast<int>(viewportW) / 2);
+    const int h = std::max(1, static_cast<int>(viewportH) / 2);
+    if (pipTex_ && pipFb_ && pipW_ == w && pipH_ == h) {
+        // 已就绪
+    } else {
+        pipFb_ = nullptr;   // 先放掉 fb 引用（S15：set/PSO 逆序，见 shutdownPip）
+        pipPresentSet_ = nullptr;
+        pipPresentPSO_ = nullptr;
+        pipTex_ = nullptr;
+        pipDepth_ = nullptr;
+        pipW_ = w; pipH_ = h; pipTexSRV_ = false;
+        nvrhi::TextureDesc td;
+        td.width = w; td.height = h;
+        td.format = nvrhi::Format::RGBA32_FLOAT;   // 与 scene PSO hdrInfo 同格式（复用 pipelineSceneBack_）
+        td.isRenderTarget = true;
+        td.initialState = nvrhi::ResourceStates::ShaderResource;
+        td.keepInitialState = true;
+        td.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        td.debugName = "PipColor";
+        pipTex_ = dev->createTexture(td);
+        nvrhi::TextureDesc dd;
+        dd.width = w; dd.height = h;
+        dd.format = nvrhi::Format::D32;
+        dd.isRenderTarget = true;
+        dd.initialState = nvrhi::ResourceStates::DepthWrite;
+        dd.keepInitialState = true;
+        dd.setClearValue(nvrhi::Color(1.0f));
+        dd.debugName = "PipDepth";
+        pipDepth_ = dev->createTexture(dd);
+        if (!pipTex_ || !pipDepth_) {
+            nl::core::log::deviceError("pip", "createTexture failed for pip RT");
+            pipFailed_ = true; return;
+        }
+        nvrhi::FramebufferDesc fbd;
+        fbd.addColorAttachment(pipTex_);
+        fbd.setDepthAttachment(pipDepth_);
+        pipFb_ = dev->createFramebuffer(fbd);
+        if (!pipFb_) {
+            nl::core::log::deviceError("pip", "createFramebuffer failed");
+            pipFailed_ = true; return;
+        }
+    }
+
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    // 每 4 帧重画一次：skip 帧 = RT 保留旧内容，只声明 SRV 末态供 presentPip 采样。
+    const bool refresh = (pipFrameTick_++ % 4) == 0;
+    cmd->beginTrackingTextureState(pipTex_, allSub, nvrhi::ResourceStates::ShaderResource);
+    if (!refresh) {
+        pipTexSRV_ = true;
+        return;
+    }
+    cmd->clearTextureFloat(pipTex_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+    cmd->clearDepthStencilTexture(pipDepth_, nvrhi::TextureSubresourceSet(),
+                                  true, 1.0f, false, 0);
+    cmd->setTextureState(pipTex_, allSub, nvrhi::ResourceStates::RenderTarget);
+
+    // pipMvp 写进同一 constants_（主 pass/mirror 已完成，本帧不再画它们，无冲突）。
+    SceneConstants cb{};
+    std::memcpy(cb.mvp, params.pipMvp, sizeof(cb.mvp));
+    const float identity[16] = { 1.f,0.f,0.f,0.f, 0.f,1.f,0.f,0.f,
+                                 0.f,0.f,1.f,0.f, 0.f,0.f,0.f,1.f };
+    std::memcpy(cb.model, identity, sizeof(cb.model));
+    std::memcpy(cb.lightDir, params.lightDir, sizeof(cb.lightDir));
+    cmd->writeBuffer(constants_, &cb, sizeof(cb));
+
+    // 逐 batch 绘制（与 mirror 完全同款，只换 fb + viewport + mvp）。
+    const nvrhi::Viewport pView(static_cast<float>(w), static_cast<float>(h));
+    for (const SceneMeshBatch& b : sceneBatches_) {
+        nvrhi::GraphicsState bs;
+        bs.setPipeline(pipelineSceneBack_)
+          .setFramebuffer(pipFb_)
+          .addBindingSet(b.set)
+          .addVertexBuffer(nvrhi::VertexBufferBinding()
+              .setBuffer(b.vb).setSlot(0).setOffset(0))
+          .setIndexBuffer(nvrhi::IndexBufferBinding()
+              .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+        bs.viewport.addViewportAndScissorRect(pView);
+        cmd->setGraphicsState(bs);
+        nvrhi::DrawArguments args;
+        args.setVertexCount(b.indexCount).setInstanceCount(b.instanceCount);
+        noteDraw();
+        cmd->drawIndexed(args);
+    }
+    pipTexSRV_ = false;   // 本列表末态 = RenderTarget（presentPip 会切回 SRV）
+    static bool pipLogged = false;
+    if (!pipLogged) {
+        pipLogged = true;
+        nl::core::log::infoCh("pip", "pip pass ready: ", w, "x", h,
+                              " batches=", sceneBatches_.size());
+    }
+}
+
+void Scene::presentPip(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
+                       const nvrhi::Viewport& fullViewport) {
+    // 调用守卫在 backend（仅 frame.pipEnable 时调）；本函数只查资源就绪。
+    if (!pipTex_ || !pipFb_ || !framebuffer || pipFailed_) return;
+    nvrhi::IDevice* dev = t0Device_ ? t0Device_ : rtDevice_;
+    if (!dev) return;
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    // pipTex_ 末态：drawPip 收尾是 RenderTarget（或 refresh-skip 帧已是 SRV）
+    // → 统一切 SRV 供 blit 采样。refresh-skip 帧重复 setTextureState 同态无害。
+    cmd->setTextureState(pipTex_, allSub, nvrhi::ResourceStates::ShaderResource);
+    pipTexSRV_ = true;
+
+    // shader/sampler 懒建与 presentMirror 同款（pip 可独立于 mirror 启用；
+    // 两者都开时首个 present 槽完成懒建，另一槽直接复用已就绪资源）。
+    if (!psMirror_ || !vsRtPresent_) {
+        std::vector<std::uint8_t> pb, vb;
+        const std::string psPath = nl::core::paths::shaderDir() + "/rt.psmirror." + shaderSuffix_;
+        if (!readFileBytes(psPath.c_str(), pb)) {
+            nl::core::log::deviceError("pip", "failed to load rt.psmirror");
+            pipFailed_ = true; return;
+        }
+        nvrhi::ShaderDesc sd;
+        sd.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        if (!psMirror_) psMirror_ = dev->createShader(sd, pb.data(), pb.size());
+        if (!vsRtPresent_) {
+            const std::string vsPath = nl::core::paths::shaderDir() + "/rt.vsrtpresent." + shaderSuffix_;
+            if (readFileBytes(vsPath.c_str(), vb)) {
+                sd.setShaderType(nvrhi::ShaderType::Vertex);
+                vsRtPresent_ = dev->createShader(sd, vb.data(), vb.size());
+            }
+        }
+        if (!psMirror_ || !vsRtPresent_) {
+            nl::core::log::deviceError("pip", "createShader failed"); pipFailed_ = true; return;
+        }
+    }
+    if (!mirrorSampler_) {
+        nvrhi::SamplerDesc samDesc;
+        samDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);
+        mirrorSampler_ = dev->createSampler(samDesc);
+        if (!mirrorSampler_) { pipFailed_ = true; return; }
+    }
+    if (!mirrorPresentLayout_) {
+        nvrhi::BindingLayoutDesc ld;
+        ld.setVisibility(nvrhi::ShaderType::All)
+          .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+          .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        mirrorPresentLayout_ = dev->createBindingLayout(ld);
+        if (!mirrorPresentLayout_) { pipFailed_ = true; return; }
+    }
+    if (!pipPresentSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, pipTex_))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, mirrorSampler_));
+        pipPresentSet_ = dev->createBindingSet(sd, mirrorPresentLayout_);
+        if (!pipPresentSet_) {
+            // pipTex_ 换了句柄（resize 重建）→ set 要跟着重建：先清再建。
+            pipPresentSet_ = nullptr;
+            sd = nvrhi::BindingSetDesc();
+            sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, pipTex_))
+              .addItem(nvrhi::BindingSetItem::Sampler(0, mirrorSampler_));
+            pipPresentSet_ = dev->createBindingSet(sd, mirrorPresentLayout_);
+            if (!pipPresentSet_) { pipFailed_ = true; return; }
+        }
+    }
+    if (!pipPresentPSO_) {
+        const nvrhi::FramebufferInfo info = framebuffer->getFramebufferInfo();
+        nvrhi::GraphicsPipelineDesc pd;
+        pd.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+          .setVertexShader(vsRtPresent_)
+          .setFragmentShader(psMirror_)
+          .addBindingLayout(mirrorPresentLayout_);
+        pd.renderState.rasterState
+          .setFrontCounterClockwise(true)
+          .setFillMode(nvrhi::RasterFillMode::Solid)
+          .setCullMode(nvrhi::RasterCullMode::None);
+        pd.renderState.depthStencilState.disableDepthTest().disableDepthWrite().disableStencil();
+        pipPresentPSO_ = dev->createGraphicsPipeline(pd, info);
+        if (!pipPresentPSO_) { pipFailed_ = true; return; }
+    }
+    nvrhi::GraphicsState gs;
+    gs.setPipeline(pipPresentPSO_).setFramebuffer(framebuffer).addBindingSet(pipPresentSet_);
+    // 右上角贴片 = 视口 1/4 × 1/4，留 2% 边距（mirror 占右下，PiP 放右上避让）。
+    // NVRHI Viewport 的 y 向下增大（minY=屏幕顶），故顶边 = minY 一侧。
+    const float w = fullViewport.maxX - fullViewport.minX;
+    const float h = fullViewport.maxY - fullViewport.minY;
+    const float mw = w * 0.25f, mh = h * 0.25f;
+    const float mx0 = fullViewport.maxX - mw - w * 0.02f;
+    const float my0 = fullViewport.minY + h * 0.02f;
+    const nvrhi::Viewport corner(mx0, mx0 + mw, my0, my0 + mh, 0.0f, 1.0f);
+    gs.viewport.addViewportAndScissorRect(corner);
+    cmd->setGraphicsState(gs);
+    nvrhi::DrawArguments vargs; vargs.setVertexCount(4);
+    noteDraw();
+    cmd->draw(vargs);
+}
+
+void Scene::shutdownPip() {
+    // device 存活期释放（S15 UAF）；只清 PiP 私有资源——psMirror_/vsRtPresent_/
+    // mirrorSampler_/mirrorPresentLayout_ 归 shutdownMirror 管（共用，谁后析构
+    // 都一样：NVRHI handle 引用计数，PSO 持有自己的 shader 引用）。
+    pipPresentSet_ = nullptr;
+    pipPresentPSO_ = nullptr;
+    pipFb_ = nullptr;
+    pipTex_ = nullptr;
+    pipDepth_ = nullptr;
+    pipW_ = 0; pipH_ = 0;
+    pipTexSRV_ = false;
+    pipFailed_ = false;
+    pipFrameTick_ = 0;
+}
+
+// ============================================================================
 // M10.0（S10）：--mode probe-place —— 屏幕探针 cascade 布点（Q10-1/Q10-2 拍板
 // UE 口径）。复用面（S10-PLAN「复用决策」同 shadow/reference 口径）：
 //   * initVisbuf(pulling=true)：M7.1/7.2 全套 vis + 材质资源（M10.1 直光查表机器
@@ -11355,6 +11578,14 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                        viewport.maxY - viewport.minY, mirrorErr);
             if (!mirrorErr.empty()) nl::core::log::deviceError("mirror", mirrorErr);
         }
+        // M-GAME2：固定机位画中画二次绘制（mirror 之后覆写同一 constants_，
+        // 本帧不再画 mirror/主 pass；tonemap 前完成，present 阶段贴右上角）。
+        if (params.pipEnable) {
+            std::string pipErr;
+            drawPip(cmd, params, viewport.maxX - viewport.minX,
+                    viewport.maxY - viewport.minY, pipErr);
+            if (!pipErr.empty()) nl::core::log::deviceError("pip", pipErr);
+        }
         // T0 T2：HDR 场景色 → swapchain 直通合成（HUD/overlay 在其后叠加）。
         if (t0Active) {
             std::string tmErr;
@@ -13307,6 +13538,8 @@ void Scene::shutdown() {
     shutdownEcsScene();
     // M-RT0：后视镜 RT/present 资源（device 存活期释放，S15 UAF 纪律）。
     shutdownMirror();
+    // M-GAME2：固定机位画中画 RT/present 资源（同款纪律）。
+    shutdownPip();
     // M15.0：VSM 资源随场景一并清空。
     vsmPagePool_ = nullptr;
     vsmPageTable_ = nullptr;

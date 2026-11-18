@@ -106,6 +106,14 @@ struct FrameParams {
     // mirrorMvp 全零不读 → 既有模式/基线逐字节不变（同 bloom/godrays 旗标先例）。
     bool  mirrorEnable   = false;
     float mirrorMvp[16]  = {};   // 列主序 viewProj（后向相机）；仅 mirrorEnable 时消费
+    // M-GAME2（固定机位画中画）：pipEnable 开 = Scene 以 pipMvp（固定机位相机
+    // viewProj，game 侧算好）把 sceneBatches_ 再画一遍到独立半分辨率 RT（与
+    // mirror 平行的第二槽位，资源/管线各建一套，shader 复用 rt.psmirror），
+    // present 阶段 quad blit 到屏幕右上角（避开 mirror 右下）。每 4 帧重画一次
+    // RT（固定机位远景 + 确定性截图契约下视觉无损，省 3/4 第二遍场景开销）。
+    // 缺省关 = 整块不执行、pipMvp 全零不读 → 既有模式/基线逐字节不变。
+    bool  pipEnable      = false;
+    float pipMvp[16]     = {};   // 列主序 viewProj（固定机位相机）；仅 pipEnable 时消费
     float options[4]  = {};
     bool  cullBack    = true;   // false = 关背面剔除，能看到内壁
     // M0.8 调试着色 / 线框：缺省值 = M0.7 行为（textured + solid），历史基线不受影响。

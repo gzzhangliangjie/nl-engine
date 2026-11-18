@@ -16584,6 +16584,156 @@
      "command": "game.exe --traffic 1 --traffic-cars 100 --traffic-seed 15087 --cam free --cam-at -552.8,3408.8 --dist 220 --pitch -72 ..."
     }
    ]
+  },
+  {
+   "id": "pip0",
+   "name": "预设镜头 + 固定机位画中画（M-GAME2）：--preset N 一键机位切换（键 1~4）+ --pip N 画中画（键 5~8，右上角 1/4 贴片，mirror 平行第二槽位，每 4 帧节流重画）",
+   "tag": "pip-m0",
+   "exe": {
+    "dx12": "build/DX12/game.exe",
+    "vulkan": "build/VULKAN/game.exe"
+   },
+   "cases": [
+    {
+     "id": "selftest",
+     "name": "selftest：无头全链（分层路网 + 车流）",
+     "kind": "tool",
+     "exe": {
+      "dx12": "build/DX12/game.exe",
+      "vulkan": "build/VULKAN/game.exe"
+     },
+     "args": [
+      "--selftest"
+     ],
+     "expectExit": 0,
+     "expectLog": "game-m0 selftest: PASS",
+     "command": "game.exe --selftest"
+    },
+    {
+     "id": "preset-aerial",
+     "name": "预设镜头 1：高空全景（2600m 俯瞰路网+楼群；--preset 1 / 键 1）",
+     "kind": "image",
+     "note": "M-GAME2 渲染侧证据：机位表 kCamPresets（渲染空间=loadCity 减 cityCenter (555.78,-3437.80) 后）。机位 1/2/3 坐标复用 game-m2/m2/mlane0 卡已实拍验证值；机位 4 = CBD 南望实测。键位 1~4 主镜头切换（rawKeyDown 只读边沿）、5~8 PiP 开关；HUD mode 行带机位名。注意：广州塔 entity 渲染缺失为 M-CG1/CG2 遗留 bug（batch 44178 tri 已上传 GPU 但实例不显示），本轮挂账未修。",
+     "args": [
+      "--city",
+      "{root}/example/cg2-m0",
+      "--city-scene",
+      "city.scene.real.engine",
+      "--roadnet",
+      "roadnet.real.json",
+      "--signals",
+      "osm",
+      "--weather-seed",
+      "7",
+      "--weather-t",
+      "200",
+      "--sky-bg",
+      "--ground",
+      "--size",
+      "1280x720",
+      "--frames",
+      "8",
+      "--steps",
+      "240",
+      "--cam",
+      "chase",
+      "--preset",
+      "1",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectExit": 0,
+     "expectLog": "screenshot written",
+     "baselines": {
+      "dx12": "example/pip0/preset1.png",
+      "vulkan": "example/pip0/preset1-VULKAN.png"
+     },
+     "command": "game.exe --preset 1 --weather-seed 7 ... --screenshot {out}"
+    },
+    {
+     "id": "preset-cbd",
+     "name": "预设镜头 4：CBD 南望（180m 高朝北看珠江新城天际线；--preset 4 / 键 4）",
+     "kind": "image",
+     "args": [
+      "--city",
+      "{root}/example/cg2-m0",
+      "--city-scene",
+      "city.scene.real.engine",
+      "--roadnet",
+      "roadnet.real.json",
+      "--signals",
+      "osm",
+      "--weather-seed",
+      "7",
+      "--weather-t",
+      "200",
+      "--sky-bg",
+      "--ground",
+      "--size",
+      "1280x720",
+      "--frames",
+      "8",
+      "--steps",
+      "240",
+      "--cam",
+      "chase",
+      "--preset",
+      "4",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectExit": 0,
+     "expectLog": "screenshot written",
+     "baselines": {
+      "dx12": "example/pip0/preset4.png",
+      "vulkan": "example/pip0/preset4-VULKAN.png"
+     },
+     "command": "game.exe --preset 4 --weather-seed 7 ... --screenshot {out}"
+    },
+    {
+     "id": "pip-panel",
+     "name": "画中画验证：全景主镜头（机位 1）+ 右上角 2 号机位俯瞰贴片（--pip 2 / 键 6）",
+     "kind": "image",
+     "note": "M-GAME2 渲染器侧：Scene::drawPip/presentPip 与 mirror 平行的第二槽位（独立半分辨率 RGBA32F+D32 RT，复用 pipelineSceneBack_ + rt.psmirror 呈现），FrameParams pipEnable=false 缺省整块不进（既有基线逐字节不变）；RT 每 4 帧重画（skip 帧仍 beginTracking 保状态口径）；贴片右上角 1/4（mirror 占右下不冲突）；shutdownPip 进 shutdown 清单（S15 UAF 纪律）。",
+     "args": [
+      "--city",
+      "{root}/example/cg2-m0",
+      "--city-scene",
+      "city.scene.real.engine",
+      "--roadnet",
+      "roadnet.real.json",
+      "--signals",
+      "osm",
+      "--weather-seed",
+      "7",
+      "--weather-t",
+      "200",
+      "--sky-bg",
+      "--ground",
+      "--size",
+      "1280x720",
+      "--frames",
+      "8",
+      "--steps",
+      "240",
+      "--cam",
+      "chase",
+      "--preset",
+      "1",
+      "--pip",
+      "2",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectExit": 0,
+     "expectLog": "screenshot written",
+     "baselines": {
+      "dx12": "example/pip0/pip-demo.png",
+      "vulkan": "example/pip0/pip-demo-VULKAN.png"
+     },
+     "command": "game.exe --preset 1 --pip 2 --weather-seed 7 ... --screenshot {out}"
+    }
+   ]
   }
  ]
 }

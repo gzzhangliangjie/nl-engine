@@ -531,6 +531,11 @@ private:
             nvrhi::Viewport fullView(float(extent_.width), float(extent_.height));
             scene_.presentMirror(cmd, framebuffers_[vulkanImageIndex_], fullView);
         }
+        // M-GAME2：固定机位画中画右上角贴片（同 mirror 契约，DX12 平行段）。
+        if (frame.pipEnable && scene_.pipReady()) {
+            nvrhi::Viewport fullView(float(extent_.width), float(extent_.height));
+            scene_.presentPip(cmd, framebuffers_[vulkanImageIndex_], fullView);
+        }
         // M-UI0：RmlUi 叠加（画在 compare 之后、ImGui HUD 之前——ImGui 调试面板
         // 永远压顶；仅 rml 非空且 enabled 时生效，缺省零开销）。
         if (rml && rml->enabled && vulkanImageIndex_ < framebuffers_.size()
