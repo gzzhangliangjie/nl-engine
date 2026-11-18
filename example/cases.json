@@ -16779,8 +16779,8 @@
      "expectExit": 0,
      "expectLog": "screenshot written",
      "baselines": {
-      "dx12": "example/rdr-m0/cam1.png",
-      "vulkan": "example/rdr-m0/cam1-VULKAN.png"
+      "dx12": "example/rdr0/cam1.png",
+      "vulkan": "example/rdr0/cam1-VULKAN.png"
      },
      "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 1 ... --screenshot {out}"
     },
@@ -16818,8 +16818,8 @@
      "expectExit": 0,
      "expectLog": "screenshot written",
      "baselines": {
-      "dx12": "example/rdr-m0/cam2.png",
-      "vulkan": "example/rdr-m0/cam2-VULKAN.png"
+      "dx12": "example/rdr0/cam2.png",
+      "vulkan": "example/rdr0/cam2-VULKAN.png"
      },
      "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 2 ... --screenshot {out}"
     },
@@ -16857,8 +16857,8 @@
      "expectExit": 0,
      "expectLog": "screenshot written",
      "baselines": {
-      "dx12": "example/rdr-m0/cam3.png",
-      "vulkan": "example/rdr-m0/cam3-VULKAN.png"
+      "dx12": "example/rdr0/cam3.png",
+      "vulkan": "example/rdr0/cam3-VULKAN.png"
      },
      "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 3 ... --screenshot {out}"
     }
