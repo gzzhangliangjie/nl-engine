@@ -4539,4 +4539,21 @@
 - **street-traffic（未销，转专项）**：调研称"功能已实现 6/6 绿"，但实测 `NL_CMD_MAINREPO=1 python tools/regression.py --only game-m1` = **4/6（FAIL 2）**：selftest 双后端 + negative 双后端过，`street-traffic` 双后端 FAIL（dx12 392157 px / vulkan 392822 px，maxDelta 89/255）。差异 70% 像素、双后端同症、散布全画面（采样天空/建筑均变），基线拍于 2026-11-18 22:58、早于后续天气/tonemap/landcover 改动 → **高度疑似基线过期，但未自判重拍**（收口由人拍板）。证据 `build/regame-m1.log`、`build/regression/runs/game-m1-street-traffic-{dx12,vulkan}.png`。
 - **reverse-Z（已勘误销账，非问题）**：台账点名为"候选"，但 `:4297` 用户拍板做 M-DEPTH0+M-RD-LAYER 不含 reverse-Z；原判"深度精度=白噪点根因"被对照实验否掉，真因是 `mat4TRS` 的 R*S 写成 S*R（已修 `math.hpp:184-202`）；实际落地标准 Z + 门控 near（`camera.hpp:71-81` kNearGate=200）。**reverse-Z 从未立项，无需实现**。
 - **楼群稀疏（已勘误销账，数据现实）**：珠江新城仅 150 栋真楼（`:4236`），infill 后 1646 栋；取景构图失败已由 M-LM0 的 pivot 契约 + kMaxDist 500→3000 修复（`:4501-4506`）。少量 3 栋缺高度楼被 QEM 折叠属数据缺陷。要更密需扩 OSM bbox / 调 `real_city.py` infill，属数据工程非 bug。
-- **frustum 剔除异常（未定位，保持挂账）**：台账只列名无症状/根因，需用 `tools/frustum_check.py` 对指定机位做可见簇对照先复现，可能只是 aspect 口径差。
+- **frustum 剔除异常（已勘误销账，误报）**：2026-11-21 复现定性——`frustum_check.py` 四个离线断言（Suzanne 30/237 + 237/237、1M 球 19718/19718 + 1932/19718）全 MATCH，`s4.1-tools`/`s4.2-tools` 12/12 全绿；`s4.1`/`s4.2` GPU 用例中**无 HUD 卡（cull-front / dense-front-pair / dense-inside-none）全 bytes 绿**，唯带 HUD 的 `cull-inside-hud`/`dense-inside-hud` FAIL 544px。像素 diff 坐实差异 100% 落在 HUD 文本区 bbox `(23,43)-(293,67)`、场景区 0 差异，内容 = 第一行 stage 文字 `S8.2 ray query debug closure` → `S8.3 rear-view mirror render-to-texture pass`（`renderer.cpp:21` kStage bump）。`gl1/pause`/`scale2` 同症 544px。**根因 = kStage S8.2→S8.3（11-18）后 HUD 基线未重拍，非剔除 bug**；剔除机制（GPU readback==离线、pass-through 零像素影响）完好。4 张 HUD 基线归入基线重拍专项。
+
+---
+
+### M-CLEANUP2（2026-11-21）—— 基线重拍+锚清账专项：22 张过期基线重拍并复验转绿
+
+**范围**：M-CLEANUP1 实测定位的 11 个 case × 双后端 = 22 张基线，全部属「代码/资产已变、基线未重拍」的过期基线，非渲染 bug：
+- **4 张 HUD 卡**（s4.1/cull-inside-hud、s4.2/dense-inside-hud、gl1/pause、gl1/scale2）：差异 544px 全落 HUD 文本区 bbox，内容 = kStage S8.2→S8.3 的 stage 文案（M-RT0 后未重拍），场景区 0 差异。
+- **10 张 s8.3/mirror-scene + night-demo 五卡**（nd-dark/nd-night/nd-bloom/nd-full/nd-day-sky）：天气/tonemap/landcover 改动后基线过期。
+- **2 张 game-m1/street-traffic**：基线拍于 11-18 22:58，早于天气/tonemap/landcover（实测 392157/392822px、maxDelta89、70% 画面双端同症）。
+
+**做法**：新增 `tools/reshoot_cases.py <version>/<case> ...`，复用 showcase server 的 `exe_for/build_argv/validated_params/baseline_for` 同源口径，只重拍点名 case × 双后端（规避 `reshoot_ng1.py` 整版本覆写风险）；脚本只覆写不判 PASS/FAIL，收口由人拍板。旧基线备份至 `example/_backup-pre-baseline-reset-20261121/`（22 张）。
+
+**验收（双锚全绿）**：
+- 重拍：锚 `2026-11-21 19:46:41 reshoot-bases rc=0`，`done: 22/22 OK`，无 FAIL、无异常退出。
+- 复验：锚 `2026-11-21 19:51:37 verify-bases rc=0`，11/11 case 全部 `2/2 通过（bytes 2 / near 0 / FAIL 0）— ALL GREEN`。逐卡命令 `NL_CMD_MAINREPO=1 python tools/regression.py --only <version>/<case>`（`--only` 单值，不可叠加）。
+
+**挂账清账**：~~frustum 剔除异常~~（M-CLEANUP1 勘误=HUD 文本，本轮 4 卡重拍转绿）、~~game-m1/street-traffic~~（本轮重拍转绿）销账。**feat/game 全量闸 400/1266 FAIL 历史欠账仍未清**：本轮只清实测 11 卡，全量闸未复跑（m-sc4/5/6 并发 flake 单跑不复现、其余历史卡未逐卡确认），待「全量闸重拍+锚清账」专项并由人拍板。
