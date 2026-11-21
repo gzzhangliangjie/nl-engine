@@ -4526,4 +4526,15 @@
 
 **后台机制固化**：新建 `docs/BACKGROUND-TASK-GUIDE.md`（后台用法三件套 / R3-R5 闸 / 完成回调 / 8 条反面清单），AGENTS §9b 后挂指针。commit `eadedcd7`。教训核心：平台**支持**进程退出自动推通知（事件驱动，非定时器）；结果锚 + 结果文件是唯一权威，不依赖通知回路；判断卡没卡只看时间戳不看日志停在哪行；脚本只采集事实、收口由人拍板。
 
-**余挂账**：塔渲染缺失（verify-p3 疑似已消，待独立确认）；feat/game 全量闸 400/1266 FAIL 历史欠账（待「基线重拍+锚清账」专项）；game-m1 street-traffic；reverse-Z / frustum 剔除异常 / 楼群稀疏。
+**余挂账**：塔渲染缺失（verify-p3 疑似已消，待独立确认）；feat/game 全量闸 400/1266 FAIL 历史欠账（待「基线重拍+锚清账」专项）；~~game-m1 street-traffic~~ → **实测双后端 FAIL（2026-11-21），并入基线重拍专项，见下 M-CLEANUP1**；~~reverse-Z~~ / ~~楼群稀疏~~（已勘误销账，见 M-CLEANUP1）；frustum 剔除异常（未定位，待复现）。
+
+---
+
+### M-CLEANUP1（2026-11-21）—— 余挂账实地核查 + 勘误销账
+
+**核查方式**：四路只读调研 + game-m1 回归实测（并不像台账暗示的"已绿"）。
+
+- **street-traffic（未销，转专项）**：调研称"功能已实现 6/6 绿"，但实测 `NL_CMD_MAINREPO=1 python tools/regression.py --only game-m1` = **4/6（FAIL 2）**：selftest 双后端 + negative 双后端过，`street-traffic` 双后端 FAIL（dx12 392157 px / vulkan 392822 px，maxDelta 89/255）。差异 70% 像素、双后端同症、散布全画面（采样天空/建筑均变），基线拍于 2026-11-18 22:58、早于后续天气/tonemap/landcover 改动 → **高度疑似基线过期，但未自判重拍**（收口由人拍板）。证据 `build/regame-m1.log`、`build/regression/runs/game-m1-street-traffic-{dx12,vulkan}.png`。
+- **reverse-Z（已勘误销账，非问题）**：台账点名为"候选"，但 `:4297` 用户拍板做 M-DEPTH0+M-RD-LAYER 不含 reverse-Z；原判"深度精度=白噪点根因"被对照实验否掉，真因是 `mat4TRS` 的 R*S 写成 S*R（已修 `math.hpp:184-202`）；实际落地标准 Z + 门控 near（`camera.hpp:71-81` kNearGate=200）。**reverse-Z 从未立项，无需实现**。
+- **楼群稀疏（已勘误销账，数据现实）**：珠江新城仅 150 栋真楼（`:4236`），infill 后 1646 栋；取景构图失败已由 M-LM0 的 pivot 契约 + kMaxDist 500→3000 修复（`:4501-4506`）。少量 3 栋缺高度楼被 QEM 折叠属数据缺陷。要更密需扩 OSM bbox / 调 `real_city.py` infill，属数据工程非 bug。
+- **frustum 剔除异常（未定位，保持挂账）**：台账只列名无症状/根因，需用 `tools/frustum_check.py` 对指定机位做可见簇对照先复现，可能只是 aspect 口径差。
