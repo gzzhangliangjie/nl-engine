@@ -4487,3 +4487,31 @@
 - **stride 384 vs 300 虚惊**：game 强制 water=on 的水体伪簇（kTrisPerCluster=128）抬高 maxTriCount，非文件差异。
 
 **挂账**：pulling segfault（退出段错误，s7.1 4 FAIL，先在）；ECS 动态遮挡（SV_Depth 回退后暂靠 ECS 自身深度）；塔渲染缺失（并链后由 nanite 链消观感）；全量 400 FAIL 历史欠账（见 M-GAME2 条）。
+
+## LM M-LM0 — 广州城可见性：pivot 契约 + origin sidecar 唯一权威（主线 master，2026-11-21，tag `lm-m0`）
+
+**起因**：用户点破「道路是优先级最高的 这是开车玩法！！！」——rdr0 三机位全灰/道路不可见。三层根因逐层实锤（每层都造一层假 FAIL）：
+
+**根因链**：
+- ① **ng1 pulling-city 空图**：全城 nmesh recentre 后原点=全城 OSM 楼 bbox 中心，恰落无楼区（0~600m 环顶点 0%，密度峰 6~15km/15~60km）；viewer 轨道相机 pivot 恒为模型原点 + kMaxDist=500 无法构图。
+- ② **rdr0 回归全 FAIL（第一层）**：方案 B 重烘 glb 漏 `--ground-texture` → terrain 槽 baseColor 退 1×1 纯色（M-NG1 landcover 4096² 丢失）；且水面白→江水蓝是 M-LM0 有意修改（city2nanite.py `water_gz [0.11,0.21,0.36]`=1c365c）→ 旧基线 M-NG1 白水时代过期。
+- ③ **重拍后回归仍 FAIL（真凶）**：game 读 origin sidecar 用 **cwd 相对路径**——regression 以 cwd=build/DX12 启动 → sidecar 静默 miss → fallback 复算低 bit 漂移 → 全城亚像素偏移（21 万像素边缘假 FAIL，水 SSR 反射连锁翻转）。
+
+**落码**：
+- `core/include/nl/core/camera.hpp` + `core/src/camera.cpp`：OrbitCamera pivot 契约（`pivotX_/pivotZ_` + `setPivot(x,z)`，NaN/Inf 静默忽略；eye/center/viewProjection/view/eyePosition 五处同源；pivot=(0,0) 逐位兼容）；**kMaxDist 500→3000**（影响面核过零波及）；cameraSelfTest 补 pivot 三断言。
+- `viewer/camera_mode.hpp` + `viewer/main.cpp`：`--pivot x,z` CLI（未知参数本被静默忽略——顺手删用例死参数 `--far 4000`，viewer 无此参数，远平面=max(kFar,dist*3) 自适应）。
+- `game/main.cpp`：naniteOrigin sidecar 读取改 **`paths::meshletDir()/assetDir()` exe 相对双目录**（原 cwd 相对版本是方案 B「sidecar 唯一权威」的潜伏破口）。
+- `scripts/city2nanite.py`：烘焙写出 `<out>.origin.json` sidecar（recentre 值随资产携带）+ world-planar UV 加回 (cx,cz)；`scripts/landmarks_to_nanite.py` 新增（lm 轨读 city glb sidecar 透传）。
+- `example/cases.json`：pulling-city 机位定案（`--pivot -520,-17250` = nmesh 局部 y>20 顶点 250m 格直方图连片密度峰，`--dist 2600 --pitch 55` 与 game aerial 同尺度）+ dag 数字更新。
+- 资产：city_gz_full / _lm 全链两树同步（glb+nmesh+lod0~8+sidecar；主仓曾缺 lod3~8 与 Nov21 版链）；rdr0 cam1~3 + ng1-city 基线重拍 ×8（双后端）。
+
+**验证**：ctest 184×2=368 全绿（repeat until-pass:3）；回归 rdr0 6/6 + ng1 4/4 bytes 绿（dag acyclic PASS）；selftest 16/16；DUAL_BUILD_OK×3 轮。
+
+**踩坑**：
+- ① **cwd 相对资产读取**：手跑 cwd=仓库根 sha 恒定、regression 恒另一值 → cwd 二分三点头（root/build/dx12）锁定。任何「exe 读工作区资产」路径必须走 paths:: exe 相对，不许裸 `"assets/..."`。
+- ② **`--ground-slot` 必须带 `.glb` 后缀**：city2nanite.py `name==ground_slot` 精确匹配，extras 元素名带后缀；传 `terrain_gz` 静默不生效（烘焙绿但贴图没进）。
+- ③ **`tools/regression.py --only` 只收一个值**（后者覆盖前者）——`--only a --only b` 实际只跑 b。
+- ④ **selftest 断言插入坑**：在既有断言组中间插新断言前，先核对前段是否改了相机状态（aspect 测试段改 1.0 没恢复，pivot=0 还原断言必假 FAIL）。
+- ⑤ **glb 材质核验用 PNG 头解析**（IHDR/IDAT+像素 dump），别用 image.uri 猜；1×1 纯色 vs 4096² 是 landcover 是否在场的判据。
+
+**挂账**：lm glb terrain 槽 1×1（其用例基线自洽已绿，同坑待补烘）；pulling 退出 segfault（既有）；塔渲染缺失疑似顺带修复（verify-p3 三塔可见）。
