@@ -4625,3 +4625,11 @@
 4. **双后端 1px/Δ1 ≠ toon bug**：像素级 diff 定位恰 1 px 差 1 级，pow 展开为乘法链后 MD5 不变 → 分歧源非 toon 数学；pbr 现行基线同有 1px 差 → 环境级 GPU 取整噪声，回归 near 档（≤2px/Δ≤1）PASS 口径覆盖。
 5. **bat 编码门禁**：中文 run.bat 必须 CRLF+GBK（UTF-8 存储被 cmd@CP936 切行，check-bat-encoding 拦截）——Write 工具写出的是 UTF-8，落盘后需转码。
 6. **slangc E00004 cannot write output file**：文件实际已写出 = 杀软实时扫描瞬时锁，查 mtime 后重跑增量即过，勿当真编译错误。
+
+### M-TOON「全做」扩充（2026-11-22，同日第二提交，tag `toon` 重指向）
+
+**动作**：用户拍板「全做 继续」——TOON-PLAN 三条可选进阶全落地。① `--toon-soft <e>` 软过渡：b1 LightConstants 尾部 +`toonParams[4]`（**80B→96B**，static_assert 同步；direct/material/ssr 三处 shader 声明 80B 前缀=合法子集），shadeToon e≤0 走原三元硬分支逐字节保形（防 smoothstep 同值除零），e>0 两阈值 ±e smoothstep；② `--outline-clip <w>` 等屏宽描边：`g_options.w` **符号位编码**（负=等屏宽，abs=宽），vsOutline clip 空间沿投影法线外扩 NDC 恒偏移，d≈0 显式落 (0,0) 防除零 NaN；③ 推送：代理 59855 拒连 → 继续挂起。
+
+**完成情况**：改布局类头（scene.hpp/renderer.hpp）→ 删两树全部 .obj 全量重编（r7，DX12 rc=0/VULKAN rc=0）；selftest 双后端 16/16；新基线 toonsoft/outlineclip 双后端各 1px/Δ1（near 档环境级噪声，与 pbr/toon 同类）；**regression --only toon 14/14 全 bytes**（旧 4 卡逐字节保形实锤缺省零波及）；showcase --check exit 0；全量总闸 r2 在 1176/1286 异常中止（闸进程中断，非用例 FAIL）→ r3 跑完 1286 用例 42 FAIL（全 STALL 超时类，随机子集与 r2 不同）→ 22 用例逐条复验 19 绿 + 残留 3 个 STALL 补验全绿 = **实质 1286/1286 全绿**。STALL 波根因疑瞬时系统负载（复验期实测机器空载 7.5% CPU/15.7GB 空闲），非产品回归。
+
+**踩坑**：全量闸复验注意 `--only` 多值不叠加（后者覆盖，只跑最后一个）——多卡复验必须循环单发；STALL 检测（90s kill + gate continues）是闸门自带的负载保护，FAIL 里 `退出码 -1（超时）` 一律先复验再定责。

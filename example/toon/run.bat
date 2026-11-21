@@ -4,7 +4,9 @@ rem ==== toon successful cases (穿插项：卡通着色 ramp + 描边) ==================
 rem shading mode 6 = toon（三段阶梯漫反射 0.35/0.70/1.0 + Blinn-Phong 二值高光
 rem + rim，阈值写死 shader 常数；b1 LightConstants 与 pbr 共享）。
 rem --outline <w> = 背面外扩描边壳（世界空间等宽，CullMode::Front，先画写深度）。
-rem usage: run.bat [all^|toon^|outline^|hud^|textured^|selftest]
+rem --outline-clip <w> = 等屏宽描边（g_options.w 符号位编码，NDC 偏移恒定）。
+rem --toon-soft <e> = 色阶软过渡半宽（b1.toonParams.x，0 = 硬阶梯保形）。
+rem usage: run.bat [all^|toon^|outline^|toonsoft^|outlineclip^|hud^|textured^|selftest]
 set "ROOT=%~dp0..\.."
 set "OUT=%ROOT%\build\showcase\runs"
 if not exist "%OUT%" mkdir "%OUT%"
@@ -16,16 +18,20 @@ set "CASE=%~1"
 if "%CASE%"=="" set "CASE=all"
 if /i "%CASE%"=="toon" goto toon
 if /i "%CASE%"=="outline" goto outline
+if /i "%CASE%"=="toonsoft" goto toonsoft
+if /i "%CASE%"=="outlineclip" goto outlineclip
 if /i "%CASE%"=="hud" goto hud
 if /i "%CASE%"=="textured" goto textured
 if /i "%CASE%"=="selftest" goto selftest
 if /i "%CASE%"=="all" goto all
-echo usage: run.bat [all^|toon^|outline^|hud^|textured^|selftest]
+echo usage: run.bat [all^|toon^|outline^|toonsoft^|outlineclip^|hud^|textured^|selftest]
 exit /b 1
 
 :all
 call :toon || exit /b 1
 call :outline || exit /b 1
+call :toonsoft || exit /b 1
+call :outlineclip || exit /b 1
 call :hud || exit /b 1
 call :textured || exit /b 1
 call :selftest || exit /b 1
@@ -45,6 +51,22 @@ echo === toon 描边对照：--outline 0.02（背面外扩壳，近黑轮廓线） ===
 "%VK%" --screenshot "%OUT%\toon-outline-VULKAN.png" --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --cull back --shading toon --outline 0.02 || exit /b 1
 echo expected: 轮廓一圈近黑描边，宽度随距离缩小（等世界宽预期）；内侧无
 echo           描边残留（outline 先画写深度、正常面后画盖掉的顺序契约）
+exit /b 0
+
+:toonsoft
+echo === toon 软过渡：--toon-soft 0.12（阈值两侧 smoothstep 半宽混合） ===
+"%DX%" --screenshot "%OUT%\toon-toonsoft-DX12.png" --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --cull back --shading toon --toon-soft 0.12 || exit /b 1
+"%VK%" --screenshot "%OUT%\toon-toonsoft-VULKAN.png" --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --cull back --shading toon --toon-soft 0.12 || exit /b 1
+echo expected: 三档色阶仍在但边界变柔（0.12 半宽渐变带）；不传 --toon-soft
+echo           时走硬阶梯分支逐字节保形
+exit /b 0
+
+:outlineclip
+echo === toon 等屏宽描边：--outline-clip 0.02（NDC 偏移恒定，与视距无关） ===
+"%DX%" --screenshot "%OUT%\toon-outlineclip-DX12.png" --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --cull back --shading toon --outline-clip 0.02 || exit /b 1
+"%VK%" --screenshot "%OUT%\toon-outlineclip-VULKAN.png" --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --cull back --shading toon --outline-clip 0.02 || exit /b 1
+echo expected: 轮廓一圈近黑描边，与 --outline 同机位下宽度可比（960 宽下
+echo           NDC 0.02 ≈ 9.6px）；远近距离恒定（等屏宽语义）
 exit /b 0
 
 :hud

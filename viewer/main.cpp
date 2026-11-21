@@ -309,6 +309,8 @@ struct Options {
     int  shading    = 0;      // M0.8：0 textured / 1 normal / 2 uv / 3 tri-id；M1.3：4 cluster（N 键 / HUD combo）；toon：6
     bool wireframe  = false;  // M0.8：线框（V 键 / --wireframe / HUD 复选框）
     float outlineWidth = 0.0f;  // toon 穿插项：描边壳宽度（--outline <w>，0 = 关）
+    bool  outlineScreen = false; // toon 全做：等屏宽描边（--outline-clip <w>，与 --outline 后到者生效）
+    float toonSoft = 0.0f;       // toon 全做：色阶软过渡半宽 e（--toon-soft <e>，0 = 硬阶梯保形）
     bool shadingSet = false;  // 用户显式给了 --shading（lod 模式的缺省着色不同）
     bool pbrNaive   = false;  // pbr-direct：--pbr-naive 对照开关（跳过 sRGB->linear，验收证据用）
     bool probeAdaptiveDots = false; // M14C1：--probe-adaptive-dots（adaptive 模式
@@ -546,6 +548,29 @@ Options parseArgs(int argc, char** argv) {
                 std::exit(1);
             }
             o.outlineWidth = static_cast<float>(w);
+        }
+        else if (a == "--outline-clip" && i + 1 < argc) {                  // toon 全做：等屏宽描边
+            const std::string v = argv[++i];
+            char* end = nullptr;
+            const double w = std::strtod(v.c_str(), &end);
+            if (!end || *end != '\0' || w < 0.0 || w > 1.0) {
+                std::cerr << "invalid --outline-clip '" << v
+                          << "' (expected width in [0,1], clip-space units; NDC offset = w)\n";
+                std::exit(1);
+            }
+            o.outlineWidth = static_cast<float>(w);
+            o.outlineScreen = true;
+        }
+        else if (a == "--toon-soft" && i + 1 < argc) {                     // toon 全做：色阶软过渡半宽
+            const std::string v = argv[++i];
+            char* end = nullptr;
+            const double e = std::strtod(v.c_str(), &end);
+            if (!end || *end != '\0' || e < 0.0 || e >= 0.5) {
+                std::cerr << "invalid --toon-soft '" << v
+                          << "' (expected softness in [0,0.5); 0 = hard steps)\n";
+                std::exit(1);
+            }
+            o.toonSoft = static_cast<float>(e);
         }
     }
     for (int i = 1; i < argc; ++i) {
@@ -4340,6 +4365,8 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         // toon 穿插项：描边壳宽度（--outline 缺省 0 = 关；FrameParams 尾部字段，
         // Scene::draw 直画路径消费，其他模式不读）。
         fp.outlineWidth = o.outlineWidth;
+        fp.outlineScreen = o.outlineScreen;
+        fp.toonSoft = o.toonSoft;
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
         fp.bloomThreshold = static_cast<float>(o.bloomThreshold);
@@ -7077,6 +7104,12 @@ void printUsage() {
               << "                                     or by global triangle id (default cluster)\n"
               << "  viewer.exe --shading <name>        textured | normal | uv | tri-id | pbr | toon (default textured;\n"
               << "                                     N key cycles 0..3; pbr = Cook-Torrance direct light)\n"
+              << "  viewer.exe --outline <w>           toon outline shell width in world units ([0,1]; 0 = off;\n"
+              << "                                     constant world width — shrinks with distance)\n"
+              << "  viewer.exe --outline-clip <w>      toon outline with constant on-screen width (clip-space;\n"
+              << "                                     NDC offset = w regardless of distance; overrides --outline)\n"
+              << "  viewer.exe --toon-soft <e>         toon ramp soft transition half-width ([0,0.5);\n"
+              << "                                     0 = hard 3-step bands, default)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"

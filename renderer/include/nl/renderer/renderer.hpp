@@ -151,6 +151,13 @@ struct FrameParams {
     // vsOutline 读；0 = 描边关 = 整段不执行，g_options.w 原样带过（--vsm-rayref
     // 的 fp.options[3] 不受影响），既有用例 bytes 保形。
     float outlineWidth = 0.0f;
+    // toon 穿插项「全做」扩充（2026-11-22）：outlineScreen = 描边等屏宽模式
+    // （Scene::draw 对 options.w 写负值做符号位编码，shader abs 取宽）；缺省
+    // false = 等世界宽（tag `toon` 原语义，基线保形）。toonSoft = 色阶软过渡
+    // 半宽 e ∈ [0,0.5)，经 b1 LightConstants.toonParams.x 下发；缺省 0 = 硬
+    // 三元阶梯（逐字节保形，shader 走原分支不用 smoothstep(同值) 防除零）。
+    bool  outlineScreen = false;
+    float toonSoft      = 0.0f;
 
     // M6.0：Hi-Z 金字塔可视化查看的 mip 层号（hiz 模式消费；0 = mip0 原始深度，
     // 其他模式不读，缺省无副作用）。层级可视化由 GPU 覆盖层绘制，HUD 滑条选层。

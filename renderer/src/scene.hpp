@@ -54,8 +54,10 @@ struct LightConstants {
     float cameraPos[4];        // xyz = 世界空间相机位置（FrameParams.eye）
     float baseColorFactor[4];  // glTF baseColorFactor
     float mrFactor[4];         // x = metallicFactor，y = roughnessFactor，z = pbr-naive 对照开关
+    float toonParams[4];       // toon 穿插项追加（2026-11-22 全做）：x = 色阶软过渡半宽 e（[0,0.5)，0=硬阶梯保形）；yzw 预留。注意：
+                               // direct.slang/material.slang 仍声明 80B 前缀（合法：声明范围 ≤ 缓冲即可）
 };
-static_assert(sizeof(LightConstants) == 80, "cbuffer layout must match shader");
+static_assert(sizeof(LightConstants) == 96, "cbuffer layout must match shader");
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
 // visbuf_common.slangh——两处 static_assert 锁 32B，漂移编译期就爆）。

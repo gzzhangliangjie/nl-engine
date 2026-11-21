@@ -78,3 +78,13 @@
 - 双后端间 1px/Δ1 属 near 档 GPU 取整噪声（pbr 现行基线同档；回归 near=PASS 口径）。
 - 退出段错误（Vulkan）系本穿插项引入，已在收口前修复，非环境既象（首拍误判为环境级，shutdown 清单补齐后 cull/normal/toon 全 exit=0）。
 - 全量总闸：见 MILESTONES M-TOON 条目（tag 放行闸）。
+
+## 「全做」扩充（2026-11-22，tag `toon` 之上追加，用户拍板「全做 继续」）
+
+计划页三条可选进阶全部落地：
+
+1. **`--toon-soft <e>` 色阶软过渡**：b1 LightConstants 尾部追加 `toonParams[4]`（80B→96B，static_assert 同步；direct/material/ssr 三处 shader 仍声明 80B 前缀 = 合法子集，声明范围 ≤ 缓冲即可）。`shadeToon()` 里 e≤0 走原三元硬阶梯分支（逐字节保形；不用 smoothstep(同值,同值)——除零 NaN）；e>0 时两个阈值各取 ±e 半宽 smoothstep 混合（0.35/0.70/1.0 档位不变）。
+2. **`--outline-clip <w>` 等屏宽描边**：`g_options.w` 符号位编码（负=等屏宽，abs=宽；CPU FrameParams.outlineWidth 恒正值）。vsOutline 里 w<0 分支：clip 空间沿投影法线方向外扩，NDC 偏移恒 = |w| 与视距无关；法线近平行视线（d≈0）显式分支落 (0,0) 防除零 NaN。与 `--outline` 后到者生效（同一 CPU 字段）。
+3. **推送**：代理端口每会话漂移 + 本轮 59855 拒连 → `toon` tag + feat/game 批次推送继续挂起（core.sshCommand 旧端口 61314 已失效，推前须按当时 $http_proxy 重写）。
+
+验收：缺省值（不传新旗标）既有 toon/outline/hud/textured 基线逐字节保形（e=0 硬分支 + w>0 原外扩路径）；新增 toonsoft/outlineclip 两卡双后端基线 + regression --only toon 扩至 7 卡。

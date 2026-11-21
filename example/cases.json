@@ -16870,7 +16870,7 @@
    "name": "卡通着色 ramp + 描边（穿插项）",
    "tag": "toon",
    "date": "2026-11-22",
-   "summary": "穿插项（docs/s0/TOON-PLAN.md，2026-11-07 预写 + 2026-11-22 开工勘误 4 处）：model.slang 新增 shading mode 6 = toon（三段阶梯漫反射 NdotL 阈值 0.0/0.5/0.85 → 0.35/0.70/1.0 + Blinn-Phong pow32 step0.5 二值高光 + rim pow(1-NdotV,3)，阈值全部写死 shader 常数保确定性；高光/rim 的 pow 展开为 IEEE 乘法链（DXIL/SPIR-V fast-math 重写有 1-ULP 分歧）；b1 LightConstants 与 pbr 共享，只编译进 psMain）。描边 = vsOutline/psOutline 背面外扩壳（世界空间等宽，宽度走 g_options.w，RasterCullMode::Front，先画写深度正常面后盖内侧）；--outline <w> 与 --shading toon 正交。kStage 保持 S8.3 不 bump（M9.0 先例：bump 波及全量 HUD 基线重拍，代价不成比例）。",
+   "summary": "穿插项（docs/s0/TOON-PLAN.md，2026-11-07 预写 + 2026-11-22 开工勘误 4 处）：model.slang 新增 shading mode 6 = toon（三段阶梯漫反射 NdotL 阈值 0.0/0.5/0.85 → 0.35/0.70/1.0 + Blinn-Phong pow32 step0.5 二值高光 + rim pow(1-NdotV,3)，阈值全部写死 shader 常数保确定性；高光/rim 的 pow 展开为 IEEE 乘法链（DXIL/SPIR-V fast-math 重写有 1-ULP 分歧）；b1 LightConstants 与 pbr 共享，只编译进 psMain）。描边 = vsOutline/psOutline 背面外扩壳（世界空间等宽，宽度走 g_options.w，RasterCullMode::Front，先画写深度正常面后盖内侧）；--outline <w> 与 --shading toon 正交。kStage 保持 S8.3 不 bump（M9.0 先例：bump 波及全量 HUD 基线重拍，代价不成比例）。「全做」扩充（2026-11-22）：--toon-soft 软过渡（b1 尾部 toonParams.x，80B→96B）+ --outline-clip 等屏宽描边（g_options.w 符号位编码），缺省值逐字节保形。",
    "acceptance": [
     "--shading toon（含 --outline 0.02 开/关）双后端 deviceErrors=0、调试层零输出；各后端 vs 基线 bytes 档，双后端间 1px/Δ1 属 near 档 GPU 取整噪声（与 pbr 现行基线同档，回归 near=PASS）",
     "不带新参数行为不变：textured 基线 MD5 7e528087… 与 m0.4 冻结基线逐字节一致（双后端），selftest 全过（产物 180/180）",
@@ -17016,6 +17016,72 @@
      "expectLog": "SELFTEST PASS",
      "command": "viewer.exe --selftest",
      "script": "example/toon/run.bat selftest"
+    },
+    {
+     "id": "toonsoft",
+     "name": "软过渡：--toon-soft 0.12（smoothstep 半宽混合）",
+     "kind": "pair",
+     "note": "三档色阶仍在但边界变柔（0.12 半宽渐变带）；b1 LightConstants 尾部 toonParams.x 下发，缺省 0 走硬阶梯三元分支逐字节保形（不用 smoothstep(同值,同值) 防除零 NaN）。",
+     "baselines": {
+      "dx12": "example/toon/toonsoft-dx12.png",
+      "vulkan": "example/toon/toonsoft-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--cull",
+      "back",
+      "--shading",
+      "toon",
+      "--toon-soft",
+      "0.12"
+     ],
+     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --cull back --shading toon --toon-soft 0.12",
+     "script": "example/toon/run.bat toonsoft"
+    },
+    {
+     "id": "outlineclip",
+     "name": "等屏宽描边：--outline-clip 0.02（NDC 偏移恒定）",
+     "kind": "pair",
+     "note": "g_options.w 符号位编码（负=等屏宽，abs=宽）：clip 空间沿投影法线方向外扩，NDC 偏移恒 = w 与视距无关；法线近平行视线时显式分支落 (0,0) 防除零 NaN。",
+     "baselines": {
+      "dx12": "example/toon/outlineclip-dx12.png",
+      "vulkan": "example/toon/outlineclip-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--cull",
+      "back",
+      "--shading",
+      "toon",
+      "--outline-clip",
+      "0.02"
+     ],
+     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --cull back --shading toon --outline-clip 0.02",
+     "script": "example/toon/run.bat outlineclip"
     }
    ]
   }

@@ -12430,7 +12430,10 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     std::memcpy(cb.options + 1, params.options, sizeof(cb.options) - sizeof(float));
     // toon 穿插项：outlineWidth>0 时把描边宽度写进 g_options.w（vsOutline 消费）。
     // 0 = 描边关，g_options.w 原样带过（--vsm-rayref 的 fp.options[3] 不受影响）。
-    if (params.outlineWidth > 0.0f) cb.options[3] = params.outlineWidth;
+    // toon 全做扩充：符号位编码描边模式——w>0 等世界宽（tag `toon` 原语义），
+    // w<0 等屏宽（--outline-clip，shader abs 取宽、NDC 偏移恒定）。
+    if (params.outlineWidth > 0.0f)
+        cb.options[3] = params.outlineScreen ? -params.outlineWidth : params.outlineWidth;
     cmd->writeBuffer(constants_, &cb, sizeof(cb));   // volatile CB 每帧写一版（maxVersions=16）
 
     // pbr-direct：b1 LightConstants 同款 volatile 每帧写。M7.2：per-prim 批次
@@ -12455,6 +12458,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.cameraPos[2] = params.eye[2];
         lc.mrFactor[1] = 1.0f;   // roughness=1 / metallic=0（skin dummy MR 同款）
         lc.mrFactor[2] = params.options[0];
+        lc.toonParams[0] = params.toonSoft;   // toon 软过渡半宽（psMain mode6 消费）
         cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
     }
     for (const ModelPrimBatch& b : modelBatches_) {
@@ -12473,6 +12477,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.mrFactor[0] = b.metallicFactor;
         lc.mrFactor[1] = b.roughnessFactor;
         lc.mrFactor[2] = params.options[0];
+        lc.toonParams[0] = params.toonSoft;   // toon 软过渡半宽（psMain mode6 消费）
         cmd->writeBuffer(b.lightConstants, &lc, sizeof(lc));
     }
 

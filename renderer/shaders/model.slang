@@ -45,8 +45,11 @@ cbuffer SceneConstants : register(b0)
     float4   g_options;    // x = shading mode (0 textured / 1 normal / 2 uv / 3 tri-id / 4 cluster / 5 pbr)
 };
 
-// pbr-direct: light/material constants, 80 B (5 x float4). Kept out of
-// SceneConstants on purpose — it is strictly 160 B with a no-whole-memcpy rule.
+// pbr-direct: light/material constants, 96 B (6 x float4; was 80 B before the
+// toon add-on appended g_toonP). Kept out of SceneConstants on purpose — it is
+// strictly 160 B with a no-whole-memcpy rule. NOTE for the other declarers of
+// this cbuffer (direct.slang / material.slang): they still declare the 80 B
+// prefix — legal, declared range must only be <= buffer size (96 B).
 cbuffer LightConstants : register(b1)
 {
     float4   g_lightDirW;    // xyz = direction TOWARDS the light (same convention as g_lightDir), w unused
@@ -54,6 +57,7 @@ cbuffer LightConstants : register(b1)
     float4   g_cameraPos;    // xyz = world-space camera position (FrameParams.eye)
     float4   g_baseColorF;   // glTF baseColorFactor (spec default 1,1,1,1)
     float4   g_mrF;          // x = metallicFactor, y = roughnessFactor, z = pbr-naive debug switch (>=0.5 skips sRGB->linear)
+    float4   g_toonP;        // toon 穿插项追加（2026-11-22 全做）：x = 色阶软过渡半宽 e（[0,0.5)，0=硬阶梯逐字节保形）；yzw 预留
 };
 
 // M-E1b.4：ECS 方向灯 2D 阴影——psScene 专用（shadePbr 不声明不读，pbr-direct 零波及）。
@@ -293,8 +297,21 @@ float4 shadeToon(float3 normal, float3 worldPos, float2 uv)
 
     // 阶梯漫反射：NdotL 经三段阈值量化（0.0/0.5/0.85 → 暗/中/亮），阶梯色阶
     // 0.35/0.70/1.0。0.12 垫底让暗部不糊成纯黑（背光面轮廓仍可读）。
-    float ramp = (NdotL < 0.5f)  ? 0.35f
-               : ((NdotL < 0.85f) ? 0.70f : 1.0f);
+    // 软过渡（--toon-soft e>0）：阈值两侧 ±e 半宽 smoothstep 混合；e=0 走原
+    // 三元硬阶梯分支（逐字节保形，不用 smoothstep(同值,同值) 防除零 NaN）。
+    float e = g_toonP.x;
+    float ramp;
+    if (e <= 0.0f)
+    {
+        ramp = (NdotL < 0.5f)  ? 0.35f
+             : ((NdotL < 0.85f) ? 0.70f : 1.0f);
+    }
+    else
+    {
+        float t1 = smoothstep(0.5f - e, 0.5f + e, NdotL);
+        float t2 = smoothstep(0.85f - e, 0.85f + e, NdotL);
+        ramp = 0.35f + (0.70f - 0.35f) * t1 + (1.0f - 0.70f) * t2;
+    }
     // 阶梯高光：Blinn-Phong 后 step(0.5) 二值化（卡通硬高光块）。
     // pow(NdotH,32) 写成显式乘法链：DXIL/SPIR-V 对 pow 的 fast-math 重写
     // （exp2/log2 序列）存在 1-ULP 分歧（实测 960x540 恰 1 px 差 1 级），
@@ -800,7 +817,27 @@ VSOutlineOutput vsOutline(VSInput input)
     VSOutlineOutput output;
     float3 worldPos = mul(g_model, float4(input.position, 1.0f)).xyz;
     float3 worldN   = normalize(mul((float3x3)g_model, input.normal));
-    output.position = mul(g_mvp, float4(worldPos + worldN * g_options.w, 1.0f));
+    // 宽度符号位编码（Scene::draw 写入）：w>0 = 等世界宽（外扩 worldN*w）；
+    // w<0 = 等屏宽（--outline-clip：沿投影后的法线方向在 clip 空间外扩，
+    // NDC 偏移恒 = |w|，与视距无关）。法线方向近平行视线时 d≈0，显式分支
+    // 落 (0,0) 防除零 NaN（NaN 会毒化整个图元）。z/w 用 base 的（外扩在
+    // xy 平面，深度取未外扩值——等世界宽模式的 z 由外扩顶点投影，两者语义一致）。
+    float w    = g_options.w;
+    float wAbs = abs(w);
+    float4 base = mul(g_mvp, float4(worldPos, 1.0f));
+    if (w < 0.0f)
+    {
+        float4 tip   = mul(g_mvp, float4(worldPos + worldN * wAbs, 1.0f));
+        float2 d     = tip.xy - base.xy;
+        float  len   = length(d);
+        float2 dir   = (len > 1e-7f) ? d / len : float2(0.0f, 0.0f);
+        output.position.xy = base.xy + dir * (wAbs * base.w);   // NDC 偏移恒 = wAbs
+        output.position.zw = base.zw;
+    }
+    else
+    {
+        output.position = mul(g_mvp, float4(worldPos + worldN * wAbs, 1.0f));
+    }
     return output;
 }
 
