@@ -58,7 +58,9 @@ bool shaderArtifactsSelfTest(std::string& report) {
 // M14C1 adaptive Mark/Spawn 双入口 ×2 → 156，M14C3 csAdaptiveSkyFixup 单入口
 // ×2 增至 158（merge 补登——M14C3 漏登，M8.1 教训第四犯）。M-UI0 rmlui 单对
 // 入口 ×2 增至 162（A 类缺省关，产物仍登记——M8.1 口径：新入口必须同步登记）。
-// M-SP0 sprite2d 单对入口 ×2 增至 166（B 类穿插，缺省不 draw，产物照常登记）。）
+// M-SP0 sprite2d 单对入口 ×2 增至 166（B 类穿插，缺省不 draw，产物照常登记）。
+// toon 描边壳 vsOutline/psOutline ×2 登记于 2026-11-22；历史计数注释与实数有
+// 出入（实际清单 180 项，以 selftest [180/180 ok] 输出为准）。）
 // 清单只查列出项：新增入口必须同步登记，
 // 否则产物丢失时 selftest 仍全绿（M8.1 已踩过一次）。
 struct Artifact { const char* name; bool spv; };
@@ -71,6 +73,10 @@ static const Artifact kArtifacts[] = {
     {"model.pscluster", true}, {"model.pscluster", false},
     {"model.pscull", true}, {"model.pscull", false},
     {"model.pscene", true}, {"model.pscene", false},
+    // toon 穿插项：model.slang 描边壳入口对 × 双目标 = 4（M8.1 口径同步登记；
+    // 注：vsshadow/psshadow 是 M8.1 纪律固化前的历史漏登，不回改）。
+    {"model.vsoutline", true}, {"model.vsoutline", false},
+    {"model.psoutline", true}, {"model.psoutline", false},
     {"cull.cs", true}, {"cull.cs", false},
     {"dag.cs", true}, {"dag.cs", false},
     {"hiz.vshizdepth", true}, {"hiz.vshizdepth", false},

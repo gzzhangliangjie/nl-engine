@@ -437,7 +437,9 @@ void Hud::build(HudFrame& frame) {
     // normal 模式把该值钳回 0..3，这里只是同一张清单）。
     // pbr-direct：追加 "pbr"（mode 5，仅 normal/skin 场景有意义；cluster 场景
     // 选它会落 mode-0 白模兜底，无崩溃——与 normal 场景选 cluster 同级别的宽松）。
-    static const char* kShadingNames[] = { "textured", "normal", "uv", "tri-id", "cluster", "pbr" };
+    // toon 穿插项：追加 "toon"（mode 6，b1 作用域同 pbr；combo 加项不占新行，
+    // 既有 HUD 基线一像素不动）。
+    static const char* kShadingNames[] = { "textured", "normal", "uv", "tri-id", "cluster", "pbr", "toon" };
     ImGui::Combo("shading", &frame.shading, kShadingNames,
                  static_cast<int>(sizeof(kShadingNames) / sizeof(kShadingNames[0])));
     ImGui::SliderInt("clear color", &frame.colorIndex, 0, 3);

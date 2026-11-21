@@ -4601,3 +4601,27 @@
 - **验收链**：按铁律删两棵 viewer.exe 强制重链 → 双端增量重建+selftest 4/4 PASS（锚 `22:59:36 rebuild-probeviz rc=0`，DX12_RC=0/VULKAN_RC=0）→ 手跑 probe-place 颜色分布与 BASE **逐项完全一致**（红987/绿256/蓝54/黄89/other925）→ 5 case 复验锚 `23:00:34 verify-probe5 rc=0`，5/5 `2/2 bytes ALL GREEN`。**未重拍任何基线**——修复让行为回到基线时代，5 卡自然转绿。
 
 **全量闸欠账专项最终守恒**：199 FAIL = HUD36 72 + C+B 98 + game-m2 4 + water-t0 2 + ng1 2 + input-m4 2 + 探针 10 + flake 9 = 199。实修转绿 190（除 flake 9 环境抖动不改），全量闸欠账清零。未重跑全量闸全量（按 case 精确复验逐卡确认）。
+
+## TOON M-TOON — 卡通着色 ramp + 描边穿插项（主线 master，2026-11-22，tag `toon`）
+
+**动作**：按 `docs/s0/TOON-PLAN.md`（2026-11-07 预写 + 2026-11-22 开工勘误 4 处 + 落码期勘误 1 处，共 5 处，全记录在 plan 页）落码。用户指令「之前提到的卡通渲染可以整了么」→「继续」。
+
+**提交版本**（本表占位，commit hash 以 tag `toon` 为准）：
+
+| 模块 | 落点 |
+|---|---|
+| shader | `model.slang`：mode 6 = shadeToon（三段 ramp 阈值 0.5/0.85→0.35/0.70/1.0 + Blinn-Phong ×32 显式乘法链 step0.5 二值高光 + rim ×3 乘法链；b1 作用域同 pbr 只进 psMain）；vsOutline/psOutline 描边壳入口对（世界空间等宽外扩 g_options.w，近黑常数） |
+| 编译 | `CMakeLists.txt` _ENTRIES_MODEL +2 入口（vsoutline/psoutline ×2 目标）；`renderer.cpp` kArtifacts 登记（清单实数 180） |
+| 渲染 | `scene.hpp/cpp`：pipelineOutline_（RasterCullMode::Front 背面壳 + 深度写）+ b0-only outline 绑定布局/集 + vs/ps 句柄（ensure 懒建/invalidate 清/shutdown 清单释放）；Scene::draw 描边壳先画写深度、正常面后盖内侧（单批兜底+per-prim 两路覆盖）；g_options.w 仅 outlineWidth>0 覆写（--vsm-rayref 的 options[3] 不受影响） |
+| 接口 | `renderer.hpp` FrameParams 尾部 +outlineWidth（缺省 0 保形）；`viewer/main.cpp` kShadingCount 7 + `--shading toon` + `--outline <w>`（走预扫环！）+ fp 填充 + help；`hud.cpp` combo 加 toon 项（不占新行） |
+| example | `example/toon/`（run.bat CRLF+GBK + 4 case 双后端基线）+ cases.json toon 卡（179 张） |
+
+**完成情况**：①`--shading toon`（含 `--outline 0.02` 开关）双后端出正确画面（三档色阶清晰 + 近黑轮廓描边），deviceErrors=0、调试层零输出；②regression --only toon **10/10 全 bytes**；textured 不变量双后端 MD5=`7e528087…` 与 m0.4 冻结基线逐字节一致（mode-0 零波及实锤）；③selftest 双后端 16/16、产物 180/180；④`server.py --check` exit 0（stage=S8.3，kStage 不 bump 走 M9.0 先例）；⑤**全量总闸 1281 用例 / 1274 PASS / 7 FAIL，7 FAIL 逐条单独复验全 ALL GREEN = 负载抖动（regression.py 文档明示 flake 特征：单独重跑必过），实质全绿**。
+
+**踩坑**：
+1. **MSVC C1061（第 2 犯）**：把 --outline 加进主 else-if 梯子 → C1061 块嵌套太深；main.cpp:530 注释早写明「主梯子贴 128 上限，新旗标一律走预扫环」——改 parseArgs 前必读该注释。
+2. **NVRHI Vulkan shader entryName 必须传 "main"**：传别名（vsOutline）DX12 全绿（忽略 entryName）而 Vulkan SPIR-V 入口查找失败 → CHECK_VK_FAIL **静默返 nullptr**（vulkan-backend.h:45 无日志）→ PSO 创建失败。scene.cpp:976 注释早写明「SPIR-V 恒 main」。
+3. **S15 UAF 纪律复发（本轮最重）**：outline 5 个新 GPU 对象漏进 Scene::shutdown 清单 → Vulkan **退出段错误 139**（析构晚于 vkDestroyDevice；DX12 不崩极具迷惑性）。鉴别：cull（不建 outline）exit=0 vs normal exit=139 → 补清单全 exit=0。首拍时曾误判为「环境既象」（pbr 历史基线也有 1px 差干扰判断），实为本穿插项引入，已修复。
+4. **双后端 1px/Δ1 ≠ toon bug**：像素级 diff 定位恰 1 px 差 1 级，pow 展开为乘法链后 MD5 不变 → 分歧源非 toon 数学；pbr 现行基线同有 1px 差 → 环境级 GPU 取整噪声，回归 near 档（≤2px/Δ≤1）PASS 口径覆盖。
+5. **bat 编码门禁**：中文 run.bat 必须 CRLF+GBK（UTF-8 存储被 cmd@CP936 切行，check-bat-encoding 拦截）——Write 工具写出的是 UTF-8，落盘后需转码。
+6. **slangc E00004 cannot write output file**：文件实际已写出 = 杀软实时扫描瞬时锁，查 mtime 后重跑增量即过，勿当真编译错误。

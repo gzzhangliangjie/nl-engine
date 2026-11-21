@@ -9013,7 +9013,8 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
         return true;
     }
 
-    if (pipelineBack_ && pipelineNone_ && pipelineWireBack_ && pipelineWireNone_) return true;
+    if (pipelineBack_ && pipelineNone_ && pipelineWireBack_ && pipelineWireNone_
+        && pipelineOutline_) return true;
     pipelineBack_ = nullptr;
     pipelineNone_ = nullptr;
     pipelineWireBack_ = nullptr;
@@ -9045,6 +9046,59 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
                 (i == 0 ? pipelineWireBack_ : pipelineWireNone_) = pipeline;
         }
     }
+
+    // toon 穿插项：描边壳管线（背面外扩）。b0-only 绑定布局/绑定集独立建——
+    // vsOutline 只引用 SceneConstants(b0)，与 init(t0/b1/s0)、cluster(SSBO) 两路
+    // 绑定集不兼容也无妨，描边 draw 只用自己的 set。outlineWidth 缺省 0 = 不画
+    // （draw 侧闸门），管线照常建，缺省零开销。
+    if (!pipelineOutline_) {
+        if (!vsOutline_ || !psOutline_) {
+            auto outlinePath = [this](const char* stage) {
+                return nl::core::paths::shaderDir() + "/model." + stage + "." + shaderSuffix_;
+            };
+            std::vector<std::uint8_t> ovs, ops;
+            if (!readFileBytes(outlinePath("vsoutline").c_str(), ovs) ||
+                !readFileBytes(outlinePath("psoutline").c_str(), ops)) {
+                outError = "failed to load model outline shader (" + shaderSuffix_ + ")";
+                return false;
+            }
+            nvrhi::ShaderDesc ovsDesc;
+            // 入口名传 "main"（§2.4 同款纪律）：SPIR-V 恒 main；DX12 完全忽略
+            // setEntryName 直接用 blob。传别名在 Vulkan 侧 SPIR-V 入口查找失败，
+            // createGraphicsPipeline 经 CHECK_VK_FAIL 静默返 nullptr。
+            ovsDesc.setShaderType(nvrhi::ShaderType::Vertex).setEntryName("main");
+            nvrhi::ShaderDesc opsDesc;
+            opsDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+            vsOutline_ = device->createShader(ovsDesc, ovs.data(), ovs.size());
+            psOutline_ = device->createShader(opsDesc, ops.data(), ops.size());
+            if (!vsOutline_ || !psOutline_) { outError = "createShader failed for outline"; return false; }
+        }
+        nvrhi::BindingLayoutDesc oLayout;
+        oLayout.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+        outlineBindingLayout_ = device->createBindingLayout(oLayout);
+        if (!outlineBindingLayout_) { outError = "createBindingLayout failed for outline"; return false; }
+        nvrhi::BindingSetDesc oSet;
+        oSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_));
+        outlineBindingSet_ = device->createBindingSet(oSet, outlineBindingLayout_);
+        if (!outlineBindingSet_) { outError = "createBindingSet failed for outline"; return false; }
+        nvrhi::GraphicsPipelineDesc oDesc;
+        oDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+            .setInputLayout(inputLayout_)
+            .setVertexShader(vsOutline_)
+            .setFragmentShader(psOutline_)
+            .addBindingLayout(outlineBindingLayout_);
+        // 剔除方向约定（SHADER-CONVENTIONS §2，反直觉）：CCW 指定为正面 → 外表面
+        // 被判 back；描边壳要画背面，取 RasterCullMode::Front（先球体验证再上硬边）。
+        // 深度测试+写：outline 先画写深度，正常面后画盖掉内侧，只露轮廓。
+        oDesc.renderState.rasterState
+            .setFrontCounterClockwise(true)
+            .setFillMode(nvrhi::RasterFillMode::Solid)
+            .setCullMode(nvrhi::RasterCullMode::Front);
+        oDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
+        pipelineOutline_ = device->createGraphicsPipeline(oDesc, hdrInfo);
+        if (!pipelineOutline_) { outError = "createGraphicsPipeline failed for outline"; return false; }
+    }
     return true;
 }
 
@@ -9069,6 +9123,11 @@ void Scene::invalidatePipelines() {
     pipelineNone_ = nullptr;
     pipelineWireBack_ = nullptr;
     pipelineWireNone_ = nullptr;
+    pipelineOutline_ = nullptr;      // toon：描边壳随主管线一起重建（含 b0-only set）
+    outlineBindingSet_ = nullptr;
+    outlineBindingLayout_ = nullptr;
+    vsOutline_ = nullptr;
+    psOutline_ = nullptr;
     pipelineCullBack_ = nullptr;
     pipelineCullNone_ = nullptr;
     pipelineCullWireBack_ = nullptr;
@@ -12369,6 +12428,9 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     std::memcpy(cb.lightDir, params.lightDir, sizeof(cb.lightDir));
     cb.options[0] = static_cast<float>(params.shading);   // M0.8：g_options.x = 着色模式
     std::memcpy(cb.options + 1, params.options, sizeof(cb.options) - sizeof(float));
+    // toon 穿插项：outlineWidth>0 时把描边宽度写进 g_options.w（vsOutline 消费）。
+    // 0 = 描边关，g_options.w 原样带过（--vsm-rayref 的 fp.options[3] 不受影响）。
+    if (params.outlineWidth > 0.0f) cb.options[3] = params.outlineWidth;
     cmd->writeBuffer(constants_, &cb, sizeof(cb));   // volatile CB 每帧写一版（maxVersions=16）
 
     // pbr-direct：b1 LightConstants 同款 volatile 每帧写。M7.2：per-prim 批次
@@ -12412,6 +12474,35 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.mrFactor[1] = b.roughnessFactor;
         lc.mrFactor[2] = params.options[0];
         cmd->writeBuffer(b.lightConstants, &lc, sizeof(lc));
+    }
+
+    // toon 穿插项：描边壳先画并写深度（CullMode::Front 背面壳，世界空间等宽外扩），
+    // 正常面后画盖掉内侧，只露轮廓（TOON-PLAN §2 绘制顺序契约）。单批兜底与
+    // per-prim 批次两路都覆盖；cull/pulling 模式没有 pipelineOutline_，自然跳过。
+    if (params.outlineWidth > 0.0f && pipelineOutline_) {
+        nvrhi::GraphicsState ostate;
+        ostate.setPipeline(pipelineOutline_)
+             .setFramebuffer(sceneFb)   // T0 T2：与正常面同帧同 RT（先画占深度）
+             .addBindingSet(outlineBindingSet_)
+             .addVertexBuffer(nvrhi::VertexBufferBinding()
+                 .setBuffer(vertexBuffer_).setSlot(0).setOffset(0))
+             .setIndexBuffer(nvrhi::IndexBufferBinding()
+                 .setBuffer(indexBuffer_).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+        ostate.viewport.addViewportAndScissorRect(viewport);
+        cmd->setGraphicsState(ostate);
+        nvrhi::DrawArguments oargs;
+        if (modelBatches_.empty()) {
+            oargs.setVertexCount(indexCount_);
+            noteDraw();
+            cmd->drawIndexed(oargs);
+        } else {
+            for (const ModelPrimBatch& b : modelBatches_) {
+                oargs.setVertexCount(b.indexCount)
+                    .setStartIndexLocation(b.startIndex);
+                noteDraw();
+                cmd->drawIndexed(oargs);
+            }
+        }
     }
 
     // M0.8：pipeline 按 (fill × cull) 四套里选一套，shader 不变。
@@ -13877,6 +13968,13 @@ void Scene::shutdown() {
     pipelineNone_ = nullptr;
     pipelineWireBack_ = nullptr;
     pipelineWireNone_ = nullptr;
+    // toon 穿插项：描边壳对象同清单释放（S15 UAF 纪律：漏置空会拖到 Scene
+    // 析构（晚于 vkDestroyDevice）→ Vulkan 退出段错误 139；13561 注释同机理）。
+    pipelineOutline_ = nullptr;
+    outlineBindingSet_ = nullptr;
+    outlineBindingLayout_ = nullptr;
+    vsOutline_ = nullptr;
+    psOutline_ = nullptr;
     pipelineCullBack_ = nullptr;
     pipelineCullNone_ = nullptr;
     pipelineCullWireBack_ = nullptr;

@@ -951,6 +951,13 @@ private:
     nvrhi::BindingSetHandle       bindingSet_;
     nvrhi::GraphicsPipelineHandle pipelineBack_, pipelineNone_;     // M0.4：solid × cull
     nvrhi::GraphicsPipelineHandle pipelineWireBack_, pipelineWireNone_; // M0.8：wireframe × cull
+    // toon 穿插项：描边壳（背面外扩）管线 + b0-only 绑定布局/绑定集。只服务
+    // 传统直画路径（init/initSkin/initCluster），cull/pulling 模式不建不画。
+    // outlineWidth 缺省 0 = 整段不执行（FrameParams 尾部字段，缺省关先例）。
+    nvrhi::GraphicsPipelineHandle pipelineOutline_;       // CullMode::Front 背面壳
+    nvrhi::BindingLayoutHandle    outlineBindingLayout_;  // 仅 b0（vsOutline 只读 SceneConstants）
+    nvrhi::BindingSetHandle       outlineBindingSet_;     // 绑 constants_（b0）
+    nvrhi::ShaderHandle           vsOutline_, psOutline_; // 描边壳入口（ensure 懒建）
     // M7.2：传统直画路径多材质对照组（D-M7.2-1）。每 prim 一套绑定（t0/t1 贴图
     // + b1 因子独立），几何共享 VB/IB、按区间 drawIndexed(startIndex)。单 prim
     // 资产 = 1 批，行为与 M0.4 逐字节一致；model.slang 因此零改动。

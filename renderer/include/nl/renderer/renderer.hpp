@@ -146,6 +146,12 @@ struct FrameParams {
     // 其他模式忽略（确定性截图用 --anim-time 固定，实时模式由 viewer 累加 dt）。
     float animTime    = 0.0f;
 
+    // toon 穿插项：描边壳宽度（世界空间，背面外扩）。仅 Scene::draw 直画路径
+    // 消费（init/initSkin/initCluster 传统光栅），>0 时写进 b0 g_options.w 供
+    // vsOutline 读；0 = 描边关 = 整段不执行，g_options.w 原样带过（--vsm-rayref
+    // 的 fp.options[3] 不受影响），既有用例 bytes 保形。
+    float outlineWidth = 0.0f;
+
     // M6.0：Hi-Z 金字塔可视化查看的 mip 层号（hiz 模式消费；0 = mip0 原始深度，
     // 其他模式不读，缺省无副作用）。层级可视化由 GPU 覆盖层绘制，HUD 滑条选层。
     int   hizViewMip  = 0;

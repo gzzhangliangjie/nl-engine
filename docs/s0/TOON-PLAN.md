@@ -1,6 +1,11 @@
 # 穿插项计划：卡通着色 ramp + 描边（tag：`toon`）
 
-> 状态：**计划已预写（2026-11-07），开工时按本页执行，动手前如需调整先改这里**。
+> 状态：**已落码并验收（2026-11-22，tag `toon`）**。开工时按本页执行，落码期共 5 处勘误（下方 4 处开工勘误 + 落码期 1 处见文末）。
+> **开工前勘误（2026-11-22，核对当前代码后修，共 4 处）**：
+> 1. **shading mode 5 → 6**：5 已被 pbr-direct 占用（`model.slang` mode 5 = shadePbr），且 S7 visbuf 材质反解也用 5；toon 取 **6**，`kShadingCount` 6→7。同理 mode 6 分支只进 `psMain`（与 pbr 同款 binding 作用域：需要 b1）。
+> 2. **b1 `LightConstants` 已存在**（pbr-direct 里程碑建的，80B：lightDirW/lightColor/cameraPos/…），「谁先做谁铺」条款落空，toon 直接复用，**不新建 cbuffer**。
+> 3. **描边外扩改世界空间**：原计划 view space 外扩需要 view 矩阵，而 b0 `SceneConstants` 只有 `g_mvp`/`g_model`（160B 禁整块 memcpy，不加字段）。世界空间 `pos + worldNormal * width` 再 `mul(g_mvp,…)` 用现有矩阵即可达成同一「等世界宽度」语义，零 cbuffer 改动。
+> 4. **kStage 不 bump**（保持 `S8.3`，M9.0 先例）：bump 会波及全量 `--hud` 基线重拍（M-CLEANUP3 刚清零 199 FAIL，代价不成比例）；`example/toon` 新卡按 M9.0 口径 `run.bat verify` + `regression.py --only toon` 双机械校验，`--check` 只证明旧阶段无回归。
 > 定位：主线「穿插项」，与 Nanite/Lumen 研究目标零耦合、纯展示性，随时可插（或排 P7 与 S14 同类）。
 > 成本最低：只改 shader 分支 + 同一 render pass 里多一个 draw，pipeline 复用 M0.8 的组合表扩一档。
 > 硬规则不变：example 归位 + cases.json + `--check` 退出 0；tag 用名字 `toon`，不占 m0.* 编号。
@@ -62,3 +67,14 @@
 - 卡通整体做法与描边：`HanetakaChou/Brioche-Puppet`（卡通节）；Unity Chan / UTS 文档当通用做法对照。
 - 光栅光照基础（NdotL/NdotH/NdotV 全在）：zauonlok/renderer 的 Blinn-Phong shader，C89 可逐行读。
 - NVRHI pipeline / cull 语义：`thirdparty/nvrhi/doc/ProgrammingGuide.md` + 本项目 `docs/SHADER-CONVENTIONS.md` §2（剔除方向老坑已写死）。
+
+## 落码期勘误与实锤（2026-11-22）
+
+5. **新增 Vulkan 对象必须进 Scene::shutdown 清单**（S15 UAF 纪律，本轮实锤复发）：pipelineOutline_/outlineBindingLayout_/outlineBindingSet_/vsOutline_/psOutline_ 首版漏登记 → Vulkan 侧**退出段错误 139**（对象析构晚于 vkDestroyDevice → UAF；DX12 侧不崩所以双后端差异极具迷惑性）。鉴别链：`--mode cull`（不建 outline 管线）exit=0 → normal exit=139 → 补 shutdown 清单后全 exit=0。机理与 scene.cpp「中性兜底纹理」注释同款（仅创建不绑定也复现）。
+
+### 验收实测
+- `--shading toon` / `--outline 0.02` / HUD / textured 不变量 + selftest：regression --only toon **10/10 全 bytes**；textured 双后端 MD5 = `7e528087…` 与 m0.4 冻结基线逐字节一致（mode-0 路径零波及实锤）。
+- selftest 双后端 16/16，产物 180/180（166→180：实际清单含 toon 4 项；历史计数注释与实数有出入，以 selftest 输出为准）。
+- 双后端间 1px/Δ1 属 near 档 GPU 取整噪声（pbr 现行基线同档；回归 near=PASS 口径）。
+- 退出段错误（Vulkan）系本穿插项引入，已在收口前修复，非环境既象（首拍误判为环境级，shutdown 清单补齐后 cull/normal/toon 全 exit=0）。
+- 全量总闸：见 MILESTONES M-TOON 条目（tag 放行闸）。

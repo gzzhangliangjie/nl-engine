@@ -245,10 +245,12 @@ struct SpriteDemoState {
 // 读到未绑定属性的未定义值，所以 N 键循环与 HUD 回写时在 normal 模式下钳到 0..3）
 // pbr-direct：5 = pbr（只有 psMain 引用 pbr 分支；cluster/cull/dag 场景的管线
 // SPIR-V 不含 t1/b1，选了也只落到 mode-0 兜底，N 键在 cluster 场景钳到 0..4）
-constexpr int kShadingCount = 6;
+// toon 穿插项：6 = toon（与 pbr 同款 b1 作用域，只进 psMain；--shading toon，
+// 描边宽度走独立的 --outline <宽度>，与着色模式正交）
+constexpr int kShadingCount = 7;
 const char* shadingName(int s) {
     static const char* kNames[kShadingCount] =
-        { "textured", "normal", "uv", "tri-id", "cluster", "pbr" };
+        { "textured", "normal", "uv", "tri-id", "cluster", "pbr", "toon" };
     return (s >= 0 && s < kShadingCount) ? kNames[s] : "?";
 }
 
@@ -304,8 +306,9 @@ struct Options {
     int  visVizMode = 0;     // M7.0：visbuf 可视化档（0 cluster / 1 triangle）
     // M8.2：--rt-debug <dist|id>（0 = 命中距离灰度 / 1 = instanceId+triangleId 伪彩）。
     int  rtDebugMode = 0;
-    int  shading    = 0;      // M0.8：0 textured / 1 normal / 2 uv / 3 tri-id；M1.3：4 cluster（N 键 / HUD combo）
+    int  shading    = 0;      // M0.8：0 textured / 1 normal / 2 uv / 3 tri-id；M1.3：4 cluster（N 键 / HUD combo）；toon：6
     bool wireframe  = false;  // M0.8：线框（V 键 / --wireframe / HUD 复选框）
+    float outlineWidth = 0.0f;  // toon 穿插项：描边壳宽度（--outline <w>，0 = 关）
     bool shadingSet = false;  // 用户显式给了 --shading（lod 模式的缺省着色不同）
     bool pbrNaive   = false;  // pbr-direct：--pbr-naive 对照开关（跳过 sRGB->linear，验收证据用）
     bool probeAdaptiveDots = false; // M14C1：--probe-adaptive-dots（adaptive 模式
@@ -533,6 +536,17 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--pick") o.pick = true;                             // M-I4 交互拾取
         else if (a == "--pick-at" && i + 1 < argc) o.pickAt = argv[++i];   // M-I4 注入拾取
         else if (a == "--drop-sim" && i + 1 < argc) o.dropSim = argv[++i]; // M-I5 模拟拖拽
+        else if (a == "--outline" && i + 1 < argc) {                       // toon 穿插项：描边壳宽度（世界空间）
+            const std::string v = argv[++i];
+            char* end = nullptr;
+            const double w = std::strtod(v.c_str(), &end);
+            if (!end || *end != '\0' || w < 0.0 || w > 1.0) {
+                std::cerr << "invalid --outline '" << v
+                          << "' (expected width in [0,1], world units)\n";
+                std::exit(1);
+            }
+            o.outlineWidth = static_cast<float>(w);
+        }
     }
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -4000,7 +4014,8 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
                 nl::core::log::infoCh("viewer", "wireframe -> ", wireframe ? "on" : "off");
             }
             if (window.keyPressed(nl::core::Key::N)) {   // M0.8：循环切调试着色模式
-                // cluster/cull 场景循环 0..4（pbr 只在 psMain 的 SPIR-V 里有意义）；
+                // cluster/cull 场景循环 0..5（pbr/toon 只在 psMain 的 SPIR-V 里有意义，
+                // toon 不进循环；pbr 可达与 HUD combo 同级别的宽松）；
                 // normal 场景循环 0..3（4=cluster 需要 CLUSTERCOLOR 属性）。
                 const int cycleCount = (cluster || cullMode) ? (kShadingCount - 1) : 4;
                 shading = (shading + 1) % cycleCount;
@@ -4322,6 +4337,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.cullBack = cullBack;
         fp.shading = shading;
         fp.wireframe = wireframe;
+        // toon 穿插项：描边壳宽度（--outline 缺省 0 = 关；FrameParams 尾部字段，
+        // Scene::draw 直画路径消费，其他模式不读）。
+        fp.outlineWidth = o.outlineWidth;
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
         fp.bloomThreshold = static_cast<float>(o.bloomThreshold);
@@ -7057,7 +7075,7 @@ void printUsage() {
               << "  viewer.exe --vis-viz cluster|triangle\n"
               << "                                     visbuf mode: decode vis buffer by clusterId\n"
               << "                                     or by global triangle id (default cluster)\n"
-              << "  viewer.exe --shading <name>        textured | normal | uv | tri-id | pbr (default textured;\n"
+              << "  viewer.exe --shading <name>        textured | normal | uv | tri-id | pbr | toon (default textured;\n"
               << "                                     N key cycles 0..3; pbr = Cook-Torrance direct light)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"

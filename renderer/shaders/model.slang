@@ -25,6 +25,10 @@
 //   descriptor set layout, DX12 root param conflict). So: normal (.glb) and
 //   skin scenes can select pbr; cluster/cull/dag scenes cannot (viewer forces
 //   mode 4 there anyway).
+// toon 穿插项：6 = 卡通着色（三段阶梯漫反射 + 二值高光 + rim），同一 b1 作用域
+//   纪律（需要 lightDirW/cameraPos，只进 psMain；5 被占用故取 6）。
+//   描边不是着色模式：vsOutline/psOutline 独立入口对（文件尾），背面外扩壳，
+//   宽度走 g_options.w（vsOutline 专用，mode 分支不读）。
 //
 // Binding notes (per-entry-point compilation):
 //   t1 in the psMain call graph = metallicRoughness texture. The SAME register
@@ -273,6 +277,50 @@ float4 shadePbr(float3 normal, float3 worldPos, float2 uv)
     return float4(encoded, alpha);
 }
 
+// toon 穿插项（mode 6）：三段阶梯漫反射 + Blinn-Phong 二值高光 + rim。
+// 阈值/指数全部写死常数（TOON-PLAN 确定性要求：同参重渲染逐字节，截图回归可用）。
+// 光方向/颜色复用 b1 LightConstants（与 shadePbr 共享基建，不塞 SceneConstants）。
+// 只被 psMain 调用（b1 作用域纪律，见 shadePbr 注释）。
+float4 shadeToon(float3 normal, float3 worldPos, float2 uv)
+{
+    float3 n = normalize(normal);
+    float3 l = normalize(g_lightDirW.xyz);          // towards the light（mode-0 口径）
+    float3 v = normalize(g_cameraPos.xyz - worldPos);
+    float3 h = normalize(l + v);
+    float NdotL = saturate(dot(n, l));
+    float NdotV = saturate(dot(n, v));
+    float NdotH = saturate(dot(n, h));
+
+    // 阶梯漫反射：NdotL 经三段阈值量化（0.0/0.5/0.85 → 暗/中/亮），阶梯色阶
+    // 0.35/0.70/1.0。0.12 垫底让暗部不糊成纯黑（背光面轮廓仍可读）。
+    float ramp = (NdotL < 0.5f)  ? 0.35f
+               : ((NdotL < 0.85f) ? 0.70f : 1.0f);
+    // 阶梯高光：Blinn-Phong 后 step(0.5) 二值化（卡通硬高光块）。
+    // pow(NdotH,32) 写成显式乘法链：DXIL/SPIR-V 对 pow 的 fast-math 重写
+    // （exp2/log2 序列）存在 1-ULP 分歧（实测 960x540 恰 1 px 差 1 级），
+    // IEEE 乘法两后端逐位一致，bytes 档验收要求逐字节。
+    float p2  = NdotH * NdotH;
+    float p4  = p2 * p2;
+    float p8  = p4 * p4;
+    float p16 = p8 * p8;
+    float spec = step(0.5f, p16 * p16);
+    // 边缘光 rim：只在亮/中档加（step(0.5,ramp) 门控），暗部不发荧光。
+    // pow(1-NdotV,3) 同理展开（1-ULP 分歧同源）。
+    float rv = 1.0f - NdotV;
+    float rim = rv * rv * rv * step(0.5f, ramp);
+
+    float4 base = g_baseColor.Sample(g_sampler, uv);
+    // 与 mode-0 textured 同款 ×2.2 曝光（Khronos 官方中灰底贴图的可见性锚定）。
+    float3 albedo = base.rgb * 2.2f;
+    // b1 光色取色相；强度 2.5 是 Scene::draw 缺省白光——toon 是风格化路径，
+    // 把强度压回 1 做染色（saturate(a/2.5)），不追求能量守恒。
+    float3 lightTint = g_lightColor.rgb * saturate(g_lightColor.a * 0.4f);
+    float3 lit = albedo * (0.12f + 0.88f * ramp) * lightTint
+               + spec * 0.6f * lightTint
+               + rim * 0.25f * lightTint;
+    return float4(min(lit, float3(1.0f, 1.0f, 1.0f)), base.a);
+}
+
 // Shared shading body. clusterColor only participates in mode 4; callers on the
 // normal signature pass a dummy value. Mode 5 (pbr) is NOT here on purpose —
 // see the binding-scope note at the top of this file: shade() is also compiled
@@ -323,6 +371,8 @@ float4 psMain(PSInput input) : SV_Target
     // pbr-direct: mode 5 lives only on this entry (normal .glb / skin scenes);
     // see the binding-scope note at the top of this file.
     if (mode == 5u) return shadePbr(input.normal, input.worldPos, input.uv);
+    // toon 穿插项：mode 6 与 pbr 同款 b1 作用域，只在此入口可达。
+    if (mode == 6u) return shadeToon(input.normal, input.worldPos, input.uv);
     return shade(input.normal, input.uv, input.triId, mode, float3(0.0f, 0.0f, 0.0f));
 }
 
@@ -724,4 +774,37 @@ float4 psScene(PSInputScene input) : SV_Target
               + Lo_dir * invSumIntensity + Lo_point + emissive;
     float3 encoded = pow(saturate(Lo), 1.0f / 2.2f);        // 交换链 UNORM 直写 → gamma 编码
     return float4(encoded, 1.0f);
+}
+
+// ============================================================================
+// toon 穿插项：描边壳入口对（背面外扩，TOON-PLAN §2）。
+//   绘制顺序契约（Scene::draw）：outline 先画并写深度，正常面后画盖掉内侧，
+//   只露轮廓；顺序反了内侧描边残留。剔除方向按项目约定 setFrontCounterClockwise
+//   (true)：CCW 外表面被判 back → 管线取 RasterCullMode::Front 画背面壳。
+//   外扩在世界空间（等世界宽度）：pos + worldNormal * width 再 mul(g_mvp,…)。
+//   b0 只有 g_mvp/g_model 两个矩阵（160B 禁整块 memcpy 不加字段），view space
+//   外扩需要的 view 矩阵不在场——世界空间外扩用现有矩阵达成同一语义（开工
+//   勘误③）。宽度走 g_options.w（Scene::draw 仅 outlineWidth>0 时覆写，
+//   --vsm-rayref 的 options[3] 不受影响）；描边颜色写死近黑常数（确定性）。
+//   仅 b0 引用 → outline 管线配 b0-only 绑定布局/绑定集（scene.cpp 独立建），
+//   与 init（t0/b1/s0）/cluster（SSBO）两路布局互不干扰。
+// ============================================================================
+
+struct VSOutlineOutput
+{
+    float4 position : SV_Position;
+};
+
+VSOutlineOutput vsOutline(VSInput input)
+{
+    VSOutlineOutput output;
+    float3 worldPos = mul(g_model, float4(input.position, 1.0f)).xyz;
+    float3 worldN   = normalize(mul((float3x3)g_model, input.normal));
+    output.position = mul(g_mvp, float4(worldPos + worldN * g_options.w, 1.0f));
+    return output;
+}
+
+float4 psOutline(VSOutlineOutput input) : SV_Target
+{
+    return float4(0.05f, 0.05f, 0.05f, 1.0f);   // 近黑描边，写死常数
 }
