@@ -1,7 +1,9 @@
 // M2.0：簇聚组实现。流程：
 //   1) 全局位置 weld（位级相等 → canonical 几何点，UV 缝忽略）
 //   2) 簇邻接图：节点=簇、边=共享几何点、边权=共享点数（对称 CSR）
-//   3) METIS_PartGraphKway：vwgt=簇三角数、固定 seed、nparts≈簇数/目标组大小
+//   3) 连通分量分解：size ≤ kTarget 的分量（孤立簇/碎片）整分量一组；
+//      大连通分量独立 METIS_PartGraphKway（vwgt=簇三角数、固定 seed、
+//      nparts≈分量簇数/目标组大小；单连通模型输入与旧全图调用逐位一致）
 //   4) 连通性 fixup：METIS 分区不保证组内连通，不连通的组按共享边图
 //      连通分量拆开（拆出的组只会更小，不影响简化正确性）
 //
@@ -60,113 +62,149 @@ bool groupClusters(const NMeshData& mesh, GroupingResult& out, std::string& outE
             }
     }
 
-    // ---- 3) CSR 图 + METIS k-way 分区 ----
+    // ---- 3) 邻接 CSR + 连通分量分解 + 逐分量 METIS k-way ----
     std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> adj(clusterCount);
     for (const auto& [key, w] : edgeWeight) {
         adj[key.first].push_back({key.second, w});
         adj[key.second].push_back({key.first, w});
     }
     for (auto& a : adj)
-        std::sort(a.begin(), a.end());  // CSR 确定性（unordered_map 迭代序不定）
+        std::sort(a.begin(), a.end());  // 确定性（unordered_map 迭代序不定）
 
-    std::vector<idx_t> xadj(clusterCount + 1, 0);
-    std::vector<idx_t> adjncy, adjwgt;
-    std::vector<idx_t> vwgt(clusterCount);
-    for (std::size_t c = 0; c < clusterCount; ++c) {
-        xadj[c + 1] = xadj[c] + static_cast<idx_t>(adj[c].size());
-        for (const auto& [nb, w] : adj[c]) {
-            adjncy.push_back(static_cast<idx_t>(nb));
-            adjwgt.push_back(static_cast<idx_t>(w));
-        }
-        vwgt[c] = static_cast<idx_t>(mesh.meshlets[c].triangleCount);  // 按三角量平衡
-    }
-
+    // M-RD-RENDER 收尾补丁：全图单次 METIS 在「巨大 nparts（簇数/kTarget）+ 海量
+    // 孤立簇的不连通图」上确定性崩溃（CAD 白模每三角独立顶点 → 大量无边簇，
+    // METIS 递归二分切出 0 顶点子图，rc=-4 "Cannot bisect a graph with 0
+    // vertices"）。广州城 19.9 万簇 / nparts≈24819 实测必崩。
+    // 改为：先按共享边图分解连通分量——size ≤ kTarget 的分量（孤立簇/碎片）整
+    // 分量一组跳过 METIS；大连通分量独立喂 METIS（分量内必连通 → CONTIG 恒可
+    // 开，免掉旧的全图连通性 BFS 探测）。单连通模型（Suzanne 等既有基线）只有
+    // 一个分量，分量内成员按簇 id 升序重映射，METIS 输入与旧实现逐位一致。
     std::vector<std::uint32_t> part(clusterCount, 0);
     std::uint32_t groupCount = 1;
-    // 划分数：向上取整防「组数不足导致末组堆积」；METIS 偶发超发由 fixup 拆分兜底。
-    // M2.2 逐层循环后期簇数 ≤8 时 nparts==1：METIS_PartGraphKway 不接受 nparts<2，
-    // 直接单组（part 全 0）并照常走连通性 fixup，别让循环在收敛层炸掉。
-    std::uint32_t nparts = static_cast<std::uint32_t>(
-        (clusterCount + kTargetMeshletsPerGroup - 1) / kTargetMeshletsPerGroup);
-    nparts = std::max(nparts, 1u);
-    if (nparts > 1) {
-        idx_t nvtxs = static_cast<idx_t>(clusterCount);
-        idx_t ncon = 1;
-        idx_t npartsIdx = static_cast<idx_t>(nparts);
-        idx_t objval = 0;
-        real_t ubvec[1] = { 1.02f };  // 组间轻微不平衡换组内简化空间（默认 1.001 太紧）
-        idx_t options[METIS_NOPTIONS];
-        METIS_SetDefaultOptions(options);
-        options[METIS_OPTION_SEED] = 42;      // 固定 seed → 完全确定（bevy 0.15 校准点）
-
-        // CONTIG（让每分区尽量连通）要求输入图整体连通，断连网格会直接报
-        // rc=METIS_ERROR_INPUT；先 BFS 检测，连通才开（不连通靠 fixup 拆分兜底）
-        {
-            std::vector<std::uint8_t> reach(clusterCount, 0);
-            std::vector<std::uint32_t> stack{0u};
-            reach[0] = 1;
-            std::uint32_t reached = 1;
+    {
+        // 3a) 分量分解（确定性：root 按簇 id 升序 → 分量按最小簇 id 升序发现）
+        std::vector<std::int32_t> compOf(clusterCount, -1);
+        std::vector<std::vector<std::uint32_t>> compMembers;
+        for (std::uint32_t root = 0; root < clusterCount; ++root) {
+            if (compOf[root] >= 0) continue;
+            const std::size_t id = compMembers.size();
+            compMembers.emplace_back();
+            std::vector<std::uint32_t> stack{root};
+            compOf[root] = static_cast<std::int32_t>(id);
             while (!stack.empty()) {
                 const std::uint32_t c = stack.back();
                 stack.pop_back();
-                for (idx_t k = xadj[c]; k < xadj[c + 1]; ++k) {
-                    const std::uint32_t nb = static_cast<std::uint32_t>(adjncy[k]);
-                    if (!reach[nb]) { reach[nb] = 1; ++reached; stack.push_back(nb); }
-                }
+                compMembers[id].push_back(c);
+                for (const auto& [nb, w] : adj[c])
+                    if (compOf[nb] < 0) {
+                        compOf[nb] = static_cast<std::int32_t>(id);
+                        stack.push_back(nb);
+                    }
             }
-            if (reached == clusterCount)
-                options[METIS_OPTION_CONTIG] = 1;
         }
 
-        std::vector<idx_t> metisPart(clusterCount, 0);
-        const int rc = METIS_PartGraphKway(
-            &nvtxs, &ncon, xadj.data(), adjncy.data(),
-            vwgt.data(), nullptr, adjwgt.data(),
-            &npartsIdx, nullptr, ubvec, options,
-            &objval, metisPart.data());
-        if (rc != METIS_OK) {
-            outError = "grouping: METIS_PartGraphKway failed (rc=" + std::to_string(rc) + ")";
-            return false;
+        // 3b) 逐分量分组：小分量直通单组（覆盖旧「簇数 ≤8 时 nparts==1」分支）；
+        // 大分量独立 METIS，组号按分量发现序连续分配。
+        std::vector<std::uint32_t> compLocal(clusterCount);
+        std::uint32_t g = 0;
+        for (auto& members : compMembers) {
+            const std::size_t sz = members.size();
+            if (sz <= kTargetMeshletsPerGroup) {
+                for (std::uint32_t c : members) part[c] = g;
+                ++g;
+                continue;
+            }
+            // 成员升序：单分量全连通图时顶点序 = 旧全图调用的簇 id 升序，
+            // METIS 输入逐位一致（seed 42 / ubvec / vwgt 同）→ 既有基线零影响
+            std::sort(members.begin(), members.end());
+            for (std::size_t i = 0; i < sz; ++i)
+                compLocal[members[i]] = static_cast<std::uint32_t>(i);
+
+            const std::uint32_t npartsC = static_cast<std::uint32_t>(
+                (sz + kTargetMeshletsPerGroup - 1) / kTargetMeshletsPerGroup);
+            idx_t nvtxs = static_cast<idx_t>(sz);
+            idx_t ncon = 1;
+            idx_t npartsIdx = static_cast<idx_t>(npartsC);
+            idx_t objval = 0;
+            real_t ubvec[1] = { 1.02f };  // 组间轻微不平衡换组内简化空间（默认 1.001 太紧）
+            idx_t options[METIS_NOPTIONS];
+            METIS_SetDefaultOptions(options);
+            options[METIS_OPTION_SEED] = 42;      // 固定 seed → 完全确定（bevy 0.15 校准点）
+            options[METIS_OPTION_CONTIG] = 1;     // 分量内必连通（连通分量定义保证）
+
+            std::vector<idx_t> xadjC(sz + 1, 0), adjncyC, adjwgtC, vwgtC;
+            for (std::size_t i = 0; i < sz; ++i) {
+                const std::uint32_t c = members[i];
+                xadjC[i + 1] = xadjC[i] + static_cast<idx_t>(adj[c].size());
+                for (const auto& [nb, w] : adj[c]) {
+                    adjncyC.push_back(static_cast<idx_t>(compLocal[nb]));
+                    adjwgtC.push_back(static_cast<idx_t>(w));
+                }
+                vwgtC.push_back(static_cast<idx_t>(mesh.meshlets[c].triangleCount));
+            }
+            std::vector<idx_t> metisPartC(sz, 0);
+            const int rc = METIS_PartGraphKway(
+                &nvtxs, &ncon, xadjC.data(), adjncyC.data(),
+                vwgtC.data(), nullptr, adjwgtC.data(),
+                &npartsIdx, nullptr, ubvec, options,
+                &objval, metisPartC.data());
+            if (rc != METIS_OK) {
+                outError = "grouping: METIS_PartGraphKway failed (rc=" + std::to_string(rc) + ")";
+                return false;
+            }
+            for (std::size_t i = 0; i < sz; ++i)
+                part[members[i]] = g + static_cast<std::uint32_t>(metisPartC[i]);
+            g += npartsC;
         }
-        for (std::size_t c = 0; c < clusterCount; ++c)
-            part[c] = static_cast<std::uint32_t>(metisPart[c]);
-        groupCount = nparts;
+        groupCount = g;
     }
 
     // ---- 4) 连通性 fixup：只沿组内共享边 BFS；不连通的组拆成连通分量 ----
+    // 逐分量分组后组数可达簇数量级（孤立簇各自成组）：成员收集改 O(V) 一次性
+    // 分桶；BFS 已访问标记用逐组时间戳，避免每组分配/清零 clusterCount 大数组。
     std::vector<std::uint32_t> finalGroup(clusterCount);
     std::uint32_t nextGroup = 0;
-    for (std::uint32_t g = 0; g < groupCount; ++g) {
-        // 收集本组成员
-        std::vector<std::uint32_t> members;
-        for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(clusterCount); ++c)
-            if (part[c] == g) members.push_back(c);
-        if (members.empty()) continue;  // METIS 可能给出空分区（罕见但合法）
-
-        // 组内邻接表
-        std::unordered_set<std::uint32_t> memberSet(members.begin(), members.end());
-        std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> inGroup;
-        for (std::uint32_t c : members)
-            for (const auto& [nb, w] : adj[c])
-                if (memberSet.count(nb)) inGroup[c].push_back(nb);
-
-        // BFS 拆连通分量
-        std::vector<std::uint8_t> seen(clusterCount, 0);
-        std::uint32_t compCount = 0;
-        for (std::uint32_t root : members) {
-            if (seen[root]) continue;
-            ++compCount;
-            if (compCount > 1) ++out.splitFixups;
-            std::vector<std::uint32_t> stack{root};
-            seen[root] = 1;
-            while (!stack.empty()) {
-                const std::uint32_t c = stack.back();
-                stack.pop_back();
-                finalGroup[c] = nextGroup;
-                for (std::uint32_t nb : inGroup[c])
-                    if (!seen[nb]) { seen[nb] = 1; stack.push_back(nb); }
+    {
+        std::vector<std::vector<std::uint32_t>> byGroup(groupCount);
+        for (std::uint32_t c = 0; c < clusterCount; ++c)
+            byGroup[part[c]].push_back(c);
+        std::vector<std::uint32_t> seenStamp(clusterCount, 0);
+        std::vector<std::uint32_t> stack;
+        for (std::uint32_t g = 0; g < groupCount; ++g) {
+            const std::vector<std::uint32_t>& members = byGroup[g];
+            if (members.empty()) continue;  // METIS 可能给出空分区（罕见但合法）
+            if (members.size() == 1) {      // 单簇组：无组内边，直通（与 BFS 结果一致）
+                finalGroup[members[0]] = nextGroup++;
+                continue;
             }
-            ++nextGroup;
+
+            // 组内邻接表
+            std::unordered_set<std::uint32_t> memberSet(members.begin(), members.end());
+            std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> inGroup;
+            for (std::uint32_t c : members)
+                for (const auto& [nb, w] : adj[c])
+                    if (memberSet.count(nb)) inGroup[c].push_back(nb);
+
+            // BFS 拆连通分量（seenStamp 用 g+1 当戳，天然免清零）
+            std::uint32_t compCount = 0;
+            for (std::uint32_t root : members) {
+                if (seenStamp[root] == g + 1) continue;
+                ++compCount;
+                if (compCount > 1) ++out.splitFixups;
+                stack.clear();
+                stack.push_back(root);
+                seenStamp[root] = g + 1;
+                while (!stack.empty()) {
+                    const std::uint32_t c = stack.back();
+                    stack.pop_back();
+                    finalGroup[c] = nextGroup;
+                    auto it = inGroup.find(c);
+                    if (it == inGroup.end()) continue;
+                    for (std::uint32_t nb : it->second)
+                        if (seenStamp[nb] != g + 1) { seenStamp[nb] = g + 1; stack.push_back(nb); }
+                }
+                ++nextGroup;
+            }
         }
     }
     groupCount = nextGroup;
