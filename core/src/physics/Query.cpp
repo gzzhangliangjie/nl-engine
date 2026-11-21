@@ -259,7 +259,13 @@ struct QueryScene::Impl {
     }
 };
 
-QueryScene::QueryScene() : impl_(std::make_unique<Impl>()) {}
+QueryScene::QueryScene() : impl_(std::make_unique<Impl>()) {
+    // Impl 内含 JPH::PhysicsSystem 成员，其析构会走 JPH allocator（IslandBuilder
+    // 的 delete[]）。即使本 QueryScene 从未 build/attach（如纯渲染 normal 模式），
+    // 析构依然发生——必须保证 allocator 已注册，否则 call 空函数指针 pc=0。
+    // bootstrap 是 call_once 幂等，零副作用。
+    World::bootstrap();
+}
 QueryScene::~QueryScene() = default;
 
 bool QueryScene::build(std::string* err) {
@@ -322,17 +328,20 @@ bool QueryScene::attach(QueryHost* host, std::string* err) {
 }
 
 void QueryScene::detach() {
+    JPH::PhysicsSystem* live = impl_->liveSystem;
     impl_->host = nullptr;
     impl_->liveSystem = nullptr;
     // Registered bodies in attach mode live in the SHARED scene world -- they
     // must be removed there before dropping the reference, otherwise the live
     // scene keeps query-marker bodies nobody owns.
-    JPH::BodyInterface& bi = impl_->liveSystem->GetBodyInterface();
-    for (auto& kv : impl_->registered) {
-        if (!kv.second.alive) continue;
-        bi.RemoveBody(kv.second.id);
-        bi.DestroyBody(kv.second.id);
-        kv.second.alive = false;
+    if (live) {
+        JPH::BodyInterface& bi = live->GetBodyInterface();
+        for (auto& kv : impl_->registered) {
+            if (!kv.second.alive) continue;
+            bi.RemoveBody(kv.second.id);
+            bi.DestroyBody(kv.second.id);
+            kv.second.alive = false;
+        }
     }
     impl_->registered.clear();
 }
