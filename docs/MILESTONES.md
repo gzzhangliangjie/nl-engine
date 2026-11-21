@@ -4557,3 +4557,30 @@
 - 复验：锚 `2026-11-21 19:51:37 verify-bases rc=0`，11/11 case 全部 `2/2 通过（bytes 2 / near 0 / FAIL 0）— ALL GREEN`。逐卡命令 `NL_CMD_MAINREPO=1 python tools/regression.py --only <version>/<case>`（`--only` 单值，不可叠加）。
 
 **挂账清账**：~~frustum 剔除异常~~（M-CLEANUP1 勘误=HUD 文本，本轮 4 卡重拍转绿）、~~game-m1/street-traffic~~（本轮重拍转绿）销账。**feat/game 全量闸 400/1266 FAIL 历史欠账仍未清**：本轮只清实测 11 卡，全量闸未复跑（m-sc4/5/6 并发 flake 单跑不复现、其余历史卡未逐卡确认），待「全量闸重拍+锚清账」专项并由人拍板。
+
+---
+
+### M-CLEANUP3（2026-11-21，tag `baseline-m0` @ 1d955500 后的清欠账专项）—— 全量闸定责 + 第一阶段清理
+
+**背景**：用户拍板「提交 清欠账」→ M-CLEANUP2 先提交打 tag `baseline-m0`（commit `1d955500`，24 files），随后后台跑全量闸定责历史 400 FAIL 欠账。
+
+**全量闸实测（锚 `20:44:56 reg-full-cleandebt rc=1`）**：`NL_REG_FULL=1 NL_CMD_MAINREPO=1 python tools/regression.py --jobs 8` → **1272 用例 / 1071 PASS / 199 FAIL**（较历史 400 FAIL 已减半；M-CLEANUP2 的 22 张重拍 + segfault 修复生效）。五类定责：
+
+| 类 | FAIL | 根因 | 处置 |
+|---|---|---|---|
+| A HUD 文本 | 82 | 64 个 544px=kStage S8.2→S8.3 文本；18 个 probe/viz 小文本 | 按 bbox 分层：36 纯 HUD（y<75）本轮重拍；5 探针点（场景区）留下轮 |
+| C 大面积 | 87 | pbr/ecs/gl/w1-w3/water/pip 等，早于天气/tonemap/landcover 改动 | 过期基线，待下轮抽样核 diff 后重拍 |
+| B 小面积 | 12 | godrays/s5-far 6~5k px | 待核 |
+| D 退出码 | 12 | 10 个 selftest 并发 flake（单跑全绿）+ 2 个 `ng1/pulling-city` expectExit 过期 | flake 台账注明；expectExit 已修 |
+| E 日志锚 | 6 | game-m2 `objects=96360` 实测 86005（+ real scene 参数疑点）；input-m4 `t=385.188` 实测 382.216 | game-m2 留专项；input-m4 锚已更新 |
+
+**单跑复验（锚 `20:48:06 recheck-de rc=0`）**：12 case 串行单跑判 flake——6 个 selftest（m-sc1/2/3/7、log-m2、w0-m1）单跑全绿 = 全量闸 8 线程并发抖动，非真回归；6 个确定性 FAIL（water-t0-ssr、w1-m0/drive、ng1/pulling-city、input-m4/pick-hit、game-m2×2）。
+
+**第一阶段清理（本轮，76 FAIL 消除）**：
+- **expectExit 修正**：`ng1/pulling-city` 3221225477→0（segfault 已由 509995df 修，note 同步）——2 FAIL 消除，复验转绿。
+- **日志锚更新**：`input-m4/pick-hit` `t=385.188`→`382.216`。根因 = 双端手跑一致 382.216、截图 bytes 不变、命中 entity/mesh/px/py 不变、scene 文件自 M-E7 未改，中间经 M-LM0 pivot 契约等改动后确定性数值漂移 = 锚过期非交互回归——2 FAIL 消除，复验转绿（锚 `20:58:18 verify-input-m4 rc=0`）。
+- **36 个纯 HUD 文本 case 重拍**：先批量核 41 个 A 类 case 的 diff bbox——36 个 bbox 全在 y<75（顶部 HUD 文本区，安全），5 个落场景区（s10-place/probe-place、s10-probe/probe-viz、weather-w1/w2/w3 pviz，探针采样点阵，留下轮）。旧基线备份 `example/_backup-hud-text-20261121/`（72 张）。重拍锚 `20:54:06 reshoot-hud36 rc=0`（72/72 OK）+ 复验锚 `20:56:26 verify-hud36 rc=0`（37 case 含 ng1 全绿）——72 FAIL 消除。
+
+**验收双锚链**：reshoot-hud36 `20:54:06 rc=0` → verify-hud36 `20:56:26 rc=0` → verify-input-m4 `20:58:18 rc=0`。**caveat**：本轮为按 case 精确重拍，未重跑全量闸；清单核对 = 清 76 / 剩 123（C 86 + B 16 + flake 10 + 探针 6 + water-t0 1 + game-m2 4 + w1-m0 1），总和 199 守恒。
+
+**余挂账**：C 大面积 86 + B 小面积 16（过期基线待抽样核 diff 后批量重拍）；5 探针点 6（场景区采样点阵，需单独判是否探针逻辑变化）；water-t0-ssr 1（M-LM0 水色有意改）；game-m2 4（`--city-scene real` 参数疑似死参数 + objects 锚 86005，需查 real scene 是否真加载）；w1-m0/drive 1（dx12 单端退出码 1，vulkan 绿，需单查）；flake 10（台账注明，不改）。
