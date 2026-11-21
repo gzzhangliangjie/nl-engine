@@ -5935,6 +5935,10 @@ void Scene::drawProbeFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
         // vizExtra：dotMode = probe-viz 模式开辐照度点色；TLAS 未就绪时降级回
         // 级别色（probe-place 保形，无 RT 设备 M10.0 行为不变）。
         cb[44] = (params.probeVizIrradiance && tlasReady_) ? 1.0f : 0.0f;
+        // M-CLEANUP3：vizExtra.y = adaptive 解码倍率标志，必须与本帧 drawDots 的
+        // 实例数口径同源（adaptive ×2 / 非 adaptive ×1）——M14C1 曾令 shader 无条件
+        // ×2 而 CPU 非 adaptive 只发 res²，L1/L2 探针点全被误判为 L0（viz 回归）。
+        cb[45] = probeAdaptiveMode_ ? 1.0f : 0.0f;
     }
     cmd->writeBuffer(probeCB_, cb, sizeof(cb));
 

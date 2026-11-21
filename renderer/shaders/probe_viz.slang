@@ -28,6 +28,7 @@ cbuffer ProbeConstants : register(b0)
     float4x4 g_vizViewProj;    // 本帧 viewProj（atlas 世界位置反投影回屏幕）
     float4   g_vizParams;      // x=dotRadiusPx y=width z=height w=baseRes
     float4   g_vizExtra;       // M10.1：x=dotMode（0=级别色 / 1=辐照度采样）
+                               // M-CLEANUP3 修：y=adaptive（1=预留区×2解码 / 0=均匀区×1）
 }
 
 Texture2D<float4> g_atlas0      : register(t0);   // 4 级 atlas SRV（RGBA32F）
@@ -77,9 +78,14 @@ VSDotsOutput vsProbeDots(uint instanceId : SV_InstanceID,
     output.misc       = float4(0.0f, 0.0f, 0.0f, 0.0f);
     output.irradiance = float3(0.0f, 0.0f, 0.0f);
 
-    // instanceId → (level, gridTexel)：细级在前，计数 = res_k²（M14C1：adaptive
-    // 模式 CPU 发 ×2 实例，texel.y ≥ res 的 = 预留区自适应探针 → 品红）。
+    // instanceId → (level, gridTexel)：细级在前，计数 = res_k² × 倍率。
+    // M-CLEANUP3 修：M14C1 曾把 count 无条件改成 res²*2（adaptive 预留区），
+    // 但非 adaptive 模式 CPU 只发 res² 总和的实例 → 全部 instanceId 落在 L0
+    //（512 个），L1/L2/L3 消失 = probe-place/probe-viz 四级布点证据回归。
+    // 倍率必须与 CPU 侧 drawDots 的实例数同源：adaptive=×2，非 adaptive=×1。
+    // g_vizExtra.y 由 scene.cpp 写 probeAdaptiveMode_，CB 内已有空闲通道。
     const uint baseRes = uint(g_vizParams.w);
+    const uint strideMul = (g_vizExtra.y > 0.5f) ? 2u : 1u;
     uint level = 0u;
     uint2 texel = uint2(0u, 0u);
     uint remaining = instanceId;
@@ -87,8 +93,7 @@ VSDotsOutput vsProbeDots(uint instanceId : SV_InstanceID,
     for (uint l = 0u; l < 4u; ++l)
     {
         const uint res = baseRes >> l;
-        const uint count = res * res * 2u;   // 均匀区 + 预留区（非 adaptive 模式
-                                             // CPU 只发均匀区实例，后半段永不命中）
+        const uint count = res * res * strideMul;   // adaptive 含预留区；非 adaptive 仅均匀区
         if (remaining < count)
         {
             level = l;

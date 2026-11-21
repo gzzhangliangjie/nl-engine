@@ -16356,7 +16356,7 @@
      "id": "aerial",
      "name": "全城航拍（真实 OSM 路网 + 分层立交，2600 m）",
      "kind": "image",
-     "note": "M-DEPTH0 验收：mat4TRS 的 R*S 修正后路面不再被压成横条，2600 m 处道路连续。M-RD-LAYER：slab y 分八档（-21..+28 m）。双后端各自基线（细长斜三角形在远处的光栅化边界差 16 px/maxDelta 377，属两后端规则差异，非确定性）。",
+     "note": "M-DEPTH0 验收：mat4TRS 的 R*S 修正后路面不再被压成横条，2600 m 处道路连续。M-RD-LAYER：slab y 分八档（-21..+28 m）。双后端各自基线（细长斜三角形在远处的光栅化边界差 16 px/maxDelta 377，属两后端规则差异，非确定性）。 [M-CLEANUP3: objects 锚 96360→86005，df3af4af real scene 楼群 infill 后 entities=86004+ground=86005，日志 city.scene.engine 为硬编码文本非死参数，像素基线亦过期（日志锚 FAIL 曾短路像素比对故未暴露；M-CLEANUP3 复验改锚后暴露 921337px/maxDelta216，landcover 重烘+夜景灯光致地面深蓝/建筑暖黄，几何一致）]",
      "baselines": {
       "dx12": "example/game-m2/game-aerial.png",
       "vulkan": "example/game-m2/game-aerial-VULKAN.png"
@@ -16394,14 +16394,14 @@
       "8"
      ],
      "expectExit": 0,
-     "expectLog": "objects=96360",
+     "expectLog": "objects=86005",
      "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at 0,0 --dist 2600 ..."
     },
     {
      "id": "interchange",
      "name": "立交区俯瞰（分层桥面，420 m）",
      "kind": "image",
-     "note": "M-RD-RENDER 渲染侧证据：高架桥面加厚 1.6 m（顶面保持不变）+ 每块桥面一根桥墩（方柱，地面到桥底）。桥墩不进 Jolt（game.exe 只注册 city_box_tier* 为静态盒），碰撞挂账。",
+     "note": "M-RD-RENDER 渲染侧证据：高架桥面加厚 1.6 m（顶面保持不变）+ 每块桥面一根桥墩（方柱，地面到桥底）。桥墩不进 Jolt（game.exe 只注册 city_box_tier* 为静态盒），碰撞挂账。 [M-CLEANUP3: objects 锚 96360→86005，df3af4af real scene 楼群 infill 后 entities=86004+ground=86005，日志 city.scene.engine 为硬编码文本非死参数，像素基线亦过期（日志锚 FAIL 曾短路像素比对故未暴露；M-CLEANUP3 复验改锚后暴露 921337px/maxDelta216，landcover 重烘+夜景灯光致地面深蓝/建筑暖黄，几何一致）]",
      "baselines": {
       "dx12": "example/game-m2/game-interchange.png",
       "vulkan": "example/game-m2/game-interchange-VULKAN.png"
@@ -16439,7 +16439,7 @@
       "6"
      ],
      "expectExit": 0,
-     "expectLog": "objects=96360",
+     "expectLog": "objects=86005",
      "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at -1950,980 --dist 420 ..."
     }
    ]

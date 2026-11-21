@@ -4581,6 +4581,23 @@
 - **日志锚更新**：`input-m4/pick-hit` `t=385.188`→`382.216`。根因 = 双端手跑一致 382.216、截图 bytes 不变、命中 entity/mesh/px/py 不变、scene 文件自 M-E7 未改，中间经 M-LM0 pivot 契约等改动后确定性数值漂移 = 锚过期非交互回归——2 FAIL 消除，复验转绿（锚 `20:58:18 verify-input-m4 rc=0`）。
 - **36 个纯 HUD 文本 case 重拍**：先批量核 41 个 A 类 case 的 diff bbox——36 个 bbox 全在 y<75（顶部 HUD 文本区，安全），5 个落场景区（s10-place/probe-place、s10-probe/probe-viz、weather-w1/w2/w3 pviz，探针采样点阵，留下轮）。旧基线备份 `example/_backup-hud-text-20261121/`（72 张）。重拍锚 `20:54:06 reshoot-hud36 rc=0`（72/72 OK）+ 复验锚 `20:56:26 verify-hud36 rc=0`（37 case 含 ng1 全绿）——72 FAIL 消除。
 
-**验收双锚链**：reshoot-hud36 `20:54:06 rc=0` → verify-hud36 `20:56:26 rc=0` → verify-input-m4 `20:58:18 rc=0`。**caveat**：本轮为按 case 精确重拍，未重跑全量闸；清单核对 = 清 76 / 剩 123（C 86 + B 16 + flake 10 + 探针 6 + water-t0 1 + game-m2 4 + w1-m0 1），总和 199 守恒。
+**验收双锚链**：reshoot-hud36 `20:54:06 rc=0` → verify-hud36 `20:56:26 rc=0` → verify-input-m4 `20:58:18 rc=0`。**caveat**：本轮为按 case 精确重拍，未重跑全量闸；清单核对 = 清 76 / 剩 123。
 
-**余挂账**：C 大面积 86 + B 小面积 16（过期基线待抽样核 diff 后批量重拍）；5 探针点 6（场景区采样点阵，需单独判是否探针逻辑变化）；water-t0-ssr 1（M-LM0 水色有意改）；game-m2 4（`--city-scene real` 参数疑似死参数 + objects 锚 86005，需查 real scene 是否真加载）；w1-m0/drive 1（dx12 单端退出码 1，vulkan 绿，需单查）；flake 10（台账注明，不改）。
+**第二阶段（同日 21:27~21:45，用户「提交 下阶段开始」）**—— commit `6c2b16b9` + tag `cleanup-debt1`（74 files）后启动：
+
+- **精确守恒核算**（按 case 归属 199 FAIL，修正第一阶段估算误差）：HUD36=72、C+B=98、game-m2=4、flake=9（6 selftest + w1-m0/drive，非 10）、探针点=10（5 case×双端，非 6）、water-t0=2、ng1=2、input-m4=2 → 总 199。
+- **game-m2 定责（两个叠加问题）**：① `objects=96360` 锚过期 → 实测 86005（`city.scene.real.engine` entities=86004+ground；`game/main.cpp:1082` 的 `city.scene.engine` 是硬编码日志文本非死参数，df3af4af infill 后未同步锚）；② 修锚后暴露像素基线也过期（921337px/maxDelta216，日志锚 FAIL 曾短路像素比对）——landcover 重烘+夜景灯光致地面深蓝/建筑暖黄，几何一致，非坏图。两卡基线重拍 4/4 OK 后复验全绿。
+- **C+B 定责**：49 case/98 FAIL（C 大面积 44 + B 小面积 6，剔除单列的 water-t0、已清的 HUD36）。抽样 6 case 做 base/run 并排核（pbr/shadow/city-top/godrays/game-street/pip-aerial）——几何位置全一致，差异是光照/材质/天空雾/地面整体色调（PBR tonemap + 天气 + landcover 后续改动），双端像素同症，无错乱/缺面/空图 → 过期基线。exe 全齐（历史快照 `build/showcase/<tag>/` 与重拍同源，M-CLEANUP2 已验机制）。
+- **w1-m0/drive 定责 = 环境 flake（不改）**：单跑 dx12 退出码 1；手跑 `city2engine.py drive` 复现 `nanite cluster ..._01.glb missing anchor 'PASS'`（stderr 空），但直接手跑同一 nanite cluster 命令 PASS rc=0 输出完整；`run_checked` 注释已明载沙箱子进程偶发空输出、drive 死亡率 ~11/12、失败点漂移，重试4次+退避仍全中属低概率。非代码/渲染 bug。
+
+**第二阶段验收锚链**：reshoot-cb `21:33:17 rc=0`（98/98 OK）→ verify-cb `21:42:42 rc=1`（49 C+B 全绿；game-m2 像素过期暴露，非 C+B 失败）→ reshoot-game2 `21:44:25 rc=0`（4/4）→ verify-game2 `21:44:55 rc=0`（双卡全绿）。**本阶段清 102 FAIL**（C+B 98 + game-m2 4）。
+
+**余挂账（10 FAIL，探针点 5 case，待用户拍板）**：s10-place/probe-place、s10-probe/probe-viz、weather-w1/pviz-noon、weather-w2/pviz-overcast、weather-w3/pviz-wet。**定性 = 疑似 viz 真回归，非单纯过期基线，未重拍**：s10-place/probe-place 对比坐实 BASE 探针点 红(L0)1675+绿(L1)256+蓝(L2)54+other302，RUN 红1675+绿0+蓝0+other302——L0 点数逐位一致，唯 L1/L2 色点消失；当前日志 `cascades=4 probes=340`、deviceErrors=0、rc=0 说明布点系统在跑，是 viz 着色把非 L0 级点画丢/变色。这 5 case 的 exe 是当前 `build/DX12/viewer.exe`（非 tag 快照），RUN 反映当前代码行为。待拍板：查 viz 着色代码（追是否 M14C3 probe dispatch / spawn 天空修复引入回归）vs 重拍基线认账当前行为。**water-t0-ssr 2 FAIL 已清**（备份2+重拍2/2 OK `21:46:58` + 复验 `21:47:18 rc=0` 全绿；对比图 BASE 猴头眼睛白/绿/浅蓝→RUN 橙红/绿/浅蓝，几何一致，同族 water-t1/t2/t3 已重拍）。**flake 9 FAIL 确认不改**（台账注明）。
+
+**第三阶段（同日 22:48~23:00，用户「1」拍板查代码）——探针 viz 真回归修复，10 FAIL 清零，199 FAIL 全清**：
+
+- **根因实锤 = M14C1（cc69c7d2）引入的 viz 解码 bug，非过期基线、非有意变更**。`renderer/shaders/probe_viz.slang:vsProbeDots` 的 instanceId→level 解码 count 被 M14C1 从 `res*res` 改成 `res*res*2`（为 adaptive 预留区），注释称"非 adaptive CPU 只发均匀区实例、后半段永不命中、保形"——**假设错误**：非 adaptive CPU 实例数 = perLevel = 340，而 ×2 后 L0 count=512，instanceId 0~339 全 <512 → **全被判 L0 画红**，L1/L2/L3 各级分不到实例 → 绿/蓝/黄点全消失。三铁证：①颜色统计 BASE 绿256+蓝54+黄89 vs RUN 全归零、红(L0)987 逐位一致；②`example/s10-place/run.bat` 验收断言明写 "dot coverage: red/green/blue present and shrinking per level"，全红违背契约；③git diff `res*res`→`res*res*2` 是分水岭。影响面仅 viz 显示（`drawProbeDots` debug overlay、深度关；GI/gather 用 place atlas 本身，不受此解码影响）——GI 结果正确，坏的是"证明近密远疏四级布点"的可视化证据。
+- **修法**：`g_vizExtra.y`（CB 内空闲通道，192B 布局不变、无其它消费者）传 `probeAdaptiveMode_`（CPU 侧 `scene.cpp:5938 cb[45]`），shader 解码倍率 `strideMul = (g_vizExtra.y > 0.5f) ? 2u : 1u`——adaptive 保留 ×2 预留区逻辑（品红分支不变），非 adaptive 恢复 M10.0 的 ×1 形态。改动仅 2 文件：`renderer/shaders/probe_viz.slang` + `renderer/src/scene.cpp`。
+- **验收链**：按铁律删两棵 viewer.exe 强制重链 → 双端增量重建+selftest 4/4 PASS（锚 `22:59:36 rebuild-probeviz rc=0`，DX12_RC=0/VULKAN_RC=0）→ 手跑 probe-place 颜色分布与 BASE **逐项完全一致**（红987/绿256/蓝54/黄89/other925）→ 5 case 复验锚 `23:00:34 verify-probe5 rc=0`，5/5 `2/2 bytes ALL GREEN`。**未重拍任何基线**——修复让行为回到基线时代，5 卡自然转绿。
+
+**全量闸欠账专项最终守恒**：199 FAIL = HUD36 72 + C+B 98 + game-m2 4 + water-t0 2 + ng1 2 + input-m4 2 + 探针 10 + flake 9 = 199。实修转绿 190（除 flake 9 环境抖动不改），全量闸欠账清零。未重跑全量闸全量（按 case 精确复验逐卡确认）。
