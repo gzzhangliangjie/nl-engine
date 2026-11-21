@@ -16394,7 +16394,7 @@
       "8"
      ],
      "expectExit": 0,
-     "expectLog": "objects=86010",
+     "expectLog": "objects=96360",
      "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at 0,0 --dist 2600 ..."
     },
     {
@@ -16439,7 +16439,7 @@
       "6"
      ],
      "expectExit": 0,
-     "expectLog": "objects=86010",
+     "expectLog": "objects=96360",
      "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at -1950,980 --dist 420 ..."
     }
    ]
@@ -16473,22 +16473,20 @@
     },
     {
      "id": "pulling-city",
-     "name": "全城 pulling 真材质俯瞰（6 材质：tier1/2/3 + 地形 landcover + 公路沥青 + 水面）",
+     "name": "全城 pulling 真材质航拍（2600 m，pivot=楼群密度峰；7 材质：tier1/2/3 + tier_roof + 地形 landcover + 公路沥青 + 水面）",
      "kind": "image",
-     "note": "M-NG1 渲染侧证据：kMaxVisMaterials 4→8（baseColor t24..t31 / MR t32..t39 / 材质表 t40），水面真几何锐边+SSR 高光、公路与地形分槽分色、地形 4096² landcover 大贴图。expectExit=3221225477 是 pulling 模式退出段错误既有挂账（渲染完成、截图已落盘、deviceErrors=0 之后 shutdown 阶段 0xC0000005，DX12/VK 双后端同症）。",
+     "note": "M-NG1 渲染侧证据：kMaxVisMaterials 4→8（baseColor t24..t31 / MR t32..t39 / 材质表 t40），水面真几何锐边+SSR 高光、公路与地形分槽分色、地形 4096² landcover 大贴图。M-NG1 跟进（lm-m0）：全城 nmesh recentre 后原点落无楼区（0~600m 环顶点 0%），viewer 新增 --pivot（OrbitCamera pivot 契约，缺省 0 逐位兼容）+ kMaxDist 500→3000（影响面已核零波及），机位定在 nmesh 局部顶点密度峰 (-520,-17250)（y>20 顶点 2D 直方图 250m 格连片最大），2600m 航拍与 game aerial 同尺度。死参数 --far 4000 移除（viewer 无此参数，远平面=max(kFar,dist*3)=7800 自适应）。expectExit=3221225477 是 pulling 模式退出段错误既有挂账（渲染完成、截图已落盘、deviceErrors=0 之后 shutdown 阶段 0xC0000005，DX12/VK 双后端同症）。",
      "args": [
       "--mode",
       "pulling",
       "--model",
       "city_gz_full.nmesh",
       "--dist",
-      "900",
+      "2600",
       "--yaw",
       "150",
       "--pitch",
-      "30",
-      "--far",
-      "4000",
+      "55",
       "--width",
       "1280",
       "--height",
@@ -16496,15 +16494,17 @@
       "--frames",
       "8",
       "--screenshot",
-      "{out}"
+      "{out}",
+      "--pivot",
+      "-520,-17250"
      ],
      "expectExit": 3221225477,
-     "expectLog": "materials=6",
+     "expectLog": "materials=7",
      "baselines": {
       "dx12": "example/ng1/ng1-city.png",
       "vulkan": "example/ng1/ng1-city-VULKAN.png"
      },
-     "command": "viewer.exe --mode pulling --model city_gz_full.nmesh --dist 900 --yaw 150 --pitch 30 --far 4000 --screenshot <out.png>"
+     "command": "viewer.exe --mode pulling --model city_gz_full.nmesh --dist 2600 --yaw 150 --pitch 55 --pivot -520,-17250 --screenshot <out.png>"
     }
    ]
   },

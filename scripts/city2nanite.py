@@ -54,12 +54,19 @@ TRIANGLES = 4
 
 TIER_NAMES = {1: "tier1", 2: "tier2", 3: "tier3"}
 
+# M-VIS1：立面贴图按实际米制尺寸平铺，避免一张 512² 图被拉到 15~450m 高
+# （窗户有整层楼大 / 小楼窗格成马赛克，观感像随手乱放的纸片）。
+TIER_UV_TILE_M = 12.0
+
 # M-NG0b：源 glb 没声明 baseColorFactor 时（road_slab 就是）给的兜底色。
 # 光栅路径走材质缺省白，但整片路面纯白会把地景冲掉，这里按资产语义给近似值。
 EXTRA_FALLBACK_COLOR = {
     "road_slab": [0.17, 0.17, 0.18, 1.0],     # 沥青
     "terrain_gz": [0.42, 0.43, 0.40, 1.0],    # 与 glb 声明同值（显式化）
     "canton_tower": [0.72, 0.74, 0.78, 1.0],  # 塔身冷灰
+    # M-LM0：water_gz.glb 自声明纯白 → 珠江+河涌整片烘成白色，航拍里城市
+    # 大半是"一坨白"。按珠江水色给暗蓝（经 sRGB 采样路径，视觉为中深蓝）。
+    "water_gz": [0.11, 0.21, 0.36, 1.0],      # 江水蓝
 }
 
 
@@ -415,20 +422,42 @@ def main(argv=None):
     total_tris = 0
     total_inst = 0
     tint_non_white = 0
+    # M-VIS2：屋顶面（法线 +Y）拆独立 submesh，共享一个 tier_roof 纯色材质槽
+    # ——屋顶不铺立面图（窗格上房顶是"纸片感"来源之一）。shader 侧按 materialId
+    # 判屋顶会泄漏到 seed 城（材质槽 0-2 语义不同），必须在烘焙侧拆。
+    roof_pos = array.array("f")
+    roof_nor = array.array("f")
+    roof_uv = array.array("f")
+    roof_idx = array.array("I")
+    roof_voff = 0
+    roof_any = False
 
     for t in tiers:
         bpos, bnor, buv, bidx = base[t]
         bidx = filter_degenerate_tris(bpos, bidx)
+        # M-VIS1：city_box_tier*.glb 的 6 个面绕序与声明法线相反，vis raster
+        # (FrontCounterClockwise + CullBack) 把朝外面全剔掉，只剩远侧内壁 →
+        # 截图里 73126 栋楼像“折页纸”。只交换三角后两个索引；法线本身朝外
+        # 正确，绝不能取反，否则 mode5 NdotL 变负直接黑块。
+        for _qi in range(0, len(bidx), 3):
+            bidx[_qi + 1], bidx[_qi + 2] = bidx[_qi + 2], bidx[_qi + 1]
         inst = per_tier[t]
         if not inst:
             continue
+        # M-VIS2：按基座法线 y 拆立面/屋顶三角形（盒体每面顶点独立，法线
+        # 面内恒定，取首顶点即可判面）。
+        wall_idx = array.array("I")
+        roof_idx0 = array.array("I")
+        for _qi in range(0, len(bidx), 3):
+            dst = roof_idx0 if bnor[3 * bidx[_qi] + 1] > 0.5 else wall_idx
+            dst.extend(bidx[_qi:_qi + 3])
         nv = len(bpos) // 3
         vcount = nv * len(inst)
         pos = array.array("f", [0.0]) * (vcount * 3)
         nor = array.array("f", [0.0]) * (vcount * 3)
         uv = array.array("f", [0.0]) * (vcount * 2)
-        idx = array.array("I", [0]) * (len(bidx) * len(inst))
-        ntri = len(bidx) // 3
+        idx = array.array("I", [0]) * (len(wall_idx) * len(inst))
+        ntri = len(wall_idx) // 3
 
         for k, (p0, r0, s0, tint) in enumerate(inst):
             tsl = (p0[0] - cx, p0[1], p0[2] - cz)
@@ -437,9 +466,22 @@ def main(argv=None):
             vo = k * nv
             pos[vo * 3:(vo + nv) * 3] = tp
             nor[vo * 3:(vo + nv) * 3] = tn
-            uv[vo * 2:(vo + nv) * 2] = buv
-            io = k * len(bidx)
-            idx[io:io + len(bidx)] = array.array("I", [v + vo for v in bidx])
+            # M-VIS1：按实例真实米制尺寸平铺 UV；立面竖向量取高度，
+            # 横向量取该面朝向的占地边长，屋顶取 x/z 两边。
+            for _j in range(nv):
+                _u, _v = buv[2 * _j], buv[2 * _j + 1]
+                _nx, _ny = bnor[3 * _j], bnor[3 * _j + 1]
+                if abs(_ny) < 0.5:
+                    _su = (s0[2] if abs(_nx) > 0.5 else s0[0]) / TIER_UV_TILE_M
+                    _sv = s0[1] / TIER_UV_TILE_M
+                else:
+                    _su = s0[0] / TIER_UV_TILE_M
+                    _sv = s0[2] / TIER_UV_TILE_M
+                uv[(vo + _j) * 2] = _u * _su
+                uv[(vo + _j) * 2 + 1] = _v * _sv
+            io = k * len(wall_idx)
+            idx[io:io + len(wall_idx)] = array.array(
+                "I", [v + vo for v in wall_idx])
             if tint != [1.0, 1.0, 1.0]:
                 tint_non_white += 1
 
@@ -452,6 +494,52 @@ def main(argv=None):
         print("  %-6s inst=%-6d tris=%-8d verts=%-8d tex=%s"
               % (TIER_NAMES[t], len(inst), ntri * len(inst), vcount,
                  tex.name if tex.exists() else "(none)"))
+
+        # M-VIS2：屋顶子网格（本 tier 的屋顶三角形，顶点压缩重映射）。
+        if roof_idx0:
+            roof_any = True
+            used = sorted(set(roof_idx0))
+            remap = {}
+            for _i, _vb in enumerate(used):
+                remap[_vb] = _i
+            nu = len(used)
+            rcount = nu * len(inst)
+            rpos = array.array("f", [0.0]) * (rcount * 3)
+            rnor = array.array("f", [0.0]) * (rcount * 3)
+            ruv = array.array("f", [0.0]) * (rcount * 2)
+            ridx = array.array("I", [0]) * (len(roof_idx0) * len(inst))
+            sub_p = array.array("f", [0.0]) * (nu * 3)
+            sub_n = array.array("f", [0.0]) * (nu * 3)
+            for _i, _vb in enumerate(used):
+                sub_p[_i * 3:_i * 3 + 3] = bpos[_vb * 3:_vb * 3 + 3]
+                sub_n[_i * 3:_i * 3 + 3] = bnor[_vb * 3:_vb * 3 + 3]
+            for k, (p0, r0, s0, _tint) in enumerate(inst):
+                tsl = (p0[0] - cx, p0[1], p0[2] - cz)
+                vo = k * nu
+                rpos[vo * 3:(vo + nu) * 3] = transform_points(sub_p, r0, s0, tsl)
+                rnor[vo * 3:(vo + nu) * 3] = transform_normals(sub_n, r0)
+                # 屋顶 UV 走 x/z 占地边长分支（与立面 UV 公式的 +Y 分支一致）。
+                for _i, _vb in enumerate(used):
+                    ruv[(vo + _i) * 2] = buv[2 * _vb] * s0[0] / TIER_UV_TILE_M
+                    ruv[(vo + _i) * 2 + 1] = buv[2 * _vb + 1] * s0[2] / TIER_UV_TILE_M
+                io = k * len(roof_idx0)
+                ridx[io:io + len(roof_idx0)] = array.array(
+                    "I", [remap[v] + roof_voff + vo for v in roof_idx0])
+            roof_pos.extend(rpos)
+            roof_nor.extend(rnor)
+            roof_uv.extend(ruv)
+            roof_idx.extend(ridx)
+            roof_voff += rcount
+            print("  %-6s roof tris=%-8d verts=%-8d"
+                  % (TIER_NAMES[t], len(roof_idx0) // 3 * len(inst), rcount))
+
+    if roof_any:
+        roof_mat = builder.add_material_solid("tier_roof", [0.39, 0.40, 0.42])
+        primitives.append(add_primitive_fast(
+            builder, roof_pos, roof_nor, roof_uv, roof_idx, roof_mat))
+        total_tris += len(roof_idx) // 3
+        print("  tier_roof merged tris=%d verts=%d"
+              % (len(roof_idx) // 3, len(roof_pos) // 3))
 
     baked = {}
     for name in extras:
@@ -478,12 +566,14 @@ def main(argv=None):
         if name in world_uv:
             # 世界平面 UV：x/z 线性映射到 landcover 大贴图（界与栅格化一致，
             # 逐实例从世界坐标重算——实例化的 0..1 像限 UV 在这里没有意义）。
+            # recentre 后 pos 已减 (cx,cz)：加回得世界坐标再映射，贴图对位与
+            # --local 烘焙逐位一致（2026-11-21 契约修复连带）。
             gx0, gz0, gx1, gz1 = uvb
             nv2 = len(pos) // 3
             uv = array.array("f", [0.0]) * (nv2 * 2)
             for i in range(nv2):
-                uv[2 * i] = (pos[3 * i] - gx0) / (gx1 - gx0)
-                uv[2 * i + 1] = (pos[3 * i + 2] - gz0) / (gz1 - gz0)
+                uv[2 * i] = (pos[3 * i] + cx - gx0) / (gx1 - gx0)
+                uv[2 * i + 1] = (pos[3 * i + 2] + cz - gz0) / (gz1 - gz0)
         base_color = list(EXTRA_FALLBACK_COLOR.get(Path(name).stem)
                           or factor or [1.0, 1.0, 1.0, 1.0])
         baked[name] = (pos, nor, uv, idx, base_color, len(inst))
@@ -544,6 +634,13 @@ def main(argv=None):
           "degenerateSkipped=%d"
           % (args.out, total, bin_len, len(primitives), total_inst, total_tris,
              len(builder.doc["images"]), cx, cz, tint_non_white, degenerate))
+    # M-RD-RENDER 契约修复（2026-11-21，用户拍板方案 B）：recentre 原点随资产
+    # 携带（sidecar JSON），game / landmarks_to_nanite 读同一份，杜绝三方各自
+    # 复算的口径漂移（--local 烘焙 cx=cz=0，sidecar 仍写、语义="零平移"）。
+    origin_path = Path(args.out).with_suffix(".origin.json")
+    origin_path.write_text(
+        '{\n  "x": %.4f,\n  "z": %.4f\n}\n' % (cx, cz), encoding="utf-8")
+    print("wrote %s (recentre origin sidecar)" % origin_path)
     return 0
 
 

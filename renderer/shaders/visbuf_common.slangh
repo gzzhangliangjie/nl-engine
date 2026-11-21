@@ -75,6 +75,9 @@ struct GPUMaterial
     uint   mrSlot;            // g_mrTex 下标
 };
 
-static const uint kMaxVisMaterials = 4u;
+// M-NG1 材质扩容到 8：必须与 scene.hpp 的 kMaxVisMaterials 逐位一致。
+// 旧值 4u 未同步，导致 material.slang 的 g_baseColorTex[4] 与 CPU 绑定 8 槽错位，
+// road_slab(槽 3) 在临界槽位采样越界 —— 路面/高架整槽不可见。
+static const uint kMaxVisMaterials = 8u;
 
 #endif // NL_VISBUF_COMMON_SLANGH

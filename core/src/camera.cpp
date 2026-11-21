@@ -109,16 +109,25 @@ void OrbitCamera::setFovYDegrees(float fovYDegrees) {
     fovY_ = clamp(fovYDegrees * kPi / 180.0f, kMinFovDeg * kPi / 180.0f, kMaxFovDeg * kPi / 180.0f);
 }
 
+// M-NG1 跟进：轨道 pivot（口径见 camera.hpp setPivot 注释）。只接受有限值，
+// NaN/Inf 静默忽略（非法 CLI 输入不污染矩阵）。
+void OrbitCamera::setPivot(float x, float z) {
+    if (!std::isfinite(x) || !std::isfinite(z)) return;
+    pivotX_ = x;
+    pivotZ_ = z;
+}
+
 float OrbitCamera::fovYDegrees() const { return fovY_ * 180.0f / kPi; }
 
 Matrix4 OrbitCamera::viewProjection() const {
     const float cp = std::cos(pitch_);
+    // M-NG1 跟进：eye = pivot + 轨道偏移（pivot=(0,0) 时数值逐位不变）。
     const float eye[3] = {
-        distance_ * cp * std::sin(yaw_),
+        pivotX_ + distance_ * cp * std::sin(yaw_),
         distance_ * std::sin(pitch_),
-        distance_ * cp * std::cos(yaw_)
+        pivotZ_ + distance_ * cp * std::cos(yaw_)
     };
-    const float center[3] = {0.0f, 0.0f, 0.0f};
+    const float center[3] = {pivotX_, 0.0f, pivotZ_};
     const float up[3] = {0.0f, 1.0f, 0.0f};
     // M-A5.4：远平面随距离自适应（kFar=100 只够 dist≤33 的场景）。dist>33 时
     // 模型会被远平面整体裁掉；dist ≤ 33 时取值与旧 kFar 完全一致，历史基线不破。
@@ -136,11 +145,11 @@ Matrix4 OrbitCamera::view() const {
     // hiz 遍历的 Mara&Morgan 球投影在 view space 进行（dag.slang g_dagView）。
     const float cp = std::cos(pitch_);
     const float eye[3] = {
-        distance_ * cp * std::sin(yaw_),
+        pivotX_ + distance_ * cp * std::sin(yaw_),
         distance_ * std::sin(pitch_),
-        distance_ * cp * std::cos(yaw_)
+        pivotZ_ + distance_ * cp * std::cos(yaw_)
     };
-    const float center[3] = {0.0f, 0.0f, 0.0f};
+    const float center[3] = {pivotX_, 0.0f, pivotZ_};
     const float up[3] = {0.0f, 1.0f, 0.0f};
     return lookAt(eye, center, up);
 }
@@ -158,9 +167,9 @@ float OrbitCamera::distance() const     { return distance_; }
 // M5.0：与 viewProjection() 的 lookAt 完全同一组 eye 数值（公式同源，不另造一套）。
 void OrbitCamera::eyePosition(float out[3]) const {
     const float cp = std::cos(pitch_);
-    out[0] = distance_ * cp * std::sin(yaw_);
+    out[0] = pivotX_ + distance_ * cp * std::sin(yaw_);
     out[1] = distance_ * std::sin(pitch_);
-    out[2] = distance_ * cp * std::cos(yaw_);
+    out[2] = pivotZ_ + distance_ * cp * std::cos(yaw_);
 }
 
 float OrbitCamera::projectionYScale() const {
@@ -184,7 +193,7 @@ bool cameraSelfTest() {
     for (int i = 0; i < 200; ++i) cam.zoom(10.0f);
     if (!(cam.distance() >= 0.44f)) return false;      // 下限钳制，可推进模型内部看内壁
     for (int i = 0; i < 400; ++i) cam.zoom(-10.0f);
-    if (!(cam.distance() <= 500.01f)) return false;    // 上限钳制（M-A5.4：20→500，Fox 级大资产取景）
+    if (!(cam.distance() <= 3000.01f)) return false;   // 上限钳制（M-A5.4 500 / M-NG1 跟进 3000）
     if (!finite(cam.viewProjection())) return false;   // 大距离远平面自适应下投影仍有限
 
     cam.reset();
@@ -193,6 +202,15 @@ bool cameraSelfTest() {
     if (!differs(base, cam.viewProjection())) return false;  // aspect 真的进了投影矩阵
     cam.setAspect(-1.0f);
     if (!(cam.aspect() == 1.0f)) return false;               // 非法 aspect 被忽略
+    cam.setAspect(640.0f / 360.0f);                          // 恢复 base 口径，pivot 还原断言才可比
+
+    // M-NG1 跟进：pivot 生效 + 归零还原 + 非法值忽略。
+    cam.setPivot(100.0f, -50.0f);
+    if (!finite(cam.viewProjection()) || !differs(base, cam.viewProjection())) return false;
+    cam.setPivot(std::nanf(""), std::nanf(""));              // NaN 静默忽略
+    if (!finite(cam.viewProjection())) return false;
+    cam.setPivot(0.0f, 0.0f);
+    if (differs(base, cam.viewProjection())) return false;   // pivot=0 逐位还原（容差 1e-5）
     return true;
 }
 

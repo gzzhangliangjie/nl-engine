@@ -46,6 +46,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from densify_city import height_mix, quat_pitch_yaw, quat_yaw, tier_for  # noqa: E402
 
+# 精细地标替换的 bbbike 灰盒（2026-11-20，用户拍板「同一地标不能存在两个」）。
+# 这 5 个 OSM way 是三座地标的低精度占位盒（广州塔 3 + 西塔 1 + 东塔 1），
+# 精细模型以 .nmesh Nanite 资产落地（lm_0/lm_1 + 待导入西塔）后，灰盒必须抑制，
+# 否则同一位置出现两个地标。按 way id 精确点名，绝不按 name 模糊匹配——
+# name 会误删 27km 外恰好同名的「万科东塔/中信」等真建筑。
+# 这些 way 来自 zjx-bld-q{1,3}.json；抑制后 real scene 86009 -> 86004。
+LANDMARK_GREYBOX_WAYS = {
+    521222276: "广州塔(trn)",
+    584204634: "广州塔(37层)",
+    620358651: "广州塔(地铁站)",
+    184738716: "西塔(440m)",
+    299687657: "东塔(4层)",
+}
+
 USAGE = """real_city - M-CITY-OSM pure real-OSM buildings
 usage:
   real_city.py [--scene PATH] [--roadnet PATH] [--osm GLOB] [--out PATH]
@@ -384,6 +398,112 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
             return 0.0
         return dem.sample((x - A) / B, (z - C) / D)
 
+    # --- M-DEM0b 贴地一致性（2026-11-20）：路/楼/杆件的"地面"必须与渲染
+    #     地形面（terrain_gz.glb 的 200 m 格网线性面）同源。此前 slab 贴
+    #     ground_at（逐点 DEM），渲染面是格网线性插值——起伏处两者偏差达
+    #     米级（实测样例点差 3.3~4.7 m），路面顶面（高出逐点 DEM 仅
+    #     0.11 m）成段没入地形面 → 航拍/近景道路不可见（红路实验实锤：
+    #     无地形面时路网完整可见，有地形面时成段被吃）。
+    #     修复 = 统一基准：高度场直接从 terrain_gz.glb 的格网顶点读取；
+    #     roadnet node y = 格网高 + layer*7 回写（LaneGraph/车流/车道线
+    #     全链吃 node y 自动贴地）；slab/楼/杆件全部消费同一格网插值。
+    _tglb = (Path(__file__).resolve().parent.parent
+             / "assets" / "models" / "terrain_gz.glb")
+    grid_nx = grid_nz = 0
+    grid_x0 = grid_z0 = grid_step = 0.0
+    grid_H = None
+    if dem_path is not None and _tglb.exists():
+        import struct as _struct
+        _data = _tglb.read_bytes()
+        _ln, _ = _struct.unpack_from("<II", _data, 12)
+        _gltf = json.loads(_data[20:20 + _ln])
+        _bs = 20 + _ln + 8
+        _prim = _gltf["meshes"][0]["primitives"][0]
+        _acc = _gltf["accessors"][_prim["attributes"]["POSITION"]]
+        _bv = _gltf["bufferViews"][_acc["bufferView"]]
+        _off = _bs + _bv.get("byteOffset", 0) + _acc.get("byteOffset", 0)
+        _cnt = _acc["count"]
+        _vx = [0.0] * _cnt
+        _vy = [0.0] * _cnt
+        _vz = [0.0] * _cnt
+        for _i in range(_cnt):
+            _x, _y, _z = _struct.unpack_from("<fff", _data, _off + _i * 12)
+            _vx[_i] = _x
+            _vy[_i] = _y
+            _vz[_i] = _z
+        _ux = sorted(set(round(v, 2) for v in _vx))
+        _uz = sorted(set(round(v, 2) for v in _vz))
+        grid_nx, grid_nz = len(_ux), len(_uz)
+        if grid_nx > 1 and grid_nz > 1:
+            grid_x0 = _ux[0]
+            grid_z0 = _uz[0]
+            grid_step = round(_ux[1] - _ux[0], 3)
+            # 顶点序 = skin 生成序（for iz for ix）→ H[iz][ix]。
+            grid_H = [[_vy[iz * grid_nx + ix] for ix in range(grid_nx)]
+                      for iz in range(grid_nz)]
+
+    def grid_height(x: float, z: float) -> float:
+        """渲染地形面在该点的插值高度。与 GPU 光栅同公式：同一 200 m 格网、
+        同一对角线剖分（skin 的 f 行：三角形 (a,d,b) 与 (a,c,d) 共边 a-d，
+        a=(ix,iz) 左上）。高度场缺失时退回 ground_at（legacy 平地恒 0）。"""
+        if grid_H is None:
+            return ground_at(x, z)
+        fx = (x - grid_x0) / grid_step
+        fz = (z - grid_z0) / grid_step
+        ix = max(0, min(grid_nx - 2, int(math.floor(fx))))
+        iz = max(0, min(grid_nz - 2, int(math.floor(fz))))
+        tx = min(1.0, max(0.0, fx - ix))
+        tz = min(1.0, max(0.0, fz - iz))
+        a = grid_H[iz][ix]
+        b = grid_H[iz][ix + 1]
+        c = grid_H[iz + 1][ix]
+        d = grid_H[iz + 1][ix + 1]
+        if tx >= tz:                       # 三角形 (a,d,b)
+            return a + tz * (d - a) + (tx - tz) * (b - a)
+        return a + tx * (d - a) + (tz - tx) * (c - a)   # 三角形 (a,c,d)
+
+    # --- (0) M-DEM0b 幂等重跑：清除旧 road/slab/pier/signal/terrain/
+    #     lane_marks 实体（本次重新生成）；楼（bld_/既有 city_box_tier）
+    #     保留但 y 重贴格网面。此前重复运行会叠加 road 实体（无清理段），
+    #     顺手修掉。---
+    stats = {"osm_input": len(ways), "real_added": 0, "dup_scene": 0,
+             "infill": 0, "skipped_overlap": 0, "skipped_tiny": 0, "roads": 0,
+             "ramps": 0, "signals": 0, "calib_pairs": len(pairs)}
+    if dem_path is not None:
+        keep = []
+        rebased = 0
+        for e in entities:
+            nm_ = e.get("name", "")
+            mf_ = e.get("components", {}).get("Model", {}).get("mesh", "")
+            if (nm_.startswith(("road_", "pier_", "sigpole_", "sighead_",
+                                "infill_"))
+                    or nm_ == "terrain_gz" or nm_ == "lane_marks"
+                    or mf_ == "terrain_gz.glb"):
+                continue                    # 丢弃，段 (2)(3)(4)(5) 重建
+            tr_ = e.get("components", {}).get("Transform")
+            if tr_ and (mf_.startswith("city_box_tier")
+                        or mf_ == "canton_tower.glb"):
+                px_, pz_ = tr_["position"][0], tr_["position"][2]
+                h_ = tr_["scale"][1]
+                base = grid_height(px_, pz_)
+                if mf_ == "canton_tower.glb":
+                    tr_["position"][1] = round(base, 2)   # 塔底贴面（模型含基座）
+                else:
+                    tr_["position"][1] = round(base - 0.5 + h_ / 2, 2)
+                rebased += 1
+            keep.append(e)
+        entities[:] = keep
+        stats["rebased"] = rebased
+        # roadnet node y = 格网高 + 纯层高（M-DEM0b：贴地基准唯一来源）。
+        # LaneGraph/车流/车道线/信号杆全链吃 node y，自动贴地。
+        # 幂等：纯层高存 "ly" 字段（C++ 端按 key 读取，多余字段无影响），
+        # 否则重复运行每轮都把格网高往 y 上累加（实测 6 轮累计 6 倍格网）。
+        for n in roadnet["nodes"]:
+            layer_y = float(n.get("ly", n.get("y", 0.0)))
+            n["y"] = round(grid_height(float(n["x"]), float(n["z"]))
+                           + layer_y, 3)
+            n["ly"] = layer_y
+
     rng = random.Random(seed)
     grid = RectGrid()
     existing_ids = set()
@@ -397,13 +517,13 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
         if ent.get("name", "").startswith("bld_"):
             existing_ids.add(ent["name"])
 
-    stats = {"osm_input": len(ways), "real_added": 0, "dup_scene": 0,
-             "infill": 0, "skipped_overlap": 0, "skipped_tiny": 0, "roads": 0,
-             "ramps": 0, "signals": 0, "calib_pairs": len(pairs)}
-
     # --- (1) real OSM buildings (sorted by way id -> deterministic) ---
     for w in ways:
         name = f"bld_{w['id']}"
+        # 精细地标已替换：抑制对应 bbbike 灰盒，避免同一地标出现两个。
+        if w["id"] in LANDMARK_GREYBOX_WAYS:
+            stats["suppressed_landmark"] = stats.get("suppressed_landmark", 0) + 1
+            continue
         if name in existing_ids:
             stats["dup_scene"] += 1
             continue
@@ -430,7 +550,7 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                 "Model": {"mesh": tier_for(h), "tint": [1.0, 1.0, 1.0]},
                 "Transform": {
                     "position": [round(cx, 2),
-                                 round(ground_at(cx, cz) + h / 2, 2),
+                                 round(grid_height(cx, cz) - 0.5 + h / 2, 2),
                                  round(cz, 2)],
                     "scale": [round(bw, 2), round(h, 2), round(depth, 2)],
                     "rotation": quat_yaw(yaw),
@@ -508,7 +628,9 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                             "Model": {"mesh": tier_for(h),
                                       "tint": [1.0, 1.0, 1.0]},
                             "Transform": {
-                                "position": [round(cx, 2), round(h / 2, 2),
+                                "position": [round(cx, 2),
+                                             round(grid_height(cx, cz) - 0.5
+                                                   + h / 2, 2),
                                              round(cz, 2)],
                                 "scale": [round(bw, 2), round(h, 2),
                                           round(depth, 2)],
@@ -575,14 +697,19 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                 yaw = math.atan2(-(pz1 - pz0), px1 - px0)
                 # 高程：段内线性坡的中点高程（车体由 LaneGraph 同一线性插值
                 # 驱动，两者贴合），同层仍取层高 + 6 mm 抖动以免相邻 slab
-                # 完全共面。
+                # 完全共面。M-DEM0b：edge y 已含格网地面高（node y 回写），
+                # 这里不再叠加 ground_at——slab 直接落在渲染地形面之上。
                 slab_y = (py0 + py1) * 0.5 + 0.05 + ((e["id"] * 7 + si * 3 + k) % 7) * 0.006
                 extra = w if (segs == 1 and nsub == 1) else min(w, max(2.0, sub * 0.5))
                 # M-RD-RENDER：高架桥面加厚 0.12 -> 1.6 m（实测 0.12 m 薄板
                 # 侧视看不出高差）。顶面保持 slab_y+0.06 不变（车体贴顶面行
-                # 驶），中心相应下移 (1.6-0.12)/2。地面 slab 不动，bytes 零漂。
-                thick = 1.6 if pitch == 0.0 and slab_y > 1.0 else 0.12
+                # 驶），中心相应下移 (1.6-0.12)/2。M-DEM0b：node y 已含格网
+                # 地面高，加厚判定必须扣回格网面取纯层高——否则起伏区地面
+                # 层（层 0 但格网 10 m）会被误判成高架，满地长桥墩。
                 cx2, cz2 = (px0 + px1) / 2, (pz0 + pz1) / 2
+                mid_y = (py0 + py1) * 0.5
+                layer_y = mid_y - grid_height(cx2, cz2)
+                thick = 1.6 if pitch == 0.0 and layer_y > 1.0 else 0.12
                 entities.append({
                     "id": next_id, "name": f"road_{e['id']}"
                     + (f"_{si}_{k}" if (segs > 1 or nsub > 1) else ""),
@@ -592,7 +719,7 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                                   "tint": [0.22, 0.22, 0.24]},
                         "Transform": {
                             "position": [round(cx2, 2),
-                                         round(ground_at(cx2, cz2) + slab_y
+                                         round(slab_y
                                                + (thick - 0.12) / 2, 3),
                                          round(cz2, 2)],
                             "scale": [round(sub + extra, 2), thick, round(w, 2)],
@@ -609,8 +736,10 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                     # 抖动）。方柱轴对齐（复用 road_slab.glb 竖放，与
                     # sigpole 同配方）。不进 Jolt（game.exe 只注册
                     # city_box_tier* 为静态盒），碰撞挂账。
+                    # M-DEM0b：墩底贴渲染地形面（grid_height），不再从 y=0。
                     deck_bottom = slab_y + 0.06 - thick
-                    pier_h = deck_bottom + 0.1
+                    base_y = grid_height(cx2, cz2)
+                    pier_h = deck_bottom - base_y + 0.1
                     entities.append({
                         "id": next_id + 1, "name": f"pier_road_{e['id']}"
                         + (f"_{si}_{k}" if (segs > 1 or nsub > 1) else ""),
@@ -620,7 +749,7 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                                       "tint": [0.18, 0.18, 0.19]},
                             "Transform": {
                                 "position": [round(cx2, 2),
-                                             round(pier_h / 2, 2),
+                                             round(base_y + pier_h / 2, 2),
                                              round(cz2, 2)],
                                 "scale": [2.5, round(pier_h, 2), 1.5],
                                 "rotation": [0.0, 0.0, 0.0, 1.0],
@@ -645,7 +774,7 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                           "tint": [0.15, 0.15, 0.16]},
                 "Transform": {
                     "position": [round(px, 2),
-                                 round(ground_at(px, pz) + 3.5, 2),
+                                 round(grid_height(px, pz) + 3.5, 2),
                                  round(pz, 2)],
                     "scale": [0.35, 7.0, 0.35],
                     "rotation": [0.0, 0.0, 0.0, 1.0],
@@ -662,7 +791,7 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                 "Model": {"mesh": "road_slab.glb", "tint": head_tint},
                 "Transform": {
                     "position": [round(px, 2),
-                                 round(ground_at(px, pz) + 7.4, 2),
+                                 round(grid_height(px, pz) + 7.4, 2),
                                  round(pz, 2)],
                     "scale": [1.0, 0.8, 0.5],
                     "rotation": [0.0, 0.0, 0.0, 1.0],
@@ -713,10 +842,13 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
                     b = a + 1
                     c = a + nx
                     d = c + 1
+                    # CCW-from-above (glTF front face = CCW)：(b−a)×(d−b) 须 +Y。
+                    # 2026-11-19 修复：原 a/b/d、a/d/c 顺序法线朝 −Y，从上看全
+                    # 被背面剔除 → 地形从空中看消失（地下仰视才可见，实验实锤）。
                     obj_lines.append("f %d/%d/%d %d/%d/%d %d/%d/%d"
-                                     % (a, 1, a, b, 1, b, d, 1, d))
+                                     % (a, 1, a, d, 1, d, b, 1, b))
                     obj_lines.append("f %d/%d/%d %d/%d/%d %d/%d/%d"
-                                     % (a, 1, a, d, 1, d, c, 1, c))
+                                     % (a, 1, a, c, 1, c, d, 1, d))
             td = Path(out_path).parent
             obj_path = td / "terrain_gz.obj"
             mtl_path = td / "terrain_gz.mtl"
@@ -770,6 +902,10 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
         stats["lane_marks"] = lane_marks_glb
 
     scene["nextID"] = next_id
+    # M-DEM0b：node y 已贴格网面（grid_height + layer*7），回写供
+    # LaneGraph/车流/车道线（game 端直接读此文件）全链贴地。
+    roadnet_path.write_text(json.dumps(roadnet, ensure_ascii=False, indent=1)
+                            + "\n", encoding="utf-8", newline="\n")
     out_path.write_text(json.dumps(scene, ensure_ascii=False, indent=1) + "\n",
                         encoding="utf-8", newline="\n")
     stats["calib_residual_m"] = round(res, 3)
@@ -865,7 +1001,9 @@ def selftest() -> int:
         assert len(new) == 1
         tr = new[0]["components"]["Transform"]
         assert abs(tr["scale"][1] - 48.5) < 1e-6, tr
-        assert abs(tr["position"][1] - 24.25) < 1e-6, tr
+        # M-DEM0b：楼底贴渲染地形面并埋深 0.5 m 防悬缝（grid_height 缺失
+        # 时 = 0，selftest 无 DEM → base=0）。
+        assert abs(tr["position"][1] - 23.75) < 1e-6, tr
         # rotated-rect yaw of an axis-aligned quad is ~0 or ~pi/2
         q4 = new[0]["components"]["Transform"]["rotation"]
         ang = 2.0 * math.atan2(q4[1], q4[3])
@@ -1009,6 +1147,7 @@ def main(argv: list[str]) -> int:
           f"infill={stats['infill']} "
           f"skipped_overlap={stats['skipped_overlap']} "
           f"skipped_tiny={stats['skipped_tiny']} "
+          f"suppressed_landmark={stats.get('suppressed_landmark', 0)} "
           f"roads={stats['roads']} ramps={stats.get('ramps', 0)} "
           f"piers={stats.get('piers', 0)} signals={stats['signals']} "
           f"calib_pairs={stats['calib_pairs']} "

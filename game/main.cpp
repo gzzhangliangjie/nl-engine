@@ -22,6 +22,7 @@
 #include "nl/core/camera_smoother.hpp"
 #include "nl/core/window.hpp"
 #include "nl/core/log.hpp"
+#include "nl/core/paths.hpp"    // lm-m0 跟进：sidecar 读取 exe 相对（禁 cwd 依赖）
 #include "nl/core/crash.hpp"
 #include "nl/audio/AudioWorld.hpp"
 #include "nl/scene/World.hpp"
@@ -107,8 +108,8 @@ struct Options {
     int weatherSeed = -1;              // >=0 enables the chain
     double weatherT = 43200.0;         // fixed time-of-day seconds (noon default)
     std::string weatherPreset = "clear";
-    bool skyBg = false;                // analytic sky background pass
-    bool ground = false;               // M-CITY-LIT: ground slab (see loadCity)
+    bool skyBg = true;                 // analytic sky background pass（2026-11-18 默认开：城市截图不该手工带旗标）
+    bool ground = true;                // M-CITY-LIT: ground slab（默认开；场景自带 terrain*.glb 时自动跳过，见 loadCity）
     bool gi = false;                   // M-CITY-LIT: probe GI chain (--gi)
     float yaw = 28.0f, pitch = -10.0f, dist = 30.0f;  // free-cam fallback
     // M-GAME1: AI traffic (kinematic lane-graph sim, NOT Jolt bodies — cars
@@ -138,6 +139,10 @@ struct Options {
     // 实体从渲染退役（物理碰撞盒不受影响）。缺省空串 = 关（seed 城与既有
     // 基线逐字节不变）。
     std::string naniteCity;
+    // M-ROAM（2026-11-20）：实时相机漫游——WASD 飞 + 鼠标看向 + T 切 Chase/Free
+    // + F10 切指针捕获。缺省 false：screenshot/replay 路径零输入、基线逐位不变；
+    // 只有显式 --roam 且非截图模式才接实时输入（配 --nanite-city 看广州场景）。
+    bool roam = false;
 };
 
 // M-GAME2: fixed camera presets in render space (= city.scene coords; Canton
@@ -160,8 +165,8 @@ constexpr CamPreset kCamPresets[4] = {
     // 3: 街景（game-m2 street 卡实拍坐标）
     { "street",      { -1950.0f, 420.0f, 980.0f },   55.0f, -32.0f, 420.0f / 64.0f },
     // 4: CBD 南望（渲染空间 (-555,-3437) 附近楼群密集区实测；朝北看 CBD）。
-    //    注：广州塔 entity 渲染缺失是 M-CG1/CG2 遗留 bug（batch 44178 tri 已
-    //    上传 GPU 但实例不显示，见 M-GAME2 台账挂账），机位先落已验证楼群区。
+    //    M-ROAM 2026-11-20：三座地标已改走 nanite（city_gz_full_lm.nmesh
+    //    第 7 槽），旧的「广州塔 entity 渲染缺失」挂账随 bbbike 灰盒清理关闭。
     { "cbd-south",   { -555.0f, 180.0f, -3437.0f },  0.0f, -12.0f, 0.1f },
 };
 
@@ -178,6 +183,8 @@ void usage() {
         "           [--pip N]           (M-GAME2: picture-in-picture camera 1..4)\n"
         "           [--nanite-city F]   (M-RD-RENDER: hybrid render, static city via\n"
         "                                nanite pulling chain, e.g. city_gz_full.nmesh)\n"
+        "           [--roam]            (M-ROAM: live WASD+mouse camera, T=Chase/Free,\n"
+        "                                F10=mouse capture, Esc=exit; interactive only)\n"
         "exit: 0 pass / 1 runtime / 2 usage\n");
 }
 
@@ -257,6 +264,8 @@ int parseArgs(int argc, char** argv, Options* o) {
             // M-RD-RENDER：混合渲染（nanite 静态城 + ECS 动态实体）。文件名
             // 校验交给 Renderer::create 的 nmesh 白名单（assets/meshlets/）。
             if (!need("--nanite-city", &o->naniteCity)) return 2;
+        } else if (a == "--roam") {
+            o->roam = true;
         } else if (a == "--day") {
             // M-CITY-LIT shortcut: noon clear sky (kDayLength=600s -> t=300)
             // + analytic sky background + ground slab.
@@ -465,11 +474,45 @@ bool loadCity(const Options& o, CityScene* cs, std::string* err) {
         }
     }
     // M-RD-RENDER：recentre 中点收尾（mesh-local 原点的 roadnet 坐标）。
+    // 契约修复（2026-11-21 方案 B）：origin 优先读烘焙 sidecar
+    // <stem>.origin.json（city2nanite.py / landmarks_to_nanite.py 写出，烘焙
+    // 侧唯一权威，杜绝三方复算口径漂移）；sidecar 缺失（旧资产）才 fallback
+    // 到 city_box 实体复算（原口径，需烘焙侧 recentre 与此同源才正确）。
     if (!o.naniteCity.empty() && nxAny) {
-        cs->naniteOrigin[0] = (nxMin + nxMax) * 0.5f;
-        cs->naniteOrigin[1] = (nzMin + nzMax) * 0.5f;
-        std::printf("game: nanite origin (roadnet) = (%.1f, %.1f)\n",
-                    cs->naniteOrigin[0], cs->naniteOrigin[1]);
+        bool sidecarOk = false;
+        {
+            std::string stem = o.naniteCity;
+            const size_t dot = stem.rfind('.');
+            if (dot != std::string::npos) stem.resize(dot);
+            // sidecar 落点双目录：nmesh 在 assets/meshlets/，glb（及其伴生
+            // sidecar）在 assets/models/——烘焙链若没 cp 伴生份，回退 models。
+            // 路径一律 exe 相对（core::paths）：2026-11-21 实锤 regression 以
+            // cwd=build/DX12 启动，cwd 相对读取静默 miss → fallback 复算的
+            // origin 与 sidecar 低 bit 有差 → 全城亚像素偏移、rdr0 基线假 FAIL。
+            std::ifstream f(nl::core::paths::meshletDir() + "/" + stem + ".origin.json");
+            if (!f) f.open(nl::core::paths::assetDir() + "/" + stem + ".origin.json");
+            if (f) {
+                std::string s((std::istreambuf_iterator<char>(f)),
+                              std::istreambuf_iterator<char>());
+                const size_t px = s.find("\"x\"");
+                const size_t pz = s.find("\"z\"");
+                if (px != std::string::npos && pz != std::string::npos) {
+                    cs->naniteOrigin[0] =
+                        std::strtof(s.c_str() + s.find(':', px) + 1, nullptr);
+                    cs->naniteOrigin[1] =
+                        std::strtof(s.c_str() + s.find(':', pz) + 1, nullptr);
+                    sidecarOk = true;
+                    std::printf("game: nanite origin (sidecar) = (%.1f, %.1f)\n",
+                                cs->naniteOrigin[0], cs->naniteOrigin[1]);
+                }
+            }
+        }
+        if (!sidecarOk) {
+            cs->naniteOrigin[0] = (nxMin + nxMax) * 0.5f;
+            cs->naniteOrigin[1] = (nzMin + nzMax) * 0.5f;
+            std::printf("game: nanite origin (roadnet, recomputed) = (%.1f, %.1f)\n",
+                        cs->naniteOrigin[0], cs->naniteOrigin[1]);
+        }
     }
     // Player chassis has no render mesh in the physics scene; give it a visible
     // body by appending one extra ECS object driven per-frame by chassisState.
@@ -852,6 +895,12 @@ struct Feedback {
 int runGame(const Options& o) {
     // Resolve scene path.
     Options resolved = o;
+    // 广州城（--nanite-city）不再 4km 硬剔除：原缺省 farZ=4000 会把 4km 外
+    // 整座城切掉（7km 航拍只剩天空）。仅当未显式 --far（仍为缺省 4000）时，
+    // 把远裁面拉到 60km 覆盖全城；seed 城无 naniteCity，街景基线逐位不变。
+    if (!resolved.naniteCity.empty() && resolved.farZ == 4000.0f) {
+        resolved.farZ = 60000.0f;
+    }
     resolved.cityScene = (std::filesystem::path(o.city) / o.citySceneName).generic_string();
     {
         std::error_code ec;
@@ -961,6 +1010,16 @@ int runGame(const Options& o) {
     const char* presetName = nullptr;
     if (resolved.preset > 0) {
         const CamPreset& p = kCamPresets[resolved.preset - 1];
+        camera.setMode(nl::core::CameraDirector::Mode::Free);
+        camera.free().setPose(p.eye, p.yawDeg, p.pitchDeg);
+        camera.free().setNearZ(p.nearZ);
+        presetName = p.name;
+    }
+    // M-ROAM：交互漫游且未显式给 preset/cam free 时，从已验证的 aerial 机位
+    // （preset 1，全城可见）起飞；按 1..4 跳机位、WASD 自由飞、T 切跟车。
+    if (resolved.roam && resolved.screenshot.empty() &&
+        resolved.preset == 0 && resolved.cam != "free") {
+        const CamPreset& p = kCamPresets[0];
         camera.setMode(nl::core::CameraDirector::Mode::Free);
         camera.free().setPose(p.eye, p.yawDeg, p.pitchDeg);
         camera.free().setNearZ(p.nearZ);
@@ -1082,6 +1141,20 @@ int runGame(const Options& o) {
                     cityCenter[0], cityCenter[2], boxes);
     }
 
+    // M-ROAM：实时漫游只在「显式 --roam 且非截图」时启用。截图/replay 路径
+    // 完全不接输入，DirectorInputs 保持全零，逐位基线不受影响。
+    const bool roamOn = resolved.roam && resolved.screenshot.empty();
+    // 共享输入包：渲染循环每帧填，PostPhysics 固定步闭包消费（look 增量只吃
+    // 一次以免一个渲染帧跑多 tick 时重复转视角）。
+    nl::core::FreeDrive roamDrive{};
+    float roamLook[2] = {0.0f, 0.0f};
+    bool roamToggle = false;
+    if (roamOn) {
+        // 全城 60km 尺度：默认 10/s 要飞 100 分钟。漫游档提到 400/s
+        // （Shift boost ×4 = 1600/s），几秒可从航拍机位飞到地标。
+        camera.free().setSpeed(400.0f);
+    }
+
     // 6) GameClock + TickScheduler: 4 groups, deterministic order.
     nl::core::GameClock clock;
     nl::core::TickScheduler& sched = clock.scheduler();
@@ -1110,6 +1183,17 @@ int runGame(const Options& o) {
         }
         nl::core::DirectorInputs di{};
         di.chassis = cs.valid ? &cs : nullptr;
+        if (roamOn) {
+            // M-ROAM：漫游优先——吃掉本渲染帧采集的 look 增量（仅一次）与移动
+            // 按键（每 tick 持续有效），T 边沿切模式；不喂 chassis，Free 位姿
+            // 由 FreeCamera 自己积分，Chase 模式下 FreeDrive 被 director 忽略。
+            di.free = roamDrive;
+            di.lookPx[0] = roamLook[0];
+            di.lookPx[1] = roamLook[1];
+            di.camToggleEdge = roamToggle;
+            roamLook[0] = roamLook[1] = 0.0f;
+            roamToggle = false;
+        }
         camera.update(static_cast<float>(nl::core::GameClock::kStep), di);
         // M-GAME1: advance AI traffic AFTER physics (same fixed step, same
         // determinism contract). Car poses + lamp tints land in ECS components;
@@ -1129,6 +1213,27 @@ int runGame(const Options& o) {
     std::string shot;
     for (; rendered < resolved.frames && !window.shouldClose(); ++rendered) {
         window.pollEvents();
+        // M-ROAM：实时相机漫游输入（仅 --roam 且非截图）。口径与 viewer
+        // main.cpp:6336-6350 完全一致：鼠标像素增量 + WASD/Space/LCtrl/Shift。
+        if (roamOn) {
+            if (window.keyPressed(nl::core::Key::F10))
+                window.setMouseCaptured(!window.mouseCaptured());
+            if (window.keyPressed(nl::core::Key::Escape)) {
+                window.setMouseCaptured(false);
+                break;
+            }
+            float dx = 0.0f, dy = 0.0f, scroll = 0.0f;
+            window.consumeMouse(dx, dy, scroll);
+            roamLook[0] += dx; roamLook[1] += dy;
+            roamDrive.move[2] = (window.rawKeyDown(87) ? 1.0f : 0.0f) -
+                                (window.rawKeyDown(83) ? 1.0f : 0.0f);  // W/S
+            roamDrive.move[0] = (window.rawKeyDown(68) ? 1.0f : 0.0f) -
+                                (window.rawKeyDown(65) ? 1.0f : 0.0f);  // D/A
+            roamDrive.move[1] = (window.rawKeyDown(32) ? 1.0f : 0.0f) -
+                                (window.rawKeyDown(341) ? 1.0f : 0.0f); // Space/LCtrl
+            roamDrive.boost = window.rawKeyDown(340) != 0;               // LeftShift
+            if (window.keyPressed(nl::core::Key::T)) roamToggle = true;
+        }
         // M-GAME2: hotkeys — GLFW printable-ASCII key codes match '1'..'8'.
         // 1..4 = main camera preset jump; 5..8 = PiP camera toggle (same key
         // closes). Edge-detected via prev state; rawKeyDown consumes nothing.
@@ -1233,6 +1338,11 @@ int runGame(const Options& o) {
         // M-RD-RENDER（并链）：nanite 城在 mesh-local 空间（city2nanite recentre
         // 到 tier 盒位置中心），ECS 实体已减 cityCenter → mesh→ECS 平移 =
         // naniteOrigin − cityCenter（y 恒 0）。缺省零。
+        // 契约修复（2026-11-21 方案 B，用户拍板）：naniteOrigin 从烘焙 sidecar
+        // 读（见上方收集段）；烘焙侧 city2nanite 不再 --local，nmesh 顶点已按
+        // 同一 origin recentre，公式语义成立。2026-11-21 根因实锤：--local 烘焙
+        // （recentre=(0,0)）+ 运行时按 recentre 假设平移 → 全城错位 ~12km，
+        // 路 slab 飘出画面（「道路不可见」谜团根因）。
         if (!resolved.naniteCity.empty()) {
             fp.naniteOffset[0] = city.naniteOrigin[0] - cityCenter[0];
             fp.naniteOffset[1] = 0.0f;

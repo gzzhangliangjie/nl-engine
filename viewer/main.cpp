@@ -400,6 +400,11 @@ struct Options {
     float pitchDeg  = 9.2f;
     bool distSet = false;                     // 用户显式给了 --dist（skin 模式缺省距离不同）
     float distance  = 4.2f;
+    // M-NG1 跟进（lm-m0）：--pivot x,z（nmesh 局部空间）把轨道中心挪到建成区。
+    // 全城 nmesh recentre 后原点在无楼区，pulling-city 机位需要 pivot 才有内容。
+    bool  pivotSet = false;
+    float pivotX   = 0.0f;
+    float pivotZ   = 0.0f;
     std::string screenshotPath;
     float orbitSpeed = 0.0f;               // M11.3：每帧 yaw 增量（度/帧），快速移动压力测试
     float orbitDistSpeed = 0.0f;           // M13.2：每帧 dist 增量（正拉远/负拉近，camera clamp 钳住后恒定），LOD 切换压力测试
@@ -863,6 +868,9 @@ Options parseArgs(int argc, char** argv) {
         } else if (a == "--dist" && i + 1 < argc) {
             o.distance = static_cast<float>(std::atof(argv[++i]));
             o.distSet = true;
+        } else if (a == "--pivot" && i + 1 < argc) {   // M-NG1 跟进：x,z（nmesh 局部空间）
+            if (std::sscanf(argv[++i], "%f,%f", &o.pivotX, &o.pivotZ) == 2)
+                o.pivotSet = true;
         } else if (a == "--anim-time" && i + 1 < argc) {
             // M-A5：固定蒙皮动画时间（秒，clip 内循环采样）——截图确定性与验收用。
             o.animTimeSet = true;
@@ -3651,6 +3659,11 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         camDist = std::max(camDist, renderer->info().skinRadius * 2.4f);
     }
     camera.setOrbit(o.yawDeg, o.pitchDeg, camDist);
+    // M-NG1 跟进：--pivot x,z（nmesh 局部空间）把轨道中心挪到建成区。
+    if (o.pivotSet) {
+        camera.setPivot(o.pivotX, o.pivotZ);
+        nl::core::log::infoCh("viewer", "orbit pivot: ", o.pivotX, ", ", o.pivotZ);
+    }
     // M-P4：走查场固定机位——场地 x∈[-13,17]、y∈[0,6.8]，OrbitCamera pivot 固定
     // 在原点，缺省 4.2 距离取不到景；scenario=1 且未显式给 --dist 时摆侧视机位
     // （yaw 0 = 从 +z 看向原点的正面视角，pitch 28° 俯视全场）。
@@ -5987,6 +6000,11 @@ int runScene(const Options& o) {
     nl::viewer::ViewerCamera camera;
     camera.setAspect(static_cast<float>(extent.width) / static_cast<float>(extent.height));
     camera.setOrbit(o.yawDeg, o.pitchDeg, camDist);
+    // M-NG1 跟进：--pivot x,z（nmesh 局部空间）把轨道中心挪到建成区。
+    if (o.pivotSet) {
+        camera.setPivot(o.pivotX, o.pivotZ);
+        nl::core::log::infoCh("viewer", "orbit pivot: ", o.pivotX, ", ", o.pivotZ);
+    }
     // P8 M-CAM b-segment：加载可选轨迹并按 CLI 选择相机模式（orbit 缺省 = 零回归）
     if (!o.cameraTrack.empty()) {
         if (!camera.loadTrack(o.cameraTrack.c_str()))
@@ -7045,6 +7063,8 @@ void printUsage() {
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"
               << "  viewer.exe --yaw D --pitch D       fixed orbit angles in degrees (screenshot reproducibility)\n"
+              << "  viewer.exe --pivot x,z             M-NG1: orbit pivot in model-local XZ (default 0,0;\n"
+              << "                                     aim the camera at a built-up area of large models)\n"
               << "  viewer.exe --model <name>          load assets/<name>: .glb for normal/skin mode,\n"
               << "                                     .nmesh for cluster/lod/visbuf/pulling mode (default per mode)\n"
               << "  viewer.exe --scene <file>          M-E1b.0: load an ECS scene JSON (World::serialise\n"

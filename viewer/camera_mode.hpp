@@ -130,6 +130,8 @@ struct ViewerCamera {
         cineRig.fovYDegrees = f; outRig.fovYDegrees = f;
     }
     void setDistance(float d) { if (mode == CameraMode::Orbit) orbitCam.setDistance(d); }
+    // M-NG1 跟进：轨道 pivot 透传（仅 orbit 模式消费；口径见 OrbitCamera::setPivot）。
+    void setPivot(float x, float z) { orbitCam.setPivot(x, z); }
     float fovYDegrees() const { return fovY_; }
 
     // ---- 每帧推进 ----

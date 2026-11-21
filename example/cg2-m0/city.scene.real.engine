@@ -3,41 +3,6 @@
  "nextID": 86010,
  "entities": [
   {
-   "id": 1,
-   "name": "bld_184738716",
-   "flags": 0,
-   "parent": 0,
-   "label": "广州国际金融中心(广州西塔)",
-   "components": {
-    "Model": {
-     "mesh": "city_box_tier3.glb",
-     "tint": [
-      1.0,
-      1.0,
-      1.0
-     ]
-    },
-    "Transform": {
-     "position": [
-      -1047.0,
-      220.1,
-      -322.89
-     ],
-     "scale": [
-      65.75,
-      440.2,
-      64.88
-     ],
-     "rotation": [
-      0.0,
-      0.0,
-      0.0,
-      1.0
-     ]
-    }
-   }
-  },
-  {
    "id": 2,
    "name": "bld_240896441",
    "flags": 0,
@@ -271,41 +236,6 @@
       77.46,
       309.6,
       48.23
-     ],
-     "rotation": [
-      0.0,
-      0.0,
-      0.0,
-      1.0
-     ]
-    }
-   }
-  },
-  {
-   "id": 9,
-   "name": "bld_299687657",
-   "flags": 0,
-   "parent": 0,
-   "label": "广州周大福金融中心",
-   "components": {
-    "Model": {
-     "mesh": "city_box_tier1.glb",
-     "tint": [
-      1.0,
-      1.0,
-      1.0
-     ]
-    },
-    "Transform": {
-     "position": [
-      -749.78,
-      6.0,
-      -292.8
-     ],
-     "scale": [
-      105.74,
-      12.0,
-      135.14
      ],
      "rotation": [
       0.0,
@@ -2848,41 +2778,6 @@
    }
   },
   {
-   "id": 83,
-   "name": "bld_521222276",
-   "flags": 0,
-   "parent": 0,
-   "label": "广州塔",
-   "components": {
-    "Model": {
-     "mesh": "city_box_tier1.glb",
-     "tint": [
-      1.0,
-      1.0,
-      1.0
-     ]
-    },
-    "Transform": {
-     "position": [
-      -1033.79,
-      4.5,
-      -1561.59
-     ],
-     "scale": [
-      25.83,
-      9.0,
-      120.69
-     ],
-     "rotation": [
-      0.0,
-      0.0,
-      0.0,
-      1.0
-     ]
-    }
-   }
-  },
-  {
    "id": 84,
    "name": "bld_528742612",
    "flags": 0,
@@ -4216,41 +4111,6 @@
    }
   },
   {
-   "id": 123,
-   "name": "bld_584204634",
-   "flags": 0,
-   "parent": 0,
-   "label": "广州塔",
-   "components": {
-    "Model": {
-     "mesh": "city_box_tier3.glb",
-     "tint": [
-      1.0,
-      1.0,
-      1.0
-     ]
-    },
-    "Transform": {
-     "position": [
-      -914.48,
-      55.5,
-      -1564.89
-     ],
-     "scale": [
-      68.1,
-      111.0,
-      68.17
-     ],
-     "rotation": [
-      0.0,
-      0.0,
-      0.0,
-      1.0
-     ]
-    }
-   }
-  },
-  {
    "id": 124,
    "name": "bld_585942446",
    "flags": 0,
@@ -4657,41 +4517,6 @@
       16.74,
       9.0,
       104.54
-     ],
-     "rotation": [
-      0.0,
-      0.0,
-      0.0,
-      1.0
-     ]
-    }
-   }
-  },
-  {
-   "id": 136,
-   "name": "bld_620358651",
-   "flags": 0,
-   "parent": 0,
-   "label": "广州塔",
-   "components": {
-    "Model": {
-     "mesh": "city_box_tier1.glb",
-     "tint": [
-      1.0,
-      1.0,
-      1.0
-     ]
-    },
-    "Transform": {
-     "position": [
-      -996.81,
-      4.5,
-      -1539.99
-     ],
-     "scale": [
-      14.07,
-      9.0,
-      41.05
      ],
      "rotation": [
       0.0,
@@ -2936095,13 +2935920,13 @@
     },
     "Transform": {
      "position": [
-      25.5,
-      0.0,
-      -710.6
+      74.35,
+      7.0,
+      -738.9
      ],
      "scale": [
       1.0,
-      1.0,
+      2.5,
       1.0
      ],
      "rotation": [

@@ -31,6 +31,14 @@ public:
     void setFovYDegrees(float fovYDegrees);
     float fovYDegrees() const;
 
+    // M-NG1 跟进（lm-m0）：轨道 pivot（XZ 平面偏移，Y 恒 0）。eye = pivot +
+    // 轨道偏移、lookAt center = pivot，几何关系与原点 pivot 完全同构。
+    // 缺省 (0,0) 时数值逐位兼容（历史基线零漂）。动机：全城 nmesh 烘焙
+    // recentre 后原点落在无楼区（OSM 楼 bbox 中心），viewer 的 --pivot 把
+    // 轨道中心挪到 nmesh 局部空间的建成区（如珠江新城），pulling-city
+    // 机位才有内容可拍。pivot 是场景属性不是视角属性：reset() 不重置。
+    void setPivot(float x, float z);
+
     Matrix4 viewProjection() const;
     Matrix4 view() const;                  // M6.1：world→view（hiz 遍历 Mara&Morgan
                                            //  球投影消费；与 viewProjection 的 lookAt 同源）
@@ -55,6 +63,8 @@ private:
     float distance_ = 4.2f;
     float aspect_   = 16.0f / 9.0f;
     float fovY_     = kFovY;          // 缺省 = 历史 kFovY（M-C2 起可运行时改，setFovYDegrees clamp 20°..120°）
+    float pivotX_   = 0.0f;           // M-NG1 跟进：轨道 pivot（XZ 平面；缺省 0 逐位兼容）
+    float pivotZ_   = 0.0f;
     mutable float nearZ_ = kNear;     // M-DEPTH0：viewProjection() 刷新（门控内恒 kNear）；const 视图函数内更新缓存
 
     static constexpr float kFovY      = 0.785398163f;  // 45°（fovY_ 缺省值；M-C2 起仅作初值）
@@ -77,7 +87,11 @@ private:
     // M-A5.4：20 → 500。Fox.glb 等资产坐标 ~80 单位，20 的上限会把相机钳在
     // 模型内部（skin 模式自动取景 dist≈radius*2.4 一样被钳）。历史用例
     // dist ≤ 20 不受影响；远景裁剪由 viewProjection 的自适应远平面兜住。
-    static constexpr float kMaxDist   = 500.0f;
+    // M-NG1 跟进（lm-m0）：500 → 3000。全城 nmesh（±60km）航拍需要 km 级
+    // dist（game aerial 同尺度 2600）；用例影响面已核：23 个显式 --dist 取值
+    // 中 >480 的只有 pulling-city(900，本轮调机位)，其余 ≤480 全在旧钳内；
+    // 7 个无 --dist 自动取景用例均为小场景（取景 dist 远低于 500）→ 零波及。
+    static constexpr float kMaxDist   = 3000.0f;
     static constexpr float kOrbitGain = 0.007f;
     static constexpr float kZoomGain  = 0.16f;
 };
