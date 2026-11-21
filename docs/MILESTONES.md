@@ -4514,4 +4514,16 @@
 - ④ **selftest 断言插入坑**：在既有断言组中间插新断言前，先核对前段是否改了相机状态（aspect 测试段改 1.0 没恢复，pivot=0 还原断言必假 FAIL）。
 - ⑤ **glb 材质核验用 PNG 头解析**（IHDR/IDAT+像素 dump），别用 image.uri 猜；1×1 纯色 vs 4096² 是 landcover 是否在场的判据。
 
-**挂账**：lm glb terrain 槽 1×1（其用例基线自洽已绿，同坑待补烘）；pulling 退出 segfault（既有）；塔渲染缺失疑似顺带修复（verify-p3 三塔可见）。
+**挂账**：~~lm glb terrain 槽 1×1~~（已消，见 cleanup-m0）；~~pulling 退出 segfault~~（已消，见 cleanup-m0）；塔渲染缺失疑似顺带修复（verify-p3 三塔可见）。
+
+---
+
+### M-CLEANUP0（2026-11-21，tag `cleanup-m0` @ 28314601）—— 挂账①/②销账 + 后台机制固化
+
+**挂账① lm glb terrain 槽 1×1（已消）**：方案 B 重烘漏 `--ground-texture` 致 landcover 退化 1×1。补 `--ground-texture` + `--ground-slot terrain_gz.glb`（**slot 必带 `.glb` 后缀**，city2nanite.py 精确匹配 extras 名）重烘 → terrain 4096² 恢复；sidecar origin 两处（models/meshlets）保持 `(12485.89,-5423.455)` 未被 `--local` 覆盖；glb 两树 sha `f9e71797` 一致。commit `28314601`。
+
+**挂账② pulling/normal 退出 segfault（已消）**：根因 = `QueryScene` 纯渲染模式从不 build，但 `Impl` 内 `JPH::PhysicsSystem` 成员无条件构造；退出析构走 Jolt allocator（`IslandBuilder` 的 `delete[]`），而 `World::bootstrap()` 只在物理 simulate/build 时调用 → allocator 从未注册 → `call` 空函数指针 `pc=0`、rc=139。**与 pulling 无关，normal 同崩**，挂账名字误导了排查方向。诊断链（血教训）：dump 一直在落 30MB（项目自带 `crash::install()`，exe 同目录 `crashdumps/`），从 dump 的 `[rsp]` 返回地址 + `llvm-symbolizer --relative-address` 一步定位 `QueryScene::Impl::~ → PhysicsSystem::~ → IslandBuilder::~ → operator delete`——却绕了 ASan（pc=0 栈断无帧）、哨兵锚（放错函数 runScene）、等丢通知一下午。修复 = `QueryScene` 构造加幂等 `World::bootstrap()`（call_once），并修 `detach()` 先置 null 再解引用 bug。验证：DX12 normal rc 139→0、pulling rc 139→0、无崩溃特征、双后端 ctest 184/184。commit `509995df`。
+
+**后台机制固化**：新建 `docs/BACKGROUND-TASK-GUIDE.md`（后台用法三件套 / R3-R5 闸 / 完成回调 / 8 条反面清单），AGENTS §9b 后挂指针。commit `eadedcd7`。教训核心：平台**支持**进程退出自动推通知（事件驱动，非定时器）；结果锚 + 结果文件是唯一权威，不依赖通知回路；判断卡没卡只看时间戳不看日志停在哪行；脚本只采集事实、收口由人拍板。
+
+**余挂账**：塔渲染缺失（verify-p3 疑似已消，待独立确认）；feat/game 全量闸 400/1266 FAIL 历史欠账（待「基线重拍+锚清账」专项）；game-m1 street-traffic；reverse-Z / frustum 剔除异常 / 楼群稀疏。
