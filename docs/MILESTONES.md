@@ -4526,13 +4526,15 @@
 
 **后台机制固化**：新建 `docs/BACKGROUND-TASK-GUIDE.md`（后台用法三件套 / R3-R5 闸 / 完成回调 / 8 条反面清单），AGENTS §9b 后挂指针。commit `eadedcd7`。教训核心：平台**支持**进程退出自动推通知（事件驱动，非定时器）；结果锚 + 结果文件是唯一权威，不依赖通知回路；判断卡没卡只看时间戳不看日志停在哪行；脚本只采集事实、收口由人拍板。
 
-**余挂账**：塔渲染缺失（verify-p3 疑似已消，待独立确认）；feat/game 全量闸 400/1266 FAIL 历史欠账（待「基线重拍+锚清账」专项）；~~game-m1 street-traffic~~ → **实测双后端 FAIL（2026-11-21），并入基线重拍专项，见下 M-CLEANUP1**；~~reverse-Z~~ / ~~楼群稀疏~~（已勘误销账，见 M-CLEANUP1）；frustum 剔除异常（未定位，待复现）。
+**余挂账**：~~塔渲染缺失~~（**误报已销账，见 M-CLEANUP1**：坐标记忆错误致机位没对准）；feat/game 全量闸 400/1266 FAIL 历史欠账（待「基线重拍+锚清账」专项）；~~game-m1 street-traffic~~ → **实测双后端 FAIL（2026-11-21），并入基线重拍专项，见下 M-CLEANUP1**；~~reverse-Z~~ / ~~楼群稀疏~~（已勘误销账，见 M-CLEANUP1）；frustum 剔除异常（未定位，待复现）。
 
 ---
 
 ### M-CLEANUP1（2026-11-21）—— 余挂账实地核查 + 勘误销账
 
-**核查方式**：四路只读调研 + game-m1 回归实测（并不像台账暗示的"已绿"）。
+**核查方式**：四路只读调研 + game-m1 回归实测（并不像台账暗示的"已绿"）+ 广州塔机位实拍对照。
+
+- **塔渲染缺失（已勘误销账，误报）**：2026-11-21 实测 ECS 路径 `example/lm-m0/canton-tower-ecs-confirmed.png` —— 完整小蛮腰塔形清晰居中。根因 = **坐标记忆错误**：旧记塔渲染位 `(-912,-5269)` 把 `z=-1831.99 − cityCenter[2]=-3439.44` 的**减负数算成加负数**（正确 `+1607.5`）；错机位画面只有远处楼顶、塔不在视野，据此误判"任何机位不可见"挂账两周。对照：错误坐标机位（-5269）塔缺席（`build/tower-wrongcoord.png`，48KB 空画面），正确坐标（+1607.5）塔清晰（121KB）。ECS 与 Nanite 两路径均正常渲染；塔偏暗是 0 材质美术问题非渲染缺失。ECS 相机 `--cam-at X Z` = eye 的 xz（非 look-at 目标），`--dist` = 高度 alt。
 
 - **street-traffic（未销，转专项）**：调研称"功能已实现 6/6 绿"，但实测 `NL_CMD_MAINREPO=1 python tools/regression.py --only game-m1` = **4/6（FAIL 2）**：selftest 双后端 + negative 双后端过，`street-traffic` 双后端 FAIL（dx12 392157 px / vulkan 392822 px，maxDelta 89/255）。差异 70% 像素、双后端同症、散布全画面（采样天空/建筑均变），基线拍于 2026-11-18 22:58、早于后续天气/tonemap/landcover 改动 → **高度疑似基线过期，但未自判重拍**（收口由人拍板）。证据 `build/regame-m1.log`、`build/regression/runs/game-m1-street-traffic-{dx12,vulkan}.png`。
 - **reverse-Z（已勘误销账，非问题）**：台账点名为"候选"，但 `:4297` 用户拍板做 M-DEPTH0+M-RD-LAYER 不含 reverse-Z；原判"深度精度=白噪点根因"被对照实验否掉，真因是 `mat4TRS` 的 R*S 写成 S*R（已修 `math.hpp:184-202`）；实际落地标准 Z + 门控 near（`camera.hpp:71-81` kNearGate=200）。**reverse-Z 从未立项，无需实现**。
