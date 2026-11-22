@@ -50,7 +50,7 @@ message(STATUS "nl-engine backend: ${NL_BACKEND_UPPER} (no vendor SDK, no networ
 # module 名 = modules/ 下目录名，一对一无映射。
 set(NL_MODULES "ALL" CACHE STRING "modules/<dir> build list: ALL (default) or semicolon list like anim-tools;nav-tools")
 set(NL_ALL_MODULES
-    anim-tools audio-tools cam-tools city-tools citygen gi-tools gl-tools input-tools
+    anim-tools audio-tools cam-tools city-tools citygen football-tools gi-tools gl-tools input-tools
     log-tools material-graph-tools nav-tools net-tools phys-tools sprite-tools
     traffic-tools vfx-tools nanite-scene nl-script nanite-console nanite-tools)
 
@@ -299,6 +299,17 @@ add_subdirectory(thirdparty/meshoptimizer EXCLUDE_FROM_ALL)
 add_library(nl_miniaudio STATIC thirdparty/miniaudio/miniaudio.c)
 target_include_directories(nl_miniaudio PUBLIC ${THIRDPARTY}/miniaudio)
 
+# ---- FOOT M-F1：SQLite amalgamation vendored（Public Domain，纯源码 / 零联网 / 零 DLL）----
+# 符号面隔离：sqlite3_* 只允许出现在 core/src/db/Db.cpp（PIMPL，公开头 nl/db/db.hpp 零
+# sqlite 符号）。Public Domain 与 MIT 无冲突，溯源见 thirdparty/sqlite3/VENDOR.md。
+# 消费者：nl/db（GPF 生涯数据库移植）与 modules/football-tools（A 类验收）。
+add_library(nl_sqlite3 STATIC thirdparty/sqlite3/sqlite3.c)
+target_include_directories(nl_sqlite3 PUBLIC ${THIRDPARTY}/sqlite3)
+if(MSVC)
+    target_compile_options(nl_sqlite3 PRIVATE /W3 /utf-8)
+    target_compile_definitions(nl_sqlite3 PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # ---- P8 M-P0：Jolt Physics 5.3.1 vendored（纯 CPU，零图形 SDK / 零联网）----
 # 上游 Build/CMakeLists 作子目录接入；samples/tests 只在它是根项目时启用。
 # 统一 CRT / RTTI / 异常口径：默认是 /MT 静态 CRT，会和 nl_core/viewer 的 /MD
@@ -386,6 +397,7 @@ add_library(nl_core STATIC
     core/src/physics/ContactEventStream.cpp # P8 M-D1：双缓冲 ContactEventStream（bevy 两帧保活，Jolt-free）
     core/src/physics/ContactEventSystem.cpp # P8 M-D1：scene::System 消费者（owner->Entity 过滤，自足系统）
     core/src/physics/Vehicle.cpp # P8 M-D2：VehicleConstraint 探针式集成（fresh world，Jolt-free 公开头）
+    core/src/db/Db.cpp          # FOOT M-F1：nl/db sqlite PIMPL（core 内唯一 sqlite3 符号面）
 
     core/src/nav/Nav.cpp       # P8 M-N0：nl/nav 集成层（PIMPL，core 内唯一 Recast/Detour 符号面）
     core/src/nav/GeoLoad.cpp   # P8 M-N2：glb 几何汇集共享层（viewer 面板与 nav-tools 同源）
@@ -436,7 +448,7 @@ target_include_directories(nl_core PUBLIC ${THIRDPARTY}/tinygltf)
 target_link_libraries(nl_core PUBLIC taskflow)
 # M-TR0：profiler 薄封装头（宏空转 / ON 时透传 Tracy）对 core/renderer/viewer 全部可见。
 target_link_libraries(nl_core PUBLIC nl_profiler)
-target_link_libraries(nl_core PRIVATE glfw nl_metis imm32 nl_miniaudio Jolt nl_recast)
+target_link_libraries(nl_core PRIVATE glfw nl_metis imm32 nl_miniaudio nl_sqlite3 Jolt nl_recast)  # FOOT M-F1: nl/db PIMPL
 # M-LOG0：spdlog 内核只进 log.cpp（PIMPL 纪律：log.hpp 不暴露 spdlog 类型，故 PRIVATE）。
 target_link_libraries(nl_core PRIVATE nl_spdlog)
 # NET M-NET0：ENet 只进 net/Net.cpp（PIMPL 纪律：net/Net.hpp 不暴露 enet_ 类型，故 PRIVATE）。

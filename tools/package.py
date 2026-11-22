@@ -28,7 +28,7 @@ SDK 包（--sdk，拍板 2026-11-22：一游戏一 exe + 游戏消费引擎打�
     manifest（游戏仓自持 packaging.json）按游戏类型定制打包内容——
       game             游戏名（包名/文档用）
       header_roots     公共头根（默认 core/include、renderer/include）
-      modules          按需模块（physics/audio/nav/meshing/net/jobs，见 SDK_MODULES）
+      modules          按需模块（physics/audio/nav/meshing/net/jobs/db，见 SDK_MODULES）
       extra_libs       逃生舱：未入表库直接点名（build 树相对路径）
       extra_includes   追加 thirdparty 头目录
       header_files     追加单文件头 [src, dst]
@@ -243,6 +243,7 @@ SDK_MODULES = {
     "meshing": {"libs": ["thirdparty/metis/nl_metis.lib"]},         # LOD 聚组（仅烘焙用 METIS）
     "net":     {"libs": ["thirdparty/enet/nl_enet.lib"]},           # nl/net
     "jobs":    {"extra_includes": ["thirdparty/taskflow"]},         # nl/core/jobgraph.hpp
+    "db":      {"libs": ["nl_sqlite3.lib"]},                        # FOOT M-F1: nl/db（sqlite PIMPL）
 }
 
 
