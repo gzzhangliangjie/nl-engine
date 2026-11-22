@@ -32,14 +32,19 @@ scripts\build-m0.2.bat DX12
 ### 第 2 步：出 SDK 包（引擎仓，按游戏 manifest 定制）
 
 ```bash
-python tools/package.py --sdk --backend vulkan \
-  --manifest <游戏仓>/packaging.json \
+python tools/package.py --sdk --backend both \
+  --manifest <游戏仓>/sdk/nl-engine 用的 packaging.json 同路径 \
   --out <游戏仓>/sdk/nl-engine
-# DX12 新树场景追加： --build-dir build/DX12-sdkpkg
+# 示例（gz-drive）：
+python tools/package.py --sdk --backend both \
+  --manifest E:/UE_STUDY_2026/gz-drive/packaging.json \
+  --out E:/UE_STUDY_2026/gz-drive/sdk/nl-engine
+# DX12 用非默认树时改单后端： --backend dx12 --build-dir build/DX12-sdkpkg
 ```
 
-- `--backend` **必须单后端**（dx12|vulkan，both 会拒）。
-- 出包内容 = `include/`（公共头 nl/ 合并树 + thirdparty 头）+ `lib/*.lib`（闭包）+ `shaders/<后端>/` + `assets/`（manifest 点名）+ `PACKAGE.md`（内容清单 + 引擎 commit）。
+- `--backend both`（2026-11-22 起推荐）：一次清空、双后端并装——`lib/<后端>/` 各 15 库 + `shaders/DX12|VULKAN` 齐备。**单后端重包会把另一后端洗掉**（11-22 事故：DX12 重包清空 VULKAN 字节码，游戏 VULKAN 构建 copy_directory 失败）。
+- `lib/<后端>/` 分目录原因：nl_renderer 等按后端编译，双后端同名库互相顶掉（去重保先）→ VULKAN 链接拉进 DX12 obj 直接 LNK2019。
+- 出包内容 = `include/`（公共头 nl/ 合并树 + thirdparty 头）+ `lib/<后端>/*.lib` + `shaders/<后端>/` + `assets/`（manifest 点名）+ `PACKAGE.md`（内容清单 + 引擎 commit）。
 - fail-fast：缺文件/空目录一次性报齐，未写任何字节。
 - 目标目录已存在会先清理再重建（幂等，可反复重出）。
 
@@ -51,7 +56,7 @@ scripts\build.bat DX12      :: 或 VULKAN
 ```
 
 - 脚本自带 MSVC 14.38 + SDK 26100 环境（不依赖 vcvars），CMake 便携版路径内置。
-- CMake 检查 `sdk/nl-engine/lib/nl_core.lib` 存在，缺包直接 FATAL_ERROR 提示先出包。
+- CMake 检查 `sdk/nl-engine/lib/<后端>/nl_core.lib` 存在，缺包直接 FATAL_ERROR 提示先出包（`--sdk --backend both` 一次双后端并装）。
 - 构建末尾自动跑 `gz-drive.exe --selftest`（0=pass 1=runtime 2=usage，与引擎 game.exe 同契约）。
 
 ### 第 4 步：运行

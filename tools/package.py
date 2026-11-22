@@ -320,11 +320,13 @@ def sdk_plan(manifest: dict, root: Path, build_dir: Path, backend: str):
             plan.append((src, inc_root / item[1], f"header_file[{item[0]}]"))
         else:
             missing.append(f"header_file: {src}")
-    # 4) 静态库闭包
+    # 4) 静态库闭包 —— 落 lib/<backend>/（2026-11-22：nl_renderer 等是按后端
+    # 编译的，双后端并装同名库会互相顶掉（去重保先）→ VULKAN 链接拉进 DX12
+    # backend obj 直接 LNK2019。按后端分目录根治，游戏 CMake 按后端点名。）
     for rel in libs:
         src = build_dir / rel
         if src.is_file():
-            plan.append((src, Path("lib") / Path(rel).name, f"lib[{rel}]"))
+            plan.append((src, Path("lib") / backend / Path(rel).name, f"lib[{rel}]"))
         else:
             missing.append(f"lib: {src}")
     # 5) 字节码：build/<backend>/shaders -> shaders/<backend>/
@@ -354,34 +356,51 @@ def sdk_plan(manifest: dict, root: Path, build_dir: Path, backend: str):
 
 
 def package_sdk(args) -> int:
-    be = args.backend
-    if be == "both":
-        print("[package] ERROR: --sdk 需要单后端 --backend dx12|vulkan",
-              file=sys.stderr)
-        return 2
-    backend = be.upper()
+    # 2026-11-22 事故修正：--backend 单后端重包会 rmtree 整个 out（原 386-388），
+    # 把另一个后端的字节码/库洗掉（gz-drive VULKAN 字节码被 DX12 重包清空，
+    # 游戏构建 copy_directory 失败）。改为支持 both：一次清空、双后端并装。
+    backends = ["DX12", "VULKAN"] if args.backend == "both" else [args.backend.upper()]
     manifest_path = Path(args.manifest).resolve()
     manifest = load_sdk_manifest(manifest_path)
-    build_dir = Path(args.build_dir).resolve() if args.build_dir \
-        else BUILD_DIR / backend
     out = Path(args.out).resolve() if args.out \
-        else OUT_ROOT / f"nl-engine-sdk-{manifest['game']}-{backend}"
+        else OUT_ROOT / (f"nl-engine-sdk-{manifest['game']}" if len(backends) > 1
+                         else f"nl-engine-sdk-{manifest['game']}-{backends[0].lower()}")
+    if args.build_dir and len(backends) > 1:
+        print("[package] ERROR: --build-dir 只配单后端；both 走默认 "
+              "build/DX12 + build/VULKAN", file=sys.stderr)
+        return 2
 
     errors = []
-    if not build_dir.is_dir():
-        errors.append(f"缺构建树 {build_dir}（先跑 scripts/build-m0.2.bat {backend}）")
+    plans = []
+    missing = []
+    for backend in backends:
+        build_dir = Path(args.build_dir).resolve() if args.build_dir \
+            else BUILD_DIR / backend
+        if not build_dir.is_dir():
+            errors.append(f"缺构建树 {build_dir}（先跑 scripts/build-m0.2.bat {backend}）")
+            continue
+        plan, m = sdk_plan(manifest, REPO_ROOT, build_dir, backend)
+        plans.append((backend, plan))
+        missing += m
     if errors:
         for e in errors:
             print(f"[package] ERROR: {e}", file=sys.stderr)
         return 2
-
-    plan, missing = sdk_plan(manifest, REPO_ROOT, build_dir, backend)
     if missing:
         print(f"[package] ERROR: 缺文件/空目录 {len(missing)} 项"
               f"（未写任何字节）：", file=sys.stderr)
         for e in missing:
             print(f"  - {e}", file=sys.stderr)
         return 2
+
+    # 双后端同名目标去重（头/lib 公共部分只拷一次；shaders/<BE> 天然不冲突）
+    seen = set()
+    plan = []
+    for _, sub in plans:
+        for item in sub:
+            if item[1] not in seen:
+                seen.add(item[1])
+                plan.append(item)
 
     if out.exists():
         print(f"[package] 目标已存在，先清理：{out}")
@@ -397,19 +416,21 @@ def package_sdk(args) -> int:
 
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     commit = git_commit()
+    bes = "+".join(backends)
     (out / "PACKAGE.md").write_text(
-        f"# nl-engine SDK 包（{backend} / {manifest['game']}）\n\n"
+        f"# nl-engine SDK 包（{bes} / {manifest['game']}）\n\n"
         f"- 引擎 commit: `{commit}`\n"
-        f"- 后端: {backend}\n"
+        f"- 后端: {bes}\n"
         f"- manifest: {manifest_path}\n"
         f"- 文件数: {len(plan)}（{counts}）\n"
         f"- 总大小: {total / 1024 / 1024:.1f} MiB\n\n"
         f"## 消费口径\n\n"
         f"- 头: `include/`（nl/ 公开树 + thirdparty 头，CMake 加对应子目录）\n"
-        f"- 库: `lib/`（闭包见 manifest libs；VULKAN 后端经 vulkan_replace 换库）\n"
-        f"- 字节码: `shaders/{backend}/`（游戏 exe 放包内 `bin/{backend}/` 时\n"
-        f"  nl::core::paths 自动解析 `../shaders/{backend}`；开发树布局由\n"
-        f"  游戏侧把 `shaders/{backend}` 同步到 exe 两级上级的 `shaders/{backend}`）\n"
+        f"- 库: `lib/`（闭包见 manifest libs；VULKAN 后端经 vulkan_replace 换库，"
+        f"双后端并装时 d3d12/vk 两套库共存，游戏按后端点名链接）\n"
+        f"- 字节码: `shaders/<BE>/`（游戏 exe 放包内 `bin/<BE>/` 时\n"
+        f"  nl::core::paths 自动解析 `../shaders/<BE>`；开发树布局由\n"
+        f"  游戏侧把 `shaders/<BE>` 同步到 exe 两级上级的 `shaders/<BE>`）\n"
         f"- 资产: `assets/`（manifest 点名，按游戏类型定制）\n",
         encoding="utf-8", newline="\n")
 

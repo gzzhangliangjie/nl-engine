@@ -16194,6 +16194,20 @@
       "vulkan": "example/ng1/ng1-city-VULKAN.png"
      },
      "command": "viewer.exe --mode pulling --model city_gz_full.nmesh --dist 2600 --yaw 150 --pitch 55 --pivot -520,-17250 --screenshot <out.png>"
+    },
+    {
+     "id": "lm-pairing",
+     "name": "city 资产配对闸：lm glb 8 材质 + origin sidecar 双目录（防重烘漏槽）",
+     "kind": "tool",
+     "note": "2026-11-22 事故闸：11-21 18:49 重烘 city_gz_full_lm.glb 漏地标槽（8→7 材质，188→124MB 连 64MB 地标几何一起丢），_lm 变体零回归覆盖静默断裂，次日游戏走 nanite 链才暴露。check_city_assets.py 机械校验 full=7/lm=8 材质、prim7=地标 1233849 tri、origin sidecar 双目录=lm-m0 拍板值、nmesh 在位；selftest 注坏数据验证闸会红。",
+     "args": [],
+     "expectExit": 0,
+     "expectLog": "pairing ok",
+     "command": "python tools/check_city_assets.py",
+     "exe": {
+      "dx12": "tools/check_city_assets.bat",
+      "vulkan": "tools/check_city_assets.bat"
+     }
     }
    ]
   },

@@ -4699,3 +4699,15 @@
 2. **t5 槽位冲突**：glTF toon ramp 在 t5，ECS 布局 t5=实例缓冲——场景链 ramp 独立占 t8（同一纹理句柄两布局各绑各槽）；per-object 属性表再顺延 t9。
 3. **TOD 视觉温和非 bug**：TOD 只改第一盏方向灯，fill/rim 等其余灯保持原样补光——两帧 MD5 必不同（链路实锤）但画面差异被稀释；阴影矩阵不随 TOD 重算（updateLights 既有口径，S15 VSM 地盘）。
 4. **runEcs create 缺 toonRampFile 尾参**：M-ASG0 只给模型链 create 传了 ramp——城市 `--toon-ramp` 此前到不了 Scene；本期补上（ECS ramp LUT 才真正可用）。
+
+## CITY-NANITE-ONLY M-CITY-NANITE-ONLY — gz-drive 删纯 ECS 静态城渲染 + lm 配对闸（gz-drive 侧，2026-11-22）
+
+**拍板链**：用户质问「纯 ECS 有什么存在的价值」→「留 nanite 删 ECS 场景，ECS 只处理动态物件」。同时实锤两起资产事故并立闸。
+
+**事故 1（昨天埋的雷）**：11-21 18:49 重烘 city_gz_full_lm.glb 漏地标槽——材质 8→7、188→124MB 连 64MB 地标几何一起丢；_lm 变体零回归覆盖，配对断裂静默存活到今天游戏走 nanite 链才以 renderer init failed 暴露。修复=重跑 landmarks_to_nanite.py 全链（8 材质/189141680B/prim7=1233849 tri，origin sidecar 透传不变）。**新闸**：tools/check_city_assets.py（cases.json 挂 ng1/lm-pairing 卡，653 卡守恒+1=653；selftest 注坏数据验证闸会红）。
+
+**事故 2（打包器）**：package.py --sdk 单后端重包 rmtree 整个 out 把另一后端洗掉（DX12 重包清空 VULKAN 字节码+库）；且 nl_renderer.lib 按后端编译，双后端同名库去重保先→VULKAN 链接拉进 DX12 obj LNK2019。修=--backend both 一次清空双后端并装 + 库落 lib/<后端>/ 分目录；gz-drive CMake 按 NL_BACKEND 取 lib/<BE>/。
+
+**gz-drive 删纯 ECS（拍板落地）**：--nanite-city 缺省 city_gz_full_lm.nmesh（恒开）；静态城实体渲染分支/灰板注入整块删除（canton_tower/dongta/xita 补进退役名单——dongta.glb 63.7MB 完整高模此前不被跳过，与 nanite facade 版双画）；cullBack 恢复 true（动态实体绕序正确，纸片根因随静态城退役消失）；farZ 60km 无条件。**覆盖对账**：烘焙脚本读同一份 city.scene.real.engine，73126 楼盒全量收编（几何直接从 tier glb 读回不重算，仅跳零体积退化实例）+12866 路 slab+地形+水面——删 ECS 渲染无楼丢失。
+
+**验证**：gz-drive 双后端构建+selftest PASS；默认口径街景截图 DX12 349914B 与重构前逐字节一致、VULKAN 349828B；lm-pairing 闸卡 2/2 GREEN。
