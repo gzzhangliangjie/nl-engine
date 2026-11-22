@@ -128,6 +128,55 @@ static std::vector<std::vector<std::uint8_t>> buildMipChainRGBA8(
     return mips;
 }
 
+// M-ASG0：toon ramp LUT 纹理（懒建，init/initSkin 共用）。--toon-ramp 给文件
+// 则整张加载（N×RGBA8 raw，N∈[1,4096]），否则用旧三段 ramp 复刻当缺省内容
+//（旗标关时 shader 不采样，内容只为绑定面合法性存在）。整数 Load 采样路径，
+// 无采样器状态 → 双后端逐位一致（§2.8 精神）。
+bool Scene::ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError)
+{
+    if (toonRampTex_) return true;
+    std::vector<std::uint8_t> px;
+    std::uint32_t w = 256;
+    if (!toonRampFile_.empty()) {
+        std::vector<std::uint8_t> data;
+        if (!readFileBytes(toonRampFile_.c_str(), data) ||
+            data.size() < 4 || (data.size() % 4) != 0 || data.size() / 4 > 4096u) {
+            outError = "invalid toon ramp file '" + toonRampFile_ +
+                       "' (expect raw N x RGBA8, 1..4096 entries)";
+            return false;
+        }
+        px = std::move(data);
+        w = static_cast<std::uint32_t>(px.size() / 4);
+    } else {
+        px.resize(256u * 4u);
+        for (std::uint32_t i = 0; i < 256u; ++i) {
+            const float x = static_cast<float>(i) / 255.0f;
+            const float v = (x < 0.5f) ? 0.35f : ((x < 0.85f) ? 0.70f : 1.0f);
+            const std::uint8_t b = static_cast<std::uint8_t>(v * 255.0f + 0.5f);
+            px[i * 4 + 0] = b;
+            px[i * 4 + 1] = b;
+            px[i * 4 + 2] = b;
+            px[i * 4 + 3] = 255;
+        }
+    }
+    nvrhi::TextureDesc rd;
+    rd.width = w;
+    rd.height = 1;
+    rd.format = nvrhi::Format::RGBA8_UNORM;
+    rd.initialState = nvrhi::ResourceStates::ShaderResource;
+    rd.keepInitialState = true;
+    rd.debugName = "ToonRampLUT";
+    toonRampTex_ = device->createTexture(rd);
+    if (!toonRampTex_) { outError = "createTexture failed for toon ramp LUT"; return false; }
+    nvrhi::CommandListHandle up = device->createCommandList();
+    up->open();
+    up->writeTexture(toonRampTex_, 0, 0, px.data(), px.size());
+    up->close();
+    device->executeCommandList(up);
+    toonRampWidth_ = w;
+    return true;
+}
+
 bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
                  const char* vsEntry, const char* psEntry,
                  const char* modelFile, std::string& outError) {
@@ -239,6 +288,10 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     constants_ = device->createBuffer(cbDesc);
     if (!constants_) { outError = "createBuffer failed for volatile constant buffer"; return false; }
 
+    // M-ASG0：toon ramp LUT（psMain t5 恒绑定——shadeToon 调用图引用，绑定面
+    // 必须齐）。缺省内容 = 旧三段 ramp 复刻；--toon-ramp 文件整张替换。
+    if (!ensureToonRampTexture(device, outError)) return false;
+
     // M7.2：每 prim 一套贴图 + 因子 + 绑定集（共享 layout/sampler/constants_），
     // 几何共享 VB/IB 按 drawIndexed(startIndex) 分区间画。缺贴图的 prim 用
     // 1x1 dummy（白基色 / roughness=1 metallic=0），与 initCull 的占位语义一致。
@@ -311,6 +364,9 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
             layoutDesc.setVisibility(nvrhi::ShaderType::All)
                 .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
                 .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+                // M-ASG0：t5 toon ramp LUT（psMain shadeToon 引用；ECS 段的
+                // t5 instanceData StructuredBuffer 是另一条编译调用图——t1 先例）。
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(5))
                 .addItem(nvrhi::BindingLayoutItem::Sampler(0))
                 .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
                 .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));
@@ -320,6 +376,7 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         nvrhi::BindingSetDesc setDesc;
         setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, bcHandle))
                .addItem(nvrhi::BindingSetItem::Texture_SRV(1, mrHandle))
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
                .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lcBuf));
@@ -9075,11 +9132,25 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
         }
         nvrhi::BindingLayoutDesc oLayout;
         oLayout.setVisibility(nvrhi::ShaderType::All)
-            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));   // M-ASG0：b1 描边色
         outlineBindingLayout_ = device->createBindingLayout(oLayout);
         if (!outlineBindingLayout_) { outError = "createBindingLayout failed for outline"; return false; }
+        // M-ASG0：描边色 volatile CB（16B，先写后绑纪律）。句柄持久——只建一次，
+        // resize/invalidate 重建 set 时复用。
+        if (!outlineColorCB_) {
+            nvrhi::BufferDesc ocDesc;
+            ocDesc.byteSize = 16;
+            ocDesc.isConstantBuffer = true;
+            ocDesc.isVolatile = true;
+            ocDesc.maxVersions = 16;
+            ocDesc.debugName = "OutlineColor";
+            outlineColorCB_ = device->createBuffer(ocDesc);
+            if (!outlineColorCB_) { outError = "createBuffer failed for outline color"; return false; }
+        }
         nvrhi::BindingSetDesc oSet;
-        oSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_));
+        oSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
+            .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, outlineColorCB_));
         outlineBindingSet_ = device->createBindingSet(oSet, outlineBindingLayout_);
         if (!outlineBindingSet_) { outError = "createBindingSet failed for outline"; return false; }
         nvrhi::GraphicsPipelineDesc oDesc;
@@ -9278,10 +9349,14 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     sampler_ = device->createSampler(samplerDesc);
     if (!sampler_) { outError = "createSampler failed"; return false; }
 
+    // M-ASG0：toon ramp LUT（skin 同走 psMain，t5 绑定面与 init 同款）。
+    if (!ensureToonRampTexture(device, outError)) return false;
+
     nvrhi::BindingLayoutDesc layoutDesc;
     layoutDesc.setVisibility(nvrhi::ShaderType::All)
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))    // pbr-direct：psMain 引用 t1
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(5))    // M-ASG0：toon ramp LUT
         .addItem(nvrhi::BindingLayoutItem::Sampler(0))
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));   // b1 LightConstants
@@ -9291,6 +9366,7 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     nvrhi::BindingSetDesc setDesc;
     setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, texture_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(1, mrTexture_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
            .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
            .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
            .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lightConstants_));
@@ -10659,6 +10735,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         //（enabled=0 时 shader 分支不进、输出与 E1b.3 逐字节一致）。
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2))
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(7));
+    // M-ASG0（--shadow-hw，仅 dxil 编译树）：比较采样器 s1——SPIR-V 树的
+    // pscene 产物不含该符号（CMake 只给 model.pscene 的 DXIL 加 -DNL_TOON_HW_PCF），
+    // 布局不能多绑（NVRHI 校验 set 与 layout 逐项一致）。
+    if (shaderSuffix_ == "dxil")
+        layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(1));
     sceneBindingLayout_ = device->createBindingLayout(layoutDesc);
     if (!sceneBindingLayout_) { outError = "createBindingLayout failed for ecs scene"; return false; }
 
@@ -11094,6 +11175,15 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     // ---- 5.5 每 batch 一个 BindingSet（§2.7 单 set 纪律）----
     // 必须在实例/灯缓冲创建之后：t5/t6 绑空句柄会被 NVRHI 校验直接拒绝。
     // 内容同 layout，t0 换各自贴图，t5/t6 实例/灯缓冲与 b0 常量全场景共享。
+    // M-ASG0（--shadow-hw，仅 dxil 树）：比较采样器先建（SPIR-V 树不建不绑，
+    // Q2 拍板回落手工 3×3）。
+    if (shaderSuffix_ == "dxil") {
+        nvrhi::SamplerDesc cmpDesc;
+        cmpDesc.setAllFilters(true);   // 双线性比较 = HW PCF 2×2 核（bevy 口径）
+        cmpDesc.setReductionType(nvrhi::SamplerReductionType::Comparison);
+        shadowCmpSampler_ = device->createSampler(cmpDesc);
+        if (!shadowCmpSampler_) { outError = "createSampler failed for shadow comparison"; return false; }
+    }
     for (std::size_t b = 0; b < sceneBatches_.size(); ++b) {
         SceneMeshBatch& batch = sceneBatches_[b];
         nvrhi::BindingSetDesc setDesc;
@@ -11112,6 +11202,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                // M-E1b.4：b2 阴影矩阵 + t7 阴影图数组（全 batch 共享同一资源）。
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, shadowConstants_))
                .addItem(nvrhi::BindingSetItem::Texture_SRV(7, shadowMap_));
+        // M-ASG0（--shadow-hw）：s1 比较采样器——仅 dxil 树且采样器已建时追加
+        //（SPIR-V 产物无该符号，布局亦无该槽，set 不能多绑）。
+        if (shadowCmpSampler_)
+            setDesc.addItem(nvrhi::BindingSetItem::Sampler(1, shadowCmpSampler_));
         batch.set = device->createBindingSet(setDesc, sceneBindingLayout_);
         if (!batch.set) { outError = "createBindingSet failed for ecs scene batch"; return false; }
 
@@ -11723,11 +11817,15 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // b2/t7，无阴影场景也要写零版 b2（enabled=0 → psScene 阴影分支不进、
         // factor 恒 1.0）并登记纹理状态，否则 volatile CB 未写即用 = NVRHI 报错）。
         ShadowConstantsCB sc{};
+        // M-ASG0：params.w = 硬件比较 PCF 旗标（仅 dxil 树置 1——SPIR-V 产物
+        // 无 SampleCmp 分支；Vulkan 侧恒 0 = 回落手工 3×3，Q2 拍板）。
+        const bool shadowHwPcf = params.shadowHw && (shaderSuffix_ == "dxil");
         for (std::uint32_t s = 0; s < shadowCount_; ++s) {
             std::memcpy(sc.viewProj[s], shadowViewProj_[s], sizeof(sc.viewProj[s]));
             sc.params[s][0] = 1.0f;
             sc.params[s][1] = shadowBias_[s];
             sc.params[s][2] = 1024.0f;   // 与 shadowMap_ 尺寸一致
+            sc.params[s][3] = shadowHwPcf ? 1.0f : 0.0f;
         }
         cmd->writeBuffer(shadowConstants_, &sc, sizeof(sc));
         // 本命令列表先登记阴影图初始状态（NVRHI 校验：未知 prior state 报错）。
@@ -12459,6 +12557,13 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.mrFactor[1] = 1.0f;   // roughness=1 / metallic=0（skin dummy MR 同款）
         lc.mrFactor[2] = params.options[0];
         lc.toonParams[0] = params.toonSoft;   // toon 软过渡半宽（psMain mode6 消费）
+        // M-ASG0：暗部偏色 + ramp LUT（psMain mode6 消费；缺省 = 恒等保形）
+        lc.toonParams[1] = params.toonTint[0];
+        lc.toonParams[2] = params.toonTint[1];
+        lc.toonParams[3] = params.toonTint[2];
+        lc.toonP2[0] = params.toonTintStrength;
+        lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
+        lc.toonP2[2] = static_cast<float>(toonRampWidth_);
         cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
     }
     for (const ModelPrimBatch& b : modelBatches_) {
@@ -12478,6 +12583,13 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.mrFactor[1] = b.roughnessFactor;
         lc.mrFactor[2] = params.options[0];
         lc.toonParams[0] = params.toonSoft;   // toon 软过渡半宽（psMain mode6 消费）
+        // M-ASG0：暗部偏色 + ramp LUT（psMain mode6 消费；缺省 = 恒等保形）
+        lc.toonParams[1] = params.toonTint[0];
+        lc.toonParams[2] = params.toonTint[1];
+        lc.toonParams[3] = params.toonTint[2];
+        lc.toonP2[0] = params.toonTintStrength;
+        lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
+        lc.toonP2[2] = static_cast<float>(toonRampWidth_);
         cmd->writeBuffer(b.lightConstants, &lc, sizeof(lc));
     }
 
@@ -12485,6 +12597,11 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     // 正常面后画盖掉内侧，只露轮廓（TOON-PLAN §2 绘制顺序契约）。单批兜底与
     // per-prim 批次两路都覆盖；cull/pulling 模式没有 pipelineOutline_，自然跳过。
     if (params.outlineWidth > 0.0f && pipelineOutline_) {
+        // M-ASG0：描边色 volatile CB 先写后绑（缺省 = tag toon 写死的近黑，
+        // FrameParams.outlineColor 缺省值同源 → 不传旗标 bytes 保形）。
+        const float outlineColor[4] = { params.outlineColor[0], params.outlineColor[1],
+                                        params.outlineColor[2], 1.0f };
+        cmd->writeBuffer(outlineColorCB_, outlineColor, sizeof(outlineColor));
         nvrhi::GraphicsState ostate;
         ostate.setPipeline(pipelineOutline_)
              .setFramebuffer(sceneFb)   // T0 T2：与正常面同帧同 RT（先画占深度）
@@ -13584,6 +13701,7 @@ void Scene::shutdownEcsScene() {
     shadowLightCB_ = nullptr;
     shadowConstants_ = nullptr;
     shadowMap_ = nullptr;
+    shadowCmpSampler_ = nullptr;   // M-ASG0：--shadow-hw 比较采样器随场景重载重建
     for (auto& fb : shadowFb_) fb = nullptr;
     pipelineShadow_ = nullptr;
     shadowCount_ = 0;
@@ -13593,6 +13711,11 @@ void Scene::shutdownEcsScene() {
 }
 
 void Scene::shutdown() {
+    // M-ASG0：toon ramp LUT / 描边色 CB / 阴影比较采样器（device 存活期释放，
+    // S15 UAF 纪律——M-TOON 漏登记 = Vulkan 退出 139 实锤先例）。
+    toonRampTex_ = nullptr;
+    outlineColorCB_ = nullptr;
+    shadowCmpSampler_ = nullptr;
     // M8.1：TLAS 资源（AS 句柄 + 探针管线，device 存活期释放）。
     tlasReady_ = false;
     tlasInstanceCount_ = 0;

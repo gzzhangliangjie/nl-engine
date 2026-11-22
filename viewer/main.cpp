@@ -311,6 +311,12 @@ struct Options {
     float outlineWidth = 0.0f;  // toon 穿插项：描边壳宽度（--outline <w>，0 = 关）
     bool  outlineScreen = false; // toon 全做：等屏宽描边（--outline-clip <w>，与 --outline 后到者生效）
     float toonSoft = 0.0f;       // toon 全做：色阶软过渡半宽 e（--toon-soft <e>，0 = 硬阶梯保形）
+    // M-ASG0：toon 三小项 + 阴影硬件 PCF（全部旗标门控，缺省 = tag toon 旧行为）
+    std::string toonRampFile;    // --toon-ramp <path>（raw N×RGBA8；空 = 缺省复刻）
+    float toonTint[3] = {1.0f, 1.0f, 1.0f};   // --toon-tint r,g,b（暗部偏色；白 = 恒等）
+    float toonTintStrength = 0.0f;               // --toon-tint 第 4 段（0 = 恒等）
+    float outlineColor[3] = {0.05f, 0.05f, 0.05f}; // --outline-color（缺省 = 旧写死近黑）
+    bool  shadowHw = false;                      // --shadow-hw（DX12 硬件 PCF；Vulkan 回落）
     bool shadingSet = false;  // 用户显式给了 --shading（lod 模式的缺省着色不同）
     bool pbrNaive   = false;  // pbr-direct：--pbr-naive 对照开关（跳过 sRGB->linear，验收证据用）
     bool probeAdaptiveDots = false; // M14C1：--probe-adaptive-dots（adaptive 模式
@@ -571,6 +577,69 @@ Options parseArgs(int argc, char** argv) {
                 std::exit(1);
             }
             o.toonSoft = static_cast<float>(e);
+        }
+        else if (a == "--toon-ramp" && i + 1 < argc) {                     // M-ASG0：ramp LUT（raw N×RGBA8）
+            o.toonRampFile = argv[++i];
+            if (o.toonRampFile.empty()) {
+                std::cerr << "invalid --toon-ramp: empty path\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--toon-tint" && i + 1 < argc) {                     // M-ASG0：暗部偏色 r,g,b[,strength]
+            const std::string v = argv[++i];
+            float tk[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+            int n = 0;
+            size_t pos = 0;
+            while (n < 4 && pos < v.size()) {
+                size_t next = v.find(',', pos);
+                const std::string tok = (next == std::string::npos) ? v.substr(pos) : v.substr(pos, next - pos);
+                char* end = nullptr;
+                const double d = std::strtod(tok.c_str(), &end);
+                if (!end || *end != '\0' || tok.empty() || d < 0.0 || d > 1.0) {
+                    std::cerr << "invalid --toon-tint '" << v
+                              << "' (expected r,g,b[,strength] each in [0,1])\n";
+                    std::exit(1);
+                }
+                tk[n++] = static_cast<float>(d);
+                if (next == std::string::npos) { pos = v.size(); break; }   // 末段：消费到串尾，防误报 trailing check
+                pos = next + 1;
+            }
+            if (n < 3 || pos < v.size()) {
+                std::cerr << "invalid --toon-tint '" << v
+                          << "' (expected r,g,b[,strength] each in [0,1])\n";
+                std::exit(1);
+            }
+            o.toonTint[0] = tk[0]; o.toonTint[1] = tk[1]; o.toonTint[2] = tk[2];
+            o.toonTintStrength = tk[3];
+        }
+        else if (a == "--outline-color" && i + 1 < argc) {                 // M-ASG0：描边色 r,g,b
+            const std::string v = argv[++i];
+            float ck[3] = {0.05f, 0.05f, 0.05f};
+            int n = 0;
+            size_t pos = 0;
+            while (n < 3 && pos < v.size()) {
+                size_t next = v.find(',', pos);
+                const std::string tok = (next == std::string::npos) ? v.substr(pos) : v.substr(pos, next - pos);
+                char* end = nullptr;
+                const double d = std::strtod(tok.c_str(), &end);
+                if (!end || *end != '\0' || tok.empty() || d < 0.0 || d > 1.0) {
+                    std::cerr << "invalid --outline-color '" << v
+                              << "' (expected r,g,b each in [0,1])\n";
+                    std::exit(1);
+                }
+                ck[n++] = static_cast<float>(d);
+                if (next == std::string::npos) { pos = v.size(); break; }   // 末段：消费到串尾，防误报 trailing check
+                pos = next + 1;
+            }
+            if (n < 3 || pos < v.size()) {
+                std::cerr << "invalid --outline-color '" << v
+                          << "' (expected r,g,b each in [0,1])\n";
+                std::exit(1);
+            }
+            o.outlineColor[0] = ck[0]; o.outlineColor[1] = ck[1]; o.outlineColor[2] = ck[2];
+        }
+        else if (a == "--shadow-hw") {                                     // M-ASG0：硬件比较 PCF（DX12；Vulkan 回落）
+            o.shadowHw = true;
         }
     }
     for (int i = 1; i < argc; ++i) {
@@ -2982,7 +3051,8 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
                                                    o.clusterBlas,
                                                    o.water && pullingMode,   // M-WAT1
                                                    restirMode, probeAdaptiveMode,
-                                                   o.rmluiDemo);   // M-UI0
+                                                   o.rmluiDemo,   // M-UI0
+                                                   o.toonRampFile.c_str());   // M-ASG0
     if (!renderer->valid()) {
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
@@ -4367,6 +4437,16 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.outlineWidth = o.outlineWidth;
         fp.outlineScreen = o.outlineScreen;
         fp.toonSoft = o.toonSoft;
+        // M-ASG0：toon 三小项 + 阴影硬件 PCF（缺省值 = 旧行为，bytes 保形）
+        fp.toonRamp = !o.toonRampFile.empty();
+        fp.toonTint[0] = o.toonTint[0];
+        fp.toonTint[1] = o.toonTint[1];
+        fp.toonTint[2] = o.toonTint[2];
+        fp.toonTintStrength = o.toonTintStrength;
+        fp.outlineColor[0] = o.outlineColor[0];
+        fp.outlineColor[1] = o.outlineColor[1];
+        fp.outlineColor[2] = o.outlineColor[2];
+        fp.shadowHw = o.shadowHw;
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
         fp.bloomThreshold = static_cast<float>(o.bloomThreshold);
@@ -6785,6 +6865,9 @@ int runScene(const Options& o) {
         // M-NL1：godrays（--godrays 缺省关；与 ecs 主链填充点同步）
         fp.godraysEnable = o.godraysEnable;
         fp.godraysWeight = static_cast<float>(o.godraysWeight);
+        // M-ASG0：--shadow-hw 走 scene 链 b2 写点（psScene 阴影分支消费；
+        // Vulkan 后端 renderer 内部自动回落，ramp/tint 仅 psMain 消费不填）。
+        fp.shadowHw = o.shadowHw;
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
         camera.eyePosition(eye3);
@@ -7110,6 +7193,13 @@ void printUsage() {
               << "                                     NDC offset = w regardless of distance; overrides --outline)\n"
               << "  viewer.exe --toon-soft <e>         toon ramp soft transition half-width ([0,0.5);\n"
               << "                                     0 = hard 3-step bands, default)\n"
+              << "  viewer.exe --toon-ramp <file>      M-ASG0: raw NxRGBA8 ramp LUT (N<=4096), replaces the\n"
+              << "                                     hard-coded 3-step bands (LUT wins over --toon-soft)\n"
+              << "  viewer.exe --toon-tint r,g,b[,s]   M-ASG0: shadow-band tint (each in [0,1], s=strength,\n"
+              << "                                     default white/0 = identity)\n"
+              << "  viewer.exe --outline-color r,g,b   M-ASG0: outline shell color (default 0.05,0.05,0.05)\n"
+              << "  viewer.exe --shadow-hw             M-ASG0: hardware comparison PCF for psScene shadows\n"
+              << "                                     (DX12; Vulkan falls back to the manual 3x3 path)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"

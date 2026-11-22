@@ -46,7 +46,7 @@ struct SceneConstants {
 };
 static_assert(sizeof(SceneConstants) == 160, "cbuffer layout must match shader");
 
-// pbr-direct：与 model.slang 的 LightConstants cbuffer（b1）逐字节对应（80 B）。
+// pbr-direct：与 model.slang 的 LightConstants cbuffer（b1）逐字节对应。
 // 不塞进 SceneConstants——它严格 160 B 且禁整块 memcpy 的老规矩不变。
 struct LightConstants {
     float lightDirW[4];        // xyz = 指向光源的方向（与 b0 g_lightDir 同口径），w 未用
@@ -54,10 +54,13 @@ struct LightConstants {
     float cameraPos[4];        // xyz = 世界空间相机位置（FrameParams.eye）
     float baseColorFactor[4];  // glTF baseColorFactor
     float mrFactor[4];         // x = metallicFactor，y = roughnessFactor，z = pbr-naive 对照开关
-    float toonParams[4];       // toon 穿插项追加（2026-11-22 全做）：x = 色阶软过渡半宽 e（[0,0.5)，0=硬阶梯保形）；yzw 预留。注意：
+    float toonParams[4];       // toon 穿插项追加（2026-11-22 全做）：x = 色阶软过渡半宽 e（[0,0.5)，0=硬阶梯保形）；
+                               // M-ASG0：yzw = 暗部偏色 RGB（--toon-tint；白 = 恒等）
                                // direct.slang/material.slang 仍声明 80B 前缀（合法：声明范围 ≤ 缓冲即可）
+    float toonP2[4];           // M-ASG0 追加：x = 偏色强度 0..1（0 = 恒等保形），y = ramp LUT 启用（>0.5），
+                               // z = LUT 宽度（整数），w 预留
 };
-static_assert(sizeof(LightConstants) == 96, "cbuffer layout must match shader");
+static_assert(sizeof(LightConstants) == 112, "cbuffer layout must match shader");
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
 // visbuf_common.slangh——两处 static_assert 锁 32B，漂移编译期就爆）。
@@ -401,6 +404,11 @@ public:
     bool init(nvrhi::IDevice* device, const char* shaderSuffix,
               const char* vsEntry, const char* psEntry,
               const char* modelFile, std::string& outError);
+
+    // M-ASG0：toon ramp LUT 文件（--toon-ramp；必须在 init/initSkin 之前调用——
+    // 只存路径，init 期 ensureToonRampTexture 一次性建纹理。缺省空 = 旧三段 ramp
+    // 复刻内容。文件非法（非 4 整除 / >4096 项 / 读失败）→ init 报 outError。
+    void setToonRampFile(const std::string& path) { toonRampFile_ = path; }
 
     // M1.3：cluster 场景——加载 assets/meshlets/ 下的 .nmesh（上层白名单校验），
     // 每簇随机着色（CPU pcg hash 烘进 CLUSTERCOLOR 顶点属性），簇窗口展开成
@@ -957,9 +965,25 @@ private:
     // 传统直画路径（init/initSkin/initCluster），cull/pulling 模式不建不画。
     // outlineWidth 缺省 0 = 整段不执行（FrameParams 尾部字段，缺省关先例）。
     nvrhi::GraphicsPipelineHandle pipelineOutline_;       // CullMode::Front 背面壳
-    nvrhi::BindingLayoutHandle    outlineBindingLayout_;  // 仅 b0（vsOutline 只读 SceneConstants）
-    nvrhi::BindingSetHandle       outlineBindingSet_;     // 绑 constants_（b0）
+    nvrhi::BindingLayoutHandle    outlineBindingLayout_;  // b0 + b1（M-ASG0：b1 = 描边色）
+    nvrhi::BindingSetHandle       outlineBindingSet_;     // 绑 constants_（b0）+ outlineColorCB_（b1）
     nvrhi::ShaderHandle           vsOutline_, psOutline_; // 描边壳入口（ensure 懒建）
+    // M-ASG0：描边色 volatile CB（16B，outline 专用 b1 槽；draw() 先写后绑）
+    nvrhi::BufferHandle           outlineColorCB_;
+    // M-ASG0：toon ramp LUT（psMain t5 恒绑定；init/initSkin 各 ensure 一份——
+    // 两路共用同一张。缺省内容 = 旧三段 ramp 复刻；--toon-ramp 给文件则整张
+    // 替换（N×RGBA8 raw）。旗标关（g_toonP2.y=0）时 shader 不采样，内容无影响。
+    nvrhi::TextureHandle          toonRampTex_;
+    std::string                   toonRampFile_;
+    std::uint32_t                 toonRampWidth_ = 256;
+    // M-ASG0（--shadow-hw，仅 DX12 编译树）：R32F 阴影图挂比较采样器
+    //（NVRHI reductionType=Comparison → 两后端比较函数固定 Less）。
+    // Vulkan 树不建不绑（SPIR-V 无 SampleCmp，回落手工 3×3——Q2 拍板）。
+    nvrhi::SamplerHandle          shadowCmpSampler_;
+
+    // M-ASG0：toon ramp LUT 纹理懒建（init/initSkin 各调一次，二者共用）。
+    // 文件路径由 setToonRampFile 预先存好；缺省 = 旧三段 ramp 复刻（256×1）。
+    bool ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError);
     // M7.2：传统直画路径多材质对照组（D-M7.2-1）。每 prim 一套绑定（t0/t1 贴图
     // + b1 因子独立），几何共享 VB/IB、按区间 drawIndexed(startIndex)。单 prim
     // 资产 = 1 批，行为与 M0.4 逐字节一致；model.slang 因此零改动。

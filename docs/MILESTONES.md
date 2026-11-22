@@ -4651,3 +4651,27 @@
 3. **VULKAN 换库规则要内置**：manifest 精简掉 libs 后 vulkan_replace 没了 nvrhi_d3d12→nvrhi_vk 映射，出包 fail-fast 拦住；改为打包器内置默认映射 + manifest 可覆盖。
 4. **公共头暴露 thirdparty 头是 SDK 包隐需**：window.hpp 含 `<GLFW/glfw3.h>`、Component.hpp 含 `json.hpp`、main.cpp 含 `<nlohmann/json.hpp>`（经 taskflow INTERFACE 的 thirdparty 根解析）——三处均为编译期实证发现，基础 include 收敛为 tinygltf/glfw/nlohmann 单头。
 5. **DX12 旧树 dep 追踪 0x3 间歇挂**：`build/DX12` 旧树两次全量构建均在 freetype/imgui 的 cmake_cl_compile_depends 报 0x3（路径未找到，编译本身没挂）——改用 `build-m0.2.bat DX12 sdkpkg` 全新树绕开；旧树待后续核查。
+
+## ASG M-ASG0 — 对标鸣潮轨一期：toon ramp LUT + 暗部偏色 + 描边色 + 阴影硬件 PCF（主线 master，2026-11-22，tag `asg-m0`）
+
+**动作**：用户拍板三期推进（对标鸣潮五件套拆三期，MRT GBuffer 不做）→ 计划页 `docs/s0/ASG-PLAN.md` →「开工 M-ASG0」。B 类穿插项不建 track 不 claim（PARALLEL-TRACKS §0 铁律，M-TOON 同款）。开工前勘误 1 处：**psScene 无 shading mode 分支——「广州城切卡通」此前口径错误**（toon 只在 psMain 调用图，ECS 路径硬编码 PBR 且无描边 draw），城市 toon 挪二期 M-ASG1（用户拍板拆两步）。
+
+**提交版本**（本表占位，commit hash 以 tag `asg-m0` 为准）：
+
+| 模块 | 落点 |
+|---|---|
+| shader | `model.slang`：b1 **96→112B**（toonParams.yzw=暗部偏色 RGB + toonP2[4]：偏色强度/ramp LUT 启用/LUT 宽度）；shadeToon LUT 分支（t5 整数 Load 无采样器状态，双后端逐位一致，LUT 优先于 --toon-soft）+ 暗部偏色（darkW=1-rampGray，lerp 链）；psScene 阴影 `#ifdef NL_TOON_HW_PCF` 硬件比较 PCF 分支（b2.params.w 旗标下发，s1 SamplerComparisonState）；psOutline 读 OutlineConstants b1（16B，per-entry 编译同槽不同布局——t1/vsCull 先例） |
+| 编译 | `CMakeLists.txt`：model.pscene 的 DXIL 目标按 `NL_BACKEND_UPPER==DX12` 加 `-DNL_TOON_HW_PCF`（SPIR-V 产物无 s1 槽 → Vulkan 回落手工 3×3，R32F MIN 混合图 dref 采样不支持——Q2 拍板） |
+| 渲染 | `scene.hpp/cpp`：ensureToonRampTexture（raw N×RGBA8 加载/缺省旧三段复刻，懒建 init+initSkin 共用）；glTF/skin 绑定布局+集 +t5；ECS 布局 dxil 树 +Sampler(1)、batch 集 +shadowCmpSampler_（setReductionType=Comparison，NVRHI 两后端比较函数固定 Less）；outlineColorCB_ 16B volatile（先写后绑）；LightConstants 写点 ×2 补 toonP2；b2 params.w=hw 旗标；**三个新 GPU 对象全进 shutdown 清单**（UAF 纪律） |
+| 接口 | `renderer.hpp` FrameParams 尾部 +toonRamp/toonTint[3]/toonTintStrength/outlineColor[3]/shadowHw（全缺省关=tag toon 旧行为）；Renderer::create 尾参 toonRampFile + backend 虚接口 setToonRampFile ×2 后端；`viewer/main.cpp` 预扫环 +4 旗标（`--toon-ramp`/`--toon-tint r,g,b[,s]`/`--outline-color r,g,b`/`--shadow-hw`）+ 两处 fp 填充点 + help |
+| 工具/资产 | `tools/gen_ramp.py`（default 艺术双档/legacy 旧三段 8bit 量化复刻）+ `example/asg-m0/ramp-{default,legacy}.ramp`（256×RGBA8 raw） |
+| example | `example/asg-m0/`（run.bat CRLF+GBK）+ cases.json asg-m0 卡 7 用例（ramp/legacy/tint/ocolor/shwhw/combo/selftest） |
+
+**完成情况**：①**保形硬证据**：regression --only toon 14/14 全 bytes（textured 冻结基线逐字节，缺省关零波及实锤）；②新卡 regression --only asg-m0 **14/14 全 bytes ALL GREEN**（7 用例 × 双后端，shwhw DX12=硬件比较核画面 / VK 与手工 3×3 逐字节一致=回落保形）；③selftest 双后端 16/16（无新 shader 入口，kArtifacts 180 不变，kStage=S8.3 不 bump）；④目检：tint 冷色暗部/红描边/阴影场景渲染正确；⑤构建 DX12 r7 全量（新树）rc=0 + r8 双后端增量 rc=0。
+
+**踩坑**：
+1. **旧 build/DX12 树 generate 阶段挂死（与 M-GAME-EXIT 踩坑⑤同源）**：旧树 cmake configure「Configuring done」后 generate 无限挂（r3/r4/r5 三犯），.NET 删除也被回收站包装逐步蚕食——**改名让位 + 全新树重建**（r6/r7）一次到位；旧树残留 `build/DX12-trash-tmp` 待清。
+2. **并发会话撞车**：M-GAME-EXIT（另一会话 14:50 提交 fb9f492f）在 r6 configure 进行中移除 game/ 并提交——r6 读到旧 CMakeLists 的 add_subdirectory(game) 而 game/ 已被移走 → configure 失败；重发即过。其提交同时把我未提交的 CMakeLists（NL_TOON_HW_PCF）与 cases.json（asg-m0 卡）卷进 fb9f492f——内容完好无需修复，但**多会话并行期间工作树共享，提交前 git status 必看非预期入册项**。
+3. **argv 解析末段 trailing check 误报**：逗号分隔解析（--toon-tint/--outline-color）末段 token 走 `next==npos → break` 后 pos 未消费到串尾，`pos < v.size()` 恒真 → 合法值被拒（reshoot 4 FAIL 根因）；修复=break 前 `pos = v.size()`。
+4. **bash→cmd 跑 bat 不可用**：`cmd //c bat` 卡死（沙箱子进程回收）且 bash 无 MSVC 环境（nmake 不可见）——构建一律 PowerShell 工具直跑 bat（r1 成功先例）。
+5. **reshoot 对 selftest-kind 用例报 FAIL（no baselines）**：正常——selftest 无 PNG 基线，reshoot 只点名 PNG 用例，selftest 由 regression 验 exit code。

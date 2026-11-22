@@ -159,6 +159,15 @@ struct FrameParams {
     bool  outlineScreen = false;
     float toonSoft      = 0.0f;
 
+    // M-ASG0（ASG 轨一期，2026-11-22 拍板）：toon 三小项 + 阴影硬件 PCF。
+    // 全部旗标门控：缺省值 = tag toon 旧行为（ramp 关 / tint 恒等 / 描边近黑 /
+    // 手工 3×3 PCF）→ 既有用例 bytes 保形。设计见 docs/s0/ASG-PLAN.md。
+    bool  toonRamp         = false;                 // --toon-ramp 文件加载成功后 true（b1 g_toonP2.y）
+    float toonTint[3]      = {1.0f, 1.0f, 1.0f};    // --toon-tint 暗部偏色 RGB（b1 g_toonP.yzw；白 = 恒等）
+    float toonTintStrength = 0.0f;                  // --toon-tint 第 4 段强度 0..1（b1 g_toonP2.x；0 = 恒等）
+    float outlineColor[3]  = {0.05f, 0.05f, 0.05f}; // --outline-color 描边色（缺省 = tag toon 写死值）
+    bool  shadowHw         = false;                 // --shadow-hw：DX12 硬件比较 PCF（Vulkan 树自动回落手工 3×3）
+
     // M6.0：Hi-Z 金字塔可视化查看的 mip 层号（hiz 模式消费；0 = mip0 原始深度，
     // 其他模式不读，缺省无副作用）。层级可视化由 GPU 覆盖层绘制，HUD 滑条选层。
     int   hizViewMip  = 0;
@@ -689,7 +698,11 @@ public:
                                             // M-UI0：--rmlui-demo（RmlUi UI 层；
                                             // 缺省 false = 不建 context 不碰管线，
                                             // 既有基线零扰动）。
-                                            bool rmluiMode = false);
+                                            bool rmluiMode = false,
+                                            // M-ASG0：--toon-ramp raw LUT 文件路径
+                                            //（空/nullptr = 缺省旧三段 ramp 复刻；
+                                            // 非法文件在 init 期报错退出）。
+                                            const char* toonRampFile = nullptr);
     ~Renderer();
 
     Renderer(const Renderer&) = delete;

@@ -45,11 +45,12 @@ cbuffer SceneConstants : register(b0)
     float4   g_options;    // x = shading mode (0 textured / 1 normal / 2 uv / 3 tri-id / 4 cluster / 5 pbr)
 };
 
-// pbr-direct: light/material constants, 96 B (6 x float4; was 80 B before the
-// toon add-on appended g_toonP). Kept out of SceneConstants on purpose — it is
-// strictly 160 B with a no-whole-memcpy rule. NOTE for the other declarers of
-// this cbuffer (direct.slang / material.slang): they still declare the 80 B
-// prefix — legal, declared range must only be <= buffer size (96 B).
+// pbr-direct: light/material constants, 112 B (7 x float4; was 80 B before the
+// toon add-on appended g_toonP, 96 B before M-ASG0 appended g_toonP2). Kept out
+// of SceneConstants on purpose — it is strictly 160 B with a no-whole-memcpy
+// rule. NOTE for the other declarers of this cbuffer (direct.slang /
+// material.slang): they still declare the 80 B prefix — legal, declared range
+// must only be <= buffer size (112 B).
 cbuffer LightConstants : register(b1)
 {
     float4   g_lightDirW;    // xyz = direction TOWARDS the light (same convention as g_lightDir), w unused
@@ -57,7 +58,10 @@ cbuffer LightConstants : register(b1)
     float4   g_cameraPos;    // xyz = world-space camera position (FrameParams.eye)
     float4   g_baseColorF;   // glTF baseColorFactor (spec default 1,1,1,1)
     float4   g_mrF;          // x = metallicFactor, y = roughnessFactor, z = pbr-naive debug switch (>=0.5 skips sRGB->linear)
-    float4   g_toonP;        // toon 穿插项追加（2026-11-22 全做）：x = 色阶软过渡半宽 e（[0,0.5)，0=硬阶梯逐字节保形）；yzw 预留
+    float4   g_toonP;        // toon 穿插项追加（2026-11-22 全做）：x = 色阶软过渡半宽 e（[0,0.5)，0=硬阶梯逐字节保形）；
+                             // M-ASG0：yzw = 暗部偏色 RGB（--toon-tint；白 = 恒等）
+    float4   g_toonP2;       // M-ASG0 追加：x = 偏色强度 0..1（0 = 恒等保形），y = ramp LUT 启用（>0.5 = 采样 t5 LUT），
+                             // z = ramp LUT 宽度（整数），w 预留
 };
 
 // M-E1b.4：ECS 方向灯 2D 阴影——psScene 专用（shadePbr 不声明不读，pbr-direct 零波及）。
@@ -71,6 +75,15 @@ cbuffer ShadowConstants : register(b2)
     float4   g_shadowParams[4];     // x=enabled(0/1), y=depth bias, z=mapSize, w 未用
 };
 Texture2DArray<float> g_shadowMap : register(t7);
+// M-ASG0（--shadow-hw）：硬件比较采样器。仅 DX12 编译树定义 NL_TOON_HW_PCF 时
+// 存在（CMake 按 NL_BACKEND_UPPER 给 model.pscene 的 DXIL 目标加 -D）；SPIR-V
+// 目标不含该符号、不含 SampleCmp 指令（Vulkan 深度比较仅限 depth 格式视图，
+// R32F MIN 混合图挂 dref 采样会触发验证层错误——Q2 拍板：Vulkan 回落手工 3×3）。
+// NVRHI 两后端比较函数均固定 Less（d3d12-device.cpp:642 / vulkan-texture.cpp:869
+// 实读）：SampleCmp 返回 mapDepth < ref → 1 = 遮挡，lit = 1 - 结果。
+#ifdef NL_TOON_HW_PCF
+SamplerComparisonState g_shadowCmpSampler : register(s1);
+#endif
 
 Texture2D<float4> g_baseColor : register(t0);
 Texture2D<float4> g_metallicRoughness : register(t1);
@@ -83,6 +96,10 @@ SamplerState      g_sampler   : register(s0);
 Texture2D<float4> g_normalTex    : register(t2);
 Texture2D<float4> g_occlusionTex : register(t3);
 Texture2D<float4> g_emissiveTex  : register(t4);
+// M-ASG0：toon ramp LUT（psMain 调用图专属；t5 在 ECS 段是 instanceData
+// StructuredBuffer——per-entry 纪律（t1 先例）：各自单独编译、bindings 互不见
+// 面。LUT 用整数 Load 采样（无采样器状态、双后端逐位一致，§2.8 精神）。
+Texture2D<float4> g_toonRamp     : register(t5);
 // M1.3 entry points (two pairs, one source file):
 //   vsMain / psMain        - 3-attribute signature (normal scene). D3D12's debug
 //                            layer treats "VS input not provided by the input
@@ -299,18 +316,34 @@ float4 shadeToon(float3 normal, float3 worldPos, float2 uv)
     // 0.35/0.70/1.0。0.12 垫底让暗部不糊成纯黑（背光面轮廓仍可读）。
     // 软过渡（--toon-soft e>0）：阈值两侧 ±e 半宽 smoothstep 混合；e=0 走原
     // 三元硬阶梯分支（逐字节保形，不用 smoothstep(同值,同值) 防除零 NaN）。
+    // M-ASG0 ramp LUT（g_toonP2.y>0.5）：NdotL → 整数索引 Load 采样 g_toonRamp
+    //（无采样器状态、双后端逐位一致）；LUT 优先，--toon-soft 在 LUT 模式不消费。
     float e = g_toonP.x;
-    float ramp;
-    if (e <= 0.0f)
+    float3 ramp3;
+    float rampGray;
+    if (g_toonP2.y > 0.5f)
     {
-        ramp = (NdotL < 0.5f)  ? 0.35f
-             : ((NdotL < 0.85f) ? 0.70f : 1.0f);
+        const int lutW = (int)g_toonP2.z;
+        const int ri = clamp(int(NdotL * float(lutW)), 0, lutW - 1);
+        ramp3 = g_toonRamp.Load(int3(ri, 0, 0)).rgb;
+        rampGray = (ramp3.r + ramp3.g + ramp3.b) * (1.0f / 3.0f);
     }
     else
     {
-        float t1 = smoothstep(0.5f - e, 0.5f + e, NdotL);
-        float t2 = smoothstep(0.85f - e, 0.85f + e, NdotL);
-        ramp = 0.35f + (0.70f - 0.35f) * t1 + (1.0f - 0.70f) * t2;
+        float ramp;
+        if (e <= 0.0f)
+        {
+            ramp = (NdotL < 0.5f)  ? 0.35f
+                 : ((NdotL < 0.85f) ? 0.70f : 1.0f);
+        }
+        else
+        {
+            float t1 = smoothstep(0.5f - e, 0.5f + e, NdotL);
+            float t2 = smoothstep(0.85f - e, 0.85f + e, NdotL);
+            ramp = 0.35f + (0.70f - 0.35f) * t1 + (1.0f - 0.70f) * t2;
+        }
+        ramp3 = float3(ramp, ramp, ramp);
+        rampGray = ramp;
     }
     // 阶梯高光：Blinn-Phong 后 step(0.5) 二值化（卡通硬高光块）。
     // pow(NdotH,32) 写成显式乘法链：DXIL/SPIR-V 对 pow 的 fast-math 重写
@@ -321,10 +354,10 @@ float4 shadeToon(float3 normal, float3 worldPos, float2 uv)
     float p8  = p4 * p4;
     float p16 = p8 * p8;
     float spec = step(0.5f, p16 * p16);
-    // 边缘光 rim：只在亮/中档加（step(0.5,ramp) 门控），暗部不发荧光。
+    // 边缘光 rim：只在亮/中档加（step(0.5,rampGray) 门控），暗部不发荧光。
     // pow(1-NdotV,3) 同理展开（1-ULP 分歧同源）。
     float rv = 1.0f - NdotV;
-    float rim = rv * rv * rv * step(0.5f, ramp);
+    float rim = rv * rv * rv * step(0.5f, rampGray);
 
     float4 base = g_baseColor.Sample(g_sampler, uv);
     // 与 mode-0 textured 同款 ×2.2 曝光（Khronos 官方中灰底贴图的可见性锚定）。
@@ -332,7 +365,16 @@ float4 shadeToon(float3 normal, float3 worldPos, float2 uv)
     // b1 光色取色相；强度 2.5 是 Scene::draw 缺省白光——toon 是风格化路径，
     // 把强度压回 1 做染色（saturate(a/2.5)），不追求能量守恒。
     float3 lightTint = g_lightColor.rgb * saturate(g_lightColor.a * 0.4f);
-    float3 lit = albedo * (0.12f + 0.88f * ramp) * lightTint
+    // M-ASG0 暗部偏色：g_toonP.yzw = tint RGB、g_toonP2.x = 强度。暗部权重
+    // darkW = 1 - rampGray（暗档→1、亮档→0），shadeTint 随之从 1 过渡到 tintCol。
+    // 强度 0 时 lerp(1,1,*) 恒 = 1.0f（IEEE 精确）→ 乘 1 保形。
+    float3 shadeTint = float3(1.0f, 1.0f, 1.0f);
+    if (g_toonP2.x > 0.0f)
+    {
+        const float3 tintCol = lerp(float3(1.0f, 1.0f, 1.0f), g_toonP.yzw, g_toonP2.x);
+        shadeTint = lerp(float3(1.0f, 1.0f, 1.0f), tintCol, 1.0f - rampGray);
+    }
+    float3 lit = albedo * (0.12f + 0.88f * ramp3) * lightTint * shadeTint
                + spec * 0.6f * lightTint
                + rim * 0.25f * lightTint;
     return float4(min(lit, float3(1.0f, 1.0f, 1.0f)), base.a);
@@ -709,18 +751,44 @@ float4 psScene(PSInputScene input) : SV_Target
                     const int2 base = int2(floor(uv * size));
                     const int2 maxSize = int2(size, size) - int2(1, 1);
                     float lit = 0.0f;
-                    [unroll]
-                    for (int dy = -1; dy <= 1; ++dy)
+#ifdef NL_TOON_HW_PCF
+                    // M-ASG0（--shadow-hw，DX12）：硬件比较 PCF——3×3 tap，每 tap
+                    // 双线性比较采样（有效 6×6 核，bevy shadow_sampling 口径）。
+                    // b2 params.w = CPU 下发的 hw 旗标（Vulkan 树恒 0 → 走 else 手工路径）。
+                    if (g_shadowParams[si].w > 0.5f)
+                    {
+                        float sh = 0.0f;
+                        [unroll]
+                        for (int hy = -1; hy <= 1; ++hy)
+                        {
+                            [unroll]
+                            for (int hx = -1; hx <= 1; ++hx)
+                            {
+                                const float2 o = float2(float(hx), float(hy)) / size;
+                                sh += g_shadowMap.SampleCmpLevelZero(
+                                    g_shadowCmpSampler, float3(uv + o, float(si)),
+                                    recDepth - bias);
+                            }
+                        }
+                        lit = 1.0f - sh * (1.0f / 9.0f);
+                    }
+                    else
+#endif
                     {
                         [unroll]
-                        for (int dx = -1; dx <= 1; ++dx)
+                        for (int dy = -1; dy <= 1; ++dy)
                         {
-                            const int2 t = clamp(base + int2(dx, dy), int2(0, 0), maxSize);
-                            lit += (g_shadowMap.Load(int4(t, si, 0)) >= recDepth - bias)
-                                       ? 1.0f : 0.0f;
+                            [unroll]
+                            for (int dx = -1; dx <= 1; ++dx)
+                            {
+                                const int2 t = clamp(base + int2(dx, dy), int2(0, 0), maxSize);
+                                lit += (g_shadowMap.Load(int4(t, si, 0)) >= recDepth - bias)
+                                           ? 1.0f : 0.0f;
+                            }
                         }
+                        lit = lit * (1.0f / 9.0f);
                     }
-                    shadowFactor = lit * (1.0f / 9.0f);
+                    shadowFactor = lit;
                 }
             }
         }
@@ -841,7 +909,16 @@ VSOutlineOutput vsOutline(VSInput input)
     return output;
 }
 
+// M-ASG0：描边色 uniform（--outline-color）。outline 入口专用 cbuffer（绑定槽
+// b1=volatile slot 1，16B；与 psMain 的 LightConstants 同槽不同布局——per-entry
+// 纪律，outline 单独编译互不见面）。CPU 每帧先写后绑；缺省值 = tag toon 写死
+// 的近黑 (0.05,0.05,0.05)，不传旗标 bytes 保形。
+cbuffer OutlineConstants : register(b1)
+{
+    float4 g_outlineColor;   // rgb = 描边色，a 未用
+};
+
 float4 psOutline(VSOutlineOutput input) : SV_Target
 {
-    return float4(0.05f, 0.05f, 0.05f, 1.0f);   // 近黑描边，写死常数
+    return float4(g_outlineColor.rgb, 1.0f);
 }

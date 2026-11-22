@@ -278,6 +278,10 @@ public:
         return true;
     }
 
+    // M-ASG0：toon ramp LUT 路径转发（init 前调用，Scene 只存字符串）。
+    void setToonRampFile(const char* path) override {
+        scene_.setToonRampFile(path ? path : "");
+    }
     void resize(Extent extent) override {
         if (extent.width == 0 || extent.height == 0) return;
         if (extent.width == extent_.width && extent.height == extent_.height) return;

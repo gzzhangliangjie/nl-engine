@@ -260,7 +260,9 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
                                            // --mode probe-adaptive（S14 轨）。
                                            bool restirMode, bool probeAdaptiveMode,
                                            // M-UI0：--rmlui-demo（RmlUi UI 层，缺省关）。
-                                           bool rmluiMode) {
+                                           bool rmluiMode,
+                                           // M-ASG0：--toon-ramp raw LUT 路径（缺省空）。
+                                           const char* toonRampFile) {
     std::unique_ptr<Renderer> r(new Renderer());
     // cull 模式（M4.0 GPU vertex pulling）、dag 模式（M5.1 多层遍历）与 hiz 模式
     // （M6.0 = dag + Hi-Z 金字塔）资产同样是 assets/meshlets/ 下的 .nmesh。
@@ -302,6 +304,10 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
         r->impl_->error = "no backend compiled in";
         return r;
     }
+    // M-ASG0：toon ramp LUT 路径在 init 之前存进 Scene（init/initSkin 建
+    // 绑定面时已含 t5 纹理；非法文件在 init 期 outError 报错）。
+    if (toonRampFile && *toonRampFile)
+        r->impl_->backend->setToonRampFile(toonRampFile);
     if (!r->impl_->backend->init(nativeWindow, extent, enableDebugLayer, modelFile,
                                  clusterMode, cullMode, frustumCull, dagMode, skinMode,
                                  hizMode, sceneMode, visbufMode, pullingMode, rtMode,

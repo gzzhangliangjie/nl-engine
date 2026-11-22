@@ -58,6 +58,10 @@ public:
                      // M-UI0：--rmlui-demo（缺省关 = 不建 context 不碰管线）。
                      bool rmluiMode,
                      std::string& outError) = 0;
+
+    // M-ASG0：toon ramp LUT 路径（init 之前调用——Scene 只存字符串，
+    // init/initSkin 建 t5 绑定面时一次性建纹理）。
+    virtual void setToonRampFile(const char* path) = 0;
     virtual void resize(Extent extent) = 0;
 
     // M2.3：切 LOD 层（仅 cluster 场景）。读 <stem>.lod<level>.nmesh 重建 VB/IB，
