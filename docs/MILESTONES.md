@@ -4637,7 +4637,7 @@
 ## GAME-EXIT M-GAME-EXIT — 游戏代码整体拆出引擎仓 + SDK 打包消费（主线 master，2026-11-22）
 
 **动作**：用户三连拍板（①一游戏一 exe；②游戏代码从引擎仓拆分、不能混在一起；③游戏消费引擎打包后的产物，打包参数按游戏类型定制）。落地：
-- **SDK 打包**：`tools/package.py` 新增 `--sdk --backend <BE> --manifest <游戏仓>/packaging.json` 模式——模型=**默认只带基础库**（`SDK_BASE_LIBS`：nl_core/nl_renderer/nvrhi[+后端替换]/spdlog/imgui/node-editor/rmlui/freetype/glfw3/DirectX-Headers+Guids），模块与第三方库按 `modules` 按需添加（`SDK_MODULES`：physics→Jolt / audio→miniaudio / nav→Recast / meshing→METIS / net→ENet / jobs→taskflow 头）；manifest 可 `extra_libs`/`extra_includes`/`header_files`/`assets` 定制。曾误另起 `package_engine.py`，用户点名「别搞俩工具」「之前做了打包选项么」后归一并入 package.py（tools/package.py 为 B1 拍板的既有打包器，此前只写未跑）。
+- **SDK 打包**：`tools/package.py` 新增 `--sdk --backend <BE> --manifest <游戏仓>/packaging.json` 模式（完整流程固化 `docs/SDK-WORKFLOW.md`）——模型=**默认只带基础库**（`SDK_BASE_LIBS`：nl_core/nl_renderer/nvrhi[+后端替换]/spdlog/imgui/node-editor/rmlui/freetype/glfw3/DirectX-Headers+Guids），模块与第三方库按 `modules` 按需添加（`SDK_MODULES`：physics→Jolt / audio→miniaudio / nav→Recast / meshing→METIS / net→ENet / jobs→taskflow 头）；manifest 可 `extra_libs`/`extra_includes`/`header_files`/`assets` 定制。曾误另起 `package_engine.py`，用户点名「别搞俩工具」「之前做了打包选项么」后归一并入 package.py（tools/package.py 为 B1 拍板的既有打包器，此前只写未跑）。
 - **独立仓 gz-drive**：`E:\UE_STUDY_2026\gz-drive`（git init，首提交含 src/main.cpp=原 game/main.cpp、CMakeLists 消费 sdk/nl-engine 包、packaging.json modules=physics+audio+nav、data/cg2-m0 城市数据迁入 46M）。构建 `scripts/build.bat DX12|VULKAN`（自带 MSVC 14.38 环境 + C++17 + 字节码同步 target）。
 - **引擎仓退役**：cases.json 移除 6 版 18 用例（game-m0/game-m1/layer-m0/lane-m0/pip-m0/rd-render-m0——比拍板时说的三版多三版，因为 layer/lane/pip/rd-render 四版用例也调 game.exe，全断），663→645；基线 example/game-m0|m1|m2 归档 `_backup-game-exit-20261122/`（本地不入库）；`game/` 目录与 `add_subdirectory(game)` 删除。
 
