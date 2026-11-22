@@ -231,7 +231,7 @@ public:
         : ComponentOf<LightComponent>(newOwner),
           type(other.type), direction(other.direction), color(other.color),
           intensity(other.intensity), position(other.position), range(other.range),
-          shadow(other.shadow) {}
+          shadow(other.shadow), group(other.group) {}
 
     static constexpr const char* kName = "Light";
 
@@ -248,6 +248,9 @@ public:
     // M-E1b.4：方向灯投阴影开关（仅 type=0 生效，渲染侧最多取前 4 盏）。
     // 缺省 false = 既有场景零行为变化；serialise() 不写新键（向后兼容铁律）。
     bool  shadow = false;
+    // M-ASG1 §2：光照组（0=场景 / 1=角色…）。缺省 0 = 既有场景 JSON 零键变化、
+    // 渲染输出与旧布局逐字节一致；serialise() 缺省不写新键（向后兼容铁律）。
+    int   group  = 0;
 
     nlohmann::json serialise() const override;
     void deserialise(const nlohmann::json& j) override;

@@ -4675,3 +4675,27 @@
 3. **argv 解析末段 trailing check 误报**：逗号分隔解析（--toon-tint/--outline-color）末段 token 走 `next==npos → break` 后 pos 未消费到串尾，`pos < v.size()` 恒真 → 合法值被拒（reshoot 4 FAIL 根因）；修复=break 前 `pos = v.size()`。
 4. **bash→cmd 跑 bat 不可用**：`cmd //c bat` 卡死（沙箱子进程回收）且 bash 无 MSVC 环境（nmake 不可见）——构建一律 PowerShell 工具直跑 bat（r1 成功先例）。
 5. **reshoot 对 selftest-kind 用例报 FAIL（no baselines）**：正常——selftest 无 PNG 基线，reshoot 只点名 PNG 用例，selftest 由 regression 验 exit code。
+
+## ASG M-ASG1 — 对标鸣潮轨二期：psScene toon + ECS 描边壳 + per-object 混渲/灯组 + TOD 曲线（主线 master，2026-11-22，tag `asg-m1`）
+
+**动作**：M-ASG0 收官后用户「继续下个阶段」→ 按 `docs/s0/ASG-PLAN.md` 二期范围开工（B 类穿插项不建 track）。三处对照补读（UE CurveFloat 采样语义只读 / bevy solari 灯组织 / Carrot lighting 目录结构）+ 引擎 psScene/ECS 链/WEA 实读后落码。
+
+**提交版本**（本表占位，commit hash 以 tag `asg-m1` 为准）：
+
+| 模块 | 落点 |
+|---|---|
+| shader §0 | `model.slang`：`shadeToonScene()`（键光=灯缓冲第一盏同组方向灯 + ambient×0.55 底 + 二值高光/rim + gamma 编码）；psScene 顶部 mode==6 分支（读 g_options.x）；场景链 ramp LUT 独立占 **t8**（glTF 的 g_toonRamp 在 t5 与 ECS 实例缓冲冲突）；**vsOutlineScene/psOutlineScene** 入口对（t5 逐实例世界矩阵 + vsOutline 同款双模式外扩，CullMode::Front） |
+| shader §1/§2 | t9 逐实例属性表 `g_objAttrs`（bits[7:0]=mode 覆盖/bits[15:8]=光照组，vsScene nointerpolation 透传）；灯 stride **3→4 float4**（尾接 group），头扩 **2 float4**（[1].x=组 1 方向灯 1/ΣI）；psScene 按物体组取灯 + 组内归一化；psMain 逐 prim 覆盖（b1 toonP2.w） |
+| 编译 | `CMakeLists.txt`：+2 入口（vsoutlinescene/psoutlinescene）；`renderer.cpp` kArtifacts **180→184** |
+| 渲染 | `scene.hpp/cpp`：ECS outline 管线三件套（ensurePipelines/invalidate/shutdownEcsScene 全登记）+ 每 batch outlineSet（b0+b1 描边色+t5）；objAttrs_ 缓冲 + t9 绑定（恒绑定、缺省全 0）；灯打包/头重组（cityGi/weather 8 floats）；`setObjectAttrs`（updateLights 同款单 upload 列表）/`setPrimShadingModes` 三层转发（Renderer→backend×2）；draw 描边 pass（先壳后面）+ options[0]=params.shading（两处写点） |
+| scene 组件 | `LightComponent` +group 字段（缺省 0，serialise 非 0 才写键——向后兼容铁律） |
+| viewer | `main.cpp`：预扫环 +4 旗标（`--obj-attrs <json>`/`--prim-mode i:m`/`--tod <h>`/`--tod-curve <json>`）；TOD 内建 8 键确定性曲线 + 折线插值采样 + 逐帧钩子（接管 preview cvar 链与天气链）；ECS create 补 toonRampFile 尾参；ECS fp 填充补 outline/toon 全字段 |
+| example | `example/asg-m1/`（attrs-mix/group.json、asg1-group.scene、tod-curve-sample.json、run.bat GBK）+ cases.json asg-m1 卡 7 用例 |
+
+**完成情况**：①保形 `--only toon` 14/14 + `--only asg-m0` 14/14 全 bytes（灯 stride 值不变只挪位 + t8/t9 分支不进——缺省关零波及实锤）；②新卡 `--only asg-m1` **14/14 bytes ALL GREEN**（7 用例 × 双后端）；③目检：城市 toon 硬色阶+描边、混渲红/蓝 toon vs 绿/黄/白 pbr 同帧、灯组绿猴头独立打光、TOD 两帧 MD5 必不同；④selftest 16/16 ×2（产物 184/184）；⑤构建 p1~p3 双后端全 rc=0。
+
+**踩坑**：
+1. **ObjAttrs「Unknown prior state」Device Removed**：tracking 态不跨命令列表（M-NL2 既有口径），setObjectAttrs 独立 upload 列表后帧列表未声明先验态 → Device Removed——修法照 sceneLights_ 声明+`objAttrsTrackSRV_` 旗标（init/setObjectAttrs 末态 CopyDest=false、draw 末态 SRV=true）。
+2. **t5 槽位冲突**：glTF toon ramp 在 t5，ECS 布局 t5=实例缓冲——场景链 ramp 独立占 t8（同一纹理句柄两布局各绑各槽）；per-object 属性表再顺延 t9。
+3. **TOD 视觉温和非 bug**：TOD 只改第一盏方向灯，fill/rim 等其余灯保持原样补光——两帧 MD5 必不同（链路实锤）但画面差异被稀释；阴影矩阵不随 TOD 重算（updateLights 既有口径，S15 VSM 地盘）。
+4. **runEcs create 缺 toonRampFile 尾参**：M-ASG0 只给模型链 create 传了 ramp——城市 `--toon-ramp` 此前到不了 Scene；本期补上（ECS ramp LUT 才真正可用）。

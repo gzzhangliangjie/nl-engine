@@ -427,6 +427,9 @@ float4 shade(float3 normal, float2 uv, uint triId, uint mode, float3 clusterColo
 float4 psMain(PSInput input) : SV_Target
 {
     uint mode = uint(g_options.x);
+    // M-ASG1 §1：逐 prim 着色模式覆盖（b1 toonP2.w，CPU 按 prim 批次写入；
+    // 0 = 跟随全局——Scene::draw 每帧覆写，per-prim lightConstants 各写各的）。
+    if (g_toonP2.w > 0.5f) mode = uint(g_toonP2.w + 0.5f);
     // pbr-direct: mode 5 lives only on this entry (normal .glb / skin scenes);
     // see the binding-scope note at the top of this file.
     if (mode == 5u) return shadePbr(input.normal, input.worldPos, input.uv);
@@ -528,6 +531,21 @@ float4 psCull(PSCullInput input) : SV_Target
 StructuredBuffer<float4> g_instanceData : register(t5);
 StructuredBuffer<float4> g_lights       : register(t6);
 
+// M-ASG1 §1（per-object 属性表）：每实例一个 uint——bits[7:0] = shadingMode
+// 覆盖（0 = 跟随全局 g_options.x），bits[15:8] = 光照组（0=场景/1=角色）。
+// 缺省全 0 = 全局行为（逐字节保形）；vsScene 透传 nointerpolation 到 psScene。
+StructuredBuffer<uint>   g_objAttrs     : register(t9);
+
+// M-ASG1 §2（灯组）：每灯扩为 4 个 float4 —— {dir.xyz,I}、{color.rgb,type}、
+// {pos.xyz,InvRadius/shadowSlot}、{group,0,0,0}；头部扩为 2 个 float4：
+// [0]=(lightCount, ambient, 1/ΣI_g0(方向灯组0), pointCount)、[1]=(1/ΣI_g1,…)。
+// 缺省全灯 group=0 → 输出与 3-float4 旧布局逐字节一致（值不变只挪位置）。
+
+// M-ASG1 §0（城市卡通）：场景链 toon ramp LUT——glTF 路径的 g_toonRamp 在 t5，
+// 但 ECS 布局 t5 = 实例缓冲；场景链独立占 t8（同一纹理句柄，两套布局各绑各槽，
+// 互不干扰）。整数 Load 无采样器状态，双后端逐位一致（M-ASG0 同款纪律）。
+Texture2D<float4> g_toonRampScene : register(t8);
+
 struct VSInputScene
 {
     float3 position : POSITION;
@@ -547,6 +565,7 @@ struct VSOutputScene
     float  normalScale : NORMALSCALE;   // P9 V2：t5[base+5].z（glTF normalTexture.scale）
     nointerpolation uint matFlags : MATFLAGS;   // P9 V2：t5[base+5].w（材质位掩码）
     float4 emissiveOcc : EMISSIVEOCC;   // P9 V2：t5[base+6]（emissiveFactor.rgb, occlStrength）
+    nointerpolation uint objAttr : OBJATTR;   // M-ASG1 §1：t9 逐实例属性（mode|group）
 };
 
 VSOutputScene vsScene(VSInputScene input, uint instanceId : SV_InstanceID)
@@ -571,6 +590,7 @@ VSOutputScene vsScene(VSInputScene input, uint instanceId : SV_InstanceID)
     output.normalScale = g_instanceData[base + 5u].z;   // P9 V2
     output.matFlags  = (uint)(g_instanceData[base + 5u].w + 0.5f);   // P9 V2
     output.emissiveOcc = g_instanceData[base + 6u];   // P9 V2
+    output.objAttr    = g_objAttrs[instanceId];   // M-ASG1 §1（缺省 0 = 全局行为）
     return output;
 }
 
@@ -614,6 +634,7 @@ struct PSInputScene
     float  normalScale : NORMALSCALE;   // P9 V2
     nointerpolation uint matFlags : MATFLAGS;   // P9 V2
     float4 emissiveOcc : EMISSIVEOCC;   // P9 V2
+    nointerpolation uint objAttr : OBJATTR;   // M-ASG1 §1：逐实例属性（mode|group）
 };
 
 // P9 V2：Mikkelsen 导数共切线框架（Mikkelsen 2011 "PerturbNormal"）。
@@ -644,8 +665,115 @@ float3 perturbNormal(float3 geomN, float3 tsN, float2 uv, float3 posW)
     return n;
 }
 
+// ============================================================================
+// M-ASG1 §0（城市卡通基座）：psScene 的 mode 6 toon 分支。键光 = 灯缓冲第一盏
+// 方向灯（g_lights 头后遍历，type 由 color.w==0 判定），环境光 = g_lights[0].y
+// （与 psScene PBR 同源）；ramp/软过渡/暗部偏色全部复用 b1 扩展（g_toonP/g_toonP2
+// 与 shadeToon 同字段同语义），LUT 走场景链 t8。无阴影耦合（toon 分支不采样
+// 阴影图——风格化路径，柔和阴影属 S15 VSM 地盘）。输出与 psScene 尾部同款
+// gamma 编码（pow 1/2.2，场景链 RT UNORM 直写口径）。
+// 缺省 mode=0：分支不进，与 M-ASG0 基线逐字节一致（bytes 保形条款）。
+// ============================================================================
+float4 shadeToonScene(PSInputScene input, uint objGroup)
+{
+    const float4 base = g_baseColor.Sample(g_sampler, input.uv);
+    // albedo 推导与 psScene PBR 同式（sRGB→线性 × 逐实例 tint）。
+    const float3 albedo = srgbToLinear(base.rgb) * input.tint;
+
+    // 键光 = 灯缓冲第一盏「同光照组」方向灯（§2 角色独立打光：物体只吃本组灯；
+    // 缺省全 0 组 → 与旧遍历同序同结果）。布局 §2：头 2 float4 + 每灯 4 float4。
+    const float lightCount = g_lights[0].x;
+    const float ambient    = g_lights[0].y;
+    float3 keyDir  = float3(0.0f, 0.0f, 0.0f);
+    float3 keyColor = float3(0.0f, 0.0f, 0.0f);
+    float  keyInt  = 0.0f;
+    for (uint i = 0u; i < (uint)lightCount; ++i)
+    {
+        const float4 color = g_lights[3u + i * 4u];
+        if (color.w > 0.5f) continue;   // 点光跳过（键光只取方向灯）
+        if ((uint)(g_lights[5u + i * 4u].x + 0.5f) != objGroup) continue;
+        keyDir   = g_lights[2u + i * 4u].xyz;
+        keyInt   = g_lights[2u + i * 4u].w;
+        keyColor = color.rgb;
+        break;
+    }
+
+    const float3 n = normalize(input.normal);
+    const float3 v = normalize(g_cameraPos.xyz - input.worldPos);
+    // 方向灯口径与 psScene 一致（abs() 关背面剔除时内壁也照亮；dir 已归一化）。
+    const float NdotL = (keyInt > 0.0f) ? abs(dot(n, keyDir)) : 0.0f;
+    const float NdotV = saturate(dot(n, v));
+
+    // ramp：LUT 优先（g_toonP2.y，t8 整数 Load），否则三段阶梯/软过渡（g_toonP.x）。
+    // 表达式与 shadeToon 逐字同源（双后端逐位纪律）。
+    const float e = g_toonP.x;
+    float3 ramp3;
+    float rampGray;
+    if (g_toonP2.y > 0.5f)
+    {
+        const int lutW = (int)g_toonP2.z;
+        const int ri = clamp(int(NdotL * float(lutW)), 0, lutW - 1);
+        ramp3 = g_toonRampScene.Load(int3(ri, 0, 0)).rgb;
+        rampGray = (ramp3.r + ramp3.g + ramp3.b) * (1.0f / 3.0f);
+    }
+    else
+    {
+        float ramp;
+        if (e <= 0.0f)
+        {
+            ramp = (NdotL < 0.5f)  ? 0.35f
+                 : ((NdotL < 0.85f) ? 0.70f : 1.0f);
+        }
+        else
+        {
+            float t1 = smoothstep(0.5f - e, 0.5f + e, NdotL);
+            float t2 = smoothstep(0.85f - e, 0.85f + e, NdotL);
+            ramp = 0.35f + (0.70f - 0.35f) * t1 + (1.0f - 0.70f) * t2;
+        }
+        ramp3 = float3(ramp, ramp, ramp);
+        rampGray = ramp;
+    }
+    // 暗部偏色：与 shadeToon 同式（g_toonP.yzw = tint RGB、g_toonP2.x = 强度）。
+    float3 shadeTint = float3(1.0f, 1.0f, 1.0f);
+    if (g_toonP2.x > 0.0f)
+    {
+        const float3 tintCol = lerp(float3(1.0f, 1.0f, 1.0f), g_toonP.yzw, g_toonP2.x);
+        shadeTint = lerp(float3(1.0f, 1.0f, 1.0f), tintCol, 1.0f - rampGray);
+    }
+    // 键光染色：强度压回 1 做染色（shadeToon 同款 saturate(I*0.4)，不追能量守恒）。
+    const float3 lightTint = keyColor * saturate(keyInt * 0.4f);
+    // 二值高光（Blinn-Phong ×32 乘法链 step 0.5）与 rim（pow(1-NdotV,3) 乘法链）
+    // ——pow 重写 1-ULP 分歧规避（shadeToon 同款乘法链）。
+    const float3 h = normalize(keyDir + v);
+    const float NdotH = saturate(dot(n, h));
+    float p2  = NdotH * NdotH;
+    float p4  = p2 * p2;
+    float p8  = p4 * p4;
+    float p16 = p8 * p8;
+    const float spec = (keyInt > 0.0f) ? step(0.5f, p16 * p16) : 0.0f;
+    float rv = 1.0f - NdotV;
+    const float rim = rv * rv * rv * step(0.5f, rampGray);
+    // 环境光底：flat ambient × albedo × 0.55 锚定系数（psScene 城市 ambient 0.55
+    // 实测量级标定；toon 暗部以 shadeTint 偏色为主，ambient 只兜底不发黑）。
+    const float3 lit = albedo * (0.12f + 0.88f * ramp3) * lightTint * shadeTint
+                     + albedo * (ambient * 0.55f)
+                     + spec * 0.6f * lightTint
+                     + rim * 0.25f * lightTint
+                     + input.emissiveOcc.xyz;
+    const float3 encoded = pow(saturate(lit), 1.0f / 2.2f);
+    return float4(encoded, 1.0f);
+}
+
 float4 psScene(PSInputScene input) : SV_Target
 {
+    // M-ASG1 §1：逐实例属性（t9 objAttr——bits[7:0] shadingMode 覆盖，0=跟随
+    // 全局；bits[15:8] 光照组）。缺省 attr=0 → 与 M-ASG0 行为逐字节一致。
+    const uint objMode  = input.objAttr & 0xFFu;
+    const uint objGroup = (input.objAttr >> 8u) & 0xFFu;
+    // M-ASG1 §0：mode 6 = 场景 toon（uniform 分支，缺省 0 不进 → 逐字节保形）。
+    if ((objMode != 0u ? objMode : uint(g_options.x)) == 6u)
+        return shadeToonScene(input, objGroup);
+
     // M-E1b.3：逐实例 Cook-Torrance PBR 多灯（方向灯 + 点光），替换 M-E1b.2 的 Lambert。
     // 口径与 shadePbr() 同式（Filament §4 / bevy / UE / Carrot 对拍，见 shadePbr 注释）；
     // 多灯累加沿用 E1b.2 的「方向灯按 1/ΣI 归一化、点光绝对累加」结构，避免 ΣI≈4.7 过曝、
@@ -688,16 +816,21 @@ float4 psScene(PSInputScene input) : SV_Target
 
     const float lightCount      = g_lights[0].x;
     const float ambient         = g_lights[0].y;
-    const float invSumIntensity = g_lights[0].z;            // 方向灯 1/ΣI（CPU 预算，仅方向灯）
+    // M-ASG1 §2：方向灯 1/ΣI 归一化因子按物体光照组取（组 0=场景 / 组 1=角色，
+    // 各自 CPU 预算；缺省全 0 组 → 恒取 [0].z 与旧一致）。
+    const float invSumIntensity = (objGroup == 0u) ? g_lights[0].z : g_lights[1].x;            // 方向灯 1/ΣI（CPU 预算，仅方向灯）
 
     float3 Lo_dir = float3(0.0f, 0.0f, 0.0f);
     float3 Lo_point = float3(0.0f, 0.0f, 0.0f);
-    // 每灯 3 个 float4：{dir.xyz, intensity}、{color.rgb, type}、{position.xyz, InvRadius}
+    // §2 布局：头 2 float4 + 每灯 4 个 float4：{dir.xyz, intensity}、{color.rgb, type}、
+    // {position.xyz, InvRadius}、{group, 0, 0, 0}
     for (uint i = 0u; i < (uint)lightCount; ++i)
     {
-        const float4 dirInt = g_lights[1u + i * 3u];
-        const float4 color  = g_lights[2u + i * 3u];
-        const float4 posRng = g_lights[3u + i * 3u];
+        const float4 dirInt = g_lights[2u + i * 4u];
+        const float4 color  = g_lights[3u + i * 4u];
+        const float4 posRng = g_lights[4u + i * 4u];
+        // M-ASG1 §2：物体只吃本光照组的灯（角色/场景解耦；组 0 全命中 = 旧行为）。
+        if ((uint)(g_lights[5u + i * 4u].x + 0.5f) != objGroup) continue;
 
         float3 L;
         float NdotL;
@@ -919,6 +1052,50 @@ cbuffer OutlineConstants : register(b1)
 };
 
 float4 psOutline(VSOutlineOutput input) : SV_Target
+{
+    return float4(g_outlineColor.rgb, 1.0f);
+}
+
+// ============================================================================
+// M-ASG1 §0：ECS 路径描边壳入口对。vsScene 的世界矩阵在 t5 逐实例（vsOutline 的
+// g_model 是 glTF 单 draw 语义）——vsOutlineScene 按 instanceId 还原世界矩阵后
+// 走与 vsOutline 完全相同的外扩逻辑（等世界宽 w>0 / 等屏宽 w<0 符号位编码）。
+// ps 侧与 glTF 完全同色（OutlineConstants b1），独立编译为 psoutlinescene
+// 入口（per-entry 纪律：与 psOutline 不共享 DXIL 产物，kArtifacts 各自登记）。
+// 管线：CullMode::Front 背面壳 + 深度写（先画壳后画正常面，绘制顺序契约同上）。
+// ============================================================================
+VSOutlineOutput vsOutlineScene(VSInputScene input, uint instanceId : SV_InstanceID)
+{
+    VSOutlineOutput output;
+    const uint base = instanceId * 7u;
+    const float4x4 world = transpose(float4x4(
+        g_instanceData[base + 0u],
+        g_instanceData[base + 1u],
+        g_instanceData[base + 2u],
+        g_instanceData[base + 3u]));
+    const float3 worldPos = mul(world, float4(input.position, 1.0f)).xyz;
+    const float3 worldN   = normalize(mul((float3x3)world, input.normal));
+    // 与 vsOutline 同款双模式外扩（宽度 g_options.w 符号位编码；d≈0 防 NaN）。
+    float w    = g_options.w;
+    float wAbs = abs(w);
+    float4 clipPos = mul(g_mvp, float4(worldPos, 1.0f));   // ECS 链 g_mvp = viewProj
+    if (w < 0.0f)
+    {
+        float4 tip   = mul(g_mvp, float4(worldPos + worldN * wAbs, 1.0f));
+        float2 d     = tip.xy - clipPos.xy;
+        float  len   = length(d);
+        float2 dir   = (len > 1e-7f) ? d / len : float2(0.0f, 0.0f);
+        output.position.xy = clipPos.xy + dir * (wAbs * clipPos.w);
+        output.position.zw = clipPos.zw;
+    }
+    else
+    {
+        output.position = mul(g_mvp, float4(worldPos + worldN * wAbs, 1.0f));
+    }
+    return output;
+}
+
+float4 psOutlineScene(VSOutlineOutput input) : SV_Target
 {
     return float4(g_outlineColor.rgb, 1.0f);
 }

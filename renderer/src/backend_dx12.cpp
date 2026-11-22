@@ -413,6 +413,14 @@ public:
         return scene_.updateLights(device_, lights, lightCount, ambient, outError);
     }
 
+    // M-ASG1 §1：转发 scene_.setObjectAttrs / setPrimShadingModes（per-object 属性）。
+    bool setEcsObjectAttrs(const std::vector<std::uint32_t>& attrs, std::string& outError) override {
+        return scene_.setObjectAttrs(device_, attrs, outError);
+    }
+    void setPrimShadingModes(const std::vector<std::uint32_t>& modes) override {
+        scene_.setPrimShadingModes(modes);
+    }
+
     // M-PT1：.nfx v1 加载端（转发 scene_.loadParticlesNfx；运行时零 Effekseer）。
     bool loadParticlesNfx(const char* path, std::string& outError) override {
         return scene_.loadParticlesNfx(path, outError);

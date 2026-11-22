@@ -317,6 +317,11 @@ struct Options {
     float toonTintStrength = 0.0f;               // --toon-tint 第 4 段（0 = 恒等）
     float outlineColor[3] = {0.05f, 0.05f, 0.05f}; // --outline-color（缺省 = 旧写死近黑）
     bool  shadowHw = false;                      // --shadow-hw（DX12 硬件 PCF；Vulkan 回落）
+    // M-ASG1：per-object 混渲/灯组 + TOD（全部旗标门控，缺省 = tag asg-m0 旧行为）
+    std::string objAttrsFile;                    // --obj-attrs <json>（ECS 逐实例 mode|group）
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> primModes;   // --prim-mode idx:mode（glTF）
+    double todHour = -1.0;                       // --tod <小时>（[0,24)；<0 = 关）
+    std::string todCurveFile;                    // --tod-curve <json>（缺省 = 内建曲线）
     bool shadingSet = false;  // 用户显式给了 --shading（lod 模式的缺省着色不同）
     bool pbrNaive   = false;  // pbr-direct：--pbr-naive 对照开关（跳过 sRGB->linear，验收证据用）
     bool probeAdaptiveDots = false; // M14C1：--probe-adaptive-dots（adaptive 模式
@@ -640,6 +645,49 @@ Options parseArgs(int argc, char** argv) {
         }
         else if (a == "--shadow-hw") {                                     // M-ASG0：硬件比较 PCF（DX12；Vulkan 回落）
             o.shadowHw = true;
+        }
+        else if (a == "--obj-attrs" && i + 1 < argc) {                     // M-ASG1：ECS 逐实例属性表 JSON
+            o.objAttrsFile = argv[++i];
+            if (o.objAttrsFile.empty()) {
+                std::cerr << "invalid --obj-attrs (expected <json path>)\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--prim-mode" && i + 1 < argc) {                     // M-ASG1：glTF 逐 prim 着色模式
+            const std::string v = argv[++i];
+            const auto colon = v.find(':');
+            char* end = nullptr;
+            const long idx = colon == std::string::npos
+                ? -1 : std::strtol(v.substr(0, colon).c_str(), &end, 10);
+            if (colon == std::string::npos || !end || *end != '\0' || idx < 0) {
+                std::cerr << "invalid --prim-mode '" << v << "' (expected <primIdx>:<mode>)\n";
+                std::exit(1);
+            }
+            char* end2 = nullptr;
+            const long md = std::strtol(v.substr(colon + 1).c_str(), &end2, 10);
+            if (!end2 || *end2 != '\0' || md < 0 || md > 6) {
+                std::cerr << "invalid --prim-mode '" << v << "' (mode in [0,6])\n";
+                std::exit(1);
+            }
+            o.primModes.emplace_back(static_cast<std::uint32_t>(idx),
+                                     static_cast<std::uint32_t>(md));
+        }
+        else if (a == "--tod" && i + 1 < argc) {                           // M-ASG1 §3：TOD 时刻（小时）
+            const std::string v = argv[++i];
+            char* end = nullptr;
+            const double h = std::strtod(v.c_str(), &end);
+            if (!end || *end != '\0' || h < 0.0 || h >= 24.0) {
+                std::cerr << "invalid --tod '" << v << "' (expected hour in [0,24))\n";
+                std::exit(1);
+            }
+            o.todHour = h;
+        }
+        else if (a == "--tod-curve" && i + 1 < argc) {                     // M-ASG1 §3：TOD 曲线 JSON
+            o.todCurveFile = argv[++i];
+            if (o.todCurveFile.empty()) {
+                std::cerr << "invalid --tod-curve (expected <json path>)\n";
+                std::exit(1);
+            }
         }
     }
     for (int i = 1; i < argc; ++i) {
@@ -3056,6 +3104,19 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     if (!renderer->valid()) {
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
+    }
+
+    // M-ASG1 §1：--prim-mode idx:mode 逐 prim 着色模式覆盖（模型加载后一次下发；
+    // 下标 = prim 批次序，未列出的 prim 跟随全局 --shading）。
+    if (!o.primModes.empty()) {
+        std::vector<std::uint32_t> modes;
+        for (const auto& pm : o.primModes) {
+            if (static_cast<std::size_t>(pm.first) >= modes.size())
+                modes.resize(static_cast<std::size_t>(pm.first) + 1u, 0u);
+            modes[pm.first] = pm.second;
+        }
+        renderer->setPrimShadingModes(modes);
+        nl::core::log::infoCh("viewer", "prim-mode overrides: ", modes.size(), " entries");
     }
 
     // M10.3（Q14-2）：--compare <png> 右半参考图。失败只告警不断言——画面保持全 live。
@@ -5522,6 +5583,109 @@ static void camSourceSetFov(void* ctx, float fovYDeg) {
 static nl::script::CameraSource g_viewerCamSource{
     nullptr, &camSourceGetPose, &camSourceSetPose, &camSourceGetFov, &camSourceSetFov};
 
+// ============================================================================
+// M-ASG1 §3：TOD 曲线（--tod <小时> + --tod-curve <json>；缺省 = 内建曲线）。
+// 时间 t∈[0,24) 折线插值驱动：太阳方位/仰角、光色/强度、ambient、雾密度、
+// 天穹两色——纯 CPU 侧改写既有灯/天气参数面（复用 updateEcsLights + fp.weather*
+// 链路，不新建 pass、不碰 shader）。键按 h 升序、尾部补 h=24 环回插值；
+// 同参重采样确定性（bytes 回归可用）。JSON 缺键容错：数值键缺省取内建同位值。
+// ============================================================================
+struct TodKey {
+    double h = 0.0;          // 时刻（小时，[0,24)）
+    double az = 45.0;        // 太阳方位角（度；cvar light.sunAzimuth 同口径）
+    double el = 50.0;        // 仰角（度；负 = 夜）
+    double intensity = 2.2;  // 键光强度
+    double color[3] = {1.0, 1.0, 1.0};
+    double ambient = 0.28;
+    double fog = 0.008;
+    double zenith[3]  = {0.35, 0.55, 0.90};
+    double horizon[3] = {0.80, 0.85, 0.95};
+};
+
+// 内建缺省曲线（确定性 8 键：夜→日出→上午→正午→下午→日落→黄昏→夜环回）。
+static const TodKey kDefaultTodCurve[] = {
+    { 0.0, 120.0, -35.0, 0.0, {0.25, 0.30, 0.45}, 0.08, 0.012, {0.02, 0.03, 0.08}, {0.05, 0.06, 0.10} },
+    { 5.0, 100.0, -10.0, 0.0, {0.30, 0.30, 0.40}, 0.10, 0.014, {0.03, 0.04, 0.10}, {0.08, 0.08, 0.14} },
+    { 6.5,  92.0,   8.0, 1.6, {1.0, 0.62, 0.35}, 0.30, 0.020, {0.25, 0.35, 0.60}, {0.85, 0.55, 0.35} },
+    { 9.0,  78.0,  35.0, 2.2, {1.0, 0.95, 0.85}, 0.45, 0.010, {0.30, 0.50, 0.85}, {0.75, 0.80, 0.90} },
+    {12.0,  45.0,  65.0, 2.6, {1.0, 0.98, 0.92}, 0.55, 0.008, {0.35, 0.55, 0.90}, {0.80, 0.85, 0.95} },
+    {15.0,  30.0,  40.0, 2.3, {1.0, 0.95, 0.85}, 0.48, 0.010, {0.30, 0.50, 0.85}, {0.78, 0.82, 0.92} },
+    {18.0, -20.0,   6.0, 1.4, {1.0, 0.55, 0.30}, 0.28, 0.020, {0.20, 0.25, 0.50}, {0.90, 0.50, 0.28} },
+    {20.0,  60.0, -12.0, 0.0, {0.30, 0.30, 0.40}, 0.10, 0.014, {0.03, 0.04, 0.10}, {0.08, 0.08, 0.14} },
+};
+
+static bool todLoadCurve(const std::string& path, std::vector<TodKey>& out,
+                         std::string& err) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { err = "cannot open " + path; return false; }
+    nlohmann::json doc;
+    try { f >> doc; }
+    catch (const nlohmann::json::exception& ex) { err = ex.what(); return false; }
+    if (!doc.contains("keys") || !doc["keys"].is_array() || doc["keys"].empty()) {
+        err = "missing keys[]";
+        return false;
+    }
+    for (const auto& it : doc["keys"]) {
+        TodKey k;
+        // 数值键缺省 = 内建曲线首个键的对应值（容错；h 必填）。
+        const TodKey& dflt = kDefaultTodCurve[4];   // 正午键作缺省源
+        k.h = it.value("h", -1.0);
+        k.az = it.value("az", dflt.az);
+        k.el = it.value("el", dflt.el);
+        k.intensity = it.value("intensity", dflt.intensity);
+        if (it.contains("color") && it["color"].is_array() && it["color"].size() >= 3)
+            for (int c = 0; c < 3; ++c) k.color[c] = it["color"][c].get<double>();
+        else std::memcpy(k.color, dflt.color, sizeof(k.color));
+        k.ambient = it.value("ambient", dflt.ambient);
+        k.fog = it.value("fog", dflt.fog);
+        if (it.contains("zenith") && it["zenith"].is_array() && it["zenith"].size() >= 3)
+            for (int c = 0; c < 3; ++c) k.zenith[c] = it["zenith"][c].get<double>();
+        else std::memcpy(k.zenith, dflt.zenith, sizeof(k.zenith));
+        if (it.contains("horizon") && it["horizon"].is_array() && it["horizon"].size() >= 3)
+            for (int c = 0; c < 3; ++c) k.horizon[c] = it["horizon"][c].get<double>();
+        else std::memcpy(k.horizon, dflt.horizon, sizeof(k.horizon));
+        if (k.h < 0.0 || k.h >= 24.0) { err = "key h out of [0,24)"; return false; }
+        out.push_back(k);
+    }
+    std::sort(out.begin(), out.end(), [](const TodKey& a, const TodKey& b) { return a.h < b.h; });
+    return true;
+}
+
+// 折线插值采样（keys 升序；尾部环回 keys.front()+24h）。frame 平滑端点对齐。
+static void todSample(const std::vector<TodKey>& keys, double hour, TodKey& out) {
+    if (keys.empty()) return;
+    if (keys.size() == 1) { out = keys.front(); return; }
+    const double h = std::fmod(hour, 24.0);
+    const TodKey* a = &keys.back();
+    const TodKey* b = &keys.front();
+    double ta = keys.back().h - 24.0, tb = keys.front().h;   // 环回段（h 在首键之前）
+    for (std::size_t i = 0; i + 1 < keys.size(); ++i) {
+        if (h >= keys[i].h && h < keys[i + 1].h) {
+            a = &keys[i]; b = &keys[i + 1];
+            ta = a->h; tb = b->h;
+            break;
+        }
+    }
+    if (h < keys.front().h || h >= keys.back().h) {
+        // 环回：a=末键（-24h）→ b=首键（+24h 视为下一日）
+        a = &keys.back(); b = &keys.front();
+        ta = keys.back().h - 24.0; tb = keys.front().h;
+        if (h >= keys.back().h) { ta = keys.back().h; tb = keys.front().h + 24.0; }
+    }
+    const double t = (tb > ta) ? std::clamp((h - ta) / (tb - ta), 0.0, 1.0) : 0.0;
+    out.h = h;
+    out.az = a->az + (b->az - a->az) * t;
+    out.el = a->el + (b->el - a->el) * t;
+    out.intensity = a->intensity + (b->intensity - a->intensity) * t;
+    for (int c = 0; c < 3; ++c) {
+        out.color[c]  = a->color[c]  + (b->color[c]  - a->color[c])  * t;
+        out.zenith[c] = a->zenith[c] + (b->zenith[c] - a->zenith[c]) * t;
+        out.horizon[c] = a->horizon[c] + (b->horizon[c] - a->horizon[c]) * t;
+    }
+    out.ambient = a->ambient + (b->ambient - a->ambient) * t;
+    out.fog = a->fog + (b->fog - a->fog) * t;
+}
+
 int runScene(const Options& o) {
     NL_PROFILE_THREAD("Main");   // M-TR0：主线程命名
     // ---- 1. 读场景文件 + World 反序列化 ----
@@ -5834,6 +5998,8 @@ int runScene(const Options& o) {
                                      " point light does not support shadow (directional only)");
                 return 2;
             }
+            // M-ASG1 §2：光照组透传（0=场景/1=角色；缺省 0 = 旧行为逐字节一致）。
+            l.group = light->group;
             lights.push_back(l);
             lightIds.push_back(id);
         }
@@ -5920,7 +6086,11 @@ int runScene(const Options& o) {
                                                    /*probeMode=*/false, /*clusterBlas=*/false,
                                                    /*waterEnable=*/false, /*restirMode=*/false,
                                                    /*probeAdaptiveMode=*/false,
-                                                   o.rmluiDemo);   // M-UI0
+                                                   o.rmluiDemo,   // M-UI0
+                                                   // M-ASG1 §0：ramp 文件透传（--toon-ramp，
+                                                   // shadeToonScene 场景链 t8 消费；缺省空 =
+                                                   // 旧三段复刻纹理，逐字节保形）。
+                                                   o.toonRampFile.c_str());
     if (!renderer->valid()) {
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
@@ -5954,6 +6124,59 @@ int runScene(const Options& o) {
                                 static_cast<std::uint32_t>(lights.size()),
                                 ambient, sceneName.c_str())) {        nl::core::log::errorCh("viewer", "ecs scene load failed: ", renderer->lastError());
         return 1;
+    }
+
+    // M-ASG1 §1：--obj-attrs 逐实例属性表（场景加载后一次上传；短表尾部补 0）。
+    // 格式 {"instances":[{"index":N,"mode":M,"group":G},...]}——index = 实例打包序
+    //（对象按 sceneBatchObjects_ 顺序进实例表），mode 0 = 跟随全局。
+    if (!o.objAttrsFile.empty()) {
+        std::ifstream af(o.objAttrsFile, std::ios::binary);
+        if (!af) { nl::core::log::errorCh("viewer", "--obj-attrs: cannot open ", o.objAttrsFile); return 2; }
+        nlohmann::json adoc;
+        try { af >> adoc; }
+        catch (const nlohmann::json::exception& ex) {
+            nl::core::log::errorCh("viewer", "--obj-attrs: malformed json: ", ex.what());
+            return 2;
+        }
+        std::vector<std::uint32_t> attrs;
+        if (adoc.contains("instances")) {
+            for (const auto& it : adoc["instances"]) {
+                const long long ix = it.value("index", -1ll);
+                const long long md = it.value("mode", 0ll);
+                const long long gr = it.value("group", 0ll);
+                if (ix < 0 || md < 0 || md > 6 || gr < 0 || gr > 255) {
+                    nl::core::log::errorCh("viewer", "--obj-attrs: invalid entry index=", ix,
+                                         " mode=", md, " group=", gr);
+                    return 2;
+                }
+                if (static_cast<std::size_t>(ix) >= attrs.size())
+                    attrs.resize(static_cast<std::size_t>(ix) + 1u, 0u);
+                attrs[static_cast<std::size_t>(ix)] =
+                    (static_cast<std::uint32_t>(md) & 0xFFu)
+                    | ((static_cast<std::uint32_t>(gr) & 0xFFu) << 8u);
+            }
+        }
+        if (!renderer->setEcsObjectAttrs(attrs)) {
+            nl::core::log::errorCh("viewer", "--obj-attrs upload failed: ", renderer->lastError());
+            return 1;
+        }
+        nl::core::log::infoCh("viewer", "obj-attrs uploaded: ", attrs.size(), " entries");
+    }
+
+    // M-ASG1 §3：TOD 曲线加载（--tod 缺省 = 内建确定性曲线；--tod-curve 覆盖）。
+    std::vector<TodKey> todKeys;
+    if (o.todHour >= 0.0) {
+        if (!o.todCurveFile.empty()) {
+            std::string terr;
+            if (!todLoadCurve(o.todCurveFile, todKeys, terr)) {
+                nl::core::log::errorCh("viewer", "--tod-curve: ", terr);
+                return 2;
+            }
+            nl::core::log::infoCh("viewer", "tod curve loaded: ", todKeys.size(), " keys from ", o.todCurveFile);
+        } else {
+            todKeys.assign(std::begin(kDefaultTodCurve), std::end(kDefaultTodCurve));
+            nl::core::log::infoCh("viewer", "tod: built-in default curve (", todKeys.size(), " keys)");
+        }
     }
 
     // ---- M-SC7：Model 集合签名 + 帧边界整场景重建（拍板方案 A）----
@@ -6018,6 +6241,8 @@ int runScene(const Options& o) {
                                      " point light does not support shadow (skipped)");
                 continue;
             }
+            // M-ASG1 §2：光照组透传（与初始收集段同口径）。
+            l.group = light->group;
             lights.push_back(l);
             lightIds.push_back(id);
         }
@@ -6796,6 +7021,44 @@ int runScene(const Options& o) {
         // M8.2：rt 模式射线生成输入（runScene 同构接线；其它模式不读）。
         std::memcpy(fp.viewProj, vp.m, sizeof(fp.viewProj));
         fp.rtDebugMode = o.rtDebugMode;
+        // M-ASG1 §3：TOD 曲线采样——太阳方位/仰角/光色/强度改写第一盏方向灯 +
+        // ambient 重传灯缓冲；雾/天穹两色进 fp（skybg pass 消费）。纯 CPU 侧参数
+        // 面改写（复用 updateEcsLights + weather 链路，不新建 pass）。激活期间
+        // 接管 preview cvar 光照链与天气链（TOD 优先，避免双向互写）。
+        if (o.todHour >= 0.0 && !todKeys.empty()) {
+            TodKey ts;
+            todSample(todKeys, o.todHour, ts);
+            constexpr double kD2Rtod = 3.14159265358979323846 / 180.0;
+            const double azR = ts.az * kD2Rtod, elR = ts.el * kD2Rtod;
+            const float ce = static_cast<float>(std::cos(elR));
+            const float se = static_cast<float>(std::sin(elR));
+            for (auto& l : lights) {
+                if (l.type == 0) {   // 第一盏方向灯 = 键光（阴影槽位分配同样取前序）
+                    l.dir[0] = -ce * static_cast<float>(std::sin(azR));
+                    l.dir[1] = -se;
+                    l.dir[2] = -ce * static_cast<float>(std::cos(azR));
+                    l.color[0] = static_cast<float>(ts.color[0]);
+                    l.color[1] = static_cast<float>(ts.color[1]);
+                    l.color[2] = static_cast<float>(ts.color[2]);
+                    l.intensity = static_cast<float>(ts.intensity);
+                    break;
+                }
+            }
+            ambient = ts.ambient;
+            if (!renderer->updateEcsLights(lights.data(),
+                                           static_cast<std::uint32_t>(lights.size()),
+                                           static_cast<float>(ambient))) {
+                nl::core::log::errorCh("viewer", "tod: updateEcsLights failed: ", renderer->lastError());
+            }
+            fp.weatherAmbientScale = 1.0f;   // TOD 直接写 ambient，昼因子旁路
+            fp.weatherZenith[0] = static_cast<float>(ts.zenith[0]);
+            fp.weatherZenith[1] = static_cast<float>(ts.zenith[1]);
+            fp.weatherZenith[2] = static_cast<float>(ts.zenith[2]);
+            fp.weatherHorizon[0] = static_cast<float>(ts.horizon[0]);
+            fp.weatherHorizon[1] = static_cast<float>(ts.horizon[1]);
+            fp.weatherHorizon[2] = static_cast<float>(ts.horizon[2]);
+            fp.weatherFogDensity = static_cast<float>(ts.fog);
+        }
         fp.lightDir[3] = ambient;                    // w = ambient 透传（scene draw 也写灯缓冲）
         // M-E7：light.* cvar 覆写（场景 JSON ambient 之上的显式调光通道；未调光零回归）。
         applyLightCvars(fp);
@@ -6803,7 +7066,8 @@ int runScene(const Options& o) {
         // 灯缓冲（fp.lightDir 只有 probe/trace 链消费），cvar 变化帧经
         // updateEcsLights 重传灯缓冲（方向 = cvar 指向光源单位向量取反）。
         // 变化检测缓存初值 = -999（必不等于合法 ambient），首帧对齐一次。
-        if (o.preview && !lights.empty()) {
+        // M-ASG1 §3：TOD 激活时接管（避免与 cvar 链双向互写）。
+        if (o.preview && !lights.empty() && o.todHour < 0.0) {
             auto& cons = nl::core::console::Console::get();
             const auto* azv = cons.findCVar("light.sunAzimuth");
             const auto* elv = cons.findCVar("light.sunElevation");
@@ -6829,8 +7093,8 @@ int runScene(const Options& o) {
         }
         // M-NL2 后续（拍板 B）：scene 链 ambient 昼因子——runScene 此前零天气
         // 字段填充（Q14-4 时代口径），此处只接 ambient scale（缺省 1 保形）；
-        // 天穹/太阳仍仅 probe 链消费。
-        if (o.weatherSeed >= 0) {
+        // 天穹/太阳仍仅 probe 链消费。M-ASG1 §3：TOD 激活时旁路（TOD 接管）。
+        if (o.weatherSeed >= 0 && o.todHour < 0.0) {
             nl::core::WeatherKind presetW = nl::core::WeatherKind::kCount;
             if (!o.weatherPreset.empty())
                 presetW = nl::core::weatherKindFromName(o.weatherPreset.c_str());
@@ -6856,7 +7120,9 @@ int runScene(const Options& o) {
         // M-NL2-C：--sky-bg 进 scene 链（runScene 侧填充点；probeSkyBg 同旗标）。
         fp.sceneSkyBg = o.skyBg;
         fp.cullBack = o.cullBack;
-        fp.shading = 0;                              // psScene 固定 mode 0 风格着色
+        // M-ASG1 §0：psScene 读 g_options.x（mode 6 = 城市卡通；缺省 0 = 旧写死
+        // 0.0f 逐字节一致）。HUD combo 运行时切换同链路生效。
+        fp.shading = o.shading;                      // psScene mode 分支（缺省 textured）
         fp.wireframe = o.wireframe;
         // M-NL0：bloom（--bloom 缺省关；与 ecs 主链填充点同步）
         fp.bloomEnable = o.bloomEnable;
@@ -6866,8 +7132,22 @@ int runScene(const Options& o) {
         fp.godraysEnable = o.godraysEnable;
         fp.godraysWeight = static_cast<float>(o.godraysWeight);
         // M-ASG0：--shadow-hw 走 scene 链 b2 写点（psScene 阴影分支消费；
-        // Vulkan 后端 renderer 内部自动回落，ramp/tint 仅 psMain 消费不填）。
+        // Vulkan 后端 renderer 内部自动回落）。
         fp.shadowHw = o.shadowHw;
+        // M-ASG1 §0：城市卡通的 toon/描边参数（shadeToonScene 消费 b1 扩展 +
+        // psScene mode 分支；描边壳走 Scene::draw 的 outlineWidth 闸门）。
+        // 缺省全 0/空 = 旧行为（bytes 保形）。
+        fp.outlineWidth = o.outlineWidth;
+        fp.outlineScreen = o.outlineScreen;
+        fp.toonSoft = o.toonSoft;
+        fp.toonRamp = !o.toonRampFile.empty();
+        fp.toonTint[0] = o.toonTint[0];
+        fp.toonTint[1] = o.toonTint[1];
+        fp.toonTint[2] = o.toonTint[2];
+        fp.toonTintStrength = o.toonTintStrength;
+        fp.outlineColor[0] = o.outlineColor[0];
+        fp.outlineColor[1] = o.outlineColor[1];
+        fp.outlineColor[2] = o.outlineColor[2];
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
         camera.eyePosition(eye3);
@@ -7200,6 +7480,13 @@ void printUsage() {
               << "  viewer.exe --outline-color r,g,b   M-ASG0: outline shell color (default 0.05,0.05,0.05)\n"
               << "  viewer.exe --shadow-hw             M-ASG0: hardware comparison PCF for psScene shadows\n"
               << "                                     (DX12; Vulkan falls back to the manual 3x3 path)\n"
+              << "  viewer.exe --obj-attrs <json>      M-ASG1: per-instance shading/light-group attrs\n"
+              << "                                     ({\"instances\":[{\"index\":N,\"mode\":M,\"group\":G}...]})\n"
+              << "  viewer.exe --prim-mode <i>:<m>     M-ASG1: per-prim shading mode override (repeatable,\n"
+              << "                                     i = prim batch index, m in [0,6]; 0 = follow global)\n"
+              << "  viewer.exe --tod <hour>            M-ASG1: time-of-day lighting ([0,24); drives sun dir/\n"
+              << "                                     color/intensity/ambient/fog/sky from curve)\n"
+              << "  viewer.exe --tod-curve <json>      M-ASG1: TOD curve file (default = built-in day cycle)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"

@@ -8888,7 +8888,7 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
     // 深度/格式/fillMode/cullMode 与既有 pipeline 建法完全同款（2×2 组合）。
     if (sceneMode_) {
         if (pipelineSceneBack_ && pipelineSceneNone_ && pipelineSceneWireBack_ && pipelineSceneWireNone_ &&
-            pipelineSkyBg_) {
+            pipelineSkyBg_ && pipelineOutlineScene_) {
             // M-RD-RENDER（并链）：混合渲染（--nanite-city）还需 visbuf/pulling
             // 管线——未就绪则不在此 return，落到下方 visbuf 段（自带幂等闸）。
             if (!(visbuf_ && pulling_ && (!visRasterPSO_ || !matResolvePSO_)))
@@ -8938,6 +8938,26 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
             sDesc.renderState.depthStencilState.disableDepthTest().disableDepthWrite();
             pipelineSkyBg_ = device->createGraphicsPipeline(sDesc, hdrInfo);
             if (!pipelineSkyBg_) { outError = "createGraphicsPipeline failed for sky bg"; return false; }
+        }
+        // M-ASG1 §0：ECS 描边壳 PSO——背面外扩（RasterCullMode::Front，SHADER-
+        // CONVENTIONS §2 约定同 glTF 描边），深度测试+写（先画壳占深度，正常面
+        // 后画盖内侧只露轮廓）。shader/layout 在 initScene 建（随场景重载重建）。
+        {
+            nvrhi::GraphicsPipelineDesc oDesc;
+            oDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+                 .setInputLayout(sceneInputLayout_)
+                 .setVertexShader(vsOutlineScene_)
+                 .setFragmentShader(psOutlineScene_)
+                 .addBindingLayout(outlineSceneBindingLayout_);
+            oDesc.renderState.rasterState
+                .setFrontCounterClockwise(true)
+                .setFillMode(nvrhi::RasterFillMode::Solid)
+                .setCullMode(nvrhi::RasterCullMode::Front);
+            oDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
+            pipelineOutlineScene_ = device->createGraphicsPipeline(oDesc, hdrInfo);
+            if (!pipelineOutlineScene_) {
+                outError = "createGraphicsPipeline failed for ecs outline"; return false;
+            }
         }
         // M-RD-RENDER（并链）：纯 ECS 到此为止（原 return true 口径）；混合渲染
         // 继续落到下方 visbuf 段建 visRaster（swapchain 格式）/matResolve（HDR
@@ -9189,6 +9209,7 @@ void Scene::invalidatePipelines() {
     pipelineSceneNone_ = nullptr;
     pipelineSceneWireBack_ = nullptr;
     pipelineSceneWireNone_ = nullptr;
+    pipelineOutlineScene_ = nullptr;   // M-ASG1 §0：ECS 描边壳随 resize 重建
     pipelineSkyBg_ = nullptr;          // M-NL2-C：天穹背景 PSO 同格式锁定随重建
     pipelineBack_ = nullptr;
     pipelineNone_ = nullptr;
@@ -10734,7 +10755,12 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         // M-E1b.4：b2 阴影矩阵 + t7 R32F 阴影图数组——无阴影场景也恒绑定
         //（enabled=0 时 shader 分支不进、输出与 E1b.3 逐字节一致）。
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2))
-        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(7));
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(7))
+        // M-ASG1 §0：t8 场景链 toon ramp LUT（psScene mode6 消费；mode≠6 不采样
+        // 但绑定恒非空——与 t7 同款恒绑定纪律）。
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))
+        // M-ASG1 §1：t9 逐实例属性表（mode|group；缺省全 0 = 全局行为保形）。
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9));
     // M-ASG0（--shadow-hw，仅 dxil 编译树）：比较采样器 s1——SPIR-V 树的
     // pscene 产物不含该符号（CMake 只给 model.pscene 的 DXIL 加 -DNL_TOON_HW_PCF），
     // 布局不能多绑（NVRHI 校验 set 与 layout 逐项一致）。
@@ -10937,9 +10963,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     }
 
     // M-E1b.2：每灯 3 个 float4 —— {dir.xyz,I}、{color.rgb,type}、{pos.xyz,InvRadius}。
-    // 头 [0]=(lightCount, ambient, 1/ΣI(方向灯), pointCount)；InvRadius=1/range 由
-    // CPU 预算（UE LightData.InvRadius 同款），shader 只做乘法避免两后端除法微差。
-    const std::uint32_t lightFloats = (1u + lightCount * 3u) * 4u;
+    // M-ASG1 §2：扩为每灯 4 个 float4（尾接 {group,0,0,0}），头部扩为 2 个
+    // float4：[0]=(lightCount, ambient, 1/ΣI_g0(方向灯组0), pointCount)、
+    // [1]=(1/ΣI_g1, 0,0,0)。缺省全灯 group=0 → 值不变只挪位置，shader 输出
+    // 与旧布局逐字节一致（bytes 保形条款）。
+    const std::uint32_t lightFloats = (2u + lightCount * 4u) * 4u;
     std::vector<float> lightData(lightFloats, 0.0f);
     lightData[0] = static_cast<float>(lightCount);
     lightData[1] = ambient;
@@ -10957,12 +10985,13 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         lightShadowSlot[i] = static_cast<std::int32_t>(shadowSlotCount++);
     }
     shadowCount_ = shadowSlotCount;
-    float sumIntensity = 0.0f;     // 只统计方向灯：点光按绝对强度独立累加
+    float sumIntensity[2] = {0.0f, 0.0f};   // §2：方向灯 ΣI 按组累计（组 0/1；>1 组入 1）
     std::uint32_t pointCount = 0u;
     for (std::uint32_t i = 0; i < lightCount; ++i) {
-        float* d0 = lightData.data() + (1u + i * 3u) * 4u;
+        float* d0 = lightData.data() + (2u + i * 4u) * 4u;
         float* d1 = d0 + 4;
         float* d2 = d0 + 8;
+        float* d3 = d0 + 12;
         d0[0] = lights[i].dir[0]; d0[1] = lights[i].dir[1]; d0[2] = lights[i].dir[2];
         d0[3] = lights[i].intensity;
         d1[0] = lights[i].color[0]; d1[1] = lights[i].color[1]; d1[2] = lights[i].color[2];
@@ -10974,17 +11003,23 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             d2[3] = static_cast<float>(lightShadowSlot[i] + 1);
         else
             d2[3] = (lights[i].range > 0.0f) ? (1.0f / lights[i].range) : 0.0f;
-        if (lights[i].type == 0) sumIntensity += lights[i].intensity;
+        // M-ASG1 §2：光照组标签（组 0=场景 / ≥1=角色；shader 按组取灯）。
+        d3[0] = static_cast<float>(lights[i].group < 0 ? 0 : lights[i].group);
+        if (lights[i].type == 0) {
+            const std::uint32_t g = (lights[i].group > 0) ? 1u : 0u;
+            sumIntensity[g] += lights[i].intensity;
+        }
         else ++pointCount;
     }
-    // [0].z = 方向灯归一化因子的倒数，CPU 端算好让 shader 只做乘法：
-    // shader 内做除法时 DXIL / SPIR-V 的浮点精度差会在个别像素上差 1~2/255，
-    // 预乘倒数后两后端读同一份缓冲、运算完全一致（双后端 bytes 口径）。
+    // [0].z = 组 0 方向灯归一化因子的倒数、[1].x = 组 1——CPU 端算好让 shader
+    // 只做乘法（双后端 bytes 口径，见下方原注释）。
     // [0].w = 点光数量，仅作 uniform 分支判据（无点光时走 M-E1b.0 原表达式）。
-    lightData[2] = (sumIntensity > 0.0f) ? (1.0f / sumIntensity) : 0.0f;
+    lightData[2] = (sumIntensity[0] > 0.0f) ? (1.0f / sumIntensity[0]) : 0.0f;
     lightData[3] = static_cast<float>(pointCount);
+    lightData[4] = (sumIntensity[1] > 0.0f) ? (1.0f / sumIntensity[1]) : 0.0f;
     // M-NL2 后续（拍板 B）：头部快照——天气 ambient 昼因子调制每帧重组用。
     sceneLightInvSumI_    = lightData[2];
+    sceneLightInvSumI1_   = lightData[4];
     sceneLightPointCount_ = pointCount;
 
     // ---- M-E1b.4：场景联合 AABB（世界空间）→ 每阴影灯的正交 lightViewProj ----
@@ -11184,6 +11219,68 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         shadowCmpSampler_ = device->createSampler(cmpDesc);
         if (!shadowCmpSampler_) { outError = "createSampler failed for shadow comparison"; return false; }
     }
+
+    // M-ASG1 §0：场景链 toon ramp LUT（t8；缺省 = 旧三段复刻纹理，mode6 分支
+    // 才消费）。ensureToonRampTexture 幂等（glTF init 已建则复用同一句柄）。
+    if (!ensureToonRampTexture(device, outError)) return false;
+
+    // M-ASG1 §1：per-object 逐实例属性表（t9；uint/实例，缺省全 0 = 全局行为）。
+    // upload 段统一零写入（单列表纪律）；setObjectAttrs 后续按需覆写。
+    {
+        std::uint32_t totalInstances = 0;
+        for (const SceneMeshBatch& b : sceneBatches_) totalInstances += b.instanceCount;
+        nvrhi::BufferDesc oaDesc;
+        oaDesc.byteSize = sizeof(std::uint32_t) * static_cast<std::uint64_t>(std::max(totalInstances, 1u));
+        oaDesc.structStride = sizeof(std::uint32_t);
+        oaDesc.canHaveTypedViews = true;
+        oaDesc.debugName = "ObjAttrs";
+        oaDesc.initialState = nvrhi::ResourceStates::CopyDest;
+        objAttrs_ = device->createBuffer(oaDesc);
+        if (!objAttrs_) { outError = "createBuffer failed for ecs obj attrs"; return false; }
+        sceneInstanceCapacity_ = std::max(totalInstances, 1u);
+    }
+
+    // M-ASG1 §0：ECS 描边壳 shader/layout（管线在 ensurePipelines 按帧缓冲格式建）。
+    // 描边色 CB 与 glTF 路径共用 outlineColorCB_（懒建，M-ASG0 同款 16B volatile）。
+    {
+        if (!outlineColorCB_) {
+            nvrhi::BufferDesc ocDesc;
+            ocDesc.byteSize = 16;
+            ocDesc.isConstantBuffer = true;
+            ocDesc.isVolatile = true;
+            ocDesc.maxVersions = 16;
+            ocDesc.debugName = "OutlineColor";
+            outlineColorCB_ = device->createBuffer(ocDesc);
+            if (!outlineColorCB_) { outError = "createBuffer failed for outline color"; return false; }
+        }
+        auto outlinePath = [this](const char* stage) {
+            return nl::core::paths::shaderDir() + "/model." + stage + "." + shaderSuffix_;
+        };
+        std::vector<std::uint8_t> ovs, ops;
+        if (!readFileBytes(outlinePath("vsoutlinescene").c_str(), ovs) ||
+            !readFileBytes(outlinePath("psoutlinescene").c_str(), ops)) {
+            outError = "failed to load model outline-scene shader (" + shaderSuffix_ + ")";
+            return false;
+        }
+        nvrhi::ShaderDesc ovsDesc;
+        ovsDesc.setShaderType(nvrhi::ShaderType::Vertex).setEntryName("main");
+        nvrhi::ShaderDesc opsDesc;
+        opsDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        vsOutlineScene_ = device->createShader(ovsDesc, ovs.data(), ovs.size());
+        psOutlineScene_ = device->createShader(opsDesc, ops.data(), ops.size());
+        if (!vsOutlineScene_ || !psOutlineScene_) {
+            outError = "createShader failed for ecs outline"; return false;
+        }
+        nvrhi::BindingLayoutDesc oLayout;
+        oLayout.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1))   // b1 描边色
+            .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(5));    // 逐实例世界矩阵
+        outlineSceneBindingLayout_ = device->createBindingLayout(oLayout);
+        if (!outlineSceneBindingLayout_) {
+            outError = "createBindingLayout failed for ecs outline"; return false;
+        }
+    }
     for (std::size_t b = 0; b < sceneBatches_.size(); ++b) {
         SceneMeshBatch& batch = sceneBatches_[b];
         nvrhi::BindingSetDesc setDesc;
@@ -11201,13 +11298,25 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(6, sceneLights_))
                // M-E1b.4：b2 阴影矩阵 + t7 阴影图数组（全 batch 共享同一资源）。
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, shadowConstants_))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(7, shadowMap_));
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(7, shadowMap_))
+               // M-ASG1 §0：t8 场景链 toon ramp LUT（全 batch 共享同一纹理）。
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(8, toonRampTex_))
+               // M-ASG1 §1：t9 逐实例属性表（全 batch 共享同一缓冲）。
+               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, objAttrs_));
         // M-ASG0（--shadow-hw）：s1 比较采样器——仅 dxil 树且采样器已建时追加
         //（SPIR-V 产物无该符号，布局亦无该槽，set 不能多绑）。
         if (shadowCmpSampler_)
             setDesc.addItem(nvrhi::BindingSetItem::Sampler(1, shadowCmpSampler_));
         batch.set = device->createBindingSet(setDesc, sceneBindingLayout_);
         if (!batch.set) { outError = "createBindingSet failed for ecs scene batch"; return false; }
+
+        // M-ASG1 §0：描边壳 set（b0 常量 + b1 描边色 + t5 本 batch 实例）。
+        nvrhi::BindingSetDesc oSetDesc;
+        oSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
+                .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, outlineColorCB_))
+                .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, batch.instances));
+        batch.outlineSet = device->createBindingSet(oSetDesc, outlineSceneBindingLayout_);
+        if (!batch.outlineSet) { outError = "createBindingSet failed for ecs outline"; return false; }
 
         // shadow pass 的 set：b0 = shadowLightCB_ + t5 实例（同一 batch 缓冲复用）。
         nvrhi::BindingSetDesc shSetDesc;
@@ -11299,6 +11408,14 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     upload->beginTrackingBufferState(sceneLights_, nvrhi::ResourceStates::CopyDest);
     upload->writeBuffer(sceneLights_, lightData.data(), lightData.size() * sizeof(float));
+    // M-ASG1 §1：objAttrs_ 零初始化（缺省全 0 = 全局行为；setObjectAttrs 后续
+    // 经自身 upload 列表覆写）。tracking 模型与灯缓冲同款（不设 permanent）。
+    {
+        std::vector<std::uint32_t> zeros(sceneInstanceCapacity_, 0u);
+        upload->beginTrackingBufferState(objAttrs_, nvrhi::ResourceStates::CopyDest);
+        upload->writeBuffer(objAttrs_, zeros.data(), zeros.size() * sizeof(std::uint32_t));
+    }
+    objAttrsTrackSRV_ = false;   // init 列表末态 = CopyDest（draw 列表声明用）
     // M-NL2 后续（拍板 B）：**不设 permanent**（E1b.5 instances 同款教训：SRV 冻结
     // 会让每帧 ambient 昼因子 copyBuffer 的 require(CopyDest) 直接报错——NVRHI 对
     // permanent buffer 不插 barrier）。改走 tracking：draw 列表 require(SRV) 从
@@ -11488,7 +11605,8 @@ bool Scene::updateLights(nvrhi::IDevice* device,
                    std::to_string(lightCount) + ")";
         return false;
     }
-    const std::uint32_t lightFloats = (1u + lightCount * 3u) * 4u;
+    // M-ASG1 §2：灯缓冲布局与 initScene 同步（头 2 float4 + 每灯 4 float4，见彼处注释）。
+    const std::uint32_t lightFloats = (2u + lightCount * 4u) * 4u;
     std::vector<float> lightData(lightFloats, 0.0f);
     lightData[0] = static_cast<float>(lightCount);
     lightData[1] = ambient;
@@ -11504,12 +11622,13 @@ bool Scene::updateLights(nvrhi::IDevice* device,
         lightShadowSlot[i] = static_cast<std::int32_t>(shadowSlotCount++);
     }
     shadowCount_ = shadowSlotCount;
-    float sumIntensity = 0.0f;     // 只统计方向灯：点光按绝对强度独立累加
+    float sumIntensity[2] = {0.0f, 0.0f};   // §2：方向灯 ΣI 按组累计
     std::uint32_t pointCount = 0u;
     for (std::uint32_t i = 0; i < lightCount; ++i) {
-        float* d0 = lightData.data() + (1u + i * 3u) * 4u;
+        float* d0 = lightData.data() + (2u + i * 4u) * 4u;
         float* d1 = d0 + 4;
         float* d2 = d0 + 8;
+        float* d3 = d0 + 12;
         d0[0] = lights[i].dir[0]; d0[1] = lights[i].dir[1]; d0[2] = lights[i].dir[2];
         d0[3] = lights[i].intensity;
         d1[0] = lights[i].color[0]; d1[1] = lights[i].color[1]; d1[2] = lights[i].color[2];
@@ -11520,11 +11639,18 @@ bool Scene::updateLights(nvrhi::IDevice* device,
             d2[3] = static_cast<float>(lightShadowSlot[i] + 1);
         else
             d2[3] = (lights[i].range > 0.0f) ? (1.0f / lights[i].range) : 0.0f;
-        if (lights[i].type == 0) sumIntensity += lights[i].intensity;
+        d3[0] = static_cast<float>(lights[i].group < 0 ? 0 : lights[i].group);
+        if (lights[i].type == 0) {
+            const std::uint32_t g = (lights[i].group > 0) ? 1u : 0u;
+            sumIntensity[g] += lights[i].intensity;
+        }
         else ++pointCount;
     }
-    lightData[2] = (sumIntensity > 0.0f) ? (1.0f / sumIntensity) : 0.0f;
+    lightData[2] = (sumIntensity[0] > 0.0f) ? (1.0f / sumIntensity[0]) : 0.0f;
     lightData[3] = static_cast<float>(pointCount);
+    lightData[4] = (sumIntensity[1] > 0.0f) ? (1.0f / sumIntensity[1]) : 0.0f;
+    sceneLightInvSumI_  = lightData[2];
+    sceneLightInvSumI1_ = lightData[4];
 
     // §2.8 铁律同 updateObjects：单 upload 命令列表一次 open/close/execute，
     // 帧内不开第二列表（viewer 帧首调用，renderFrame 随后才开 frameCmd_）。
@@ -11539,6 +11665,29 @@ bool Scene::updateLights(nvrhi::IDevice* device,
     upload->writeBuffer(sceneLights_, lightData.data(), lightData.size() * sizeof(float));
     upload->close();
     device->executeCommandList(upload);
+    return true;
+}
+
+// M-ASG1 §1：ECS 逐实例属性表上传（updateLights 同款单 upload 列表纪律）。
+// attrs.size() ≤ 场景实例数（短表尾部补 0 = 全局行为）；仅 sceneMode 可用。
+bool Scene::setObjectAttrs(nvrhi::IDevice* device,
+                           const std::vector<std::uint32_t>& attrs, std::string& outError) {
+    if (!device) { outError = "setObjectAttrs: device null"; return false; }
+    if (!objAttrs_) { outError = "setObjectAttrs: obj attrs buffer not initialized (initScene first)"; return false; }
+    if (attrs.size() > sceneInstanceCapacity_) {
+        outError = "setObjectAttrs: attrs size " + std::to_string(attrs.size()) +
+                   " exceeds instance capacity " + std::to_string(sceneInstanceCapacity_);
+        return false;
+    }
+    std::vector<std::uint32_t> data(sceneInstanceCapacity_, 0u);
+    std::copy(attrs.begin(), attrs.end(), data.begin());
+    nvrhi::CommandListHandle upload = device->createCommandList();
+    upload->open();
+    upload->beginTrackingBufferState(objAttrs_, nvrhi::ResourceStates::CopyDest);
+    upload->writeBuffer(objAttrs_, data.data(), data.size() * sizeof(std::uint32_t));
+    upload->close();
+    device->executeCommandList(upload);
+    objAttrsTrackSRV_ = false;   // upload 列表末态 = CopyDest（draw 列表声明用）
     return true;
 }
 
@@ -11884,7 +12033,12 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                                      0.f, 0.f, 0.f, 1.f };
         std::memcpy(cb.model, identity, sizeof(cb.model));
         std::memcpy(cb.lightDir, params.lightDir, sizeof(cb.lightDir));  // w = ambient（viewer 透传）
-        cb.options[0] = 0.0f;   // psScene 不读 options；保持 0
+        // M-ASG1 §0：psScene 读 g_options.x（mode 6 = 场景 toon；缺省 0 = 与旧
+        // 写死 0.0f 逐字节一致——保形条款）。描边宽度走 g_options.w 符号位编码
+        //（与 glTF draw 12613 同式；缺省 outlineWidth=0 不写 = 原值 0）。
+        cb.options[0] = static_cast<float>(params.shading);
+        if (params.outlineWidth > 0.0f)
+            cb.options[3] = params.outlineScreen ? -params.outlineWidth : params.outlineWidth;
         cmd->writeBuffer(constants_, &cb, sizeof(cb));   // volatile CB 每帧写一版（maxVersions=16）
 
         // M-NL2 后续（拍板 B）：sceneLights_ 不设 permanent（E1b.5 instances 同款
@@ -11892,6 +12046,11 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         cmd->beginTrackingBufferState(sceneLights_,
             sceneLightsSRV_ ? nvrhi::ResourceStates::ShaderResource
                             : nvrhi::ResourceStates::CopyDest);
+        // M-ASG1 §1：objAttrs_ 同款声明（setObjectAttrs/init 末态 CopyDest、
+        // draw 后 SRV，序列由 objAttrsTrackSRV_ 完全确定）。
+        cmd->beginTrackingBufferState(objAttrs_,
+            objAttrsTrackSRV_ ? nvrhi::ResourceStates::ShaderResource
+                              : nvrhi::ResourceStates::CopyDest);
         // 天气激活时 scene 链 ambient 随昼因子调制——灯缓冲头 [0].y =
         // sceneAmbient_ × scale（psScene 的 g_lights[0].y 唯一 ambient 源）。
         // scale==1（非天气/白天全量）时零写入：灯缓冲保持 init upload 值，历史
@@ -11901,24 +12060,36 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         if (params.cityGi && cityGiActive_) {
             // M-CITY-LIT：GI 接管间接光——psScene ambient 置零（g_lights[0].y
             // 唯一 ambient 源；probe gather「真替换」Q13-2 同款口径）。
-            const float head[4] = { static_cast<float>(sceneLightCount_), 0.0f,
+            // M-ASG1 §2：头部 8 floats（+组 1 归一化因子快照）。
+            const float head[8] = { static_cast<float>(sceneLightCount_), 0.0f,
                                     sceneLightInvSumI_,
-                                    static_cast<float>(sceneLightPointCount_) };
+                                    static_cast<float>(sceneLightPointCount_),
+                                    sceneLightInvSumI1_, 0.0f, 0.0f, 0.0f };
             cmd->writeBuffer(sceneLights_, head, sizeof(head));
         } else if (params.weatherAmbientScale != 1.0f) {
-            const float head[4] = { static_cast<float>(sceneLightCount_),
+            const float head[8] = { static_cast<float>(sceneLightCount_),
                                     sceneAmbient_ * params.weatherAmbientScale,
                                     sceneLightInvSumI_,
-                                    static_cast<float>(sceneLightPointCount_) };
+                                    static_cast<float>(sceneLightPointCount_),
+                                    sceneLightInvSumI1_, 0.0f, 0.0f, 0.0f };
             cmd->writeBuffer(sceneLights_, head, sizeof(head));
         }
         sceneLightsSRV_ = true;   // 本列表末态 = SRV（绑定 require / 显式转换已插 barrier）
 
-        // M-E1b.3：b1 每帧写相机世界坐标（psScene 视向量 V 来源）。其余字段 E1b 不用。
+        // M-E1b.3：b1 每帧写相机世界坐标（psScene 视向量 V 来源）。
+        // M-ASG1 §0：toon 场景参数同版写入（shadeToonScene 消费 g_toonP/g_toonP2，
+        // 与 glTF 路径 draw() 的 b1 写点同源字段）。缺省全 0 = 与旧写法逐字节一致。
         LightConstants lc{};
         lc.cameraPos[0] = params.eye[0];
         lc.cameraPos[1] = params.eye[1];
         lc.cameraPos[2] = params.eye[2];
+        lc.toonParams[0] = params.toonSoft;
+        lc.toonParams[1] = params.toonTint[0];
+        lc.toonParams[2] = params.toonTint[1];
+        lc.toonParams[3] = params.toonTint[2];
+        lc.toonP2[0] = params.toonTintStrength;
+        lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
+        lc.toonP2[2] = static_cast<float>(toonRampWidth_);
         cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
 
         nvrhi::GraphicsPipelineHandle pipeline = params.wireframe
@@ -11983,9 +12154,39 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                                          0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
             std::memcpy(cb.model, identity, sizeof(cb.model));
             std::memcpy(cb.lightDir, params.lightDir, sizeof(cb.lightDir));
-            cb.options[0] = 0.0f;
+            // M-ASG1 §0：与主写点同口径（mode + 描边宽符号编码；缺省全 0 保形）。
+            cb.options[0] = static_cast<float>(params.shading);
+            if (params.outlineWidth > 0.0f)
+                cb.options[3] = params.outlineScreen ? -params.outlineWidth : params.outlineWidth;
             cmd->writeBuffer(constants_, &cb, sizeof(cb));
             writeResolveConstants(cmd, params);
+        }
+
+        // M-ASG1 §0：ECS 描边壳 pass——先画壳写深度（CullMode::Front 背面外扩），
+        // 正常面后画盖掉内侧只露轮廓（绘制顺序契约同 glTF draw 12679 段）。
+        // outlineWidth>0 闸门（缺省 0 = 整块不进，逐字节保形）；nanite 混合模式
+        // 下壳在静态城之后、动态实体之前画（深度测试自然遮挡）。
+        if (params.outlineWidth > 0.0f && pipelineOutlineScene_) {
+            const float outlineColor[4] = { params.outlineColor[0], params.outlineColor[1],
+                                            params.outlineColor[2], 1.0f };
+            cmd->writeBuffer(outlineColorCB_, outlineColor, sizeof(outlineColor));
+            for (const SceneMeshBatch& b : sceneBatches_) {
+                nvrhi::GraphicsState ostate;
+                ostate.setPipeline(pipelineOutlineScene_)
+                     .setFramebuffer(sceneFb)
+                     .addBindingSet(b.outlineSet)
+                     .addVertexBuffer(nvrhi::VertexBufferBinding()
+                         .setBuffer(b.vb).setSlot(0).setOffset(0))
+                     .setIndexBuffer(nvrhi::IndexBufferBinding()
+                         .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+                ostate.viewport.addViewportAndScissorRect(viewport);
+                cmd->setGraphicsState(ostate);
+                nvrhi::DrawArguments oargs;
+                oargs.setVertexCount(b.indexCount)
+                    .setInstanceCount(b.instanceCount);
+                noteDraw();  // M-TR0 K1: draw-call counter
+                cmd->drawIndexed(oargs);
+            }
         }
 
         for (const SceneMeshBatch& b : sceneBatches_) {
@@ -12006,6 +12207,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             cmd->drawIndexed(args);
         }
         instanceTrackSRV_ = true;   // 本列表末态 = SRV（所有绑定 require 已插 barrier）
+        objAttrsTrackSRV_ = true;   // M-ASG1 §1：objAttrs_ 末态同步 SRV（下帧声明用）
         // M-RT0：后视镜二次绘制——主 pass 已用 constants_ 画完，这里以 mirrorMvp
         // 覆写同一 CB 把 sceneBatches_ 再画一遍到半分辨率 mirrorFb_（旗标关 = 整块
         // 不进，逐字节保形）。present 阶段由 backend 调 presentMirror 贴角落。
@@ -12566,6 +12768,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.toonP2[2] = static_cast<float>(toonRampWidth_);
         cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
     }
+    std::size_t primIdx = 0;
     for (const ModelPrimBatch& b : modelBatches_) {
         LightConstants lc{};
         lc.lightDirW[0] = params.lightDir[0];   // 方向沿用 b0 g_lightDir 的口径与缺省值
@@ -12590,6 +12793,10 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.toonP2[0] = params.toonTintStrength;
         lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
         lc.toonP2[2] = static_cast<float>(toonRampWidth_);
+        // M-ASG1 §1：逐 prim 着色模式覆盖（psMain 读 toonP2.w；0 = 跟随全局）。
+        lc.toonP2[3] = (primIdx < primShadingModes_.size())
+                           ? static_cast<float>(primShadingModes_[primIdx]) : 0.0f;
+        ++primIdx;
         cmd->writeBuffer(b.lightConstants, &lc, sizeof(lc));
     }
 
@@ -13693,6 +13900,18 @@ void Scene::shutdownEcsScene() {
     pipelineSceneNone_ = nullptr;
     pipelineSceneWireBack_ = nullptr;
     pipelineSceneWireNone_ = nullptr;
+    // M-ASG1 §0：ECS 描边壳资源（set 随 sceneBatches_.clear() 释放；layout/
+    // shader 独立句柄在此清——UAF 纪律，M-TOON Vulkan 139 实锤先例）。
+    pipelineOutlineScene_ = nullptr;
+    outlineSceneBindingLayout_ = nullptr;
+    vsOutlineScene_ = nullptr;
+    psOutlineScene_ = nullptr;
+    // M-ASG1 §1：逐实例属性表 + 逐 prim 覆盖表（GPU 对象随 device 存活期清）。
+    objAttrs_ = nullptr;
+    primShadingModes_.clear();
+    sceneInstanceCapacity_ = 0;
+    objAttrsTrackSRV_ = false;
+    sceneLightInvSumI1_ = 0.0f;
     // M-E1b.4：阴影资源随场景一并清空（数组句柄置空 + 计数/矩阵归零）。
     vsShadow_ = nullptr;
     psShadow_ = nullptr;

@@ -583,6 +583,9 @@ struct SceneLightDesc {
     float range       = 12.0f;               // 衰减截断半径
     // M-E1b.4：方向灯投阴影（仅 type=0 生效；scene 侧最多取前 kMaxShadowLights 盏）
     bool  shadow      = false;
+    // M-ASG1 §2：光照组（0=场景 / 1=角色…；物体经逐实例属性表按组取灯，
+    // 缺省 0 = 全场景共用，与旧布局逐字节一致——值不变只挪位置）。
+    int   group       = 0;
 };
 
 // 设备能力与当前后端调试层来源，验收时打印出来做机械对照。
@@ -768,6 +771,14 @@ public:
     // initScene 注释），写路径免 barrier。viewer 在 renderFrame 之前调用。
     bool updateEcsLights(const SceneLightDesc* lights, std::uint32_t lightCount,
                          float ambient);
+
+    // M-ASG1 §1：ECS 逐实例属性表上传（uint/实例：bits[7:0]=shadingMode 覆盖
+    // 0=跟随全局，bits[15:8]=光照组 0=场景/1=角色）。attrs.size() ≤ 场景实例数
+    //（短表尾部补 0）。仅 sceneMode（--scene 链）可用。
+    bool setEcsObjectAttrs(const std::vector<std::uint32_t>& attrs);
+    // M-ASG1 §1：glTF 逐 prim 着色模式覆盖（下标 = prim 批次序，0 = 跟随全局）。
+    // 模型路径（--model）加载后调用。
+    void setPrimShadingModes(const std::vector<std::uint32_t>& modes);
 
     // M-PT1：.nfx v1 加载端（viewer --nfx <path>）。转发 backend 的
     // scene_.loadParticlesNfx：解析 NFX1 JSON → 折进粒子模拟参数面。运行时

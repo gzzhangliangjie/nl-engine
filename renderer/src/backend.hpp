@@ -90,6 +90,11 @@ public:
     virtual bool updateEcsLights(const SceneLightDesc* lights, std::uint32_t lightCount,
                                  float ambient, std::string& outError) = 0;
 
+    // M-ASG1 §1：ECS 逐实例属性表上传（bits[7:0]=mode 覆盖 / bits[15:8]=光照组）。
+    virtual bool setEcsObjectAttrs(const std::vector<std::uint32_t>& attrs, std::string& outError) = 0;
+    // M-ASG1 §1：glTF 逐 prim 着色模式覆盖（下标 = prim 批次序，0 = 跟随全局）。
+    virtual void setPrimShadingModes(const std::vector<std::uint32_t>& modes) = 0;
+
     // M-PT1：.nfx v1 加载端（viewer --nfx）。转发 scene_.loadParticlesNfx，
     // 成功后模拟走 nfx 参数面（fp.particles 仍由 viewer 控制）。
     virtual bool loadParticlesNfx(const char* path, std::string& outError) = 0;

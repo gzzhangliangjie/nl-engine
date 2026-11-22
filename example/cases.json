@@ -16651,6 +16651,223 @@
      "script": "example/asg-m0/run.bat asg0selftest"
     }
    ]
+  },
+  {
+   "id": "asg-m1",
+   "label": "asg-m1",
+   "name": "ASG 二期：psScene toon + ECS 描边壳 + per-object 混渲/灯组 + TOD 曲线（对标鸣潮轨 M-ASG1）",
+   "tag": "asg-m1",
+   "date": "2026-11-22",
+   "summary": "对标鸣潮轨二期（docs/s0/ASG-PLAN.md；B 类穿插项不建 track）。四件套全旗标门控缺省关、既有 bytes 基线保形：①--shading toon 进 psScene mode6 分支（键光=灯缓冲第一盏同组方向灯+ambient，ramp/tint 复用 b1 扩展，场景链 t8 LUT；city 卡通基座）；②ECS 描边壳 vsOutlineScene/psOutlineScene（t5 逐实例世界矩阵 + CullMode::Front 背面壳，--outline/--outline-clip 复用）；③per-object：ECS t9 逐实例属性表（bits[7:0]=mode 覆盖/bits[15:8]=光照组，--obj-attrs JSON）+ glTF 逐 prim b1 toonP2.w 覆盖（--prim-mode i:m）；④灯组：灯 stride 3→4 float4 尾接 group，头扩 2 float4（[1].x=组1 方向灯 1/ΣI），物体只吃本组灯；⑤TOD：--tod <h> + --tod-curve <json>（缺省内建 8 键确定性曲线），纯 CPU 改写灯/雾/天穹参数面，接管 preview cvar 链与天气链。",
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "acceptance": [
+    "缺省关保形：--only toon 14/14 bytes + --only asg-m0 14/14 bytes（灯 stride 改造值不变只挪位、t8/t9 恒绑定分支不进）",
+    "--shading toon 城 market景硬色阶渲染、--outline-clip 描边壳露轮廓（DX12/VK 目检）；mode≠6 逐字节保形",
+    "--obj-attrs 混渲：同帧部分实例 toon（硬色阶）部分 pbr（连续渐变+高光）；--obj-attrs group：指定实例只吃本组灯（灯组隔离）",
+    "--prim-mode 逐 prim 覆盖（b1 toonP2.w）；--tod 不同时刻输出逐字节不同（MD5 实锤）且曲线采样确定性",
+    "Scene 新增 GPU 对象（toonRampScene t8 复用句柄/objAttrs_/outlineScene 管线三件套）全进 shutdownEcsScene 清单（UAF 纪律）；kStage=S8.3 不 bump；selftest 产物 184/184（+4 = vsoutlinescene/psoutlinescene ×2 后端）"
+   ],
+   "cases": [
+    {
+     "id": "asg1citytoon",
+     "name": "城市卡通基座（psScene mode6 + ECS 等屏宽描边壳）",
+     "kind": "pair",
+     "note": "--shading toon 进 psScene mode6 分支：键光=灯缓冲第一盏方向灯 + ambient 0.55 底 + 二值高光/rim；描边壳 vsOutlineScene 背面外扩（t5 逐实例世界矩阵）。--outline-clip 0.02 = 等屏宽。目检：猴头硬色阶、轮廓黑线。",
+     "baselines": {
+      "dx12": "example/asg-m1/asg1citytoon-dx12.png",
+      "vulkan": "example/asg-m1/asg1citytoon-vulkan.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "35",
+      "--pitch",
+      "18",
+      "--shading",
+      "toon",
+      "--outline-clip",
+      "0.02"
+     ],
+     "command": "viewer.exe --scene ecs-e1b-shadow.scene --shading toon --outline-clip 0.02",
+     "script": "example/asg-m1/run.bat asg1citytoon"
+    },
+    {
+     "id": "asg1mix",
+     "name": "per-object 混渲（--obj-attrs：猴头 0/2 toon + 其余 pbr 同帧）",
+     "kind": "pair",
+     "note": "t9 逐实例属性表：bits[7:0]=mode 覆盖（6=toon）/0=跟随全局 --shading pbr。目检：红/蓝猴头硬色阶、绿/黄/白连续渐变+高光。attrs 资产 example/asg-m1/attrs-mix.json。",
+     "baselines": {
+      "dx12": "example/asg-m1/asg1mix-dx12.png",
+      "vulkan": "example/asg-m1/asg1mix-vulkan.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "35",
+      "--pitch",
+      "18",
+      "--shading",
+      "pbr",
+      "--obj-attrs",
+      "{root}/example/asg-m1/attrs-mix.json"
+     ],
+     "command": "viewer.exe --scene ecs-e1b-shadow.scene --shading pbr --obj-attrs attrs-mix.json",
+     "script": "example/asg-m1/run.bat asg1mix"
+    },
+    {
+     "id": "asg1group",
+     "name": "灯组隔离（fill-light group=1 + 猴头 1 走角色组）",
+     "kind": "pair",
+     "note": "灯 stride 4 尾接 group；物体只吃本组灯（组 1 方向灯 1/ΣI 头 [1].x）。测试场景 fill-light 改 group=1 + intensity 3.0，attrs 让猴头 1（绿）走组 1——绿猴头被独立打光、其余猴头/地面不变。场景资产 asg1-group.scene（由 ecs-e1b-shadow 派生）。",
+     "baselines": {
+      "dx12": "example/asg-m1/asg1group-dx12.png",
+      "vulkan": "example/asg-m1/asg1group-vulkan.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/asg-m1/asg1-group.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "35",
+      "--pitch",
+      "18",
+      "--shading",
+      "pbr",
+      "--obj-attrs",
+      "{root}/example/asg-m1/attrs-group.json"
+     ],
+     "command": "viewer.exe --scene asg1-group.scene --shading pbr --obj-attrs attrs-group.json",
+     "script": "example/asg-m1/run.bat asg1group"
+    },
+    {
+     "id": "asg1todnoon",
+     "name": "TOD 正午（内建曲线 t=12）",
+     "kind": "pair",
+     "note": "内建 8 键确定性曲线采样 t=12：太阳 az45/el65、强度 2.6 白光、ambient 0.55、雾 0.008。纯 CPU 改写灯缓冲+fp 雾/天穹（skybg 关时雾/天穹不消费）。与 asg1toddawn 输出 MD5 必不同。",
+     "baselines": {
+      "dx12": "example/asg-m1/asg1todnoon-dx12.png",
+      "vulkan": "example/asg-m1/asg1todnoon-vulkan.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "35",
+      "--pitch",
+      "18",
+      "--tod",
+      "12"
+     ],
+     "command": "viewer.exe --scene ecs-e1b-shadow.scene --tod 12",
+     "script": "example/asg-m1/run.bat asg1todnoon"
+    },
+    {
+     "id": "asg1toddawn",
+     "name": "TOD 日出（内建曲线 t=6.5，橙光低角度）",
+     "kind": "pair",
+     "note": "t=6.5：太阳 el8° 橙光 1.6、ambient 0.30——与正午帧形成确定性对照（两帧 MD5 必不同已实测）。阴影方向不随 TOD 重算（updateLights 阴影矩阵 init 快照口径，S15 VSM 地盘）。",
+     "baselines": {
+      "dx12": "example/asg-m1/asg1toddawn-dx12.png",
+      "vulkan": "example/asg-m1/asg1toddawn-vulkan.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "35",
+      "--pitch",
+      "18",
+      "--tod",
+      "6.5"
+     ],
+     "command": "viewer.exe --scene ecs-e1b-shadow.scene --tod 6.5",
+     "script": "example/asg-m1/run.bat asg1toddawn"
+    },
+    {
+     "id": "asg1prim",
+     "name": "glTF 逐 prim 覆盖（--prim-mode 0:6，缺省模型 prim0 强制 toon）",
+     "kind": "pair",
+     "note": "b1 toonP2.w 逐 prim 覆盖（psMain 读；0=跟随全局）。缺省模型单 prim：--shading pbr 全局 + prim0 强制 toon = 全 toon（与 --shading toon 全局等价但走覆盖链路）——链路机械证据；多 prim 混渲见 asg1mix（ECS 侧机制等价）。",
+     "baselines": {
+      "dx12": "example/asg-m1/asg1prim-dx12.png",
+      "vulkan": "example/asg-m1/asg1prim-vulkan.png"
+     },
+     "args": [
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--cull",
+      "back",
+      "--shading",
+      "pbr",
+      "--prim-mode",
+      "0:6"
+     ],
+     "command": "viewer.exe --shading pbr --prim-mode 0:6",
+     "script": "example/asg-m1/run.bat asg1prim"
+    },
+    {
+     "id": "asg1selftest",
+     "name": "selftest（产物 184/184，+4 ECS 描边壳入口对；kStage=S8.3 不 bump）",
+     "kind": "selftest",
+     "note": "vsOutlineScene/psOutlineScene ×双后端登记 kArtifacts（M8.1 纪律）；LightConstants 112B 不变；灯头扩 8 floats 值不变只挪位（bytes 保形实测 toon+asg-m0 双 14/14）。",
+     "args": [
+      "--selftest"
+     ],
+     "expectLog": "SELFTEST PASS",
+     "command": "viewer.exe --selftest",
+     "script": "example/asg-m1/run.bat asg1selftest"
+    }
+   ]
   }
  ]
 }

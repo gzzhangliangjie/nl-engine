@@ -77,6 +77,9 @@ static const Artifact kArtifacts[] = {
     // 注：vsshadow/psshadow 是 M8.1 纪律固化前的历史漏登，不回改）。
     {"model.vsoutline", true}, {"model.vsoutline", false},
     {"model.psoutline", true}, {"model.psoutline", false},
+    // M-ASG1 §0：ECS 路径描边壳入口对 × 双目标 = 4（场景链 t5 逐实例世界矩阵）。
+    {"model.vsoutlinescene", true}, {"model.vsoutlinescene", false},
+    {"model.psoutlinescene", true}, {"model.psoutlinescene", false},
     {"cull.cs", true}, {"cull.cs", false},
     {"dag.cs", true}, {"dag.cs", false},
     {"hiz.vshizdepth", true}, {"hiz.vshizdepth", false},
@@ -442,6 +445,23 @@ bool Renderer::updateEcsLights(const SceneLightDesc* lights, std::uint32_t light
         return false;
     }
     return true;
+}
+
+// M-ASG1 §1：ECS 逐实例属性表上传（per-object shading mode / 光照组）。
+bool Renderer::setEcsObjectAttrs(const std::vector<std::uint32_t>& attrs) {
+    if (!impl_->backend) return false;
+    std::string err;
+    if (!impl_->backend->setEcsObjectAttrs(attrs, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
+// M-ASG1 §1：glTF 逐 prim 着色模式覆盖（下标 = prim 批次序，0 = 跟随全局）。
+void Renderer::setPrimShadingModes(const std::vector<std::uint32_t>& modes) {
+    if (!impl_->backend) return;
+    impl_->backend->setPrimShadingModes(modes);
 }
 
 // M-PT1：.nfx v1 加载端。转发 backend 的 scene_.loadParticlesNfx（NFX1 JSON →

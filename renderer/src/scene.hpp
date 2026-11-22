@@ -508,6 +508,15 @@ public:
                       const SceneLightDesc* lights, std::uint32_t lightCount,
                       float ambient, std::string& outError);
 
+    // M-ASG1 §1：ECS 逐实例属性表上传（uint/实例：bits[7:0]=shadingMode 覆盖，
+    // bits[15:8]=光照组；0=全局行为）。attrs.size() ≤ 场景实例数（短表尾部补 0）；
+    // 单 upload 列表 writeBuffer（updateLights 同款纪律）。仅 sceneMode 可用。
+    bool setObjectAttrs(nvrhi::IDevice* device,
+                        const std::vector<std::uint32_t>& attrs, std::string& outError);
+    // M-ASG1 §1：glTF 路径逐 prim 着色模式覆盖（下标 = prim 批次序，0 = 全局）。
+    // 纯 CPU 侧存储，draw() 写 b1 toonP2.w；不建 GPU 资源。
+    void setPrimShadingModes(const std::vector<std::uint32_t>& modes) { primShadingModes_ = modes; }
+
     // M8.0（S8.0）：BLAS 预建——Lumen 光追地基（S8-PLAN）。每个 mesh 一个 BLAS，
     // 几何 = .nmesh v3 'NFLB' fallback 段（S3 落定：S8 直接读，不重新生成）。
     // 零拷贝核对结论（M8.0 开工项）：MeshVertex 32B 交错、position 在偏移 0，
@@ -1075,6 +1084,7 @@ private:
         nvrhi::SamplerHandle sampler;
         nvrhi::BindingSetHandle set;
         nvrhi::BindingSetHandle shadowSet;   // M-E1b.4：shadow pass 用（b0=lightViewProj + t5 实例）
+        nvrhi::BindingSetHandle outlineSet;  // M-ASG1 §0：描边壳用（b0+b1 描边色+t5 实例）
         std::uint32_t indexCount = 0;
         std::uint32_t instanceCount = 0;
         // P9 V2：batch 级材质量（全部实例共享同一 GLB primitive 材质）。
@@ -1116,6 +1126,14 @@ private:
     nvrhi::BufferHandle        skyBgCB_;        // volatile 144B（invVP/eye/两色/雾/宽高）
     nvrhi::BindingSetHandle    skyBgSet_;
     nvrhi::GraphicsPipelineHandle pipelineSkyBg_;
+    // ---- M-ASG1 §0：ECS 路径描边壳（城市卡通基座）----
+    // vsOutlineScene/psOutlineScene 背面外扩壳（t5 逐实例世界矩阵）；outlineSet
+    // 每 batch 一份（b0+b1 描边色+t5 该 batch 实例），随 sceneBatches_.clear()
+    // 释放；layout/管线随 shutdownEcsScene 释放（UAF 纪律）。outlineWidth>0
+    // 才画（draw 侧闸门），缺省零开销。
+    nvrhi::ShaderHandle        vsOutlineScene_, psOutlineScene_;
+    nvrhi::BindingLayoutHandle outlineSceneBindingLayout_;
+    nvrhi::GraphicsPipelineHandle pipelineOutlineScene_;
     // ---- M-E1b.4：方向灯 2D 阴影（最多 4 盏；R32F Texture2DArray 整数 Load 采样）----
     static constexpr std::uint32_t kMaxShadowLights = 4;
     nvrhi::ShaderHandle        vsShadow_, psShadow_;
@@ -1144,8 +1162,17 @@ private:
     // 因子调制时每帧重组头部（(lightCount, ambient*scale, 1/ΣI, pointCount)）。
     float         sceneLightInvSumI_ = 0.0f;
     std::uint32_t sceneLightPointCount_ = 0;
+    float         sceneLightInvSumI1_ = 0.0f;   // M-ASG1 §2：组 1 方向灯 1/ΣI 快照（天气/GI 头部重组用）
     bool sceneLightsSRV_ = false;            // 跨列表态跟踪：sceneLights_ 末态（init=CopyDest，draw 后=SRV）
     std::uint32_t sceneInstanceCount_ = 0;   // instanceCount() 的数据源
+    // ---- M-ASG1 §1：per-object 逐实例属性表（t9，uint/实例：bits[7:0]=mode，bits[15:8]=group）----
+    // 缺省全 0 = 全局行为（逐字节保形）；setObjectAttrs 经 backend 转发上传。
+    nvrhi::BufferHandle objAttrs_;
+    std::uint32_t sceneInstanceCapacity_ = 0;   // objAttrs_ 元素数（≥1，防零实例空缓冲）
+    bool objAttrsTrackSRV_ = false;             // objAttrs_ 跨列表态跟踪（sceneLights_/instances 同款：init=CopyDest，draw 后=SRV）
+    // M-ASG1 §1：glTF 路径逐 prim 着色模式覆盖（下标 = prim 批次序；0 = 跟随全局）。
+    // draw() 按 prim 写 b1 toonP2.w。setPrimShadingModes 由 viewer 一次性下发。
+    std::vector<std::uint32_t> primShadingModes_;
     // ---- M-RT0：后视镜 render-to-texture（--mirror，缺省整组不建）----
     // 独立半分辨率 RT + 独立 D32 depth + fb，与主 pass 同 RGBA32F 格式 → 直接
     // 复用 pipelineSceneBack_ 与各 batch 的 set（落码期勘误：Q3 默认 RGBA8，

@@ -140,4 +140,5 @@
 
 - **M-ASG0 已收官（tag `asg-m0`）**：四件套全落地——`--toon-ramp`（raw N×RGBA8 LUT，t5 整数 Load 双后端逐位一致）/ `--toon-tint r,g,b[,s]`（暗部偏色，b1 96→112B 尾部追加）/ `--outline-color r,g,b`（outline 专用 16B volatile CB）/ `--shadow-hw`（DX12 硬件比较 PCF，Vulkan 旗标回落手工 3×3，Q2 预判实锤）。台账见 `MILESTONES.md` §ASG M-ASG0。
 - **验收**：保形 `--only toon` 14/14 bytes；新卡 `--only asg-m0` 14/14 bytes ALL GREEN；selftest 16/16 ×2；kStage=S8.3 不 bump。
-- **二期 M-ASG1 未开工**：per-object shading mode + 光照组 + TOD 曲线 + **psScene toon 分支 + ECS 描边壳（广州城切卡通，本期开工勘误挪入）**。三期 M-ASG2：法线附属 RT + GTAO。
+- **M-ASG1 已收官（tag `asg-m1`）**：psScene toon 分支（场景链 ramp t8）+ ECS 描边壳（vsOutlineScene/psOutlineScene，t5 逐实例世界矩阵）+ per-object 属性表（t9：mode|group，`--obj-attrs`）+ glTF 逐 prim 覆盖（b1 toonP2.w，`--prim-mode`）+ 灯组（stride 4 + 头 2 float4，物体按组取灯）+ TOD 曲线（`--tod`/`--tod-curve`，内建 8 键确定性曲线，纯 CPU 参数面改写）。验收：保形 toon/asg-m0 双 14/14 bytes + 新卡 asg-m1 14/14 bytes ALL GREEN + selftest 184/184。台账见 `MILESTONES.md` §ASG M-ASG1（踩坑 4 条：ObjAttrs 跨列表态、t5 槽位冲突、TOD 视觉稀释、runEcs ramp 尾参补遗）。
+- **三期 M-ASG2 未开工**：法线/材质附属 RT + GTAO compute（可选 PCSS）。

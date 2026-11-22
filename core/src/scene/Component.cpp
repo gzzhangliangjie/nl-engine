@@ -167,6 +167,9 @@ nlohmann::json LightComponent::serialise() const {
         j["position"] = {position.x, position.y, position.z};
         j["range"]    = range;
     }
+    // M-ASG1 §2：group 缺省不写（既有场景 JSON 与 ecs-serial roundtrip 逐字节
+    // 判据零变化；非 0 才带键，deserialise 缺键按 0）。
+    if (group != 0) j["group"] = group;
     return j;
 }
 
@@ -186,6 +189,9 @@ void LightComponent::deserialise(const nlohmann::json& j) {
     // M-E1b.4：方向灯阴影开关，缺键按 false（与 type/position/range 同套缺省铁律）。
     if (j.find("shadow") != j.end())
         shadow = j["shadow"].get<bool>();
+    // M-ASG1 §2：光照组（缺键按 0 = 场景组；渲染输出与旧布局逐字节一致）。
+    if (j.find("group") != j.end())
+        group = j["group"].get<int>();
 }
 
 } // namespace nl::scene
