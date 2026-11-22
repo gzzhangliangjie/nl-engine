@@ -12,10 +12,10 @@
 #include <psapi.h>
 #include "nl/db/db.hpp"
 
-#include "game/player.hpp"
+#include "player.hpp"
 
-#include "game/ball.hpp"
-#include "game/gpf_math.hpp"
+#include "ball.hpp"
+#include "gpf_math.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -190,6 +190,7 @@ int runField(int maxFrames = -1, const char* shotPath = nullptr, int shotFrame =
 static DWORD g_sehCode = 0;
 static DWORD g_sehAddr = 0;
 static DWORD64 g_sehRsp = 0;
+static DWORD64 g_sehRip = 0;
 
 namespace field {
 int runField(int maxFrames = -1, const char* shotPath = nullptr, int shotFrame = 30);
@@ -199,10 +200,10 @@ int runFieldSEH(int maxFrames, const char* shotPath, int shotFrame) {
     }
     __except (g_sehCode = GetExceptionCode(),
               g_sehRsp = (DWORD64)GetExceptionInformation()->ContextRecord->Rsp,
+              g_sehRip = (DWORD64)GetExceptionInformation()->ContextRecord->Rip,
               EXCEPTION_EXECUTE_HANDLER) {
-        std::fprintf(stderr, "FIELD CRASH: code=0x%08X rip=0x%llX rsp=0x%llX\n", g_sehCode,
-                     (unsigned long long)GetExceptionInformation()->ContextRecord->Rip,
-                     g_sehRsp);
+        std::fprintf(stderr, "FIELD CRASH: code=0x%08X rip=0x%llX rsp=0x%llX\n",
+                     g_sehCode, g_sehRip, g_sehRsp);
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery((LPCVOID)(uintptr_t)g_sehRsp, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT) {
             const unsigned char* sp = (const unsigned char*)(uintptr_t)g_sehRsp;
@@ -230,7 +231,7 @@ int main(int argc, char** argv) {
             if (std::string(argv[i]) == "--screenshot") { shot = argv[i + 1]; frames = 45; }
             if (std::string(argv[i]) == "--shot-frame") shotFrame = std::atoi(argv[i + 1]);
         }
-        return field::runFieldSEH(frames, shot, shotFrame);
+        return field::runField(frames, shot, shotFrame);
     }
     if (argc == 3 && std::string(argv[1]) == "--g2-slip") return g2Slip(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--create-test") return createTest();

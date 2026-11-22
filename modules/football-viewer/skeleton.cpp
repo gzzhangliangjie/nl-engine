@@ -1,6 +1,6 @@
 // game/skeleton.cpp — FOOT G2：骨架构建实现。
 
-#include "game/skeleton.hpp"
+#include "skeleton.hpp"
 
 namespace game {
 

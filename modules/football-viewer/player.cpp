@@ -1,8 +1,8 @@
 // game/player.cpp — FOOT G2：Player 实现（积分器/动画/FK/滑移率）。
 
-#include "game/player.hpp"
+#include "player.hpp"
 
-#include "game/gpf_math.hpp"
+#include "gpf_math.hpp"
 
 #include <algorithm>
 #include <cstdio>

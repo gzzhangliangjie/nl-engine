@@ -3,7 +3,7 @@
 // CalculatePrediction 为逐行移植：公式、运算顺序、10ms 步长、predictions 写入节奏
 // 全部保持上游语义；差异仅两点——①渲染/引擎节点剥离 ②音频走钩子。
 
-#include "game/ball.hpp"
+#include "ball.hpp"
 
 #include <algorithm>
 #include <cstdio>

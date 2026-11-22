@@ -7,7 +7,7 @@
 
 #pragma once
 
-#include "game/gpf_math.hpp"
+#include "gpf_math.hpp"
 
 namespace gpf {
 

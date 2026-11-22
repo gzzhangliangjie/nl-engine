@@ -1,4 +1,5 @@
 #include "nl/renderer/renderer.hpp"
+#include "nl/core/log.hpp"
 
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件委托实现）
 #include "backend.hpp"
@@ -295,6 +296,8 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
         nameOk = isNMesh ? validNMeshFileName(modelFile) : validModelFileName(modelFile);
     }
     if (!nameOk) {
+        nl::core::log::errorCh("renderer", "invalid --model file name: '",
+                               modelFile ? modelFile : "<null>", "'");
         r->impl_->error = std::string("invalid --model file name: '") +
                           (modelFile ? modelFile : "<null>") +
                           (isNMesh
@@ -302,7 +305,9 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
                                : "' (expected an ASCII *.glb file name in assets/models/)");
         return r;
     }
+    { std::fprintf(stderr, "[renderer-create] nameOk -> creating backend\n"); fflush(stderr); }
     r->impl_->backend = detail::createBackend();
+    { std::fprintf(stderr, "[renderer-create] backend created\n"); fflush(stderr); }
     if (!r->impl_->backend) {
         r->impl_->error = "no backend compiled in";
         return r;
@@ -311,16 +316,19 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
     // 绑定面时已含 t5 纹理；非法文件在 init 期 outError 报错）。
     if (toonRampFile && *toonRampFile)
         r->impl_->backend->setToonRampFile(toonRampFile);
+    { std::fprintf(stderr, "[renderer-create] calling backend->init sceneMode=%d pulling=%d model=%s\n", (int)sceneMode, (int)pullingMode, modelFile ? modelFile : "<null>"); fflush(stderr); }
     if (!r->impl_->backend->init(nativeWindow, extent, enableDebugLayer, modelFile,
                                  clusterMode, cullMode, frustumCull, dagMode, skinMode,
                                  hizMode, sceneMode, visbufMode, pullingMode, rtMode,
                                  shadowMode, referenceMode, probeMode, clusterBlas,
                                  waterEnable, restirMode, probeAdaptiveMode, rmluiMode,
                                  r->impl_->error)) {
+        { nl::core::log::errorCh("renderer", "backend->init failed: ", r->impl_->error); std::fprintf(stderr, "[renderer-create] backend->init FAILED\n"); fflush(stderr); }
         r->impl_->backend.reset();
         if (r->impl_->error.empty()) r->impl_->error = "backend init failed";
         return r;
     }
+    { std::fprintf(stderr, "[renderer-create] backend->init OK\n"); fflush(stderr); }
     r->impl_->info = r->impl_->backend->info();
     return r;
 }

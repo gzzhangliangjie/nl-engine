@@ -244,6 +244,9 @@ SDK_MODULES = {
     "net":     {"libs": ["thirdparty/enet/nl_enet.lib"]},           # nl/net
     "jobs":    {"extra_includes": ["thirdparty/taskflow"]},         # nl/core/jobgraph.hpp
     "db":      {"libs": ["nl_sqlite3.lib"]},                        # FOOT M-F1: nl/db（sqlite PIMPL）
+    "crash":   {"libs": ["nl_crashrpt.lib",                        # FOOT: crashrpt3 静态库（minidump 崩溃报告）
+                         "crashrptdump3100.exe"],                  # 崩溃写 dump 的外部辅助 exe（crInstall 硬要求）
+                "extra_includes": ["thirdparty/crashrpt3/include"]},
 }
 
 

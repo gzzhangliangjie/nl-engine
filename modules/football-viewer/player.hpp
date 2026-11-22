@@ -19,8 +19,8 @@
 #include <string>
 #include <vector>
 
-#include "game/anim_gpf.hpp"
-#include "game/skeleton.hpp"
+#include "anim_gpf.hpp"
+#include "skeleton.hpp"
 #include "nl/anim/anim.hpp"
 #include "nl/anim/skeleton.hpp"
 

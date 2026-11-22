@@ -50,7 +50,7 @@ message(STATUS "nl-engine backend: ${NL_BACKEND_UPPER} (no vendor SDK, no networ
 # module 名 = modules/ 下目录名，一对一无映射。
 set(NL_MODULES "ALL" CACHE STRING "modules/<dir> build list: ALL (default) or semicolon list like anim-tools;nav-tools")
 set(NL_ALL_MODULES
-    anim-tools audio-tools cam-tools city-tools citygen football-tools football-viewer gi-tools gl-tools input-tools
+    anim-tools audio-tools cam-tools city-tools citygen football-tools football-viewer football-field gi-tools gl-tools input-tools
     log-tools material-graph-tools nav-tools net-tools phys-tools sprite-tools
     traffic-tools vfx-tools nanite-scene nl-script nanite-console nanite-tools)
 
@@ -309,6 +309,50 @@ if(MSVC)
     target_compile_options(nl_sqlite3 PRIVATE /W3 /utf-8)
     target_compile_definitions(nl_sqlite3 PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+
+# ---- FOOT：crashrpt3 vendored（BSD-3-Clause；Windows 崩溃 minidump 报告）----
+# 静态库语义：CRASHRPT_STATIC → 公开头裸声明（VENDOR.md 修改项；上游只有 DLL
+# dllexport/dllimport 两种模式）。ATL 头（CComPtr）来自 vcvars 的 VCToolsInstallDir；
+# 消费方 exe 另链 atls.lib/rpcrt4/dbghelp（crashrpt 的实现依赖）。
+# 消费者：modules/football-viewer（--field 崩溃报告）与 nl-football（游戏 exe）。
+set(_CRASHRPT_SRC ${THIRDPARTY}/crashrpt3/src/crashrpt)
+add_library(nl_crashrpt STATIC
+    ${_CRASHRPT_SRC}/crashrpt.cpp
+    ${_CRASHRPT_SRC}/CrashRptApp.cpp
+    ${_CRASHRPT_SRC}/ErrorStack.cpp
+    ${_CRASHRPT_SRC}/MiniDumpCreator.cpp
+    ${_CRASHRPT_SRC}/SharedMemory.cpp
+    ${_CRASHRPT_SRC}/TestCrash.cpp
+    ${_CRASHRPT_SRC}/Utility.cpp
+    ${_CRASHRPT_SRC}/crashrpt_static.cpp
+)
+target_include_directories(nl_crashrpt
+    PUBLIC ${THIRDPARTY}/crashrpt3/include
+    PRIVATE ${_CRASHRPT_SRC} ${THIRDPARTY}/crashrpt3/3rdparty/nlohmann-3.12.0/include
+            "$ENV{VCToolsInstallDir}atlmfc/include")
+if(MSVC)
+    target_compile_options(nl_crashrpt PRIVATE /W3 /permissive- /utf-8)
+    target_compile_definitions(nl_crashrpt PRIVATE
+        CRASHRPT_STATIC NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+endif()
+
+# crashrptdump 辅助 exe（上游设计：崩溃后由外部进程附加写 dump——宿主进程已
+# 损坏时最可靠）。crInstall 要求它在宿主 exe 同目录，名字必须 crashrptdump<VER>.exe。
+# 经 SDK lib/<backend>/ 分发，游戏侧 post-build 拷到自家 exe 旁。
+add_executable(nl_crashrptdump WIN32 ${THIRDPARTY}/crashrpt3/src/crashrptdump/main.cpp)
+target_link_libraries(nl_crashrptdump PRIVATE nl_crashrpt dbghelp rpcrt4)
+if(MSVC)
+    target_compile_definitions(nl_crashrptdump PRIVATE
+        CRASHRPT_STATIC NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+    target_compile_options(nl_crashrptdump PRIVATE /W3 /utf-8)
+    target_link_libraries(nl_crashrptdump PRIVATE
+        "$ENV{VCToolsInstallDir}atlmfc/lib/x64/atls.lib")
+endif()
+# 名字必须与 crashrpt.h 的 CRASHRPT_VER 一致（CrashRptApp 自动解析 <name><VER>.exe）
+set(CRASHRPT_VER_OUTPUT 3100)
+set_target_properties(nl_crashrptdump PROPERTIES
+    OUTPUT_NAME "crashrptdump${CRASHRPT_VER_OUTPUT}"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # ---- P8 M-P0：Jolt Physics 5.3.1 vendored（纯 CPU，零图形 SDK / 零联网）----
 # 上游 Build/CMakeLists 作子目录接入；samples/tests 只在它是根项目时启用。

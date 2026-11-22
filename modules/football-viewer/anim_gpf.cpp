@@ -1,8 +1,8 @@
 // game/anim_gpf.cpp — FOOT G2：.anim 解析实现（口径见 anim_gpf.hpp）。
 
-#include "game/anim_gpf.hpp"
+#include "anim_gpf.hpp"
 
-#include "game/skeleton.hpp"
+#include "skeleton.hpp"
 
 #include <cstdio>
 #include <fstream>
