@@ -16134,317 +16134,6 @@
    ]
   },
   {
-   "id": "game-m0",
-   "label": "GAME M-GAME0",
-   "name": "最小可玩版：独立 game.exe 城市真闭环（Jolt 城市碰撞 + 撞击反馈）",
-   "tag": "game-m0",
-   "date": "2026-11-16",
-   "summary": "GAME-DEV-ORDER 第 7 步：新增独立 game/main.cpp（约 550 行），viewer 退回纯展示台回归基线零变动。消费 cg2-m0 city.scene.engine（150 box + 广州塔），中位数归一化坐标，物理层经 World::addCityBoxes（core 只加不改：ImpactState POD + 4 个 additive 方法）批量注册 Jolt 静态盒，chassis spawn 在无楼空位 (0,-35)；撞击判定要求对方在 chassisIds 白名单（消盒-盒伪事件）。玩家车以固定步长驱动，撞击反馈 = CameraTrauma 震屏 + AudioWorld 音效 + GAME_IMPACT 事件日志 + HUD。双 GPU 独显导出（NvOptimusEnablement/AmdPowerXpressRequestHighPerformance）修复新 exe 默认落 Intel 核显的启动崩溃。双后端基线实跑 rc=0 逐位一致：strength=4.7787 impulse=7167.9883 owner=113，基线 PNG 双后端 sha256 相同。",
-   "acceptance": [
-    "game selftest PASS（城市静态碰撞+撞击/GameClock/trauma 确定性）",
-    "phys-tools city-impact PASS（0 checks failed，双后端）：hits>0/owner 归属/clear 归零/双跑确定性",
-    "双后端 city drive rc=0 逐位一致：GAME_IMPACT strength=4.7787 impulse=7167.9883 owner=113；odometer_pos=(-0.00,0.86,-30.33)",
-    "基线 PNG 双后端 sha256 相同（c6c0fbbb…）；DX 复跑逐字节一致（run.bat seg5）",
-    "负向：scene 不存在 → exit 1 + loadCity failed 显式报错",
-    "冻结面：viewer/core 既有行为零改（core 仅 additive），viewer 回归基线零变动"
-   ],
-   "preview": "example/game-m0/game-street.png",
-   "exe": {
-    "dx12": "build/DX12/game.exe",
-    "vulkan": "build/VULKAN/game.exe"
-   },
-   "cases": [
-    {
-     "id": "selftest",
-     "name": "selftest：无头全链验证",
-     "kind": "tool",
-     "note": "无窗口无渲染器：Jolt 城市盒+z=8 撞墙撞击/GAME_IMPACT/trauma 确定性。",
-     "exe": {
-      "dx12": "build/DX12/game.exe",
-      "vulkan": "build/VULKAN/game.exe"
-     },
-     "args": [
-      "--selftest"
-     ],
-     "expectExit": 0,
-     "expectLog": "game-m0 selftest: PASS",
-     "command": "game.exe --selftest"
-    },
-    {
-     "id": "street",
-     "name": "城市驾驶基线（撞击反馈 + 截图）",
-     "kind": "image",
-     "note": "240 逻辑步全油门直线，第 8 渲染帧撞 OSM 板楼：震屏+音效+事件日志。双后端基线 PNG 逐位一致。",
-     "baselines": {
-      "dx12": "example/game-m0/game-street.png",
-      "vulkan": "example/game-m0/game-street-VULKAN.png"
-     },
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.engine",
-      "--screenshot",
-      "{out}",
-      "--screenshot-frame",
-      "8",
-      "--frames",
-      "16",
-      "--steps",
-      "240",
-      "--size",
-      "960x540",
-      "--seed",
-      "1"
-     ],
-     "expectExit": 0,
-     "expectLog": "GAME_IMPACT frame_hits=1 owner=113 strength=4.7787 impulse=7167.9883 pos=(87.16,4.50,3.28)",
-     "command": "game.exe --city example/cg2-m0 --screenshot <out.png> --screenshot-frame 8 --frames 16 --steps 240 --size 960x540 --seed 1"
-    },
-    {
-     "id": "negative",
-     "name": "负向：scene 目录不存在",
-     "kind": "tool",
-     "note": "scene 目录不存在在 resolve 期显式退出 2；loadCity 失败（json 损坏）才走 exit 1。",
-     "exe": {
-      "dx12": "build/DX12/game.exe",
-      "vulkan": "build/VULKAN/game.exe"
-     },
-     "args": [
-      "--city",
-      "nonexistent-dir"
-     ],
-     "expectExit": 2,
-     "expectLog": "game: scene not found",
-     "command": "game.exe --city nonexistent-dir"
-    }
-   ]
-  },
-  {
-   "id": "game-m1",
-   "label": "GAME M-GAME1",
-   "name": "AI 车流进 game.exe（TrafficCarSystem 接线 + 红绿灯，确定性逐位）",
-   "tag": "game-m1",
-   "date": "2026-11-17",
-   "summary": "M-GAME1：game.exe 按 viewer --traffic-city 同口径激活 AI 车流——car_* 实体挂 TrafficCarComponent，TrafficCarSystem（lane graph 500 lanes + A* 闭合 route 永续）+ initControl 红绿灯相位 + 401 盏 SignalLamp 摆件（signal_post.glb，tick 按相位写 tint 绿/黄/红）。game.exe 无 world.tick，接线=PostPhysics 组末尾 world.tick(kStep)；渲染=car 矩阵（roadnet 系减 cityCenter 平移）+ lamp tint 逐帧同步进 objects + updateEcsObjects。AI 车为运动学 sim（不进 Jolt，与玩家车穿过）——物理化挂 M-GAME2。--traffic 1 显式激活（缺省 0 保 M-GAME0 基线字节不动）；--cam free + --cam-at X Z（FreeCamera::setPose 静态俯视，验证取景）。双后端逐位一致：GAME_IMPACT strength=4.7787 不回归 + traffic odometer=128.53 ticks=240；基线 PNG 三向 sha256 相同（4918ff36…）。",
-   "acceptance": [
-    "双后端 rc=0：traffic ready cars=8 lanes=500 signal lamps=401 seed=12345",
-    "GAME_IMPACT 锚不回归（strength=4.7787 impulse=7167.9883 owner=113，与 M-GAME0 逐位同）",
-    "traffic odometer 双后端逐位一致（ticks=240 odometer=128.53 arrived=0），逐帧单调增",
-    "基线 PNG dx==vk==dup sha256 相同（4918ff36…）；街景灯色点可见（cg2-m0 同级夜景口径；车体可见性挂 M-GAME2）",
-    "--traffic 缺省 0：M-GAME0 卡 6/6 bytes 不回归",
-    "负向：--traffic 5 → exit 2"
-   ],
-   "preview": "example/game-m1/game-street.png",
-   "exe": {
-    "dx12": "build/DX12/game.exe",
-    "vulkan": "build/VULKAN/game.exe"
-   },
-   "cases": [
-    {
-     "id": "selftest",
-     "name": "selftest：无头全链验证（M-GAME0 保形）",
-     "kind": "tool",
-     "exe": {
-      "dx12": "build/DX12/game.exe",
-      "vulkan": "build/VULKAN/game.exe"
-     },
-     "args": [
-      "--selftest"
-     ],
-     "expectExit": 0,
-     "expectLog": "game-m0 selftest: PASS",
-     "command": "game.exe --selftest"
-    },
-    {
-     "id": "street-traffic",
-     "name": "AI 车流街景（撞击锚 + odometer 锚 + 截图）",
-     "kind": "image",
-     "note": "240 逻辑步全油门 + 车流同帧推进；取景=spawn 旁路口（node193）灯群。双后端基线 PNG 逐位一致。",
-     "baselines": {
-      "dx12": "example/game-m1/game-street.png",
-      "vulkan": "example/game-m1/game-street-VULKAN.png"
-     },
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.engine",
-      "--traffic",
-      "1",
-      "--cam",
-      "free",
-      "--cam-at",
-      "-9.5,-24.1",
-      "--dist",
-      "40",
-      "--pitch",
-      "-20",
-      "--yaw",
-      "0",
-      "--seed",
-      "1",
-      "--screenshot",
-      "{out}",
-      "--screenshot-frame",
-      "8",
-      "--frames",
-      "16",
-      "--steps",
-      "240",
-      "--size",
-      "960x540"
-     ],
-     "expectExit": 0,
-     "expectLog": "game-m1: traffic cars=8 lamps=401 ticks=240 odometer=128.53 arrived=0",
-     "command": "game.exe --city example/cg2-m0 --traffic 1 --cam free --cam-at -9.5,-24.1 --dist 40 --pitch -20 --yaw 0 --seed 1 --screenshot <out.png> --screenshot-frame 8 --frames 16 --steps 240 --size 960x540"
-    },
-    {
-     "id": "negative",
-     "name": "负向：--traffic 非法值",
-     "kind": "tool",
-     "exe": {
-      "dx12": "build/DX12/game.exe",
-      "vulkan": "build/VULKAN/game.exe"
-     },
-     "args": [
-      "--traffic",
-      "5"
-     ],
-     "expectExit": 2,
-     "command": "game.exe --traffic 5"
-    }
-   ]
-  },
-  {
-   "id": "game-m2",
-   "label": "GAME M-DEPTH0 + M-RD-LAYER",
-   "name": "远景深度/矩阵修正 + 真实路网分层立交（跨层 connector）",
-   "tag": "layer-m0",
-   "date": "2026-11-17",
-   "summary": "M-DEPTH0：远景近裁面自适应（dist>200 时 near=dist/64）+ mat4TRS 修正（R*S，原实现误为 S*R：轴对齐或均匀 scale 时等价所以历史基线从未暴露，一旦旋转+非均匀 scale 就把 56x7 的路面压成 27x66 横条，11521 块 slab 全场错位 → 航拍碎白虚线的真因，与深度精度无关）。M-RD-LAYER：OSM layer/bridge/tunnel 进 roadnet（节点 y=layer*7.0、节点身份含 layer、桥头 9 m 内跨层 connector），LaneGraph 折线带 y（弧长含 y，跨层 connector 平面可完全重合）+ 3D 吸附，车高跟随，slab 落层。",
-   "acceptance": [
-    "双后端 rc=0，objects=15275（真实场景 14257 实体 + ground/player）",
-    "航拍 2600 m 道路连续（mat4TRS 修正前为横条状白虚线）",
-    "分层数据：节点 y 八档 -21/-14/-7/0/+7/+14/+21/+28；350 对平面重合但异层节点保持分离（344 对已有 connector）",
-    "车道图 12886 lanes / 40122 links；跨城寻路 49 跳 5291 m，高程剖面 -7..+7；桥区短途终点高程 14.0",
-    "历史基线零漂：game-m0 6/6、game-m1 6/6、cg2-m0 8/8 全 bytes（city.scene.engine 零旋转实体）",
-    "ctest 184/184 双后端（mat4TRS 修正不破坏任何数学/动画断言）"
-   ],
-   "preview": "example/game-m2/game-aerial.png",
-   "exe": {
-    "dx12": "build/DX12/game.exe",
-    "vulkan": "build/VULKAN/game.exe"
-   },
-   "cases": [
-    {
-     "id": "selftest",
-     "name": "selftest：无头全链（分层路网 + 车流）",
-     "kind": "tool",
-     "exe": {
-      "dx12": "build/DX12/game.exe",
-      "vulkan": "build/VULKAN/game.exe"
-     },
-     "args": [
-      "--selftest"
-     ],
-     "expectExit": 0,
-     "expectLog": "game-m0 selftest: PASS",
-     "command": "game.exe --selftest"
-    },
-    {
-     "id": "aerial",
-     "name": "全城航拍（真实 OSM 路网 + 分层立交，2600 m）",
-     "kind": "image",
-     "note": "M-DEPTH0 验收：mat4TRS 的 R*S 修正后路面不再被压成横条，2600 m 处道路连续。M-RD-LAYER：slab y 分八档（-21..+28 m）。双后端各自基线（细长斜三角形在远处的光栅化边界差 16 px/maxDelta 377，属两后端规则差异，非确定性）。 [M-CLEANUP3: objects 锚 96360→86005，df3af4af real scene 楼群 infill 后 entities=86004+ground=86005，日志 city.scene.engine 为硬编码文本非死参数，像素基线亦过期（日志锚 FAIL 曾短路像素比对故未暴露；M-CLEANUP3 复验改锚后暴露 921337px/maxDelta216，landcover 重烘+夜景灯光致地面深蓝/建筑暖黄，几何一致）]",
-     "baselines": {
-      "dx12": "example/game-m2/game-aerial.png",
-      "vulkan": "example/game-m2/game-aerial-VULKAN.png"
-     },
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--cam",
-      "free",
-      "--weather-seed",
-      "7",
-      "--weather-t",
-      "200",
-      "--sky-bg",
-      "--ground",
-      "--size",
-      "1280x720",
-      "--screenshot",
-      "{out}",
-      "--cam-at",
-      "0,0",
-      "--dist",
-      "2600",
-      "--pitch",
-      "-55",
-      "--yaw",
-      "30",
-      "--frames",
-      "8"
-     ],
-     "expectExit": 0,
-     "expectLog": "objects=86005",
-     "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at 0,0 --dist 2600 ..."
-    },
-    {
-     "id": "interchange",
-     "name": "立交区俯瞰（分层桥面，420 m）",
-     "kind": "image",
-     "note": "M-RD-RENDER 渲染侧证据：高架桥面加厚 1.6 m（顶面保持不变）+ 每块桥面一根桥墩（方柱，地面到桥底）。桥墩不进 Jolt（game.exe 只注册 city_box_tier* 为静态盒），碰撞挂账。 [M-CLEANUP3: objects 锚 96360→86005，df3af4af real scene 楼群 infill 后 entities=86004+ground=86005，日志 city.scene.engine 为硬编码文本非死参数，像素基线亦过期（日志锚 FAIL 曾短路像素比对故未暴露；M-CLEANUP3 复验改锚后暴露 921337px/maxDelta216，landcover 重烘+夜景灯光致地面深蓝/建筑暖黄，几何一致）]",
-     "baselines": {
-      "dx12": "example/game-m2/game-interchange.png",
-      "vulkan": "example/game-m2/game-interchange-VULKAN.png"
-     },
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--cam",
-      "free",
-      "--weather-seed",
-      "7",
-      "--weather-t",
-      "200",
-      "--sky-bg",
-      "--ground",
-      "--size",
-      "1280x720",
-      "--screenshot",
-      "{out}",
-      "--cam-at",
-      "-1950,980",
-      "--dist",
-      "420",
-      "--pitch",
-      "-32",
-      "--yaw",
-      "55",
-      "--frames",
-      "6"
-     ],
-     "expectExit": 0,
-     "expectLog": "objects=86005",
-     "command": "game.exe --city example/cg2-m0 --roadnet roadnet.real.json --signals osm --cam free --cam-at -1950,980 --dist 420 ..."
-    }
-   ]
-  },
-  {
    "id": "ng1",
    "name": "城市虚拟几何材质扩容：材质槽 8 + landcover 大贴图 + 水面真几何 + 公路独立槽（M-NG0+M-NG1）",
    "tag": "ng-m1",
@@ -16505,362 +16194,6 @@
       "vulkan": "example/ng1/ng1-city-VULKAN.png"
      },
      "command": "viewer.exe --mode pulling --model city_gz_full.nmesh --dist 2600 --yaw 150 --pitch 55 --pivot -520,-17250 --screenshot <out.png>"
-    }
-   ]
-  },
-  {
-   "id": "mlane0",
-   "name": "多车道车道线 + AI 车扩容 100（M-LANE0）：多车道边分界虚线几何 + --traffic-cars 扩容",
-   "tag": "lane-m0",
-   "exe": {
-    "dx12": "build/DX12/game.exe",
-    "vulkan": "build/VULKAN/game.exe"
-   },
-   "cases": [
-    {
-     "id": "selftest",
-     "name": "selftest：无头全链（分层路网 + 车流）",
-     "kind": "tool",
-     "exe": {
-      "dx12": "build/DX12/game.exe",
-      "vulkan": "build/VULKAN/game.exe"
-     },
-     "args": [
-      "--selftest"
-     ],
-     "expectExit": 0,
-     "expectLog": "game-m0 selftest: PASS",
-     "command": "game.exe --selftest"
-    },
-    {
-     "id": "lane-flow",
-     "name": "edge2776 三车道路段夜景俯瞰：车道分界虚线 + 100 辆 AI 车同路网（45s 时刻）",
-     "kind": "image",
-     "note": "M-LANE0 渲染侧证据：roadnet.real.json 9234 边含 2 车道 2528 + 3 车道 562，lane_marks.py 按车道分界铺白虚线（3m 段/4.5m 空、宽 0.3m、Y_LIFT 0.35m，1545 条多车道物理路 123,880 tri 单合批 glb）；--traffic-cars 100 扩容 AI 车（纯运动学 lane-graph sim，seed 15087 车0 起点在 edge2776 lane4022）。注意条带三角形须俯视 CCW（glTF 正面约定），首版绕序俯视 CW 被 ECS model.slang cull back 全吃（夜景/白天均 0 像素）——绕序翻转后可见。",
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--traffic",
-      "1",
-      "--traffic-cars",
-      "100",
-      "--traffic-seed",
-      "15087",
-      "--cam",
-      "free",
-      "--cam-at",
-      "-552.8,3408.8",
-      "--dist",
-      "220",
-      "--pitch",
-      "-72",
-      "--yaw",
-      "0",
-      "--seed",
-      "1",
-      "--size",
-      "1280x720",
-      "--screenshot",
-      "{out}",
-      "--screenshot-frame",
-      "6",
-      "--frames",
-      "8",
-      "--steps",
-      "240"
-     ],
-     "expectExit": 0,
-     "expectLog": "traffic ready: cars=108 lanes=12886",
-     "baselines": {
-      "dx12": "example/mlane0/lane-flow.png",
-      "vulkan": "example/mlane0/lane-flow-VULKAN.png"
-     },
-     "command": "game.exe --traffic 1 --traffic-cars 100 --traffic-seed 15087 --cam free --cam-at -552.8,3408.8 --dist 220 --pitch -72 ..."
-    }
-   ]
-  },
-  {
-   "id": "pip0",
-   "name": "预设镜头 + 固定机位画中画（M-GAME2）：--preset N 一键机位切换（键 1~4）+ --pip N 画中画（键 5~8，右上角 1/4 贴片，mirror 平行第二槽位，每 4 帧节流重画）",
-   "tag": "pip-m0",
-   "exe": {
-    "dx12": "build/DX12/game.exe",
-    "vulkan": "build/VULKAN/game.exe"
-   },
-   "cases": [
-    {
-     "id": "selftest",
-     "name": "selftest：无头全链（分层路网 + 车流）",
-     "kind": "tool",
-     "exe": {
-      "dx12": "build/DX12/game.exe",
-      "vulkan": "build/VULKAN/game.exe"
-     },
-     "args": [
-      "--selftest"
-     ],
-     "expectExit": 0,
-     "expectLog": "game-m0 selftest: PASS",
-     "command": "game.exe --selftest"
-    },
-    {
-     "id": "preset-aerial",
-     "name": "预设镜头 1：高空全景（2600m 俯瞰路网+楼群；--preset 1 / 键 1）",
-     "kind": "image",
-     "note": "M-GAME2 渲染侧证据：机位表 kCamPresets（渲染空间=loadCity 减 cityCenter (555.78,-3437.80) 后）。机位 1/2/3 坐标复用 game-m2/m2/mlane0 卡已实拍验证值；机位 4 = CBD 南望实测。键位 1~4 主镜头切换（rawKeyDown 只读边沿）、5~8 PiP 开关；HUD mode 行带机位名。注意：广州塔 entity 渲染缺失为 M-CG1/CG2 遗留 bug（batch 44178 tri 已上传 GPU 但实例不显示），本轮挂账未修。",
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--weather-seed",
-      "7",
-      "--weather-t",
-      "200",
-      "--sky-bg",
-      "--ground",
-      "--size",
-      "1280x720",
-      "--frames",
-      "8",
-      "--steps",
-      "240",
-      "--cam",
-      "chase",
-      "--preset",
-      "1",
-      "--screenshot",
-      "{out}"
-     ],
-     "expectExit": 0,
-     "expectLog": "screenshot written",
-     "baselines": {
-      "dx12": "example/pip0/preset1.png",
-      "vulkan": "example/pip0/preset1-VULKAN.png"
-     },
-     "command": "game.exe --preset 1 --weather-seed 7 ... --screenshot {out}"
-    },
-    {
-     "id": "preset-cbd",
-     "name": "预设镜头 4：CBD 南望（180m 高朝北看珠江新城天际线；--preset 4 / 键 4）",
-     "kind": "image",
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--weather-seed",
-      "7",
-      "--weather-t",
-      "200",
-      "--sky-bg",
-      "--ground",
-      "--size",
-      "1280x720",
-      "--frames",
-      "8",
-      "--steps",
-      "240",
-      "--cam",
-      "chase",
-      "--preset",
-      "4",
-      "--screenshot",
-      "{out}"
-     ],
-     "expectExit": 0,
-     "expectLog": "screenshot written",
-     "baselines": {
-      "dx12": "example/pip0/preset4.png",
-      "vulkan": "example/pip0/preset4-VULKAN.png"
-     },
-     "command": "game.exe --preset 4 --weather-seed 7 ... --screenshot {out}"
-    },
-    {
-     "id": "pip-panel",
-     "name": "画中画验证：全景主镜头（机位 1）+ 右上角 2 号机位俯瞰贴片（--pip 2 / 键 6）",
-     "kind": "image",
-     "note": "M-GAME2 渲染器侧：Scene::drawPip/presentPip 与 mirror 平行的第二槽位（独立半分辨率 RGBA32F+D32 RT，复用 pipelineSceneBack_ + rt.psmirror 呈现），FrameParams pipEnable=false 缺省整块不进（既有基线逐字节不变）；RT 每 4 帧重画（skip 帧仍 beginTracking 保状态口径）；贴片右上角 1/4（mirror 占右下不冲突）；shutdownPip 进 shutdown 清单（S15 UAF 纪律）。",
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--weather-seed",
-      "7",
-      "--weather-t",
-      "200",
-      "--sky-bg",
-      "--ground",
-      "--size",
-      "1280x720",
-      "--frames",
-      "8",
-      "--steps",
-      "240",
-      "--cam",
-      "chase",
-      "--preset",
-      "1",
-      "--pip",
-      "2",
-      "--screenshot",
-      "{out}"
-     ],
-     "expectExit": 0,
-     "expectLog": "screenshot written",
-     "baselines": {
-      "dx12": "example/pip0/pip-demo.png",
-      "vulkan": "example/pip0/pip-demo-VULKAN.png"
-     },
-     "command": "game.exe --preset 1 --pip 2 --weather-seed 7 ... --screenshot {out}"
-    }
-   ]
-  },
-  {
-   "id": "rdr0",
-   "name": "渲染链统一（M-RD-RENDER）：game --nanite-city 静态城并 viewer nanite pulling 链，ECS 只画动态；fp.eye/雾 clamp/空间还原三根因修复",
-   "tag": "rd-render-m0",
-   "exe": {
-    "dx12": "build/DX12/game.exe",
-    "vulkan": "build/VULKAN/game.exe"
-   },
-   "cases": [
-    {
-     "id": "nanite-aerial",
-     "name": "混合链·高空全景（2600m/-55°）：nanite 静态城 + ECS 车流同帧，雾程内全城清晰（楼群/河涌/绿地/路网）",
-     "kind": "image",
-     "note": "M-RD-RENDER 渲染链统一：--nanite-city 开混合渲染——静态城（city_box/road_slab/terrain/canton_tower，86010→10 objects）走 viewer 同一条 nanite pulling 链（visRaster 簇光栅 + matResolve resolve），ECS 只画动态实体（车/玩家/灯/车道线），共享 HDR+深度。fp.eye 修复（此前从未赋值=原点，雾/高光全错）、naniteEyeShift=cityCenter−naniteOrigin（matResolve worldPos 为 nmesh 空间）、sky.slangh heightFog τ 双向 clamp±20（原 min(a*L,20) 缺下界：俯视 a*L=-数百→exp(+410)=Inf→T≡0 全帧吞雾）。drawNaniteStatic 覆写共享 volatile CB（b0 MVP/b1 light），ECS batch 前还原 params 口径。SV_Depth（ECS 遮挡）方案已回退挂账：DXIL 签名变化使 matResolve 全帧哑火，教训=shader 签名改动必跑 pulling 对照。挂账：pulling segfault 退出崩溃（s7.1 4 FAIL，先在）、ECS 遮挡待新方案。",
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--day",
-      "--sky-bg",
-      "--ground",
-      "--nanite-city",
-      "city_gz_full.nmesh",
-      "--size",
-      "1280x720",
-      "--frames",
-      "8",
-      "--steps",
-      "240",
-      "--cam",
-      "chase",
-      "--preset",
-      "1",
-      "--screenshot",
-      "{out}"
-     ],
-     "expectExit": 0,
-     "expectLog": "screenshot written",
-     "baselines": {
-      "dx12": "example/rdr0/cam1.png",
-      "vulkan": "example/rdr0/cam1-VULKAN.png"
-     },
-     "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 1 ... --screenshot {out}"
-    },
-    {
-     "id": "nanite-plaza",
-     "name": "混合链·花城广场俯瞰（220m/-72°）：贴图楼群足迹+绿地公园+珠江蓝带",
-     "kind": "image",
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--day",
-      "--sky-bg",
-      "--ground",
-      "--nanite-city",
-      "city_gz_full.nmesh",
-      "--size",
-      "1280x720",
-      "--frames",
-      "8",
-      "--steps",
-      "240",
-      "--cam",
-      "chase",
-      "--preset",
-      "2",
-      "--screenshot",
-      "{out}"
-     ],
-     "expectExit": 0,
-     "expectLog": "screenshot written",
-     "baselines": {
-      "dx12": "example/rdr0/cam2.png",
-      "vulkan": "example/rdr0/cam2-VULKAN.png"
-     },
-     "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 2 ... --screenshot {out}"
-    },
-    {
-     "id": "nanite-street",
-     "name": "混合链·街景：近景贴图立面 + ECS 动态车流遮挡关系",
-     "kind": "image",
-     "args": [
-      "--city",
-      "{root}/example/cg2-m0",
-      "--city-scene",
-      "city.scene.real.engine",
-      "--roadnet",
-      "roadnet.real.json",
-      "--signals",
-      "osm",
-      "--day",
-      "--sky-bg",
-      "--ground",
-      "--nanite-city",
-      "city_gz_full.nmesh",
-      "--size",
-      "1280x720",
-      "--frames",
-      "8",
-      "--steps",
-      "240",
-      "--cam",
-      "chase",
-      "--preset",
-      "3",
-      "--screenshot",
-      "{out}"
-     ],
-     "expectExit": 0,
-     "expectLog": "screenshot written",
-     "baselines": {
-      "dx12": "example/rdr0/cam3.png",
-      "vulkan": "example/rdr0/cam3-VULKAN.png"
-     },
-     "command": "game.exe --day --nanite-city city_gz_full.nmesh --preset 3 ... --screenshot {out}"
     }
    ]
   },
@@ -17082,6 +16415,240 @@
      ],
      "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --cull back --shading toon --outline-clip 0.02",
      "script": "example/toon/run.bat outlineclip"
+    }
+   ]
+  },
+  {
+   "id": "asg-m0",
+   "label": "asg-m0",
+   "name": "ASG 一期：toon ramp LUT + 暗部偏色 + 描边色 + 阴影硬件 PCF（对标鸣潮轨 M-ASG0）",
+   "tag": "asg-m0",
+   "date": "2026-11-22",
+   "summary": "对标鸣潮轨一期（docs/s0/ASG-PLAN.md，2026-11-22 拍板三期推进；B 类穿插项不建 track）。四件套全旗标门控缺省关、既有 bytes 基线保形：①--toon-ramp raw N×RGBA8 LUT（psMain t5 整数 Load，双后端逐位一致，LUT 优先于 --toon-soft）；②--toon-tint r,g,b[,s] 暗部偏色（b1.toonParams.yzw + toonP2.x，暗档权重 1-rampGray）；③--outline-color r,g,b 描边色（outline 专用 16B volatile CB b1 槽，先写后绑）；④--shadow-hw 硬件比较 PCF（DX12 编译树 -DNL_TOON_HW_PCF + s1 比较采样器 3×3 双线性比较核；Vulkan R32F 不支持 dref 采样 → 自动回落手工 3×3，b2.params.w 旗标下发）。b1 LightConstants 96→112B 尾部追加（前缀子集合法）。计划页勘误：psScene 无 shading mode 分支——广州城切卡通挪二期 M-ASG1（用户拍板）。",
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "acceptance": [
+    "缺省关保形：不带新旗标既有基线逐字节一致（--only toon 14/14 bytes + ecs-e1b 阴影 bytes 不变），selftest 产物 180/180",
+    "--toon-ramp LUT 双后端 deviceErrors=0；ramp-legacy.ramp（旧三段 8bit 量化复刻）与硬编码档视觉等价（量化差属预期，新卡 near 档）",
+    "--toon-tint 暗档偏冷色、亮档恒等；--outline-color 描边变红；--shadow-hw DX12 阴影缘变软、Vulkan 输出与手工 3×3 逐字节一致（回落验证）",
+    "model.slang 单源出 SPIR-V + DXIL；NL_TOON_HW_PCF 仅进 DX12 树 model.pscene DXIL（SPIR-V 产物无 s1 槽，绑定面布局同分支）",
+    "Scene 新增 GPU 对象（toonRampTex_/outlineColorCB_/shadowCmpSampler_）全进 shutdown 清单（UAF 纪律）；kStage 保持 S8.3 不 bump"
+   ],
+   "cases": [
+    {
+     "id": "asg0ramp",
+     "name": "toon ramp LUT（艺术双档曲线 0.30/0.75→0.28/0.62/1.0）",
+     "kind": "pair",
+     "note": "--toon-ramp raw 256×RGBA8，整数 Load 采样无采样器状态（双后端逐位一致）；LUT 优先于 --toon-soft（LUT 模式不消费软过渡）。LUT 亮度分布与旧三段不同属预期。ramp 资产 tools/gen_ramp.py 生成。",
+     "baselines": {
+      "dx12": "example/asg-m0/asg0ramp-dx12.png",
+      "vulkan": "example/asg-m0/asg0ramp-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--cull",
+      "back",
+      "--shading",
+      "toon",
+      "--toon-ramp",
+      "{root}/example/asg-m0/ramp-default.ramp"
+     ],
+     "command": "viewer.exe --shading toon --toon-ramp <root>/example/asg-m0/ramp-default.ramp",
+     "script": "example/asg-m0/run.bat asg0ramp"
+    },
+    {
+     "id": "asg0legacy",
+     "name": "toon ramp LUT（旧三段 8bit 量化复刻，与硬编码档等价性证据）",
+     "kind": "pair",
+     "note": "ramp-legacy.ramp = 硬编码 0.35/0.70/1.0 三段的 8bit 量化复刻——LUT 路径输出应与不传旗标的 toon 基线视觉等价（量化差 ≤1/255 属预期，new 卡 near 档）。这条是『LUT 机制正确性』的 A/B 证据。",
+     "baselines": {
+      "dx12": "example/asg-m0/asg0legacy-dx12.png",
+      "vulkan": "example/asg-m0/asg0legacy-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--cull",
+      "back",
+      "--shading",
+      "toon",
+      "--toon-ramp",
+      "{root}/example/asg-m0/ramp-legacy.ramp"
+     ],
+     "command": "viewer.exe --shading toon --toon-ramp <root>/example/asg-m0/ramp-legacy.ramp",
+     "script": "example/asg-m0/run.bat asg0legacy"
+    },
+    {
+     "id": "asg0tint",
+     "name": "toon 暗部偏色（冷色暗部 0.55,0.62,0.85 强度 0.8）",
+     "kind": "pair",
+     "note": "暗部权重 darkW=1-rampGray：暗档全额偏色、亮档恒等；shadeTint=lerp(1,tintCol,darkW)。强度 0 时乘 1 精确保形（IEEE）。二次元冷色暗部风格（鸣潮同款）。",
+     "baselines": {
+      "dx12": "example/asg-m0/asg0tint-dx12.png",
+      "vulkan": "example/asg-m0/asg0tint-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--cull",
+      "back",
+      "--shading",
+      "toon",
+      "--toon-tint",
+      "0.55,0.62,0.85,0.8"
+     ],
+     "command": "viewer.exe --shading toon --toon-tint 0.55,0.62,0.85,0.8",
+     "script": "example/asg-m0/run.bat asg0tint"
+    },
+    {
+     "id": "asg0ocolor",
+     "name": "描边色（--outline-color 0.85,0.25,0.2 红 + 等屏宽壳）",
+     "kind": "pair",
+     "note": "outline 专用 16B volatile CB（b1 槽，per-entry 编译与 LightConstants 同槽不同布局——t1/vsCull 先例）；CPU 每帧先写后绑。缺省 0.05,0.05,0.05 = tag toon 写死值（bytes 保形）。",
+     "baselines": {
+      "dx12": "example/asg-m0/asg0ocolor-dx12.png",
+      "vulkan": "example/asg-m0/asg0ocolor-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--cull",
+      "back",
+      "--shading",
+      "toon",
+      "--outline-clip",
+      "0.02",
+      "--outline-color",
+      "0.85,0.25,0.2"
+     ],
+     "command": "viewer.exe --shading toon --outline-clip 0.02 --outline-color 0.85,0.25,0.2",
+     "script": "example/asg-m0/run.bat asg0ocolor"
+    },
+    {
+     "id": "asg0shwhw",
+     "name": "ECS 阴影硬件比较 PCF（--shadow-hw，DX12 生效 / Vulkan 回落）",
+     "kind": "pair",
+     "note": "DX12：s1 比较采样器（双线性比较=HW PCF 2×2 核/每 tap，bevy 口径）3×3 tap → 缘更连续柔和；Vulkan：R32F MIN 混合图 dref 采样不支持 → b2.params.w=0 回落手工 3×3（输出应与 ecs-e1b/shadow 基线 bytes 一致——回落保形证据）。",
+     "baselines": {
+      "dx12": "example/asg-m0/asg0shwhw-dx12.png",
+      "vulkan": "example/asg-m0/asg0shwhw-vulkan.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--shadow-hw"
+     ],
+     "command": "viewer.exe --scene ecs-e1b-shadow.scene --shadow-hw",
+     "script": "example/asg-m0/run.bat asg0shwhw"
+    },
+    {
+     "id": "asg0combo",
+     "name": "M-ASG0 全旗标组合（LUT + 偏色 + 红描边）",
+     "kind": "pair",
+     "note": "三小项同开：LUT 色阶 × 冷色暗部 × 红等屏宽描边——『对标鸣潮角色观感』的组合验收帧。",
+     "baselines": {
+      "dx12": "example/asg-m0/asg0combo-dx12.png",
+      "vulkan": "example/asg-m0/asg0combo-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--cull",
+      "back",
+      "--shading",
+      "toon",
+      "--toon-ramp",
+      "{root}/example/asg-m0/ramp-default.ramp",
+      "--toon-tint",
+      "0.55,0.62,0.85,0.8",
+      "--outline-clip",
+      "0.02",
+      "--outline-color",
+      "0.85,0.25,0.2"
+     ],
+     "command": "viewer.exe --shading toon --toon-ramp ... --toon-tint 0.55,0.62,0.85,0.8 --outline-clip 0.02 --outline-color 0.85,0.25,0.2",
+     "script": "example/asg-m0/run.bat asg0combo"
+    },
+    {
+     "id": "asg0selftest",
+     "name": "selftest（产物 180/180，kStage=S8.3 不 bump）",
+     "kind": "selftest",
+     "note": "无新 shader 入口（kArtifacts 180 不变）；FrameParams 新字段全缺省关（POD 缺省校验照旧）。LightConstants 112B static_assert 编译期锁。",
+     "args": [
+      "--selftest"
+     ],
+     "expectLog": "SELFTEST PASS",
+     "command": "viewer.exe --selftest",
+     "script": "example/asg-m0/run.bat asg0selftest"
     }
    ]
   }

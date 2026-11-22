@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""nl-engine 打包脚本（发版用）。
+"""nl-engine 打包脚本（发版用 + 游戏开发 SDK 包）。
 
-用法（当前只写不跑，跑包需用户明确指令）：
+用法（默认发版快照模式；--sdk 走游戏定制 SDK 包，跑包需用户明确指令）：
     python tools/package.py                       # 默认：bin + shaders + assets + licenses -> out/package/<name>/
     python tools/package.py --zip                 # 额外产出 zip
     python tools/package.py --with-example        # 附带 example/ 截图基线（约 128M）
     python tools/package.py --no-assets           # 不带 assets（包从 516M 降到几 MB）
     python tools/package.py --backend dx12        # 只带一个后端（默认 both）
 
-包结构：
+    python tools/package.py --sdk --backend dx12 \
+        --manifest <游戏仓>/packaging.json [--out <dir>]   # 游戏 SDK 包
+
+发版快照包结构：
     <name>/
       bin/DX12/*.exe            # build/DX12 编译产物
       bin/VULKAN/*.exe          # build/VULKAN 编译产物
@@ -19,6 +22,22 @@
       THIRD-PARTY-NOTICES.txt   # 汇总 thirdparty/*/LICENSE*（发版硬要求）
       MANIFEST.json             # 版本/commit/时间/exe sha256 清单
       README-PACKAGE.txt        # 包说明（B1 可重定位布局说明）
+
+SDK 包（--sdk，拍板 2026-11-22：一游戏一 exe + 游戏消费引擎打包产物）：
+    模型 = 默认只带基础库 + manifest.modules 按需添加模块/第三方库。
+    manifest（游戏仓自持 packaging.json）按游戏类型定制打包内容——
+      game             游戏名（包名/文档用）
+      header_roots     公共头根（默认 core/include、renderer/include）
+      modules          按需模块（physics/audio/nav/meshing/net/jobs，见 SDK_MODULES）
+      extra_libs       逃生舱：未入表库直接点名（build 树相对路径）
+      extra_includes   追加 thirdparty 头目录
+      header_files     追加单文件头 [src, dst]
+      vulkan_replace   VULKAN 后端换库映射（如 nvrhi_d3d12 -> nvrhi_vk）
+      shaders          "all" 或产物前缀白名单
+      assets           运行期资产 [{src, dst}]（repo 相对 -> 包内相对）
+    包结构：
+      <out>/include/...  lib/*.lib  shaders/<BE>/  assets/...
+      PACKAGE.md         内容清单 + 消费口径（含引擎 commit）
 
 已知架构事实（B1 拍板 2026-11-15 落地后）：
   nl/core/paths.cpp 双层解析 —— exe 相对目录优先（本包布局：
@@ -190,6 +209,217 @@ def write_readme(pkg_dir: Path, backends: list, with_assets: bool,
         "\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+# ---- SDK 包（--sdk，拍板 2026-11-22：一游戏一 exe，游戏消费引擎打包产物）----
+# 模型：默认只带基础库；模块（子系统）与第三方库按 manifest.modules 按需添加。
+
+# 基础库（任何游戏都要；nl_renderer 单体库的 imgui/rmlui/freetype 对象是链接
+# 闭包实证必需——game.exe 三次链接迭代确认，与 viewer/game 引擎内链接同口径）
+SDK_BASE_LIBS = [
+    "nl_renderer.lib",
+    "nl_core.lib",
+    "thirdparty/nvrhi/nvrhi.lib",
+    "thirdparty/nvrhi/nvrhi_d3d12.lib",     # VULKAN 后端经 vulkan_replace 换 nvrhi_vk
+    "nl_spdlog.lib",
+    "nl_imgui.lib",
+    "nl_imgui_node_editor.lib",
+    "nl_rmlui.lib",
+    "nl_freetype.lib",
+    "thirdparty/glfw/src/glfw3.lib",
+    "DirectX-Headers.lib",
+    "DirectX-Guids.lib",
+]
+SDK_BASE_INCLUDES = [
+    "thirdparty/tinygltf",                  # json.hpp 平铺（Component.hpp 序列化面）
+    "thirdparty/glfw/include",              # nl/core/window.hpp #include <GLFW/glfw3.h>
+]
+SDK_BASE_HEADER_FILES = [
+    ["thirdparty/nlohmann/json.hpp", "nlohmann/json.hpp"],  # main.cpp <nlohmann/json.hpp>
+]
+# 按需模块：manifest.modules 点名才进包（模块名 -> 追加 libs / extra_includes）
+SDK_MODULES = {
+    "physics": {"libs": ["thirdparty/jolt/Build/Jolt.lib"]},        # nl/physics
+    "audio":   {"libs": ["nl_miniaudio.lib"]},                      # nl/audio
+    "nav":     {"libs": ["thirdparty/recastnavigation/nl_recast.lib"]},  # nl/nav
+    "meshing": {"libs": ["thirdparty/metis/nl_metis.lib"]},         # LOD 聚组（仅烘焙用 METIS）
+    "net":     {"libs": ["thirdparty/enet/nl_enet.lib"]},           # nl/net
+    "jobs":    {"extra_includes": ["thirdparty/taskflow"]},         # nl/core/jobgraph.hpp
+}
+
+
+def load_sdk_manifest(path: Path) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        print(f"[package] ERROR: manifest 不可读 {path}: {e}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        m = json.loads(text)
+    except json.JSONDecodeError as e:
+        print(f"[package] ERROR: manifest JSON 语法错误 {path}: {e}", file=sys.stderr)
+        sys.exit(2)
+    if "game" not in m:
+        print("[package] ERROR: manifest 缺必填键: game", file=sys.stderr)
+        sys.exit(2)
+    unknown = [x for x in m.get("modules", []) if x not in SDK_MODULES]
+    if unknown:
+        print(f"[package] ERROR: 未知模块 {unknown}（可用：{sorted(SDK_MODULES)}）",
+              file=sys.stderr)
+        sys.exit(2)
+    return m
+
+
+def sdk_libs_and_includes(manifest: dict, backend: str):
+    """基础闭包 + 按需模块展开；返回 (libs, extra_includes)。"""
+    libs = list(SDK_BASE_LIBS)
+    extra_includes = list(SDK_BASE_INCLUDES)
+    for mod in manifest.get("modules", []):
+        spec = SDK_MODULES[mod]
+        libs.extend(spec.get("libs", []))
+        extra_includes.extend(spec.get("extra_includes", []))
+    libs.extend(manifest.get("extra_libs", []))       # 逃生舱：定制库直接点名
+    extra_includes.extend(manifest.get("extra_includes", []))
+    if backend == "VULKAN":
+        # 内置换库规则（manifest.vulkan_replace 可追加覆盖）
+        replace = {"thirdparty/nvrhi/nvrhi_d3d12.lib":
+                   "thirdparty/nvrhi/nvrhi_vk.lib"}
+        replace.update(manifest.get("vulkan_replace", {}))
+        libs = [replace.get(x, x) for x in libs]
+    return libs, extra_includes
+
+
+def sdk_plan(manifest: dict, root: Path, build_dir: Path, backend: str):
+    """产出 [(src_abs, dst_rel, kind)] 计划；缺文件一次性报齐（fail-fast）。"""
+    plan, missing = [], []
+    libs, extra_includes = sdk_libs_and_includes(manifest, backend)
+
+    def plan_tree(src: Path, dst: Path, kind: str) -> None:
+        if not src.is_dir():
+            missing.append(f"{kind}: {src}")
+            return
+        files = [p for p in src.rglob("*") if p.is_file()]
+        if not files:
+            missing.append(f"{kind}: {src} (空目录)")
+            return
+        for f in files:
+            plan.append((f, dst / f.relative_to(src), kind))
+
+    inc_root = Path("include")
+    # 1) 公共头根（两棵 nl/ 树内容合并进 include/）
+    for rel in manifest["header_roots"]:
+        plan_tree(root / rel, inc_root, f"header[{rel}]")
+    # 2) thirdparty 头目录（名字恰为 "include" 的目录用父名落位）
+    for rel in extra_includes:
+        src = root / rel
+        name = src.name if src.name != "include" else src.parent.name
+        plan_tree(src, inc_root / name, f"extra_include[{rel}]")
+    # 3) 单文件头 [src, dst]（基础 nlohmann + manifest.header_files 追加）
+    header_files = list(SDK_BASE_HEADER_FILES) + manifest.get("header_files", [])
+    for item in header_files:
+        src = root / item[0]
+        if src.is_file():
+            plan.append((src, inc_root / item[1], f"header_file[{item[0]}]"))
+        else:
+            missing.append(f"header_file: {src}")
+    # 4) 静态库闭包
+    for rel in libs:
+        src = build_dir / rel
+        if src.is_file():
+            plan.append((src, Path("lib") / Path(rel).name, f"lib[{rel}]"))
+        else:
+            missing.append(f"lib: {src}")
+    # 5) 字节码：build/<backend>/shaders -> shaders/<backend>/
+    sh = manifest.get("shaders", "all")
+    sh_src = build_dir / "shaders"
+    if not sh_src.is_dir():
+        missing.append(f"shaders: {sh_src}")
+    elif sh == "all":
+        plan_tree(sh_src, Path("shaders") / backend, "shaders")
+    else:
+        files = [p for p in sh_src.iterdir() if p.is_file()]
+        if not files:
+            missing.append(f"shaders: {sh_src} (空目录)")
+        for f in files:
+            if any(f.name.startswith(p + ".") for p in sh):
+                plan.append((f, Path("shaders") / backend / f.name, "shaders"))
+    # 6) 运行期资产（按游戏类型定制）
+    for item in manifest.get("assets", []):
+        src = root / item["src"]
+        if src.is_dir():
+            plan_tree(src, Path(item["dst"]), f"asset[{item['src']}]")
+        elif src.is_file():
+            plan.append((src, Path(item["dst"]), f"asset[{item['src']}]"))
+        else:
+            missing.append(f"asset: {src}")
+    return plan, missing
+
+
+def package_sdk(args) -> int:
+    be = args.backend
+    if be == "both":
+        print("[package] ERROR: --sdk 需要单后端 --backend dx12|vulkan",
+              file=sys.stderr)
+        return 2
+    backend = be.upper()
+    manifest_path = Path(args.manifest).resolve()
+    manifest = load_sdk_manifest(manifest_path)
+    build_dir = Path(args.build_dir).resolve() if args.build_dir \
+        else BUILD_DIR / backend
+    out = Path(args.out).resolve() if args.out \
+        else OUT_ROOT / f"nl-engine-sdk-{manifest['game']}-{backend}"
+
+    errors = []
+    if not build_dir.is_dir():
+        errors.append(f"缺构建树 {build_dir}（先跑 scripts/build-m0.2.bat {backend}）")
+    if errors:
+        for e in errors:
+            print(f"[package] ERROR: {e}", file=sys.stderr)
+        return 2
+
+    plan, missing = sdk_plan(manifest, REPO_ROOT, build_dir, backend)
+    if missing:
+        print(f"[package] ERROR: 缺文件/空目录 {len(missing)} 项"
+              f"（未写任何字节）：", file=sys.stderr)
+        for e in missing:
+            print(f"  - {e}", file=sys.stderr)
+        return 2
+
+    if out.exists():
+        print(f"[package] 目标已存在，先清理：{out}")
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+
+    counts = {}
+    for src, dst, kind in plan:
+        dst_abs = out / dst
+        dst_abs.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst_abs)
+        counts[kind.split("[")[0]] = counts.get(kind.split("[")[0], 0) + 1
+
+    total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
+    commit = git_commit()
+    (out / "PACKAGE.md").write_text(
+        f"# nl-engine SDK 包（{backend} / {manifest['game']}）\n\n"
+        f"- 引擎 commit: `{commit}`\n"
+        f"- 后端: {backend}\n"
+        f"- manifest: {manifest_path}\n"
+        f"- 文件数: {len(plan)}（{counts}）\n"
+        f"- 总大小: {total / 1024 / 1024:.1f} MiB\n\n"
+        f"## 消费口径\n\n"
+        f"- 头: `include/`（nl/ 公开树 + thirdparty 头，CMake 加对应子目录）\n"
+        f"- 库: `lib/`（闭包见 manifest libs；VULKAN 后端经 vulkan_replace 换库）\n"
+        f"- 字节码: `shaders/{backend}/`（游戏 exe 放包内 `bin/{backend}/` 时\n"
+        f"  nl::core::paths 自动解析 `../shaders/{backend}`；开发树布局由\n"
+        f"  游戏侧把 `shaders/{backend}` 同步到 exe 两级上级的 `shaders/{backend}`）\n"
+        f"- 资产: `assets/`（manifest 点名，按游戏类型定制）\n",
+        encoding="utf-8", newline="\n")
+
+    print(f"[package] SDK 包 = {out}")
+    print(f"[package] 文件 {len(plan)}（{counts}）大小 {total / 1024 / 1024:.1f} MiB"
+          f" commit={commit[:8]}")
+    print("[package] 完成")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="nl-engine 打包脚本（快照归档）")
     ap.add_argument("--version", default=None, help="包名后缀，默认 git describe")
@@ -200,7 +430,19 @@ def main() -> int:
     ap.add_argument("--with-example", action="store_true",
                     help="附带 example/ 截图基线（约 128M）")
     ap.add_argument("--zip", action="store_true", help="额外产出 zip")
+    ap.add_argument("--sdk", action="store_true",
+                    help="游戏开发 SDK 包模式（需 --manifest，单后端）")
+    ap.add_argument("--manifest", default=None,
+                    help="游戏仓的打包清单 JSON（--sdk 必填）")
+    ap.add_argument("--build-dir", default=None,
+                    help="SDK 模式构建树覆盖（默认 build/<backend>；如 build/DX12-sdkpkg）")
     args = ap.parse_args()
+
+    if args.sdk:
+        if not args.manifest:
+            print("[package] ERROR: --sdk 需要 --manifest", file=sys.stderr)
+            return 2
+        return package_sdk(args)
 
     version = args.version or git_describe()
     out_root = Path(args.out) if args.out else OUT_ROOT

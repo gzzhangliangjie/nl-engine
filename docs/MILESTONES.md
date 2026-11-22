@@ -4633,3 +4633,21 @@
 **完成情况**：改布局类头（scene.hpp/renderer.hpp）→ 删两树全部 .obj 全量重编（r7，DX12 rc=0/VULKAN rc=0）；selftest 双后端 16/16；新基线 toonsoft/outlineclip 双后端各 1px/Δ1（near 档环境级噪声，与 pbr/toon 同类）；**regression --only toon 14/14 全 bytes**（旧 4 卡逐字节保形实锤缺省零波及）；showcase --check exit 0；全量总闸 r2 在 1176/1286 异常中止（闸进程中断，非用例 FAIL）→ r3 跑完 1286 用例 42 FAIL（全 STALL 超时类，随机子集与 r2 不同）→ 22 用例逐条复验 19 绿 + 残留 3 个 STALL 补验全绿 = **实质 1286/1286 全绿**。STALL 波根因疑瞬时系统负载（复验期实测机器空载 7.5% CPU/15.7GB 空闲），非产品回归。
 
 **踩坑**：全量闸复验注意 `--only` 多值不叠加（后者覆盖，只跑最后一个）——多卡复验必须循环单发；STALL 检测（90s kill + gate continues）是闸门自带的负载保护，FAIL 里 `退出码 -1（超时）` 一律先复验再定责。
+
+## GAME-EXIT M-GAME-EXIT — 游戏代码整体拆出引擎仓 + SDK 打包消费（主线 master，2026-11-22）
+
+**动作**：用户三连拍板（①一游戏一 exe；②游戏代码从引擎仓拆分、不能混在一起；③游戏消费引擎打包后的产物，打包参数按游戏类型定制）。落地：
+- **SDK 打包**：`tools/package.py` 新增 `--sdk --backend <BE> --manifest <游戏仓>/packaging.json` 模式——模型=**默认只带基础库**（`SDK_BASE_LIBS`：nl_core/nl_renderer/nvrhi[+后端替换]/spdlog/imgui/node-editor/rmlui/freetype/glfw3/DirectX-Headers+Guids），模块与第三方库按 `modules` 按需添加（`SDK_MODULES`：physics→Jolt / audio→miniaudio / nav→Recast / meshing→METIS / net→ENet / jobs→taskflow 头）；manifest 可 `extra_libs`/`extra_includes`/`header_files`/`assets` 定制。曾误另起 `package_engine.py`，用户点名「别搞俩工具」「之前做了打包选项么」后归一并入 package.py（tools/package.py 为 B1 拍板的既有打包器，此前只写未跑）。
+- **独立仓 gz-drive**：`E:\UE_STUDY_2026\gz-drive`（git init，首提交含 src/main.cpp=原 game/main.cpp、CMakeLists 消费 sdk/nl-engine 包、packaging.json modules=physics+audio+nav、data/cg2-m0 城市数据迁入 46M）。构建 `scripts/build.bat DX12|VULKAN`（自带 MSVC 14.38 环境 + C++17 + 字节码同步 target）。
+- **引擎仓退役**：cases.json 移除 6 版 18 用例（game-m0/game-m1/layer-m0/lane-m0/pip-m0/rd-render-m0——比拍板时说的三版多三版，因为 layer/lane/pip/rd-render 四版用例也调 game.exe，全断），663→645；基线 example/game-m0|m1|m2 归档 `_backup-game-exit-20261122/`（本地不入库）；`game/` 目录与 `add_subdirectory(game)` 删除。
+
+**提交版本**：gz-drive 首提交 + nl-engine 拆分提交（无 tag——非里程碑收口，属架构迁移）。
+
+**完成情况**：①VULKAN 全链路实证：package.py --sdk 出包（301 文件 / 345.6MiB / 15 库）→ gz-drive 编译链接 → selftest PASS → 城市渲染 86005 物体截图 rc=0（两次运行 PNG 同字节数=确定性保持）；②模块模型按需性实证：先只带 physics+audio 链接暴露 67 个 Recast 未解析符号（城市场景 World 反序列化传递拉入 NavAgent/Crowd），补 nav 模块即绿——按需模型真实生效非摆设；③example 无 layer/lane/pip/rd-render 独立目录（基线在 game-m1 等目录内），归档面=game-m0/m1/m2 三目录。
+
+**踩坑**：
+1. **先查再动手（用户点名两次）**：动手建 SDK 打包器前没查到既有 `tools/package.py`（B1 拍板 2026-11-15），造了平行轮子——「不是之前做了打包选项么」+「别搞俩工具」两次纠正。任何「新建工具」前先 glob tools/ 与 scripts/。
+2. **静态库 PRIVATE 链接 = LINK_ONLY 传播**：引擎内 game target 链 nl_core/nl_renderer 即可（CMake 把 PRIVATE 依赖以 LINK_ONLY 传播给消费者），独立 SDK 手工链接必须点名全部传递闭包（imgui/node-editor/rmlui/freetype 是 nl_renderer 对象面的实证必需，归入基础库）。
+3. **VULKAN 换库规则要内置**：manifest 精简掉 libs 后 vulkan_replace 没了 nvrhi_d3d12→nvrhi_vk 映射，出包 fail-fast 拦住；改为打包器内置默认映射 + manifest 可覆盖。
+4. **公共头暴露 thirdparty 头是 SDK 包隐需**：window.hpp 含 `<GLFW/glfw3.h>`、Component.hpp 含 `json.hpp`、main.cpp 含 `<nlohmann/json.hpp>`（经 taskflow INTERFACE 的 thirdparty 根解析）——三处均为编译期实证发现，基础 include 收敛为 tinygltf/glfw/nlohmann 单头。
+5. **DX12 旧树 dep 追踪 0x3 间歇挂**：`build/DX12` 旧树两次全量构建均在 freetype/imgui 的 cmake_cl_compile_depends 报 0x3（路径未找到，编译本身没挂）——改用 `build-m0.2.bat DX12 sdkpkg` 全新树绕开；旧树待后续核查。

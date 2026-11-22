@@ -734,6 +734,13 @@ foreach(_SRC ${NL_SHADER_SRCS})
         else()
             set(_DXIL_PROFILE "")
         endif()
+        # M-ASG0（--shadow-hw）：硬件比较 PCF 只编进 DX12 树的 model.pscene DXIL
+        #（SPIR-V 树无该符号 → 无 SampleCmp 指令 → 无 s1 槽；Vulkan 深度比较
+        # 仅限 depth 格式视图，R32F MIN 混合图回落手工 3×3——ASG-PLAN Q2 拍板）。
+        set(_DXIL_HW_PCF "")
+        if(_SRC_NAME STREQUAL "model" AND _suffix STREQUAL "pscene" AND NL_BACKEND_UPPER STREQUAL "DX12")
+            set(_DXIL_HW_PCF -DNL_TOON_HW_PCF)
+        endif()
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
         # 原样（DEPENDS 列表一变，NMake 会把它们全部判为过期重编）。
         if(_SRC_NAME STREQUAL "visbuf")
@@ -773,7 +780,7 @@ foreach(_SRC ${NL_SHADER_SRCS})
             COMMENT "Slang -> SPIR-V (${_SRC_NAME}.${_suffix})")
         add_custom_command(OUTPUT "${_SHADER_OUT}/${_SRC_NAME}.${_suffix}.dxil"
             COMMAND "${SLANGC}" "${_SRC}" -dxc-path "${NL_DXC_DIR}"
-                    -target dxil -entry ${_entry} -stage ${_stage} ${_DXIL_PROFILE}
+                    -target dxil -entry ${_entry} -stage ${_stage} ${_DXIL_PROFILE} ${_DXIL_HW_PCF}
                     -o "${_SHADER_OUT}/${_SRC_NAME}.${_suffix}.dxil"
             MAIN_DEPENDENCY "${_SRC}"
             DEPENDS ${_SHADER_EXTRA_DEPS}
@@ -828,7 +835,8 @@ add_custom_target(nl_scriptapi_freshness ALL
     COMMENT "scriptapi: exports.api vs generated freshness gate")
 
 add_subdirectory(viewer)
-add_subdirectory(game)   # M-GAME0: standalone playable game.exe (renderer exe, parallel to viewer)
+# game/ 已拆出引擎仓（M-GAME-EXIT 2026-11-22）：游戏本体在独立仓 gz-drive，
+# 经 tools/package.py --sdk 出包消费引擎产物。
 # ---- M-MOD0：自研模块统一从 modules/ 按 NL_MODULES 开关装入（含 ctest 用例；----
 # ---- nanite-tools 同构并入：独立 exe 只链 nl_core，2026-11-15 M-MOD0.2 挪入）----
 foreach(_m ${_nl_modules_selected})
