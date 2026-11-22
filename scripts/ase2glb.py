@@ -111,7 +111,7 @@ def convert_ase_to_obj(input_path, output_path, assign_map, tex_map, only_prefix
         nm = find_one(gn, 'NODE_NAME')
         name = nm['values'][0] if nm and nm['values'] else 'geom'
         geoms.append({'name': re.sub(r'[^A-Za-z0-9_]', '_', name),
-                      'verts': [], 'tverts': [], 'faces': [], 'tfaces': []})
+                      'verts': [], 'norms': [], 'tverts': [], 'faces': [], 'tfaces': []})
 
     sections = re.split(r'\*GEOMOBJECT', text)[1:]
     if len(sections) != len(geoms):
@@ -123,6 +123,15 @@ def convert_ase_to_obj(input_path, output_path, assign_map, tex_map, only_prefix
             g['verts'].append((float(mv.group(2)), float(mv.group(3)), float(mv.group(4))))
         for mt in re.finditer(r'\*MESH_TVERT\s+(-?\d+)\s+(-?[\d.]+)\s+(-?[\d.]+)(?:\s+[-\d.]+)?', sec):
             g['tverts'].append((float(mt.group(2)), float(mt.group(3))))
+        # 顶点法线（*MESH_VERTEXNORMAL idx 与 *MESH_VERTEX 同索引）；轴转换与顶点
+        # 同款 (x, z, -y)——Z-up → Y-up，不转法线会让 N·L 指向水平（GPF 原版球场
+        # 法线 (0,0,1) 会被剔/黑，2026-11-23 坑）
+        for mn in re.finditer(r'\*MESH_VERTEXNORMAL\s+(-?\d+)\s+(-?[\d.eE+]+)\s+(-?[\d.eE+]+)\s+(-?[\d.eE+]+)', sec):
+            idx = int(mn.group(1))
+            nx, ny, nz = float(mn.group(2)), float(mn.group(3)), float(mn.group(4))
+            while len(g['norms']) <= idx:
+                g['norms'].append((0.0, 1.0, 0.0))
+            g['norms'][idx] = (nx, nz, -ny)
 
     if only_prefix:
         geoms = [g for g in geoms if g['name'].lower().startswith(only_prefix.lower())]
@@ -162,8 +171,12 @@ def convert_ase_to_obj(input_path, output_path, assign_map, tex_map, only_prefix
                 ta, tb, tc = a, b, c
             ia, ib, ic = vbase + a, vbase + b, vbase + c
             ja, jb, jc = vtbase + ta, vtbase + tb, vtbase + tc
-            # ASE 绕序 CW -> CCW（a, c, b）
-            f_out.append((mi, ia, ja, ic, jc, ib, jb))
+            # 绕序保持 ASE 原样（2026-11-23 实证修订）：GPF 的 ASE 面从上看已是
+            # CCW（pitch.ase FACENORMAL 全 +Z、叉积 +150 验证），且轴变换 (x,z,-y)
+            # 行列式 +1 保手性 → glTF 侧直接 a,b,c 即 CCW。此前「CW→CCW 翻转」是
+            # Godot OBJ 管线的过度修正——闭合网格（四肢）暴露不了，单面平面
+            # （球场）直接被背面剔除（坑台账 2026-11-23）。
+            f_out.append((mi, ia, ja, ib, jb, ic, jc))
         vbase += len(g['verts'])
         vtbase += len(g['tverts'])
 
@@ -182,13 +195,21 @@ def convert_ase_to_obj(input_path, output_path, assign_map, tex_map, only_prefix
             f.write('v %.6f %.6f %.6f\n' % (x, y, z))
         for (u, vv) in vt_out:
             f.write('vt %.6f %.6f\n' % (u, vv))
+        # vn 与 v 同序逐顶点（norms 缺省补 (0,1,0)——Y-up 平面朝上）
+        n_out = []
+        for g in geoms:
+            for vi in range(len(g['verts'])):
+                n_out.append(g['norms'][vi] if vi < len(g['norms']) else (0.0, 1.0, 0.0))
+        for (nx, ny, nz) in n_out:
+            f.write('vn %.6f %.6f %.6f\n' % (nx, ny, nz))
         cur = None
         for (mi, ia, ja, ic, jc, ib, jb) in f_out:
             mname = used_mats[mi - 1]
             if mname != cur:
                 f.write('usemtl %s\n' % mname)
                 cur = mname
-            f.write('f %d/%d %d/%d %d/%d\n' % (ia, ja, ic, jc, ib, jb))
+            # v/vt/vn 三元组：vn 与 v 同索引（ase 顶点法线 1:1）
+            f.write('f %d/%d/%d %d/%d/%d %d/%d/%d\n' % (ia, ja, ia, ic, jc, ic, ib, jb, ib))
 
     return used_mats, {'verts': len(v_out), 'faces': len(f_out), 'nodes': len(geoms)}
 
