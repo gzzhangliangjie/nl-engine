@@ -4711,3 +4711,4 @@
 **gz-drive 删纯 ECS（拍板落地）**：--nanite-city 缺省 city_gz_full_lm.nmesh（恒开）；静态城实体渲染分支/灰板注入整块删除（canton_tower/dongta/xita 补进退役名单——dongta.glb 63.7MB 完整高模此前不被跳过，与 nanite facade 版双画）；cullBack 恢复 true（动态实体绕序正确，纸片根因随静态城退役消失）；farZ 60km 无条件。**覆盖对账**：烘焙脚本读同一份 city.scene.real.engine，73126 楼盒全量收编（几何直接从 tier glb 读回不重算，仅跳零体积退化实例）+12866 路 slab+地形+水面——删 ECS 渲染无楼丢失。
 
 **验证**：gz-drive 双后端构建+selftest PASS；默认口径街景截图 DX12 349914B 与重构前逐字节一致、VULKAN 349828B；lm-pairing 闸卡 2/2 GREEN。
+| 2026-11-22 | FOOT M-F0/M-F1 | feat/football worktree：sqlite3 3.54.1 vendored + nl/db PIMPL + football-tools（A 类 5 ctest 全绿）+ ase2glb.py（pelvis.glb 实弹）+ 打包器 db 模块 | feat/football 首提交 | 构建（VS 并行）/ctest 全过 | build-m0.2 的 wt-gate 需 .wt_pool_busy.json 注册 track；NMake 单线程全量构建太慢改用 VS /m 并行；db.hpp 漏 <memory> 致 impl_ C2065；ctest --demo 分支 argc=5 漏处理 |
