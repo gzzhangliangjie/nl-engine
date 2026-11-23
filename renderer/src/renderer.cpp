@@ -383,6 +383,9 @@ bool Renderer::rmlCloseDocument(int handle) {
 bool Renderer::rmlShowDocument(int handle, bool show) {
     return impl_->backend && impl_->backend->rmlShowDocument(handle, show);
 }
+bool Renderer::rmlLoadFontFace(const char* path) {
+    return impl_->backend && impl_->backend->rmlLoadFontFace(path);
+}
 bool Renderer::rmlElementSetText(int handle, const char* elId, const char* text) {
     return impl_->backend && impl_->backend->rmlElementSetText(handle, elId, text);
 }

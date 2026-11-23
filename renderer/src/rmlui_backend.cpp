@@ -41,6 +41,10 @@
 #include <vector>
 
 namespace nl::renderer::detail {
+
+// G7：空字符判定（源码禁出现字面 NUL 字节，见 AGENTS.md heredoc 禁令）
+static constexpr char NUL_CHAR = (char)0;
+
 namespace {
 
 // GLFW 键码常量（本文件不 include GLFW 头——renderer 只依赖 NVRHI；数值与
@@ -831,6 +835,15 @@ void RmlUiBackend::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuff
 }
 
 // ---- UiSink 落点实现（Renderer::rml* 转发进来；Bindings.cpp 是唯一调用方）----
+
+bool RmlUiBackend::loadFontFace(const char* path) {
+    if (impl_ == nullptr || path == nullptr || path[0] == NUL_CHAR) return false;
+    const std::string full = impl_->resolve(path).string();
+    const bool ok = Rml::LoadFontFace(full);
+    if (ok) nl::core::log::infoCh("renderer", "RmlUi font face loaded: ", full);
+    else nl::core::log::infoCh("renderer", "RmlUi LoadFontFace failed: ", full);
+    return ok;
+}
 
 int RmlUiBackend::loadDocument(const char* path) {
     if (impl_ == nullptr || path == nullptr || path[0] == '\0') return 0;

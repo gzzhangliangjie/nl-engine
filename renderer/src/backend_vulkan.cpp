@@ -397,6 +397,9 @@ public:
     bool rmlElementSetText(int handle, const char* elId, const char* text) override {
         return rmlui_.elementSetText(handle, elId, text);
     }
+    bool rmlLoadFontFace(const char* path) override {
+        return rmlui_.loadFontFace(path);
+    }
     bool rmlElementGetText(int handle, const char* elId, const char** outText) override {
         return rmlui_.elementGetText(handle, elId, outText);
     }

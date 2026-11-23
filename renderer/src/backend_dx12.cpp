@@ -464,6 +464,9 @@ public:
     bool rmlElementGetText(int handle, const char* elId, const char** outText) override {
         return rmlui_.elementGetText(handle, elId, outText);
     }
+    bool rmlLoadFontFace(const char* path) override {
+        return rmlui_.loadFontFace(path);
+    }
     // M-SP1-d：sprite atlas 共享进 RmlUi + atlas 纹理取用（转发 pass 成员）。
     bool rmlRegisterExternalTexture(std::uintptr_t key, nvrhi::ITexture* tex) override {
         return rmlui_.registerExternalTexture(key, tex);

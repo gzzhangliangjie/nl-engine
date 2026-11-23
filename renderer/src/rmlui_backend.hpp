@@ -76,6 +76,7 @@ public:
     bool showDocument(int handle, bool show);
     bool elementSetText(int handle, const char* elId, const char* text);
     bool elementGetText(int handle, const char* elId, const char** outText);  // 静态缓冲
+    bool loadFontFace(const char* path);   // G7：额外字体（@font-face 的 FileInterface 通道不支持）
 
     // ---- M-SP1-d：外部纹理注册（sprite atlas 共享；key 见 renderer.hpp 常量）----
     // 幂等：同 key 同指针跳过；指针变化重造 binding set。不持所有权语义差异——
