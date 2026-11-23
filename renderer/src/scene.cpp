@@ -614,6 +614,27 @@ static constexpr float kWaterFadeDist = 2.2f;     // 平坦池底 diff~1.5m → 
 static constexpr float kWaterShoreFoamDist = 2.5f; // 需 > 池深视线差 1.5m，窄带才打开
 static constexpr float kWaterShoreFoamGain = 1.0f;
 
+// 真拆多资产（2026-11-23）：init 前调用，只存资产规格（见 scene.hpp 注释）。
+// nullptr/count=0 = 清空回单资产老路径；空 nmesh/glb 文件名直接拒收（fail-loud）。
+void Scene::setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count) {
+    naniteAssets_.clear();
+    if (!assets || count == 0) return;
+    naniteAssets_.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        NaniteAssetSpec spec;
+        spec.nmeshFile = assets[i].nmeshFile ? assets[i].nmeshFile : "";
+        spec.glbFile = assets[i].glbFile ? assets[i].glbFile : "";
+        if (spec.nmeshFile.empty() || spec.glbFile.empty()) {
+            nl::core::log::warnCh("scene",
+                "nanite assets: chain ", i, " has empty nmesh/glb name — rejected, ",
+                "falling back to single-asset path");
+            naniteAssets_.clear();
+            return;
+        }
+        naniteAssets_.push_back(std::move(spec));
+    }
+}
+
 bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
                      const char* vsEntry, const char* psEntry,
                      const char* nmeshFile, bool frustumCull, std::string& outError,
@@ -641,94 +662,137 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
     if (!vsCull_ || !psCull_) { outError = "createShader failed for cull shaders"; return false; }
 
     // ---- 2. 读 .nmesh 资产 ----
-    const std::string assetPath = std::string(nl::core::paths::meshletDir() + "/") + nmeshFile;
-    nl::core::NMeshData nm;
-    std::string loadError;
-    if (!nl::core::loadNMesh(assetPath.c_str(), nm, loadError)) {
-        outError = std::string(nmeshFile) + ": " + loadError;
-        return false;
-    }
-    if (nm.meshlets.empty() || nm.triangles.empty()) {
-        outError = std::string(nmeshFile) + " has no meshlets"; return false;
-    }
-    // M8.0：资产带 fallback 段（v3 lod0）时顺路预建 BLAS（S8-PLAN：S8 直接读
-    // S3 的 fallback，不重新生成）。v1 base 资产在 initBlas 内跳过，零扰动。
-    // M-spike：多 lod 资产把 BLAS 放在 lod0 子文件、入口 nmesh 本身无 fallback
-    // 段（OcclScene1M/HizScene）；入口无 fallbackPresent 时回退加载 <stem>.lod0.nmesh
-    // 建 BLAS，与 initDag 同口径——否则 filter 模式在这类资产上取不到 BLAS → segfault。
-    if (nm.fallbackPresent) {
-        if (!initBlas(device, nm, nmeshFile, outError)) return false;
+    // 真拆多资产（2026-11-23）：naniteAssets_ 非空 = 并列注册各链 L0 nmesh，
+    // 后续铺设段逐链拼接（cluster 号跨链连续、材质槽全局重映射）；空 = 单资产
+    // 老路径逐字节不变。白名单已由 Renderer::create 校验，这里只做加载校验。
+    naniteSubmeshCounts_.clear();
+    std::vector<std::string> nmNames;                 // 报错/日志用文件名
+    std::vector<nl::core::NMeshData> nms;             // 每链一份
+    if (!naniteAssets_.empty()) {
+        for (const auto& spec : naniteAssets_) {
+            const std::string assetPath =
+                std::string(nl::core::paths::meshletDir() + "/") + spec.nmeshFile;
+            nl::core::NMeshData nm;
+            std::string loadError;
+            if (!nl::core::loadNMesh(assetPath.c_str(), nm, loadError)) {
+                outError = spec.nmeshFile + ": " + loadError;
+                return false;
+            }
+            if (nm.meshlets.empty() || nm.triangles.empty()) {
+                outError = spec.nmeshFile + " has no meshlets"; return false;
+            }
+            nmNames.push_back(spec.nmeshFile);
+            nms.push_back(std::move(nm));
+        }
     } else {
-        const std::string stem = std::string(nmeshFile).substr(
-            0, std::string(nmeshFile).rfind(".nmesh"));  // strip ".nmesh"
-        const std::string lod0Path = stem + ".lod0.nmesh";
-        const std::string lod0Full = std::string(nl::core::paths::meshletDir() + "/") + lod0Path;
-        nl::core::NMeshData lod0nm;
-        std::string lod0err;
-        if (!nl::core::loadNMesh(lod0Full.c_str(), lod0nm, lod0err)) {
-            nl::core::log::infoCh("scene", "blas: no fallback section in ", nmeshFile,
-                                  " and no ", lod0Path, " — skipped (probe trace disabled)");
-        } else if (!initBlas(device, lod0nm, lod0Path.c_str(), outError)) {
+        const std::string assetPath = std::string(nl::core::paths::meshletDir() + "/") + nmeshFile;
+        nl::core::NMeshData nm;
+        std::string loadError;
+        if (!nl::core::loadNMesh(assetPath.c_str(), nm, loadError)) {
+            outError = std::string(nmeshFile) + ": " + loadError;
             return false;
         }
-    }
-
-    // ---- 3. 铺 SSBO ----
-    // vertexPool：整份 nm.vertices 展平成 float（8 float/顶点，与 MeshVertex 布局一致）。
-    // 簇 m 的顶点在池里的起址 = meshlet.vertexOffset（不重排，局部索引直接加偏移即得全局）。
-    std::vector<float> vertexPool;
-    vertexPool.reserve(nm.vertices.size() * 8);
-    for (const auto& mv : nm.vertices) {
-        vertexPool.push_back(mv.pos[0]); vertexPool.push_back(mv.pos[1]); vertexPool.push_back(mv.pos[2]);
-        vertexPool.push_back(mv.normal[0]); vertexPool.push_back(mv.normal[1]); vertexPool.push_back(mv.normal[2]);
-        vertexPool.push_back(mv.uv[0]); vertexPool.push_back(mv.uv[1]);
-    }
-
-    // localIndices：每簇 3×triCount 个局部索引（范围 [0,vertexCount)），随簇连续铺。
-    // clusterMeta：每簇 4 个 uint = [vertexBase, triCount, localBase, materialId]。
-    // M7.2：槽 3 从 pad 升级为 materialId = 子网格序号（.nmesh NSUB 段约定，
-    // D-M7.2-1 方案 A：归属构建期随簇记录）。单子网格文件无 NSUB 段恒 0，
-    // cull/hiz/visbuf 光栅不读此槽（visbuf.slang 只读 0..2），老资产渲染零扰动。
-    // M7.2：槽 3 从 pad 升级为 materialId = 子网格序号（.nmesh NSUB 段约定，
-    // D-M7.2-1 方案 A：归属构建期随簇记录）。单子网格文件无 NSUB 段恒 0，
-    // cull/hiz/visbuf 光栅不读此槽（visbuf.slang 只读 0..2），老资产渲染零扰动。
-    const std::uint32_t clusterCount = static_cast<std::uint32_t>(nm.meshlets.size());
-    std::vector<std::uint32_t> clusterMaterialId(clusterCount, 0);
-    if (nm.submeshesPresent) {
-        for (std::size_t s = 0; s < nm.submeshes.size(); ++s) {
-            const auto& r = nm.submeshes[s];
-            for (std::uint32_t c = 0; c < r.clusterCount; ++c)
-                clusterMaterialId[r.clusterFirst + c] = static_cast<std::uint32_t>(s);
+        if (nm.meshlets.empty() || nm.triangles.empty()) {
+            outError = std::string(nmeshFile) + " has no meshlets"; return false;
         }
+        nmNames.push_back(nmeshFile);
+        nms.push_back(std::move(nm));
     }
-    clusterCount_ = clusterCount;
-    // M13.1（S13，拍板 A）：--cluster-blas 在 cull 链（rt/visbuf/probe 族）同样
-    // 逐簇预建，供 TLAS 直挂。单层资产 = 1 层 levels 指针直传，与 initDag 同实现；
-    // 用户显式开启的路径失败按硬错误拦路（M13.0 同口径）。
-    if (clusterBlasRequested_) {
-        if (!initClusterBlas(device, &nm, 1, outError)) return false;
-    }
-    std::uint32_t maxTriCount = 0;
-    std::vector<std::uint32_t> localIndices;
-    std::vector<std::uint32_t> clusterMeta;
-    clusterMeta.reserve(clusterCount * 4);
-    for (std::uint32_t m = 0; m < clusterCount; ++m) {
-        const auto& meshlet = nm.meshlets[m];
-        if (meshlet.triangleCount > maxTriCount) maxTriCount = meshlet.triangleCount;
-        const std::uint32_t localBase = static_cast<std::uint32_t>(localIndices.size());
-        const std::uint32_t base = meshlet.triangleOffset;
-        for (std::uint32_t t = 0; t < meshlet.triangleCount; ++t) {
-            for (int k = 0; k < 3; ++k) {
-                // nm.triangles 存簇内局部顶点号（[0,vertexCount)），与 cluster 模式展开一致；
-                // shader 里 gv = vertexBase + localIdx 所得即全局顶点号。
-                localIndices.push_back(nm.triangles[base + t * 3 + static_cast<std::uint32_t>(k)]);
+    // ---- 2b. 逐链铺设（BLAS 预建 + vertexPool / localIndices / clusterMeta）----
+    // 多资产：每链跑一遍原铺设逻辑，cluster 号跨链连续，clusterMeta 槽 3 =
+    // 全局材质槽（链基址 + NSUB 局部序号）。单资产 = 循环跑一遍，行为不变。
+    std::vector<float> vertexPool;                 // 8 float/顶点，跨链连续
+    std::vector<std::uint32_t> localIndices, clusterMeta;
+    std::uint32_t clusterCount = 0;                // 跨链总簇数
+    std::uint32_t maxTriCount = 0;                 // 跨链最大簇三角形数
+    std::uint32_t submeshTotal = 0;                // 跨链材质槽总数（≤8 校验在 pulling 段）
+    for (std::size_t a = 0; a < nms.size(); ++a) {
+        nl::core::NMeshData& nm = nms[a];
+        const char* assetName = nmNames[a].c_str();
+
+        // M8.0：资产带 fallback 段（v3 lod0）时顺路预建 BLAS（S8-PLAN：S8 直接读
+        // S3 的 fallback，不重新生成）。v1 base 资产在 initBlas 内跳过，零扰动。
+        // M-spike：多 lod 资产把 BLAS 放在 lod0 子文件、入口 nmesh 本身无 fallback
+        // 段（OcclScene1M/HizScene）；入口无 fallbackPresent 时回退加载 <stem>.lod0.nmesh
+        // 建 BLAS，与 initDag 同口径——否则 filter 模式在这类资产上取不到 BLAS → segfault。
+        // 多资产：每链各建各的（blasReady_ 只拦"已真建过 BLAS"的后续链；skip 分支
+        // 不置位，不吞后面链的建链机会）。
+        if (nm.fallbackPresent) {
+            if (!initBlas(device, nm, assetName, outError)) return false;
+        } else {
+            const std::string stem = std::string(assetName).substr(
+                0, std::string(assetName).rfind(".nmesh"));  // strip ".nmesh"
+            const std::string lod0Path = stem + ".lod0.nmesh";
+            const std::string lod0Full = std::string(nl::core::paths::meshletDir() + "/") + lod0Path;
+            nl::core::NMeshData lod0nm;
+            std::string lod0err;
+            if (!nl::core::loadNMesh(lod0Full.c_str(), lod0nm, lod0err)) {
+                nl::core::log::infoCh("scene", "blas: no fallback section in ", assetName,
+                                      " and no ", lod0Path, " — skipped (probe trace disabled)");
+            } else if (!initBlas(device, lod0nm, lod0Path.c_str(), outError)) {
+                return false;
             }
         }
-        clusterMeta.push_back(meshlet.vertexOffset);    // vertexBase
-        clusterMeta.push_back(meshlet.triangleCount);  // triCount
-        clusterMeta.push_back(localBase);               // localIndexBase
-        clusterMeta.push_back(clusterMaterialId[m]);   // materialId（M7.2；老文件恒 0）
+
+        // vertexPool：整份 nm.vertices 展平成 float（8 float/顶点，与 MeshVertex 布局一致）。
+        // 簇 m 的顶点在池里的起址 = meshlet.vertexOffset（不重排，局部索引直接加偏移即得全局）。
+        vertexPool.reserve(vertexPool.size() + nm.vertices.size() * 8);
+        for (const auto& mv : nm.vertices) {
+            vertexPool.push_back(mv.pos[0]); vertexPool.push_back(mv.pos[1]); vertexPool.push_back(mv.pos[2]);
+            vertexPool.push_back(mv.normal[0]); vertexPool.push_back(mv.normal[1]); vertexPool.push_back(mv.normal[2]);
+            vertexPool.push_back(mv.uv[0]); vertexPool.push_back(mv.uv[1]);
+        }
+
+        // localIndices：每簇 3×triCount 个局部索引（范围 [0,vertexCount)），随簇连续铺。
+        // clusterMeta：每簇 4 个 uint = [vertexBase, triCount, localBase, materialId]。
+        // M7.2：槽 3 从 pad 升级为 materialId = 子网格序号（.nmesh NSUB 段约定，
+        // D-M7.2-1 方案 A：归属构建期随簇记录）。单子网格文件无 NSUB 段恒 0，
+        // cull/hiz/visbuf 光栅不读此槽（visbuf.slang 只读 0..2），老资产渲染零扰动。
+        // 多资产：槽 3 = 全局材质槽（本链基址 + 局部序号），pulling 段材质表按
+        // 同序拼接，两表天然对齐。
+        const std::uint32_t assetClusterCount =
+            static_cast<std::uint32_t>(nm.meshlets.size());
+        std::vector<std::uint32_t> clusterMaterialId(assetClusterCount, 0);
+        if (nm.submeshesPresent) {
+            for (std::size_t s = 0; s < nm.submeshes.size(); ++s) {
+                const auto& r = nm.submeshes[s];
+                for (std::uint32_t c = 0; c < r.clusterCount; ++c)
+                    clusterMaterialId[r.clusterFirst + c] = static_cast<std::uint32_t>(s);
+            }
+        }
+        const std::uint32_t matBase = submeshTotal;
+        submeshTotal += nm.submeshesPresent
+                            ? static_cast<std::uint32_t>(nm.submeshes.size())
+                            : 1u;
+        naniteSubmeshCounts_.push_back(nm.submeshesPresent
+                            ? static_cast<std::uint32_t>(nm.submeshes.size())
+                            : 1u);   // pulling 段按链对账用（多资产路径消费）
+        // M13.1（S13，拍板 A）：--cluster-blas 在 cull 链（rt/visbuf/probe 族）同样
+        // 逐簇预建，供 TLAS 直挂。单层资产 = 1 层 levels 指针直传，与 initDag 同实现；
+        // 用户显式开启的路径失败按硬错误拦路（M13.0 同口径）。多资产：每链一份。
+        if (clusterBlasRequested_) {
+            if (!initClusterBlas(device, &nm, 1, outError)) return false;
+        }
+        for (std::uint32_t m = 0; m < assetClusterCount; ++m) {
+            const auto& meshlet = nm.meshlets[m];
+            if (meshlet.triangleCount > maxTriCount) maxTriCount = meshlet.triangleCount;
+            const std::uint32_t localBase = static_cast<std::uint32_t>(localIndices.size());
+            const std::uint32_t base = meshlet.triangleOffset;
+            for (std::uint32_t t = 0; t < meshlet.triangleCount; ++t) {
+                for (int k = 0; k < 3; ++k) {
+                    // nm.triangles 存簇内局部顶点号（[0,vertexCount)），与 cluster 模式展开一致；
+                    // shader 里 gv = vertexBase + localIdx 所得即全局顶点号。
+                    localIndices.push_back(nm.triangles[base + t * 3 + static_cast<std::uint32_t>(k)]);
+                }
+            }
+            clusterMeta.push_back(meshlet.vertexOffset);    // vertexBase
+            clusterMeta.push_back(meshlet.triangleCount);  // triCount
+            clusterMeta.push_back(localBase);               // localIndexBase
+            clusterMeta.push_back(matBase + clusterMaterialId[m]);   // 全局材质槽
+        }
+        clusterCount += assetClusterCount;
     }
+    clusterCount_ = clusterCount;
 
     // ---- M-WAT1（拍板 A）：水体伪 cluster 网格追加（waterEnable 时）----
     // 程序化网格：64×64 quad 覆盖 [-20,20]²（y=0 未位移平面，quad 0.625m），
@@ -835,20 +899,21 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
 
     const std::uint32_t stride = maxTriCount * 3;       // identity 索引缓冲长度
     maxTriPerCluster_ = maxTriCount;                    // M7.0：visbuf triId 8 位断言
-    nmeshSubmeshCount_ = nm.submeshesPresent             // M7.2：visbuf 材质数对账
-                             ? static_cast<std::uint32_t>(nm.submeshes.size())
-                             : 1u;
+    nmeshSubmeshCount_ = submeshTotal;                  // M7.2：visbuf 材质数对账
+                                                        // 多资产 = 各链材质槽总和（单链=原值）
 
     // M4.1：簇包围球（世界空间 center.xyz + radius.w，M1.0 Ritter 近似产物）。
-    // 剔除开启时才需要；nm.bounds 与 nm.meshlets 一一对应。
+    // 剔除开启时才需要；nm.bounds 与 nm.meshlets 一一对应。多资产逐链拼接。
     std::vector<float> clusterSpheres;
     if (frustumCull_) {
         clusterSpheres.reserve(clusterCount * 4);
-        for (const auto& b : nm.bounds) {
-            clusterSpheres.push_back(b.sphere[0]);
-            clusterSpheres.push_back(b.sphere[1]);
-            clusterSpheres.push_back(b.sphere[2]);
-            clusterSpheres.push_back(b.sphere[3]);
+        for (const auto& chain : nms) {
+            for (const auto& b : chain.bounds) {
+                clusterSpheres.push_back(b.sphere[0]);
+                clusterSpheres.push_back(b.sphere[1]);
+                clusterSpheres.push_back(b.sphere[2]);
+                clusterSpheres.push_back(b.sphere[3]);
+            }
         }
         // M-WAT1：水体簇球（半径含 maxAmp 膨胀——位移出锥防误剔）。仅
         // frustumCull 路径消费（pulling 链 frustumCull=false 不建 spheres）。
@@ -1169,11 +1234,14 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
     cull_ = true;
     modelName_ = nmeshFile;
     // 全簇全画，总三角形 = 各簇 triCount 之和（与 cluster 模式的截图几何一致）。
+    // 多资产 = 各链求和。
     std::uint32_t totalTri = 0;
-    for (const auto& m : nm.meshlets) totalTri += m.triangleCount;
+    for (const auto& chain : nms)
+        for (const auto& m : chain.meshlets) totalTri += m.triangleCount;
     triangleCount_ = totalTri;
 
     nl::core::log::infoCh("scene", "cull (vertex pulling) scene ready: ", nmeshFile,
+                        " | chains=", nms.size(),
                         " | meshlets=", clusterCount,
                         " | triangles=", triangleCount_,
                         " | stride=", stride,
@@ -1216,44 +1284,69 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     if (!vsCull_ || !psCull_) { outError = "createShader failed for dag graphics shaders"; return false; }
 
     // ---- 2. 逐层加载 + 拍平拼接 ----
-    std::string stem(nmeshFile ? nmeshFile : "");
+    // 真拆多资产（2026-11-23）：链列表非空 = 每链独立加载 <stem>.lodN 层序列，
+    // 多棵 DAG 并排拍平（顶点/簇/组基址跨链累计，血缘只在链内成立）；空 =
+    // 单资产老路径逐字节不变。层号跨链连续编号（dag traverse 选层语义不变）。
     const std::string ext = ".nmesh";
-    if (stem.size() < ext.size() ||
-        stem.compare(stem.size() - ext.size(), ext.size(), ext) != 0) {
-        outError = std::string("dag scene expects a .nmesh file, got '") + stem + "'";
-        return false;
-    }
-    stem.resize(stem.size() - ext.size());
-
-    constexpr int kMaxLevels = 16;
-    std::vector<nl::core::NMeshData> levels;
-    for (int L = 0; L < kMaxLevels; ++L) {
-        const std::string path = std::string(nl::core::paths::meshletDir() + "/") + stem + ".lod" +
-                                 std::to_string(L) + ".nmesh";
-        nl::core::NMeshData nm;
-        std::string err;
-        if (!nl::core::loadNMesh(path.c_str(), nm, err)) break;   // 连续层到此为止
-        if (nm.meshlets.empty() || nm.triangles.empty()) break;
-        levels.push_back(std::move(nm));
-    }
-    if (levels.size() < 2) {
-        outError = "dag scene needs >= 2 consecutive <stem>.lodN.nmesh levels under " + nl::core::paths::meshletDir();
-        return false;
-    }
-    for (std::size_t L = 0; L < levels.size(); ++L) {
-        if (!levels[L].lodMeta.dagPresent || levels[L].lodMeta.clusterGroup.size() !=
-                                             levels[L].meshlets.size()) {
-            outError = stem + ".lod" + std::to_string(L) +
-                       ".nmesh has no DAG lineage (meta version 2 required)";
+    std::vector<std::string> chainStems;            // 各链 lod stem
+    if (!naniteAssets_.empty()) {
+        for (const auto& spec : naniteAssets_) {
+            std::string stem = spec.nmeshFile;
+            if (stem.size() < ext.size() ||
+                stem.compare(stem.size() - ext.size(), ext.size(), ext) != 0) {
+                outError = std::string("dag scene expects a .nmesh file, got '") + stem + "'";
+                return false;
+            }
+            stem.resize(stem.size() - ext.size());
+            chainStems.push_back(stem);
+        }
+    } else {
+        std::string stem(nmeshFile ? nmeshFile : "");
+        if (stem.size() < ext.size() ||
+            stem.compare(stem.size() - ext.size(), ext.size(), ext) != 0) {
+            outError = std::string("dag scene expects a .nmesh file, got '") + stem + "'";
             return false;
         }
+        stem.resize(stem.size() - ext.size());
+        chainStems.push_back(stem);
     }
-    const std::uint32_t dagLevelCount = static_cast<std::uint32_t>(levels.size());
+
+    constexpr int kMaxLevels = 16;
+    std::vector<std::vector<nl::core::NMeshData>> chainLevels(chainStems.size());
+    for (std::size_t a = 0; a < chainStems.size(); ++a) {
+        for (int L = 0; L < kMaxLevels; ++L) {
+            const std::string path = std::string(nl::core::paths::meshletDir() + "/") +
+                                     chainStems[a] + ".lod" + std::to_string(L) + ".nmesh";
+            nl::core::NMeshData nm;
+            std::string err;
+            if (!nl::core::loadNMesh(path.c_str(), nm, err)) break;   // 连续层到此为止
+            if (nm.meshlets.empty() || nm.triangles.empty()) break;
+            chainLevels[a].push_back(std::move(nm));
+        }
+        if (chainLevels[a].size() < 2) {
+            outError = chainStems[a] +
+                       ": dag scene needs >= 2 consecutive <stem>.lodN.nmesh levels under " +
+                       nl::core::paths::meshletDir();
+            return false;
+        }
+        for (std::size_t L = 0; L < chainLevels[a].size(); ++L) {
+            if (!chainLevels[a][L].lodMeta.dagPresent ||
+                chainLevels[a][L].lodMeta.clusterGroup.size() !=
+                    chainLevels[a][L].meshlets.size()) {
+                outError = chainStems[a] + ".lod" + std::to_string(L) +
+                           ".nmesh has no DAG lineage (meta version 2 required)";
+                return false;
+            }
+        }
+    }
 
     // M8.0：fallback 在链最细层 lod0 的 'NFLB' 段（S3 落定），用它预建 BLAS。
     // initHiz 走本函数，dag/hiz 两模式由此覆盖；无 fallback 的资产跳过不拦路。
-    if (!initBlas(device, levels[0],
-                  (stem + ".lod0.nmesh").c_str(), outError)) return false;
+    // 多资产：每链各建（blasReady_ 只拦已真建过 BLAS 的后续链；skip 分支不置位）。
+    for (std::size_t a = 0; a < chainLevels.size(); ++a) {
+        if (!initBlas(device, chainLevels[a][0],
+                      (chainStems[a] + ".lod0.nmesh").c_str(), outError)) return false;
+    }
 
     // 拼接目标数组（M4.0 同布局；vertexBase 重定基，vsCull 寻址不变；
     // localBase 逐簇取 localIndices.size()，天然就是全局地址，无需额外重定基）。
@@ -1266,76 +1359,82 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     std::uint32_t maxTriCount = 0, finestTri = 0;
     std::vector<std::uint32_t> levelClusterCount;
 
-    for (std::uint32_t L = 0; L < dagLevelCount; ++L) {
-        const auto& nm = levels[L];
-        const std::uint32_t lc = static_cast<std::uint32_t>(nm.meshlets.size());
-        levelClusterCount.push_back(lc);
+    std::uint32_t dagLevelCount = 0;                // 全局层总数（跨链连续编号）
+    for (std::size_t a = 0; a < chainLevels.size(); ++a) {
+        const std::uint32_t chainLevelCount =
+            static_cast<std::uint32_t>(chainLevels[a].size());
+        for (std::uint32_t L = 0; L < chainLevelCount; ++L, ++dagLevelCount) {
+            const auto& nm = chainLevels[a][L];
+            const std::uint32_t lc = static_cast<std::uint32_t>(nm.meshlets.size());
+            levelClusterCount.push_back(lc);
 
-        for (std::uint32_t c = 0; c < lc; ++c) {
-            const auto& meshlet = nm.meshlets[c];
-            if (meshlet.triangleCount > maxTriCount) maxTriCount = meshlet.triangleCount;
-            const std::uint32_t localBase = static_cast<std::uint32_t>(localIndices.size());
-            const std::uint32_t base = meshlet.triangleOffset;
-            for (std::uint32_t t = 0; t < meshlet.triangleCount; ++t)
-                for (int k = 0; k < 3; ++k)
-                    localIndices.push_back(nm.triangles[base + t * 3 +
-                                                        static_cast<std::uint32_t>(k)]);
-            clusterMeta.push_back(meshlet.vertexOffset + gvBase);
-            clusterMeta.push_back(meshlet.triangleCount);
-            clusterMeta.push_back(localBase);
-            clusterMeta.push_back(0);
-            const auto& b = nm.bounds[c];
-            clusterSpheresF.insert(clusterSpheresF.end(), {b.sphere[0], b.sphere[1],
-                                                           b.sphere[2], b.sphere[3]});
-            clusterErrorsF.push_back(b.error);
-            levelF.push_back(L);
-        }
-        for (const auto& mv : nm.vertices) {
-            vertexPool.insert(vertexPool.end(),
-                              {mv.pos[0], mv.pos[1], mv.pos[2],
-                               mv.normal[0], mv.normal[1], mv.normal[2],
-                               mv.uv[0], mv.uv[1]});
-        }
-
-        // 组记录 + 成员 CSR。成员方向不保证连续（2026-11-08 资产实测 lod0 全部
-        // 31 组非连续），所以拍成显式列表而非区间——bevy cull_bvh 节点同样显式存
-        // child_offset+count，同因。
-        for (std::uint32_t g = 0; g < nm.lodMeta.dagGroups.size(); ++g) {
-            const auto& dg = nm.lodMeta.dagGroups[g];
-            groupsF.insert(groupsF.end(), {dg.sphere[0], dg.sphere[1], dg.sphere[2], dg.sphere[3]});
-            const std::uint32_t memberFirst = static_cast<std::uint32_t>(membersF.size());
-            std::uint32_t memberCount = 0;
             for (std::uint32_t c = 0; c < lc; ++c) {
-                if (nm.lodMeta.clusterGroup[c] == g) {
-                    membersF.push_back(gcBase + c);
-                    ++memberCount;
-                }
+                const auto& meshlet = nm.meshlets[c];
+                if (meshlet.triangleCount > maxTriCount) maxTriCount = meshlet.triangleCount;
+                const std::uint32_t localBase = static_cast<std::uint32_t>(localIndices.size());
+                const std::uint32_t base = meshlet.triangleOffset;
+                for (std::uint32_t t = 0; t < meshlet.triangleCount; ++t)
+                    for (int k = 0; k < 3; ++k)
+                        localIndices.push_back(nm.triangles[base + t * 3 +
+                                                            static_cast<std::uint32_t>(k)]);
+                clusterMeta.push_back(meshlet.vertexOffset + gvBase);
+                clusterMeta.push_back(meshlet.triangleCount);
+                clusterMeta.push_back(localBase);
+                clusterMeta.push_back(0);
+                const auto& b = nm.bounds[c];
+                clusterSpheresF.insert(clusterSpheresF.end(), {b.sphere[0], b.sphere[1],
+                                                               b.sphere[2], b.sphere[3]});
+                clusterErrorsF.push_back(b.error);
+                levelF.push_back(dagLevelCount);    // 全局层号（跨链连续）
             }
-            // first/count 打包进 float：全局值 < 2^24，float 精确无损（324 量级）。
-            groupsF.insert(groupsF.end(),
-                           {dg.error, static_cast<float>(memberFirst),
-                            static_cast<float>(memberCount), 0.f});
-        }
+            for (const auto& mv : nm.vertices) {
+                vertexPool.insert(vertexPool.end(),
+                                  {mv.pos[0], mv.pos[1], mv.pos[2],
+                                   mv.normal[0], mv.normal[1], mv.normal[2],
+                                   mv.uv[0], mv.uv[1]});
+            }
 
-        // 生成方向区间反转：level L 的组（genFirst/genCount 指 L+1 层局部簇号，
-        // 不变量实测：恰一生成组、无重叠无遗漏）→ L+1 层每簇的生成组（全局组号）。
-        if (L + 1 < dagLevelCount) {
-            const std::uint32_t nextBase = gcBase + lc;
+            // 组记录 + 成员 CSR。成员方向不保证连续（2026-11-08 资产实测 lod0 全部
+            // 31 组非连续），所以拍成显式列表而非区间——bevy cull_bvh 节点同样显式存
+            // child_offset+count，同因。
             for (std::uint32_t g = 0; g < nm.lodMeta.dagGroups.size(); ++g) {
                 const auto& dg = nm.lodMeta.dagGroups[g];
-                for (std::uint32_t c = 0; c < dg.genCount; ++c) {
-                    const std::uint32_t globalC = nextBase + dg.genFirst + c;
-                    if (genGroupF.size() <= globalC) genGroupF.resize(globalC + 1, 0);
-                    genGroupF[globalC] = ggBase + g;
+                groupsF.insert(groupsF.end(), {dg.sphere[0], dg.sphere[1], dg.sphere[2], dg.sphere[3]});
+                const std::uint32_t memberFirst = static_cast<std::uint32_t>(membersF.size());
+                std::uint32_t memberCount = 0;
+                for (std::uint32_t c = 0; c < lc; ++c) {
+                    if (nm.lodMeta.clusterGroup[c] == g) {
+                        membersF.push_back(gcBase + c);
+                        ++memberCount;
+                    }
+                }
+                // first/count 打包进 float：全局值 < 2^24，float 精确无损（324 量级）。
+                groupsF.insert(groupsF.end(),
+                               {dg.error, static_cast<float>(memberFirst),
+                                static_cast<float>(memberCount), 0.f});
+            }
+
+            // 生成方向区间反转：链内 level L 的组（genFirst/genCount 指 L+1 层局部
+            // 簇号，不变量实测：恰一生成组、无重叠无遗漏）→ L+1 层每簇的生成组
+            // （全局组号）。多资产：血缘只在链内——L+1 引用同链下一层。
+            if (L + 1 < chainLevelCount) {
+                const std::uint32_t nextBase = gcBase + lc;
+                for (std::uint32_t g = 0; g < nm.lodMeta.dagGroups.size(); ++g) {
+                    const auto& dg = nm.lodMeta.dagGroups[g];
+                    for (std::uint32_t c = 0; c < dg.genCount; ++c) {
+                        const std::uint32_t globalC = nextBase + dg.genFirst + c;
+                        if (genGroupF.size() <= globalC) genGroupF.resize(globalC + 1, 0);
+                        genGroupF[globalC] = ggBase + g;
+                    }
                 }
             }
-        }
-        if (L == 0)
-            for (const auto& m : nm.meshlets) finestTri += m.triangleCount;
+            if (L == 0)
+                for (const auto& m : nm.meshlets) finestTri += m.triangleCount;
 
-        gvBase += static_cast<std::uint32_t>(nm.vertices.size());
-        gcBase += lc;
-        ggBase += static_cast<std::uint32_t>(nm.lodMeta.dagGroups.size());
+            gvBase += static_cast<std::uint32_t>(nm.vertices.size());
+            gcBase += lc;
+            ggBase += static_cast<std::uint32_t>(nm.lodMeta.dagGroups.size());
+        }
     }
     genGroupF.resize(gcBase, 0);   // 叶层/未写项补 0（遍历只读有父簇的项）
     if (genGroupF.size() != gcBase) { outError = "dag: genGroup size mismatch"; return false; }
@@ -1343,11 +1442,53 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     const std::uint32_t totalClusters = gcBase;
     const std::uint32_t stride = maxTriCount * 3;   // identity 索引缓冲长度
     const std::uint32_t groupTotal = ggBase;
+    // 根簇总数 = 各链最粗层簇数之和（拍平循环后、chainLevels 尚未 move 前算好；
+    // 多链下根簇不再是连续区间，GPU 遍历 rootBase 单链假设的缺口见 dagRootCount_
+    // 赋值处注记）。
+    std::uint32_t dagRootTotal = 0;
+    for (const auto& cl : chainLevels)
+        if (!cl.empty()) dagRootTotal += static_cast<std::uint32_t>(cl.back().meshlets.size());
+    // M5.0 投影球：各链最粗层（链尾）联合球。在 cluster-blas move 掉 chainLevels
+    // 之前算完（球心 + 半径一次落定，落位段直接消费）。
+    float sphereCx = 0.f, sphereCy = 0.f, sphereCz = 0.f, sphereR = 0.f;
+    bool  sphereValid = false;
+    {
+        float minx = 1e30f, miny = 1e30f, minz = 1e30f;
+        float maxx = -1e30f, maxy = -1e30f, maxz = -1e30f;
+        for (const auto& cl : chainLevels) {
+            if (cl.empty()) continue;
+            for (const auto& mv : cl.back().vertices) {
+                minx = std::min(minx, mv.pos[0]); maxx = std::max(maxx, mv.pos[0]);
+                miny = std::min(miny, mv.pos[1]); maxy = std::max(maxy, mv.pos[1]);
+                minz = std::min(minz, mv.pos[2]); maxz = std::max(maxz, mv.pos[2]);
+            }
+        }
+        if (maxx >= minx) {
+            const float cx = (minx + maxx) * 0.5f, cy = (miny + maxy) * 0.5f,
+                        cz = (minz + maxz) * 0.5f;
+            float r2 = 0.f;
+            for (const auto& cl : chainLevels) {
+                if (cl.empty()) continue;
+                for (const auto& mv : cl.back().vertices) {
+                    const float dx = mv.pos[0] - cx, dy = mv.pos[1] - cy, dz = mv.pos[2] - cz;
+                    r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
+                }
+            }
+            sphereCx = cx; sphereCy = cy; sphereCz = cz;
+            sphereR = std::sqrt(r2);
+            sphereValid = true;
+        }
+    }
 
-    // M13.0（S13）：--cluster-blas 时逐簇预建 BLAS（S13-PLAN M13.0）。levels 仍在
-    // 作用域，专用 slab 从 CPU 侧数据展开；用户显式开启的路径失败按硬错误拦路。
+    // M13.0（S13）：--cluster-blas 时逐簇预建 BLAS（S13-PLAN M13.0）。专用 slab
+    // 从 CPU 侧数据展开；用户显式开启的路径失败按硬错误拦路。多资产：把各链全部
+    // 层按拍平顺序 move 进临时扁平数组（NMeshData move = 堆指针转移，零数据拷贝），
+    // "层连续拼接"语义在全局层序下与单链一致。
     if (clusterBlasRequested_) {
-        if (!initClusterBlas(device, levels.data(), levels.size(), outError)) return false;
+        std::vector<nl::core::NMeshData> flatLevels;
+        for (auto& cl : chainLevels)
+            for (auto& l : cl) flatLevels.push_back(std::move(l));
+        if (!initClusterBlas(device, flatLevels.data(), flatLevels.size(), outError)) return false;
     }
 
     // ---- 3. 建 GPU 资源：图形侧与 initCull 同构（M4.0 样板），DAG 侧另加 ----
@@ -1681,34 +1822,26 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     cull_ = true;
     dag_ = true;
     clusterCount_ = totalClusters;
-    dagRootCount_ = levelClusterCount.back();
+    // 根簇数 = 各链最粗层簇数之和。⚠️ 多链缺口（2026-11-23，如实挂账）：GPU 遍历
+    // DagConstants[9] 的根簇基址 = clusterCount_ − rootCount 依赖"最粗层拼在最后"
+    // 的单链连续区间假设，多链下根簇分属各链尾、不连续——多链 DAG GPU 遍历需要
+    // 根段表（dag.slang + DagConstants 扩展）。当前 nanite 城主路径 = visbuf
+    // pulling 链（不消费 dag 遍历），多链遍历消费在 RT/选层里程碑落地。
+    dagRootCount_ = dagRootTotal;
     dagLevelCount_ = dagLevelCount;
     dagGroupCount_ = groupTotal;
     modelName_ = nmeshFile;
     triangleCount_ = finestTri;
-    // M5.0 投影球：dag 模式给最粗层联合球（HUD s5 err 行的数据源口径不变）。
-    {
-        const auto& top = levels.back();
-        float minx = 1e30f, miny = 1e30f, minz = 1e30f;
-        float maxx = -1e30f, maxy = -1e30f, maxz = -1e30f;
-        for (const auto& mv : top.vertices) {
-            minx = std::min(minx, mv.pos[0]); maxx = std::max(maxx, mv.pos[0]);
-            miny = std::min(miny, mv.pos[1]); maxy = std::max(maxy, mv.pos[1]);
-            minz = std::min(minz, mv.pos[2]); maxz = std::max(maxz, mv.pos[2]);
-        }
-        const float cx = (minx + maxx) * 0.5f, cy = (miny + maxy) * 0.5f,
-                    cz = (minz + maxz) * 0.5f;
-        float r2 = 0.f;
-        for (const auto& mv : top.vertices) {
-            const float dx = mv.pos[0] - cx, dy = mv.pos[1] - cy, dz = mv.pos[2] - cz;
-            r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
-        }
-        assetSphere_[0] = cx; assetSphere_[1] = cy; assetSphere_[2] = cz;
-        assetSphere_[3] = std::sqrt(r2);
+    // M5.0 投影球：dag 模式给最粗层联合球（HUD s5 err 行的数据源口径不变；
+    // 多链 = 各链最粗层的联合 bbox，已在拼接段预计算）。
+    if (sphereValid) {
+        assetSphere_[0] = sphereCx; assetSphere_[1] = sphereCy;
+        assetSphere_[2] = sphereCz; assetSphere_[3] = sphereR;
     }
 
-    nl::core::log::infoCh("scene", "dag (traversal) scene ready: ", stem, ".lod0..lod",
-                        dagLevelCount - 1,
+    nl::core::log::infoCh("scene", "dag (traversal) scene ready: ", chainStems.front(),
+                        ".lod0..lod", dagLevelCount - 1,
+                        " | chains=", chainStems.size(),
                         " | levels=", dagLevelCount,
                         " | clusters=", totalClusters,
                         " | groups=", groupTotal,
@@ -1993,104 +2126,140 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         pulling_ = true;
 
         // 资产约定：.nmesh 与 .glb 同 stem（Suzanne.nmesh ⟷ Suzanne.glb）。
-        std::string glb = std::string(nmeshFile);
-        const std::string kNm(".nmesh");
-        if (glb.size() >= kNm.size() &&
-            glb.compare(glb.size() - kNm.size(), kNm.size(), kNm) == 0)
-            glb.replace(glb.size() - kNm.size(), kNm.size(), ".glb");
-        else
-            glb += ".glb";
-        const std::string glbPath = std::string(nl::core::paths::assetDir() + "/") + glb;
-
-        nl::core::SceneMeshData meshData;
-        std::string loadWarning;
-        if (!nl::core::loadGltfScene(glbPath.c_str(), meshData, loadWarning)) {
-            outError = glb + std::string(": ") + loadWarning;
-            return false;
-        }
-        if (!loadWarning.empty()) nl::core::log::debugCh("scene", loadWarning);
-        if (meshData.meshes.empty()) {
-            outError = glb + std::string(" has no mesh primitive"); return false;
+        // 真拆多资产（2026-11-23）：链列表非空 = 按列表同序加载各链 glb，材质槽
+        // 全局重映射（链基址 = 前面链的材质数之和）；空 = 单资产老路径（glb 由
+        // nmesh 同 stem 推导）。两路共用同一铺设循环。
+        std::vector<std::string> chainGlb;              // 各链 glb 文件名
+        std::vector<std::uint32_t> chainSubmeshes;      // 各链 NSUB 数（对账用）
+        if (!naniteAssets_.empty()) {
+            if (naniteAssets_.size() != naniteSubmeshCounts_.size()) {
+                outError = "nanite chains: asset list (" +
+                           std::to_string(naniteAssets_.size()) +
+                           ") / submesh counts (" +
+                           std::to_string(naniteSubmeshCounts_.size()) +
+                           ") mismatch (initCull ran with a different list)";
+                return false;
+            }
+            for (std::size_t a = 0; a < naniteAssets_.size(); ++a) {
+                chainGlb.push_back(naniteAssets_[a].glbFile);
+                chainSubmeshes.push_back(naniteSubmeshCounts_[a]);
+            }
+        } else {
+            std::string glb = std::string(nmeshFile);
+            const std::string kNm(".nmesh");
+            if (glb.size() >= kNm.size() &&
+                glb.compare(glb.size() - kNm.size(), kNm.size(), kNm) == 0)
+                glb.replace(glb.size() - kNm.size(), kNm.size(), ".glb");
+            else
+                glb += ".glb";
+            chainGlb.push_back(glb);
+            chainSubmeshes.push_back(nmeshSubmeshCount_);
         }
 
         // ---- M7.2：多材质间接表（D-M7.2-1 方案 A）。每个 primitive 一个材质，
-        // 数量与 .nmesh NSUB 段对账（错配 = 资产配对坏了，宁可显式失败也不静默
-        // 错材质）。材质 i：基色 t4+i、MR t8+i、因子进 GPUMaterial[i]。
-        const std::size_t materialCount = meshData.meshes.size();
-        if (materialCount > kMaxVisMaterials) {
-            outError = glb + std::string(" has ") + std::to_string(materialCount) +
-                       " materials, visbuf material path allows " +
+        // 数量与各链 .nmesh NSUB 段对账（错配 = 资产配对坏了，宁可显式失败也不
+        // 静默错材质）。全局槽 g = 链基址 + 局部序号：基色 t4+g、MR t8+g、因子进
+        // GPUMaterial[g]；clusterMeta 槽 3（initCull 铺设）写的就是全局槽。
+        std::uint32_t materialTotal = 0;
+        for (const std::uint32_t c : chainSubmeshes) materialTotal += c;
+        if (materialTotal > kMaxVisMaterials) {
+            outError = "nanite chains have " + std::to_string(materialTotal) +
+                       " materials in total, visbuf material path allows " +
                        std::to_string(kMaxVisMaterials);
             return false;
         }
-        if (materialCount != nmeshSubmeshCount_) {
-            outError = glb + std::string(" has ") + std::to_string(materialCount) +
-                       " materials but " + std::string(nmeshFile) + " has " +
-                       std::to_string(nmeshSubmeshCount_) +
-                       " submeshes (.nmesh/glb pairing broken)";
-            return false;
+
+        std::vector<nl::core::SceneMeshData> chainMeshes(chainGlb.size());
+        for (std::size_t a = 0; a < chainGlb.size(); ++a) {
+            const std::string glbPath =
+                std::string(nl::core::paths::assetDir() + "/") + chainGlb[a];
+            std::string loadWarning;
+            if (!nl::core::loadGltfScene(glbPath.c_str(), chainMeshes[a], loadWarning)) {
+                outError = chainGlb[a] + std::string(": ") + loadWarning;
+                return false;
+            }
+            if (!loadWarning.empty()) nl::core::log::debugCh("scene", loadWarning);
+            if (chainMeshes[a].meshes.empty()) {
+                outError = chainGlb[a] + std::string(" has no mesh primitive");
+                return false;
+            }
+            if (chainMeshes[a].meshes.size() != chainSubmeshes[a]) {
+                outError = chainGlb[a] + std::string(" has ") +
+                           std::to_string(chainMeshes[a].meshes.size()) +
+                           " materials but its nmesh has " +
+                           std::to_string(chainSubmeshes[a]) +
+                           " submeshes (.nmesh/glb pairing broken)";
+                return false;
+            }
         }
 
-        std::vector<GPUMaterial> matTable(materialCount);
-        for (std::size_t i = 0; i < materialCount; ++i) {
-            const nl::core::PrimitiveMesh& prim = meshData.meshes[i];
-            // M-spike：无基色贴图时 fallback 到 1x1 白纹理（与下方 MR dummy
-            // 同构），让无基色资产（遮挡/层级深度场景）的几何与光照管线（含
-            // filter GI dump）可用；base color 不参与 GI 计算，基色因子仍取自 glb。
-            const bool hasBC = prim.hasBaseColor;
-            // 基色贴图（RGBA8_UNORM，无 SRGB 视图；srgbToLinear 在 shader 内）。
-            {
-                const std::string texName =
-                    glb + "BaseColor" + std::to_string(i);
-                nvrhi::TextureDesc texDesc;
-                texDesc.width = hasBC ? prim.texWidth : 1;
-                texDesc.height = hasBC ? prim.texHeight : 1;
-                texDesc.format = nvrhi::Format::RGBA8_UNORM;
-                texDesc.debugName = texName.c_str();
-                texDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-                texDesc.keepInitialState = true;
-                // M-GAME-FACADE（2026-11-22）：pulling 材质表贴图此前单 mip——
-                // M-SC-MIP 只修了 ECS batch 路径，本路径漏修：远处窗户 SampleGrad
-                // 无 lod 可退（高频摩尔纹晃眼根因），fade 的顶 mip 均值色也无处
-                // 可采（SampleLevel 钳到 mip0 = 原图 → fade 无效）。1×1 dummy
-                // 链长 =1 与旧行为一致。
-                texDesc.setMipLevels(mipChainCount(texDesc.width, texDesc.height));
-                matBaseColor_[i] = device->createTexture(texDesc);
-                if (!matBaseColor_[i]) {
-                    outError = "createTexture failed for material base color " +
-                               std::to_string(i);
-                    return false;
+        std::vector<GPUMaterial> matTable(materialTotal);
+        std::uint32_t slotBase = 0;
+        for (std::size_t a = 0; a < chainMeshes.size(); ++a) {
+            const nl::core::SceneMeshData& meshData = chainMeshes[a];
+            const std::string& glb = chainGlb[a];
+            for (std::size_t i = 0; i < meshData.meshes.size(); ++i) {
+                const std::uint32_t g = slotBase + static_cast<std::uint32_t>(i);
+                const nl::core::PrimitiveMesh& prim = meshData.meshes[i];
+                // M-spike：无基色贴图时 fallback 到 1x1 白纹理（与下方 MR dummy
+                // 同构），让无基色资产（遮挡/层级深度场景）的几何与光照管线（含
+                // filter GI dump）可用；base color 不参与 GI 计算，基色因子仍取自 glb。
+                const bool hasBC = prim.hasBaseColor;
+                // 基色贴图（RGBA8_UNORM，无 SRGB 视图；srgbToLinear 在 shader 内）。
+                {
+                    const std::string texName =
+                        glb + "BaseColor" + std::to_string(g);
+                    nvrhi::TextureDesc texDesc;
+                    texDesc.width = hasBC ? prim.texWidth : 1;
+                    texDesc.height = hasBC ? prim.texHeight : 1;
+                    texDesc.format = nvrhi::Format::RGBA8_UNORM;
+                    texDesc.debugName = texName.c_str();
+                    texDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+                    texDesc.keepInitialState = true;
+                    // M-GAME-FACADE（2026-11-22）：pulling 材质表贴图此前单 mip——
+                    // M-SC-MIP 只修了 ECS batch 路径，本路径漏修：远处窗户 SampleGrad
+                    // 无 lod 可退（高频摩尔纹晃眼根因），fade 的顶 mip 均值色也无处
+                    // 可采（SampleLevel 钳到 mip0 = 原图 → fade 无效）。1×1 dummy
+                    // 链长 =1 与旧行为一致。
+                    texDesc.setMipLevels(mipChainCount(texDesc.width, texDesc.height));
+                    matBaseColor_[g] = device->createTexture(texDesc);
+                    if (!matBaseColor_[g]) {
+                        outError = "createTexture failed for material base color " +
+                                   std::to_string(g);
+                        return false;
+                    }
                 }
+                // MR 贴图（无则 1x1 dummy：roughness=1, metallic=0）。
+                {
+                    const std::string mrName =
+                        glb + "MetallicRoughness" + std::to_string(g);
+                    nvrhi::TextureDesc mrDesc;
+                    mrDesc.format = nvrhi::Format::RGBA8_UNORM;
+                    mrDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+                    mrDesc.keepInitialState = true;
+                    if (prim.hasMR) {
+                        mrDesc.width = prim.mrWidth;
+                        mrDesc.height = prim.mrHeight;
+                    } else {
+                        mrDesc.width = 1;
+                        mrDesc.height = 1;
+                    }
+                    mrDesc.debugName = mrName.c_str();
+                    matMR_[g] = device->createTexture(mrDesc);
+                    if (!matMR_[g]) {
+                        outError = "createTexture failed for material MR " +
+                                   std::to_string(g);
+                        return false;
+                    }
+                }
+                GPUMaterial& m = matTable[g];
+                std::memcpy(m.baseColorFactor, prim.baseColorFactor, sizeof(m.baseColorFactor));
+                m.mrFactor[0] = prim.metallicFactor;
+                m.mrFactor[1] = prim.roughnessFactor;
+                m.baseColorSlot = g;
+                m.mrSlot = g;
             }
-            // MR 贴图（无则 1x1 dummy：roughness=1, metallic=0）。
-            {
-                const std::string mrName =
-                    glb + "MetallicRoughness" + std::to_string(i);
-                nvrhi::TextureDesc mrDesc;
-                mrDesc.format = nvrhi::Format::RGBA8_UNORM;
-                mrDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-                mrDesc.keepInitialState = true;
-                if (prim.hasMR) {
-                    mrDesc.width = prim.mrWidth;
-                    mrDesc.height = prim.mrHeight;
-                } else {
-                    mrDesc.width = 1;
-                    mrDesc.height = 1;
-                }
-                mrDesc.debugName = mrName.c_str();
-                matMR_[i] = device->createTexture(mrDesc);
-                if (!matMR_[i]) {
-                    outError = "createTexture failed for material MR " +
-                               std::to_string(i);
-                    return false;
-                }
-            }
-            GPUMaterial& m = matTable[i];
-            std::memcpy(m.baseColorFactor, prim.baseColorFactor, sizeof(m.baseColorFactor));
-            m.mrFactor[0] = prim.metallicFactor;
-            m.mrFactor[1] = prim.roughnessFactor;
-            m.baseColorSlot = static_cast<std::uint32_t>(i);
-            m.mrSlot = static_cast<std::uint32_t>(i);
+            slotBase += static_cast<std::uint32_t>(meshData.meshes.size());
         }
         // 材质 0 句柄沿用 texture_/mrTexture_ 老 fields（既有消费者语义不变）；
         // 因子 fields 保留材质 0 值（仅日志/兼容用途，shader 已改走材质表）。
@@ -2117,8 +2286,8 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
 
         // 空槽填充：贴图数组槽位是固定 4 个，未用槽绑 dummy（白基色 / 中性 MR），
         // 否则 NVRHI 拒绝空句柄纹理绑定；shader 侧 NonUniformResourceIndex 只会
-        // 命中 [0, materialCount)（clusterMeta 槽 3 由 NSUB 对账保证）。
-        for (std::size_t i = materialCount; i < kMaxVisMaterials; ++i) {
+        // 命中 [0, materialTotal)（clusterMeta 槽 3 由各链 NSUB 对账保证）。
+        for (std::size_t i = materialTotal; i < kMaxVisMaterials; ++i) {
             nvrhi::TextureDesc dDesc;
             dDesc.width = 1;
             dDesc.height = 1;
@@ -2200,39 +2369,46 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!matResolveLayout_) { outError = "createBindingLayout failed for mat resolve"; return false; }
 
         // 贴图与材质表上传（每材质 baseColor + MR，MR 无则 dummy）。
+        // 多资产：双层循环（链 × 局部材质），下标用全局槽 g。
         nvrhi::CommandListHandle upload = device->createCommandList();
         upload->open();
-        for (std::size_t i = 0; i < materialCount; ++i) {
-            const nl::core::PrimitiveMesh& prim = meshData.meshes[i];
-            // M-SPIKE-FIX：无基色贴图（遮挡/层级深度资产，如 OcclScene1M）的 baseColorRGBA
-            // 为空、texWidth=0，若仍按原路径 writeTexture(.., data(), texW*4) 会喂空指针 →
-            // SEGV。纹理本身已在上方建为 1x1 白占位，这里上传同尺寸白 dummy，占位语义一致。
-            // hasBC=true 的资产（Suzanne-materials 等 s12 基线）走原路径不变，保形字节级基线。
-            if (prim.hasBaseColor) {
-                // M-GAME-FACADE：全链 mip 逐级上传（sRGB 语义 gamma 正确滤波，
-                // 与 M-SC-MIP ECS 路径同式；单 mip 旧行为见上方 texDesc 注）。
-                const auto chain = buildMipChainRGBA8(
-                    prim.baseColorRGBA.data(), prim.texWidth, prim.texHeight,
-                    /*srgb=*/true);
-                std::fprintf(stderr, "scene: bc-mip slot=%zu chain=%u tex=%ux%u\n",
-                             i, static_cast<unsigned>(chain.size()),
-                             prim.texWidth, prim.texHeight);
-                for (std::uint32_t m = 0; m < chain.size(); ++m) {
-                    const std::uint32_t mw = std::max(1u, prim.texWidth >> m);
-                    upload->writeTexture(matBaseColor_[i], 0, m, chain[m].data(),
-                                         static_cast<size_t>(mw) * 4u);
+        std::uint32_t upSlotBase = 0;
+        for (std::size_t a = 0; a < chainMeshes.size(); ++a) {
+            const nl::core::SceneMeshData& meshData = chainMeshes[a];
+            for (std::size_t i = 0; i < meshData.meshes.size(); ++i) {
+                const std::size_t g = upSlotBase + i;
+                const nl::core::PrimitiveMesh& prim = meshData.meshes[i];
+                // M-SPIKE-FIX：无基色贴图（遮挡/层级深度资产，如 OcclScene1M）的 baseColorRGBA
+                // 为空、texWidth=0，若仍按原路径 writeTexture(.., data(), texW*4) 会喂空指针 →
+                // SEGV。纹理本身已在上方建为 1x1 白占位，这里上传同尺寸白 dummy，占位语义一致。
+                // hasBC=true 的资产（Suzanne-materials 等 s12 基线）走原路径不变，保形字节级基线。
+                if (prim.hasBaseColor) {
+                    // M-GAME-FACADE：全链 mip 逐级上传（sRGB 语义 gamma 正确滤波，
+                    // 与 M-SC-MIP ECS 路径同式；单 mip 旧行为见上方 texDesc 注）。
+                    const auto mipChain = buildMipChainRGBA8(
+                        prim.baseColorRGBA.data(), prim.texWidth, prim.texHeight,
+                        /*srgb=*/true);
+                    std::fprintf(stderr, "scene: bc-mip slot=%zu chain=%u tex=%ux%u\n",
+                                 g, static_cast<unsigned>(mipChain.size()),
+                                 prim.texWidth, prim.texHeight);
+                    for (std::uint32_t m = 0; m < mipChain.size(); ++m) {
+                        const std::uint32_t mw = std::max(1u, prim.texWidth >> m);
+                        upload->writeTexture(matBaseColor_[g], 0, m, mipChain[m].data(),
+                                             static_cast<size_t>(mw) * 4u);
+                    }
+                } else {
+                    const std::uint8_t dummyBC[4] = {255u, 255u, 255u, 255u};   // 白基色
+                    upload->writeTexture(matBaseColor_[g], 0, 0, dummyBC, 4u);
                 }
-            } else {
-                const std::uint8_t dummyBC[4] = {255u, 255u, 255u, 255u};   // 白基色
-                upload->writeTexture(matBaseColor_[i], 0, 0, dummyBC, 4u);
+                if (prim.hasMR) {
+                    upload->writeTexture(matMR_[g], 0, 0, prim.metallicRoughnessRGBA.data(),
+                                         static_cast<size_t>(prim.mrWidth) * 4u);
+                } else {
+                    const std::uint8_t dummyMR[4] = {0u, 255u, 0u, 255u};   // roughness=1, metallic=0
+                    upload->writeTexture(matMR_[g], 0, 0, dummyMR, 4u);
+                }
             }
-            if (prim.hasMR) {
-                upload->writeTexture(matMR_[i], 0, 0, prim.metallicRoughnessRGBA.data(),
-                                     static_cast<size_t>(prim.mrWidth) * 4u);
-            } else {
-                const std::uint8_t dummyMR[4] = {0u, 255u, 0u, 255u};   // roughness=1, metallic=0
-                upload->writeTexture(matMR_[i], 0, 0, dummyMR, 4u);
-            }
+            upSlotBase += static_cast<std::uint32_t>(meshData.meshes.size());
         }
         upload->beginTrackingBufferState(materialTable_, nvrhi::ResourceStates::CopyDest);
         upload->writeBuffer(materialTable_, matTable.data(),
@@ -2241,10 +2417,11 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         upload->close();
         device->executeCommandList(upload);
 
-        nl::core::log::infoCh("scene", "visbuf material resolve ready: ", glb,
-                            " | materials=", materialCount,
-                            " | baseColor ", meshData.meshes[0].texWidth, "x",
-                            meshData.meshes[0].texHeight,
+        nl::core::log::infoCh("scene", "visbuf material resolve ready: ", chainGlb.front(),
+                            " | chains=", chainGlb.size(),
+                            " | materials=", materialTotal,
+                            " | baseColor ", chainMeshes[0].meshes[0].texWidth, "x",
+                            chainMeshes[0].meshes[0].texHeight,
                             " | shader=", shaderSuffix);
     }
     return true;

@@ -262,11 +262,11 @@ class GlbBuilder:
         self.doc["materials"].append({"name": name, "pbrMetallicRoughness": pbr})
         return len(self.doc["materials"]) - 1
 
-    def add_material(self, name, base_color, texture_path):
+    def add_material(self, name, base_color, texture_path, roughness=0.9):
         pbr = {
             "baseColorFactor": base_color,
             "metallicFactor": 0.0,
-            "roughnessFactor": 0.9,
+            "roughnessFactor": roughness,
         }
         if texture_path is not None:
             # 【M-W1.1 2026-11-13】同字节 image 去重：多 submesh 共用同一贴图

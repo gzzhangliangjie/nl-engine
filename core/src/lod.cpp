@@ -245,12 +245,17 @@ bool buildLodHierarchy(const NMeshData& input, LodHierarchy& out,
     }
 
     NMeshData current = input;
-    current.lodMeta = NMeshLodMeta{};
-    current.lodMeta.present = true;        // 连 L0 也写 version 2（level=0）
-    current.lodMeta.level = 0;
-    current.lodMeta.maxError = 0.f;        // L0 相对原网格误差 0
+    if (options.startLevel == 0) {
+        current.lodMeta = NMeshLodMeta{};
+        current.lodMeta.present = true;        // 连 L0 也写 version 2（level=0）
+        current.lodMeta.level = 0;
+        current.lodMeta.maxError = 0.f;        // L0 相对原网格误差 0
+    }
+    // startLevel>0：续跑。current 直接取输入（必须是 .lod(startLevel).nmesh 的
+    // 完整副本，含 v2 meta/DAG 血缘），保留其 level/maxError/lockedPositions。
+    // 不重新聚组本层——本层已算完并落盘，循环从 startLevel+1 的分组开始。
 
-    for (std::uint32_t level = 0; ; ++level) {
+    for (std::uint32_t level = options.startLevel; ; ++level) {
         // ---- 每轮重新分组；边界锁随之在 simplifyGroups 内按当前分组重算 ----
         GroupingResult g;
         if (!groupClusters(current, g, outError)) return false;
@@ -276,6 +281,7 @@ bool buildLodHierarchy(const NMeshData& input, LodHierarchy& out,
         if (converging) {
             // 顶层/收敛层：组 genCount=0（terminal group）
             recordTerminalGroups(current, g, out.levels.back().mesh.lodMeta.dagGroups);
+            if (options.onLevel) options.onLevel(level, out.levels.back().mesh, nullptr);
             break;
         }
 
@@ -284,6 +290,7 @@ bool buildLodHierarchy(const NMeshData& input, LodHierarchy& out,
         if (!simplifyGroups(current, g, sr, outError, options.ratio, options.threads)) return false;
         if (sr.total.outputTriangles >= lv.triangles) {   // 无法再下降 = 自然收敛
             recordTerminalGroups(current, g, out.levels.back().mesh.lodMeta.dagGroups);
+            if (options.onLevel) options.onLevel(level, out.levels.back().mesh, nullptr);
             break;
         }
 
@@ -307,7 +314,19 @@ bool buildLodHierarchy(const NMeshData& input, LodHierarchy& out,
             }
         }
 
-        next.name = (input.name.empty() ? std::string("lod") : input.name) +
+        // M-LOD-RESUME：name 相对「本层 level」派生，不能无条件累加 input.name。
+        // 续跑时 current 是检查点（name 已带 ".lod<level>"），直接累加会出现
+        // "...lod4.lod5.lod6" 这类重复后缀，与全链产物逐字节不等（每层 +5 字节）。
+        // 剥掉 current.name 末尾恰好等于 ".lod<本层level>" 的一段（只有本生成器
+        // 追加的层才匹配；原始输入自带的 .lod4 在 level=0 时剥不掉，从而保留），
+        // 得稳定基名再拼下一层。
+        const std::string curLodSuffix = ".lod" + std::to_string(level);
+        std::string nameBase = current.name;
+        if (nameBase.size() > curLodSuffix.size() &&
+            nameBase.compare(nameBase.size() - curLodSuffix.size(),
+                             curLodSuffix.size(), curLodSuffix) == 0)
+            nameBase.resize(nameBase.size() - curLodSuffix.size());
+        next.name = (nameBase.empty() ? std::string("lod") : nameBase) +
                     ".lod" + std::to_string(level + 1);
         next.lodMeta.present = true;
         next.lodMeta.level = std::uint16_t(level + 1);
@@ -324,6 +343,13 @@ bool buildLodHierarchy(const NMeshData& input, LodHierarchy& out,
         // 简化不足的组不特殊处理：重切已经改变簇划分，下一轮 groupClusters
         // 会给出一组全新的边界（bevy :190-192 stuck 重新入队同义）。
         current = std::move(next);
+
+        // M-LOD-RESUME：本层完整（含 DAG 血缘 + 锁点）已就位 → 回调落盘。
+        // next 指针指向刚生成的下一层几何（供写续跑检查点）；调用方需在
+        // 本函数返回后、下一层开始前自己持久化，core 不碰 IO。
+        // 注意回调完成后 current 会被下一轮 groupClusters/simplify 改写，
+        // 故回调内必须立即序列化，不得缓存指针跨轮使用。
+        if (options.onLevel) options.onLevel(level, out.levels.back().mesh, &current);
     }
     return true;
 }

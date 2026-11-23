@@ -222,6 +222,10 @@ public:
     void setToonRampFile(const char* path) override {
         scene_.setToonRampFile(path ? path : "");
     }
+    // 真拆多资产（2026-11-23）：列表转发（init 前调用，Scene 只存资产规格）。
+    void setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count) override {
+        scene_.setNaniteAssets(assets, count);
+    }
     void resize(Extent extent) override {
         if (extent.width == 0 || extent.height == 0) return;
         if (extent.width == extent_.width && extent.height == extent_.height) return;

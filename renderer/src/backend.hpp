@@ -62,6 +62,13 @@ public:
     // M-ASG0：toon ramp LUT 路径（init 之前调用——Scene 只存字符串，
     // init/initSkin 建 t5 绑定面时一次性建纹理）。
     virtual void setToonRampFile(const char* path) = 0;
+
+    // 真拆多资产（2026-11-23）：init 之前调用——Scene 只存资产列表，
+    // initCull/initVisbuf(pulling)/initDag 按列表并列注册（见 renderer.hpp
+    // NaniteAssetDesc 注释）。nullptr/count=0 = 清空，回单资产老路径。
+    virtual void setNaniteAssets(const NaniteAssetDesc* assets,
+                                 std::uint32_t count) = 0;
+
     virtual void resize(Extent extent) = 0;
 
     // M2.3：切 LOD 层（仅 cluster 场景）。读 <stem>.lod<level>.nmesh 重建 VB/IB，

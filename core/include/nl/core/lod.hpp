@@ -39,10 +39,13 @@
 #include "nl/core/simplify.hpp"    // kSimplifyDefaultRatio
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
 namespace nl::core {
+
+struct LodLevel;
 
 struct LodOptions {
     float ratio = kSimplifyDefaultRatio;   // 每组硬目标三角数比例（bevy :556 的 50%）
@@ -58,6 +61,15 @@ struct LodOptions {
     // 终止条件只用「三角数/组数/不再下降/maxLevels」——bevy :94 的
     // while !simplification_queue.is_empty() 同义。不设「简化率不足就提前停」
     // 的自造门槛：某层简化不足时，下一次重新分组会换一组边界，仍能继续。
+    //
+    // M-LOD-RESUME 2026-11-23：断点续跑。>0 表示输入网格已是该层（level=startLevel
+    // 的完整 NMeshData，含 lodMeta），循环从 startLevel+1 层继续生成；=0 为从头。
+    // 每层算完调用 onLevel(level, completed, next) 让调用方落盘（core 零文件 IO
+    // 纪律不变）：completed = 本层完整网格（写 <prefix>.lodN.nmesh），
+    // next = 下一层几何（写续跑检查点；收敛层为 nullptr）。两者内容独立，
+    // 调用方据此在任意一层中断后从检查点精确续跑，不重复已算层。
+    std::uint32_t startLevel = 0;
+    std::function<void(std::uint32_t, const NMeshData&, const NMeshData*)> onLevel;
 };
 
 struct LodLevel {

@@ -913,6 +913,233 @@ def build_city(scene_path: Path, roadnet_path: Path, osm_paths: list[Path],
 
 
 # ---------------------------------------------------------------------------
+# M-DEM0c（2026-11-23，任务 35/36）：地形重建专用链——河道下切 + 城区 25m 局部加密
+# ---------------------------------------------------------------------------
+def load_water_buckets(water_glb: Path, cell: float = 200.0):
+    """water_gz.glb 三角形 XZ → 哈希桶，供格点 in-water 查询（任务 35）。
+
+    返回 in_water(x, z) -> bool 闭包；三角形全部在同一世界帧
+    （water_mesh.py --static identity，与 terrain 格网同帧）。
+    """
+    from city2nanite import load_glb_asset
+    pos, _n, _u, idx, _f = load_glb_asset(water_glb)
+    buckets: dict[tuple, list] = {}
+    for t in range(len(idx) // 3):
+        i0, i1, i2 = (idx[3 * t + k] * 3 for k in range(3))
+        xs = (pos[i0], pos[i1], pos[i2])
+        zs = (pos[i0 + 1], pos[i1 + 1], pos[i2 + 1])
+        x_lo, x_hi = min(xs), max(xs)
+        z_lo, z_hi = min(zs), max(zs)
+        tri = (xs, zs)
+        gx0 = math.floor(x_lo / cell)
+        gx1 = math.floor(x_hi / cell)
+        gz0 = math.floor(z_lo / cell)
+        gz1 = math.floor(z_hi / cell)
+        for gx in range(gx0, gx1 + 1):
+            for gz in range(gz0, gz1 + 1):
+                buckets.setdefault((gx, gz), []).append(tri)
+
+    def in_water(x: float, z: float) -> bool:
+        b = buckets.get((math.floor(x / cell), math.floor(z / cell)))
+        if not b:
+            return False
+        for (xs, zs) in b:
+            ax, az = xs[0], zs[0]
+            bx, bz = xs[1], zs[1]
+            cx, cz = xs[2], zs[2]
+            d1 = (bx - ax) * (z - az) - (bz - az) * (x - ax)
+            d2 = (cx - bx) * (z - bz) - (cz - bz) * (x - bx)
+            d3 = (ax - cx) * (z - cz) - (az - cz) * (x - cx)
+            if (d1 >= 0 and d2 >= 0 and d3 >= 0) or \
+                    (d1 <= 0 and d2 <= 0 and d3 <= 0):
+                return True
+        return False
+
+    return in_water, len(idx) // 3
+
+
+def _bilinear(grid_H: list, nx: int, nz: int, x0: float, z0: float,
+              step: float, x: float, z: float) -> float:
+    """规则格网双线性（格点值 grid_H[iz][ix]，域 [x0,x0+(nx-1)*step]×[z0,...]）。"""
+    fx = max(0.0, min(nx - 1.0 - 1e-6, (x - x0) / step))
+    fz = max(0.0, min(nz - 1.0 - 1e-6, (z - z0) / step))
+    ix, iz = int(fx), int(fz)
+    tx, tz = fx - ix, fz - iz
+    h00 = grid_H[iz][ix]
+    h10 = grid_H[iz][ix + 1]
+    h01 = grid_H[iz + 1][ix]
+    h11 = grid_H[iz + 1][ix + 1]
+    return (h00 * (1 - tx) * (1 - tz) + h10 * tx * (1 - tz)
+            + h01 * (1 - tx) * tz + h11 * tx * tz)
+
+
+def build_terrain_only(scene_path: Path, dem_path: Path, osm_paths: list[Path],
+                       calib_paths: list[Path] | None,
+                       water_glb: Path | None,
+                       carve: float, city_step: float,
+                       terrain_out: Path) -> int:
+    """只重建 terrain_gz.glb（任务 35 河道下切 + 任务 36 城区 25m 局部加密）。
+
+    不触碰 city.scene.real.engine（楼/路/杆件 bytes 保形；高度场统一基准在
+    下一次全量 real_city 跑时自然吸收新格网——real_city 高度场直接读
+    terrain_gz.glb 格网顶点）。
+
+    分级格网（36）：全域 200m 粗格；含楼 ≥1 栋的 200m 大格内细分
+    city_step（25m）子格并从粗格挖洞。细分大格边界子顶点 y=粗格双线性
+    （含 carve 后的高度场）——粗/细两表面沿大格边界线逐点重合，零裂缝；
+    内部顶点 y=DEM。水域格点 y-=carve（35：河床下切，水面高度不动，
+    与河床天然拉开 3m 不再 z-fight）。
+    """
+    scene = json.loads(scene_path.read_text(encoding="utf-8"))
+    ways = load_building_ways(osm_paths)
+    entities = scene["entities"]
+    A, B, C, D, _res, _pairs = calibrate(entities, ways)
+
+    from dem_terrarium import DemSampler
+    dem = DemSampler(dem_path)
+
+    def ground_at(x: float, z: float) -> float:
+        return dem.sample((x - A) / B, (z - C) / D)
+
+    in_water, water_tris = (load_water_buckets(water_glb)
+                            if water_glb and water_glb.exists()
+                            else (lambda x, z: False, 0))
+
+    # 楼所在 200m 大格集合（细分依据）
+    big_cell = 200.0
+    occupied: set[tuple] = set()
+    xs, zs = [], []
+    bld_pts = []
+    for e in entities:
+        nm = e.get("name", "")
+        if nm.startswith("bld_") or nm.startswith("road_"):
+            tr = e["components"]["Transform"]
+            xs.append(tr["position"][0])
+            zs.append(tr["position"][2])
+            if nm.startswith("bld_"):
+                bld_pts.append((tr["position"][0], tr["position"][2]))
+
+    step = 200.0
+    margin = 1500.0
+    x0 = math.floor((min(xs) - margin) / step) * step
+    x1 = math.ceil((max(xs) + margin) / step) * step
+    z0 = math.floor((min(zs) - margin) / step) * step
+    z1 = math.ceil((max(zs) + margin) / step) * step
+    nx = int((x1 - x0) / step) + 1
+    nz = int((z1 - z0) / step) + 1
+
+    # occupied 键必须是格网索引（0-based），不能是 floor(px/200) 的世界坐标
+    # 降 200 取整——负坐标楼位（x<0 全城都是）floor 出负索引，加回 x0 会把
+    # 细分大格整体平移出域（2026-11-23 实测：4.5M 顶点飞到 -79200/-117400）。
+    occupied = set()
+    for px, pz in bld_pts:
+        occupied.add((int((px - x0) // step), int((pz - z0) // step)))
+
+    # 粗格高度场（DEM + carve）
+    grid_H = [[0.0] * nx for _ in range(nz)]
+    carved = 0
+    for iz in range(nz):
+        for ix in range(nx):
+            px, pz = x0 + ix * step, z0 + iz * step
+            y = ground_at(px, pz)
+            if carve > 0 and in_water(px, pz):
+                y -= carve
+                carved += 1
+            grid_H[iz][ix] = y
+
+    obj_lines = ["# M-DEM0c terrain grid (real_city.py --terrain-only)",
+                 "mtllib terrain_gz.mtl"]
+    vn = 0
+    fine_cells = 0
+
+    # (a) 粗格（挖掉细分大格）
+    def emit_tri(p1, p2, p3):
+        # p*=(x,y,z)；CCW-from-above（2026-11-19 修复口径：法线 +Y）。
+        # 2026-11-23 棋盘修复：原 emit_tri(a,d,b) 几何法线朝 −Y（叉积 y 分量
+        # = −step²），与声明的 vn 0 1 0 反向 → vis 光栅背面剔除剔掉每个 quad
+        # 的第 1 个三角 = terrain 恰好 50% 三角丢失（黑白棋盘，GlbBuilder
+        # obj2glb 只搬运不重算）。改 emit_tri(a,b,d)（y 分量 = +step²）。
+        # vt/vn 恒 1 占位——landcover UV 由 city2nanite --ground-uv-world 重映射。
+        nonlocal vn
+        ids = []
+        for p in (p1, p2, p3):
+            vn += 1
+            ids.append(vn)
+            obj_lines.append("v %.2f %.2f %.2f" % p)
+        obj_lines.append("f %d/1/1 %d/1/1 %d/1/1" % tuple(ids))
+    for iz in range(nz - 1):
+        for ix in range(nx - 1):
+            gx, gz = ix, iz
+            if (gx, gz) in occupied or (gx + 1, gz) in occupied or \
+                    (gx, gz + 1) in occupied or (gx + 1, gz + 1) in occupied:
+                continue  # 细分大格（含跨大格边界单元由相邻大格各自细分覆盖）
+            a = (x0 + ix * step, grid_H[iz][ix], z0 + iz * step)
+            d = (x0 + (ix + 1) * step, grid_H[iz][ix + 1], z0 + iz * step)
+            c = (x0 + ix * step, grid_H[iz + 1][ix], z0 + (iz + 1) * step)
+            b = (x0 + (ix + 1) * step, grid_H[iz + 1][ix + 1],
+                 z0 + (iz + 1) * step)
+            # 2026-11-23 棋盘修复：剖分共用主对角线 TL–BR（与 section 4 的
+            # f a d b / f a c d 逐三角等价——那边 d=BR、这边 b=BR）。原第二三角
+            # emit_tri(a,c,d)=TL,BL,TR 走反对角线，与 tri1 重叠楔形 + BL 角缺口。
+            emit_tri(a, b, d)
+            emit_tri(a, c, b)
+
+    # (b) 细分大格（city_step 子格）
+    if city_step > 0:
+        sub = int(round(big_cell / city_step))
+        for (gx, gz) in sorted(occupied):
+            ox = x0 + gx * step
+            oz = z0 + gz * step
+            # 子格顶点高度：边界线上的子顶点=粗格双线性（缝合），内部=DEM
+            hy = {}
+            for jz in range(sub + 1):
+                for jx in range(sub + 1):
+                    px = ox + jx * city_step
+                    pz = oz + jz * city_step
+                    on_edge = (jx == 0 or jx == sub or jz == 0 or jz == sub)
+                    y = (_bilinear(grid_H, nx, nz, x0, z0, step, px, pz)
+                         if on_edge else ground_at(px, pz))
+                    if carve > 0 and in_water(px, pz):
+                        y -= carve
+                        carved += 1
+                    hy[(jx, jz)] = y
+            for jz in range(sub):
+                for jx in range(sub):
+                    a = (ox + jx * city_step, hy[(jx, jz)],
+                         oz + jz * city_step)
+                    d = (ox + (jx + 1) * city_step, hy[(jx + 1, jz)],
+                         oz + jz * city_step)
+                    c = (ox + jx * city_step, hy[(jx, jz + 1)],
+                         oz + (jz + 1) * city_step)
+                    b = (ox + (jx + 1) * city_step, hy[(jx + 1, jz + 1)],
+                         oz + (jz + 1) * city_step)
+                    # 2026-11-23 棋盘修复：与粗格同口径——a→b→d / a→c→b
+                    # （主对角线 TL–BR，双双 +Y；原 a→d→b 法线 −Y 被背面
+                    # 剔除 + a→c→d 反对角线重叠/缺口）。
+                    emit_tri(a, b, d)
+                    emit_tri(a, c, b)
+            fine_cells += 1
+
+    obj_lines.insert(2, "vn 0 1 0")
+    obj_lines.insert(3, "vt 0.0 0.0")
+
+    obj_path = terrain_out.parent / "terrain_gz.obj"
+    mtl_path = terrain_out.parent / "terrain_gz.mtl"
+    obj_path.write_text("\n".join(obj_lines) + "\n",
+                        encoding="ascii", newline="")
+    mtl_path.write_text(
+        "# M-DEM0 terrain material\nnewmtl terrain_gz\n"
+        "Kd 0.42 0.43 0.40\n", encoding="ascii", newline="")
+    import obj2glb as _o2g
+    rc = _o2g.main([str(obj_path), str(terrain_out)])
+    print("terrain rebuild: coarse %dx%d@200m + %d fine cells@%.0fm, "
+          "verts=%d, water_tris=%d, carved_pts=%d, obj2glb rc=%d"
+          % (nx, nz, fine_cells, city_step if city_step > 0 else 0.0,
+             vn, water_tris, carved, rc))
+    return 0 if rc == 0 else 1
+
+
+# ---------------------------------------------------------------------------
 # selftest
 # ---------------------------------------------------------------------------
 def selftest() -> int:
@@ -1096,10 +1323,14 @@ def main(argv: list[str]) -> int:
         print(USAGE)
         return 0
     ap = argparse.ArgumentParser()
-    ap.add_argument("--scene",
-                    default=str(REPO_ROOT / "example/cg2-m0/city.scene.engine"))
+    ap.add_argument("--scene", required=True,
+                    help="input city.scene (.real.engine for the Guangzhou "
+                         "chain); no default — a silently wrong tree would "
+                         "overwrite production assets (2026-11-23: the old "
+                         "seed-scene default was a transitional leftover)")
     ap.add_argument("--roadnet",
-                    default=str(REPO_ROOT / "example/cg2-m0/roadnet.json"))
+                    help="roadnet json (roadnet.real.json for the Guangzhou "
+                         "chain; the 72KB seed roadnet.json is legacy)")
     ap.add_argument("--osm",
                     default=str(REPO_ROOT / "modules/citygen/test/zjx-bld-q*.json"))
     ap.add_argument("--dem",
@@ -1114,7 +1345,8 @@ def main(argv: list[str]) -> int:
                          "main building fixture has no OSM ids (BBBike "
                          "GeoJSONSeq drops id fields -> synthetic negatives).")
     ap.add_argument("--out",
-                    default=str(REPO_ROOT / "example/cg2-m0/city.scene.real.engine"))
+                    help="output city.scene.real.engine path (required unless "
+                         "--terrain-only)")
     ap.add_argument("--seed", type=int, default=20260717)
     ap.add_argument("--infill-step", type=float, default=0.0,
                     help="metres between infill buildings along a road "
@@ -1129,6 +1361,19 @@ def main(argv: list[str]) -> int:
                     help="lane divider strip glb filename (lane_marks.py "
                          "output, e.g. lane_marks_gz.glb); added as a single "
                          "world-coord entity (M-LANE0). Empty = none.")
+    ap.add_argument("--terrain-only", action="store_true",
+                    help="M-DEM0c (tasks 35/36): rebuild ONLY terrain_gz.glb "
+                         "(water carve + 25m city-cell refinement); the "
+                         "scene file is read for entity bboxes but never "
+                         "written.")
+    ap.add_argument("--water-glb", default="",
+                    help="water_gz.glb source for the carve mask "
+                         "(--terrain-only; empty = no carve)")
+    ap.add_argument("--water-carve", type=float, default=3.0,
+                    help="riverbed carve depth in metres (task 35; 0 = off)")
+    ap.add_argument("--city-step", type=float, default=25.0,
+                    help="refinement step inside occupied 200m cells "
+                         "(task 36; 0 = uniform 200m legacy grid)")
     a = ap.parse_args(argv)
     from glob import glob
     paths = sorted(Path(p) for p in glob(a.osm))
@@ -1137,6 +1382,19 @@ def main(argv: list[str]) -> int:
         return 2
     calib_paths = (sorted(Path(p) for p in glob(a.calib_osm))
                    if a.calib_osm else None)
+    if not a.terrain_only and (not a.roadnet or not a.out):
+        print("real_city: --roadnet and --out are required (unless "
+              "--terrain-only)", file=sys.stderr)
+        return 2
+    if a.terrain_only:
+        if not a.dem:
+            print("real_city: --terrain-only requires --dem", file=sys.stderr)
+            return 2
+        terrain_out = (REPO_ROOT / "assets" / "models" / "terrain_gz.glb")
+        return build_terrain_only(
+            Path(a.scene), Path(a.dem), paths, calib_paths,
+            Path(a.water_glb) if a.water_glb else None,
+            a.water_carve, a.city_step, terrain_out)
     stats = build_city(Path(a.scene), Path(a.roadnet), paths, Path(a.out),
                        a.seed, a.infill_step, a.infill_width_min, a.infill_max,
                        a.slab_max, calib_paths=calib_paths,

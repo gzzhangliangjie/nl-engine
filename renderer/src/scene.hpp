@@ -410,6 +410,12 @@ public:
     // 复刻内容。文件非法（非 4 整除 / >4096 项 / 读失败）→ init 报 outError。
     void setToonRampFile(const std::string& path) { toonRampFile_ = path; }
 
+    // 真拆多资产（2026-11-23 用户拍板「不搞中间方案」）：init 之前调用，只存
+    // 资产规格列表；initCull / initVisbuf(pulling) / initDag 检测到列表非空时
+    // 并列注册全部链（材质槽全局重映射、cluster 号跨链连续），不再走单资产路径。
+    // nullptr/count=0 = 清空回单资产老路径。消费条件 = sceneMode+pulling 组合。
+    void setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count);
+
     // M1.3：cluster 场景——加载 assets/meshlets/ 下的 .nmesh（上层白名单校验），
     // 每簇随机着色（CPU pcg hash 烘进 CLUSTERCOLOR 顶点属性），簇窗口展开成
     // 全局索引一次 drawIndexed。绑定的贴图换 1x1 白色占位（布局与 init 一致）。
@@ -993,6 +999,19 @@ private:
     // M-ASG0：toon ramp LUT 纹理懒建（init/initSkin 各调一次，二者共用）。
     // 文件路径由 setToonRampFile 预先存好；缺省 = 旧三段 ramp 复刻（256×1）。
     bool ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError);
+
+    // 真拆多资产（2026-11-23）：并列注册的独立烘链规格（setNaniteAssets 存入）。
+    // initCull 按列表加载各链 L0 nmesh 并拼接 vis 资源；initVisbuf(pulling) 按
+    // 同序加载各链 glb 并把材质槽重映射为全局槽（基址 = 前面链的 submesh 总和）。
+    struct NaniteAssetSpec {
+        std::string nmeshFile;    // assets/meshlets/ 下文件名（.nmesh）
+        std::string glbFile;      // assets/models/ 下文件名（.glb）
+    };
+    std::vector<NaniteAssetSpec> naniteAssets_;
+    // 与 naniteAssets_ 同序的各链 NSUB 数（initCull 加载时填，单资产 = 1 条；
+    // pulling 段多资产路径对账直接消费，避免重读 100MB+ nmesh）。
+    std::vector<std::uint32_t> naniteSubmeshCounts_;
+
     // M7.2：传统直画路径多材质对照组（D-M7.2-1）。每 prim 一套绑定（t0/t1 贴图
     // + b1 因子独立），几何共享 VB/IB、按区间 drawIndexed(startIndex)。单 prim
     // 资产 = 1 批，行为与 M0.4 逐字节一致；model.slang 因此零改动。

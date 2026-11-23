@@ -265,7 +265,12 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
                                            // M-UI0：--rmlui-demo（RmlUi UI 层，缺省关）。
                                            bool rmluiMode,
                                            // M-ASG0：--toon-ramp raw LUT 路径（缺省空）。
-                                           const char* toonRampFile) {
+                                           const char* toonRampFile,
+                                           // 真拆多资产（2026-11-23）：并列注册
+                                           // 多条独立烘链，非空时 sceneMode+pulling
+                                           // 链按列表加载（modelFile 仅过白名单）。
+                                           const NaniteAssetDesc* naniteAssets,
+                                           std::uint32_t naniteAssetCount) {
     std::unique_ptr<Renderer> r(new Renderer());
     // cull 模式（M4.0 GPU vertex pulling）、dag 模式（M5.1 多层遍历）与 hiz 模式
     // （M6.0 = dag + Hi-Z 金字塔）资产同样是 assets/meshlets/ 下的 .nmesh。
@@ -311,6 +316,10 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
     // 绑定面时已含 t5 纹理；非法文件在 init 期 outError 报错）。
     if (toonRampFile && *toonRampFile)
         r->impl_->backend->setToonRampFile(toonRampFile);
+    // 真拆多资产（2026-11-23）：列表在 init 之前存进 Scene，initCull/initVisbuf/
+    // initDag 按列表并列注册；非法资产名在 init 期 outError 报错。
+    if (naniteAssets && naniteAssetCount > 0)
+        r->impl_->backend->setNaniteAssets(naniteAssets, naniteAssetCount);
     if (!r->impl_->backend->init(nativeWindow, extent, enableDebugLayer, modelFile,
                                  clusterMode, cullMode, frustumCull, dagMode, skinMode,
                                  hizMode, sceneMode, visbufMode, pullingMode, rtMode,

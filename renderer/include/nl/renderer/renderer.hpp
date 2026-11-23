@@ -594,6 +594,21 @@ struct SceneLightDesc {
     int   group       = 0;
 };
 
+// 真拆多资产（2026-11-23 用户拍板「不搞中间方案」）：渲染器原生并列注册多条
+// 独立烘链（地形 / 水面 / 主城…），不经过任何离线合并。每条链：
+//   nmeshFile = assets/meshlets/ 下的 .nmesh（lod stem 的 L0 主文件，
+//               仅 ASCII 文件名，白名单校验同单资产路径）；
+//   glbFile   = assets/models/ 下的材质源 .glb（与该 nmesh 的 NSUB 段配对，
+//               子网格数必须相等，错配显式报错）。
+// 约束（visBuffer 既有硬约定，超限显式失败）：
+//   - 各链材质槽求和 ≤ kMaxVisMaterials(8)，各链 submesh id 重映射为全局槽；
+//   - 全局 cluster 号跨链连续编号，24 位 clusterId 天然唯一。
+// 仅 sceneMode+pulling 组合消费（gz-drive nanite 城主路径）；其余模式传 0 忽略。
+struct NaniteAssetDesc {
+    const char* nmeshFile = nullptr;
+    const char* glbFile = nullptr;
+};
+
 // 设备能力与当前后端调试层来源，验收时打印出来做机械对照。
 struct DeviceInfo {
     std::string adapterName;
@@ -711,7 +726,14 @@ public:
                                             // M-ASG0：--toon-ramp raw LUT 文件路径
                                             //（空/nullptr = 缺省旧三段 ramp 复刻；
                                             // 非法文件在 init 期报错退出）。
-                                            const char* toonRampFile = nullptr);
+                                            const char* toonRampFile = nullptr,
+                                            // 真拆多资产（2026-11-23）：并列注册
+                                            // 多条独立烘链（见 NaniteAssetDesc）。
+                                            // 非空时 sceneMode+pulling 链按列表
+                                            // 加载，modelFile 参数被忽略（调用方
+                                            // 仍须传第一链 nmesh 名过白名单）。
+                                            const NaniteAssetDesc* naniteAssets = nullptr,
+                                            std::uint32_t naniteAssetCount = 0);
     ~Renderer();
 
     Renderer(const Renderer&) = delete;

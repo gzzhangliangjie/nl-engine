@@ -277,7 +277,13 @@ def flip_winding(pos, nor, idx):
 # ---------------------------------------------------------------------------
 def main(argv=None):
     ap = argparse.ArgumentParser(description="city buildings -> virtual-geometry GLB")
-    ap.add_argument("--scene", required=True, help="city.scene.real.engine")
+    ap.add_argument("--scene", default="",
+                    help="city.scene.real.engine (required unless --only-static)")
+    ap.add_argument("--only-static", action="store_true",
+                    help="bake only --static assets with identity transform, "
+                         "skip building tiers entirely (for split terrain/water "
+                         "chains: reuse the same world-UV + texture path as the "
+                         "merged mainline so geometry stays bit-identical)")
     ap.add_argument("--out", required=True, help="output .glb (3 primitives)")
     ap.add_argument("--models", default=str(REPO_ROOT / "assets" / "models"),
                     help="directory holding city_box_tierN.glb")
@@ -311,13 +317,72 @@ def main(argv=None):
     ap.add_argument("--local", action="store_true",
                     help="keep world origin (default: recentre to building bbox centre "
                          "so float32 precision stays tight for a 100km city)")
+    ap.add_argument("--origin-sidecar", default="",
+                    help="X,Z — explicit sidecar origin for --local bakes "
+                         "(mainline contract: vertices stay in roadnet frame "
+                         "while the sidecar keeps the lm-m0 fixed value; "
+                         "check_city_assets gates on it)")
+    ap.add_argument("--extra-texture", default="",
+                    help="name=path[,...] — PNG texture for an extra's "
+                         "material slot, e.g. water_gz=water_tex.png "
+                         "(water UVs are 8m world tiles baked by "
+                         "water_mesh.py). Without it the slot falls back to "
+                         "a 1x1 solid color.")
     args = ap.parse_args(argv)
+
+    # 2026-11-23 bug① 防御：--ground-slot 点名了地面槽却没配 --ground-texture
+    # 时，槽会静默落到 1x1 纯色占位（no_landmarks 变体实测：4096² landcover
+    # 大贴图丢成 69B 占位）——fail loud 而不是产出坏资产。
+    if bool(args.ground_slot) != bool(args.ground_texture) or \
+            (args.ground_texture and not args.ground_slot):
+        print("ERROR: --ground-texture 与 --ground-slot 必须成对出现"
+              "（texture=大贴图 PNG, slot=承接槽的 extra 名）；缺一会静默丢贴图。")
+        return 2
+
+    # --extra-texture name=path：extra 槽自带贴图（如 water_gz 的程序水面纹
+    # 理 256² 8m 平铺）。缺省 extras 落 1x1 纯色 fallback——有贴图却被烘成
+    # 纯色属于静默降质，所以显式点名而不是自动透传（load_glb_asset 不解源
+    # 材质贴图，保持轻量）。
+    extra_tex = {}
+    for kv in filter(None, args.extra_texture.split(",")):
+        if "=" not in kv:
+            print("ERROR: --extra-texture 需要 name=path 形式: %r" % kv)
+            return 2
+        k, v = kv.split("=", 1)
+        p = Path(v)
+        if not p.exists():
+            p = Path(args.models) / v  # extras 同口径：相对 models 目录
+        if not p.exists():
+            print("ERROR: --extra-texture %s: file missing %s" % (k, v))
+            return 2
+        extra_tex[k] = p
+
+    # 帧契约（2026-11-23 bug② 定案）：主线资产 = roadnet 原帧（--local 行为，
+    # city_gz_full.glb 实测未平移；sidecar origin 与顶点无关）。default 的
+    # recentre 产出局部帧——同 --pivot 机位下内容整体移位（nl_test8/no_landmarks
+    # 变体 sub0..4「不出像素」的真根因）。主线烘链必须带 --local；变体若用
+    # default recentre，其 nmesh 不能与主线资产混用同一机位/offset 契约。
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import obj2glb  # GlbBuilder / add_material 复用，材质内嵌与图片去重同一套
 
-    scene = json.loads(Path(args.scene).read_text(encoding="utf-8"))
-    tiers = [int(t) for t in args.tiers.split(",") if t.strip()]
+    # --only-static：拆链后的地形/水面各自独立烘（主链瘦回来）。跳过 scene
+    # 加载（39MB）与全部楼群 tier，只走 --static 的 world-UV + 贴图烘焙路径，
+    # 与主链同口径、顶点逐位一致。
+    if args.only_static:
+        if not args.static:
+            print("ERROR: --only-static needs --static <asset.glb>[,...]")
+            return 2
+        scene = {"entities": []}
+        tiers = []
+        print("ONLY-STATIC mode: skip scene + building tiers; bake %s"
+              % args.static)
+    else:
+        if not args.scene:
+            print("ERROR: --scene required unless --only-static")
+            return 2
+        scene = json.loads(Path(args.scene).read_text(encoding="utf-8"))
+        tiers = [int(t) for t in args.tiers.split(",") if t.strip()]
 
     base = {}
     for t in tiers:
@@ -560,8 +625,11 @@ def main(argv=None):
         eidx = filter_degenerate_tris(epos, eidx)
         inst = per_extra[name]
         if not inst:
-            print("  %-14s inst=0 (skipped)" % Path(name).stem)
-            continue
+            print("ERROR: extra %s got 0 instances — if it is world-coord "
+                  "geometry (terrain/water) it must go through --static, "
+                  "not --extra (scene entities reference different files)"
+                  % name)
+            return 2
         pos, nor, uv, idx = bake_instances(epos, enor, euv, eidx, inst, cx, cz)
         if name in world_uv:
             # 世界平面 UV：x/z 线性映射到 landcover 大贴图（界与栅格化一致，
@@ -606,6 +674,12 @@ def main(argv=None):
             # 地面槽：landcover 大贴图（水/林/路的颜色都在图里）
             material = builder.add_material(Path(name).stem, [1.0, 1.0, 1.0, 1.0],
                                             Path(args.ground_texture))
+        elif Path(name).stem in extra_tex or name in extra_tex:
+            # 显式点名贴图的槽（如 water_gz=water_tex.png）：贴图自着色，
+            # factor 白；UV 由源资产自带（水面 8m 世界平铺）。
+            tex = extra_tex.get(name) or extra_tex[Path(name).stem]
+            material = builder.add_material(Path(name).stem,
+                                            [1.0, 1.0, 1.0, 1.0], tex)
         else:
             # 颜色烘进 1x1 纯色纹理：psMatResolve 对无贴图材质 fallback 1x1 白占位，
             # baseColorFactor 不生效（M-NG0b 实测路面全白）。
@@ -637,9 +711,19 @@ def main(argv=None):
     # M-RD-RENDER 契约修复（2026-11-21，用户拍板方案 B）：recentre 原点随资产
     # 携带（sidecar JSON），game / landmarks_to_nanite 读同一份，杜绝三方各自
     # 复算的口径漂移（--local 烘焙 cx=cz=0，sidecar 仍写、语义="零平移"）。
+    # 2026-11-23：--origin-sidecar X,Z 允许 --local 原帧烘链显式写契约拍板值
+    # （主线 12485.89,-5423.455；check_city_assets 硬闸此值）。
+    if args.origin_sidecar:
+        try:
+            _ox, _oz = (float(v) for v in args.origin_sidecar.split(","))
+        except ValueError:
+            print("ERROR: --origin-sidecar 需要 X,Z 两个逗号分隔数字")
+            return 2
+    else:
+        _ox, _oz = cx, cz
     origin_path = Path(args.out).with_suffix(".origin.json")
     origin_path.write_text(
-        '{\n  "x": %.4f,\n  "z": %.4f\n}\n' % (cx, cz), encoding="utf-8")
+        '{\n  "x": %.4f,\n  "z": %.4f\n}\n' % (_ox, _oz), encoding="utf-8")
     print("wrote %s (recentre origin sidecar)" % origin_path)
     return 0
 
