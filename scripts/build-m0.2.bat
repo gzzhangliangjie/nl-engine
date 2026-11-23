@@ -28,7 +28,7 @@ set "CMAKE_BIN=E:\UE_STUDY_2026\.build-tools\cmake-3.31.6-windows-x86_64\bin\cma
 set "INCLUDE=%MSVC%\include;%MSVC%\atlmfc\include;%SDK%\Include\%SDKVER%\ucrt;%SDK%\Include\%SDKVER%\shared;%SDK%\Include\%SDKVER%\um;%SDK%\Include\%SDKVER%\winrt"
 set "LIB=%MSVC%\lib\x64;%MSVC%\atlmfc\lib\x64;%SDK%\Lib\%SDKVER%\ucrt\x64;%SDK%\Lib\%SDKVER%\um\x64"
 set "PATH=%MSVC%\bin\Hostx64\x64;%SDK%\bin\%SDKVER%\x64;%PATH%"
-rem crashrpt3 atlmfc: nl-football build.bat 同款（VCToolsInstallDir 带尾反斜杠）
+rem crashrpt3 atlmfc: same as nl-football build.bat (VCToolsInstallDir with trailing backslash)
 set "VCToolsInstallDir=%MSVC%\"
 
 if not exist "%CMAKE_BIN%" set "CMAKE_BIN=cmake"

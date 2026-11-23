@@ -74,6 +74,9 @@ static const Artifact kArtifacts[] = {
     {"model.pscluster", true}, {"model.pscluster", false},
     {"model.pscull", true}, {"model.pscull", false},
     {"model.pscene", true}, {"model.pscene", false},
+    // G8 足球：alpha BLEND 管线专用像素入口 × 双目标 = 2（仅 pipelineSceneBlend_
+    // 消费；M8.1 口径同步登记，漏登 = 产物丢失仍全绿）。
+    {"model.psceneblend", true}, {"model.psceneblend", false},
     // toon 穿插项：model.slang 描边壳入口对 × 双目标 = 4（M8.1 口径同步登记；
     // 注：vsshadow/psshadow 是 M8.1 纪律固化前的历史漏登，不回改）。
     {"model.vsoutline", true}, {"model.vsoutline", false},

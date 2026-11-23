@@ -3514,6 +3514,7 @@ bool Scene::applyGodRays(nvrhi::ICommandList* cmd, std::string& outError) {
         cmd->writeBuffer(shadowLightCB_, &ocb, sizeof(ocb));
     }
     for (const SceneMeshBatch& b : sceneBatches_) {
+        if (b.alphaBlend) continue;   // G8：网面整片深度会画出实心阴影板，不进遮挡
         nvrhi::GraphicsState state;
         state.setPipeline(godOcclPSO_)
              .setFramebuffer(godMaskFb_)
@@ -4889,6 +4890,8 @@ void Scene::drawMirror(nvrhi::ICommandList* cmd, const FrameParams& params,
     // 逐 batch 绘制（与 sceneMode 主 pass 完全同款，只换 fb + viewport + mvp）。
     const nvrhi::Viewport mView(static_cast<float>(w), static_cast<float>(h));
     for (const SceneMeshBatch& b : sceneBatches_) {
+        if (b.alphaBlend) continue;   // G8：mirror 只有不透明管线（pipelineSceneBack_），
+                                      // 网面会被画成实心板——与主 pass 跳过口径一致
         nvrhi::GraphicsState bs;
         bs.setPipeline(pipelineSceneBack_)
           .setFramebuffer(mirrorFb_)
@@ -5112,6 +5115,7 @@ void Scene::drawPip(nvrhi::ICommandList* cmd, const FrameParams& params,
     // 逐 batch 绘制（与 mirror 完全同款，只换 fb + viewport + mvp）。
     const nvrhi::Viewport pView(static_cast<float>(w), static_cast<float>(h));
     for (const SceneMeshBatch& b : sceneBatches_) {
+        if (b.alphaBlend) continue;   // G8：pip 同 mirror——不透明管线会把网面画成实心板
         nvrhi::GraphicsState bs;
         bs.setPipeline(pipelineSceneBack_)
           .setFramebuffer(pipFb_)
@@ -8888,7 +8892,7 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
     // 深度/格式/fillMode/cullMode 与既有 pipeline 建法完全同款（2×2 组合）。
     if (sceneMode_) {
         if (pipelineSceneBack_ && pipelineSceneNone_ && pipelineSceneWireBack_ && pipelineSceneWireNone_ &&
-            pipelineSkyBg_ && pipelineOutlineScene_) {
+            pipelineSceneBlend_ && pipelineSkyBg_ && pipelineOutlineScene_) {
             // M-RD-RENDER（并链）：混合渲染（--nanite-city）还需 visbuf/pulling
             // 管线——未就绪则不在此 return，落到下方 visbuf 段（自带幂等闸）。
             if (!(visbuf_ && pulling_ && (!visRasterPSO_ || !matResolvePSO_)))
@@ -8898,6 +8902,7 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
         pipelineSceneNone_ = nullptr;
         pipelineSceneWireBack_ = nullptr;
         pipelineSceneWireNone_ = nullptr;
+        pipelineSceneBlend_ = nullptr;
         for (int wire = 0; wire < 2; ++wire) {
             for (int i = 0; i < 2; ++i) {
                 nvrhi::GraphicsPipelineDesc desc;
@@ -8920,6 +8925,32 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
                 else
                     (i == 0 ? pipelineSceneWireBack_ : pipelineSceneWireNone_) = pipeline;
             }
+        }
+        // G8 足球：alpha BLEND 管线（球网网面）——cull None（网面双面）+ 深度
+        // 测试开/写入关（互透不排序）+ SrcAlpha/InvSrcAlpha（psSceneBlend 入口
+        // 透传 base.a；psScene_ 本体 alpha 恒 1.0f，历史基线保形）。
+        {
+            nvrhi::GraphicsPipelineDesc bDesc;
+            bDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+                 .setInputLayout(sceneInputLayout_)
+                 .setVertexShader(vsScene_)
+                 .setFragmentShader(psSceneBlend_)
+                 .addBindingLayout(sceneBindingLayout_);
+            bDesc.renderState.rasterState
+                .setFrontCounterClockwise(true)
+                .setFillMode(nvrhi::RasterFillMode::Solid)
+                .setCullMode(nvrhi::RasterCullMode::None);
+            bDesc.renderState.depthStencilState.enableDepthTest().disableDepthWrite();
+            auto& rt = bDesc.renderState.blendState.targets[0];
+            rt.enableBlend()
+              .setSrcBlend(nvrhi::BlendFactor::SrcAlpha)
+              .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
+              .setBlendOp(nvrhi::BlendOp::Add)
+              .setSrcBlendAlpha(nvrhi::BlendFactor::One)
+              .setDestBlendAlpha(nvrhi::BlendFactor::InvSrcAlpha)
+              .setBlendOpAlpha(nvrhi::BlendOp::Add);
+            pipelineSceneBlend_ = device->createGraphicsPipeline(bDesc, hdrInfo);
+            if (!pipelineSceneBlend_) { outError = "createGraphicsPipeline failed for ecs scene blend"; return false; }
         }
         // M-NL2-C：天穹背景 PSO——全屏大三角无顶点输入（SV_VertexID，无 inputLayout），
         // 独立 skyBgLayout_（b0 volatile，与 scene 布局槽位不同）。cull=None（视口 Y
@@ -10540,6 +10571,21 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     vsScene_ = device->createShader(vsDesc, vsBlob.data(), vsBlob.size());
     psScene_ = device->createShader(psDesc, psBlob.data(), psBlob.size());
     if (!vsScene_ || !psScene_) { outError = "createShader failed for ecs scene shaders"; return false; }
+    // G8 足球：alpha BLEND 专用像素入口（model.psceneblend，psSceneBlend）。
+    // 必须存在——blend batch 若回落 psScene_ 会把网面当不透明画（回归绿板）。
+    std::vector<std::uint8_t> psbBlob;
+    if (!readFileBytes(shaderPath("psceneblend").c_str(), psbBlob)) {
+        outError = std::string("failed to load ecs scene blend shader (") + shaderSuffix +
+                   ") from " + nl::core::paths::shaderDir() +
+                   " (stale shader dir? rebuild/repackage SDK)";
+        return false;
+    }
+    nvrhi::ShaderDesc psbDesc;
+    // 入口名复用 psEntry 口径（DX12=psSceneBlend / Vulkan=main——SPIR-V 恒 main，
+    // setEntryName 非 main 在 Vulkan 静默失败，M-TOON 已踩过一次）。
+    psbDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName(psEntry);
+    psSceneBlend_ = device->createShader(psbDesc, psbBlob.data(), psbBlob.size());
+    if (!psSceneBlend_) { outError = "createShader failed for ecs scene blend shader"; return false; }
 
     // ---- 1b. M-NL2-C：天穹背景 pass 资源（--sky-bg 消费；缺省关 = 路径零变化）。
     // 独立 blob（sky_bg.vsskybg/psskybg）——psScene 冻结 blob 零扰动（M15.1 同款
@@ -10633,6 +10679,7 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         float occlStrength = 1.0f;
         float metallicFactor = 1.0f;         // glTF spec 缺省（mesh_io 已解析）
         float roughnessFactor = 1.0f;
+        bool alphaBlend = false;             // glTF alphaMode=="BLEND"（球网）
     };
     std::vector<PreparedBatch> prepared;
     std::vector<std::uint32_t> batchPrimFile;    // batch b ← 文件组号
@@ -10651,6 +10698,7 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             const nl::core::PrimitiveMesh& prim = meshData.meshes[p];
             PreparedBatch& pb = prepared.emplace_back();
             batchPrimFile.push_back(static_cast<std::uint32_t>(b));
+            pb.alphaBlend = prim.alphaBlend;
             if (prim.hasBaseColor) {
                 pb.texWidth = prim.texWidth;
                 pb.texHeight = prim.texHeight;
@@ -10863,6 +10911,7 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         batch.occlStrength = pb.occlStrength;
         batch.metallicFactor = pb.metallicFactor;
         batch.roughnessFactor = pb.roughnessFactor;
+        batch.alphaBlend = pb.alphaBlend;
         for (int k = 0; k < 3; ++k) batch.emissiveFactor[k] = pb.emissiveFactor[k];
 
         // t0 baseColor + t1 MR / t2 normal / t3 occl / t4 emissive：有真贴图建
@@ -12013,6 +12062,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         lcb.mvp[r * 4 + c] = shadowViewProj_[s][c * 4 + r];
                 cmd->writeBuffer(shadowLightCB_, &lcb, sizeof(lcb));
                 for (const SceneMeshBatch& b : sceneBatches_) {
+                    if (b.alphaBlend) continue;   // G8：网面深度图=实心阴影板，不进 shadow pass
                     nvrhi::GraphicsState state;
                     state.setPipeline(pipelineShadow_)
                          .setFramebuffer(shadowFb_[s])
@@ -12183,6 +12233,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                                             params.outlineColor[2], 1.0f };
             cmd->writeBuffer(outlineColorCB_, outlineColor, sizeof(outlineColor));
             for (const SceneMeshBatch& b : sceneBatches_) {
+                if (b.alphaBlend) continue;   // G8：半透明网面外扩实心壳轮廓无意义，跳过
                 nvrhi::GraphicsState ostate;
                 ostate.setPipeline(pipelineOutlineScene_)
                      .setFramebuffer(sceneFb)
@@ -12201,22 +12252,28 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             }
         }
 
-        for (const SceneMeshBatch& b : sceneBatches_) {
-            nvrhi::GraphicsState state;
-            state.setPipeline(pipeline)
-                 .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
-                 .addBindingSet(b.set)
-                 .addVertexBuffer(nvrhi::VertexBufferBinding()
-                     .setBuffer(b.vb).setSlot(0).setOffset(0))
-                 .setIndexBuffer(nvrhi::IndexBufferBinding()
-                     .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
-            state.viewport.addViewportAndScissorRect(viewport);
-            cmd->setGraphicsState(state);
-            nvrhi::DrawArguments args;
-            args.setVertexCount(b.indexCount)          // drawIndexed 复用 vertexCount 表示索引数
-                .setInstanceCount(b.instanceCount);
-            noteDraw();  // M-TR0 K1: draw-call counter
-            cmd->drawIndexed(args);
+        // G8 足球：opaque batch 先画（写深度），alpha BLEND batch（球网）追加在
+        // 后——blend 管线深度只测不写，网面前后互透不排序直接叠加；无 blend
+        // batch 时第二段循环零体（历史用例 bytes 保形）。
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const SceneMeshBatch& b : sceneBatches_) {
+                if (pass == 0 ? b.alphaBlend : !b.alphaBlend) continue;
+                nvrhi::GraphicsState state;
+                state.setPipeline(pass == 1 ? pipelineSceneBlend_ : pipeline)
+                     .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
+                     .addBindingSet(b.set)
+                     .addVertexBuffer(nvrhi::VertexBufferBinding()
+                         .setBuffer(b.vb).setSlot(0).setOffset(0))
+                     .setIndexBuffer(nvrhi::IndexBufferBinding()
+                         .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+                state.viewport.addViewportAndScissorRect(viewport);
+                cmd->setGraphicsState(state);
+                nvrhi::DrawArguments args;
+                args.setVertexCount(b.indexCount)          // drawIndexed 复用 vertexCount 表示索引数
+                    .setInstanceCount(b.instanceCount);
+                noteDraw();  // M-TR0 K1: draw-call counter
+                cmd->drawIndexed(args);
+            }
         }
         instanceTrackSRV_ = true;   // 本列表末态 = SRV（所有绑定 require 已插 barrier）
         objAttrsTrackSRV_ = true;   // M-ASG1 §1：objAttrs_ 末态同步 SRV（下帧声明用）
@@ -13889,6 +13946,7 @@ void Scene::shutdownEcsScene() {
     sceneMode_ = false;
     vsScene_ = nullptr;
     psScene_ = nullptr;
+    psSceneBlend_ = nullptr;   // G8：blend 专用像素入口（shutdown 清单纪律）
     sceneLights_ = nullptr;
     sceneInputLayout_ = nullptr;
     sceneBindingLayout_ = nullptr;
@@ -13912,6 +13970,9 @@ void Scene::shutdownEcsScene() {
     pipelineSceneNone_ = nullptr;
     pipelineSceneWireBack_ = nullptr;
     pipelineSceneWireNone_ = nullptr;
+    pipelineSceneBlend_ = nullptr;   // G8：blend PSO——漏此 = Vulkan 退出 139/UAF
+                                     // （句柄拖到 Scene 析构晚于 vkDestroyDevice；
+                                     // M-TOON pipelineOutlineScene_ 同款先例）
     // M-ASG1 §0：ECS 描边壳资源（set 随 sceneBatches_.clear() 释放；layout/
     // shader 独立句柄在此清——UAF 纪律，M-TOON Vulkan 139 实锤先例）。
     pipelineOutlineScene_ = nullptr;

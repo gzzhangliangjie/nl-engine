@@ -252,6 +252,8 @@ bool extractMetallicRoughness(const Model& model, int materialIndex,
     if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
         return true;
     const auto& pbr = model.materials[materialIndex].pbrMetallicRoughness;
+    // G8 足球：alphaMode == "BLEND" 的材质（球网网面）分入 alpha blend 管线
+    prim.alphaBlend = (model.materials[materialIndex].alphaMode == "BLEND");
     prim.baseColorFactor[0] = static_cast<float>(pbr.baseColorFactor[0]);
     prim.baseColorFactor[1] = static_cast<float>(pbr.baseColorFactor[1]);
     prim.baseColorFactor[2] = static_cast<float>(pbr.baseColorFactor[2]);

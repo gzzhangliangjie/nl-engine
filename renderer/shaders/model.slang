@@ -767,7 +767,10 @@ float4 shadeToonScene(PSInputScene input, uint objGroup)
     return float4(encoded, 1.0f);
 }
 
-float4 psScene(PSInputScene input) : SV_Target
+// G8 足球：psScene 的 PBR 共享主体。alpha 透传 base.a（UNORM 直读，通道原样）
+// ——由两个 SV_Target 入口分别消费：psScene 强制 1.0f（历史基线保形），
+// psSceneBlend 原样透出（SrcAlpha/InvSrcAlpha 混合）。
+float4 shadeScenePBR(PSInputScene input)
 {
     // M-ASG1 §1：逐实例属性（t9 objAttr——bits[7:0] shadingMode 覆盖，0=跟随
     // 全局；bits[15:8] 光照组）。缺省 attr=0 → 与 M-ASG0 行为逐字节一致。
@@ -995,7 +998,27 @@ float4 psScene(PSInputScene input) : SV_Target
               + specSky
               + Lo_dir * invSumIntensity + Lo_point + emissive;
     float3 encoded = pow(saturate(Lo), 1.0f / 2.2f);        // 交换链 UNORM 直写 → gamma 编码
-    return float4(encoded, 1.0f);
+    // G8 足球：alpha 透传 base.a（UNORM 直读，通道原样）——blend 管线入口
+    // （psSceneBlend）用 SrcAlpha/InvSrcAlpha 消费；toon 分支（shadeToonScene）
+    // 仍返回 1.0f 不动。注意不透明入口不能直接用本返回值：实测 night-demo /
+    // ecs-e1b 贴图带 0 alpha 背景（billboard 树卡等），透传会把 PNG alpha 字节
+    // 打穿（mirror-scene / asg0shwhw 基线 2026-11-24 实锤）——opaque 走 psScene
+    // 包装层强制 1.0f。
+    return float4(encoded, base.a);
+}
+
+// opaque 主入口（ECS 场景缺省管线）：RGB 与 shadeScenePBR 同式，alpha 恒 1.0f
+// ——与 G8 改动前的 psScene 返回值逐字节一致（历史基线保形）。
+float4 psScene(PSInputScene input) : SV_Target
+{
+    return float4(shadeScenePBR(input).rgb, 1.0f);
+}
+
+// G8 足球：alpha BLEND 管线专用入口（仅 pipelineSceneBlend_ 消费，不透明
+// batch 永不到达）——alpha 透传 base.a 供 SrcAlpha/InvSrcAlpha 混合。
+float4 psSceneBlend(PSInputScene input) : SV_Target
+{
+    return shadeScenePBR(input);
 }
 
 // ============================================================================

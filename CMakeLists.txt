@@ -612,6 +612,7 @@ set(_ENTRIES_MODEL "vsMain|vs|vertex" "vsCluster|vscluster|vertex" "vsCull|vscul
                    "vsScene|vsscene|vertex"
                    "psMain|ps|fragment" "psCluster|pscluster|fragment" "psCull|pscull|fragment"
                    "psScene|pscene|fragment"
+                   "psSceneBlend|psceneblend|fragment"
                    "vsShadow|vsshadow|vertex" "psShadow|psshadow|fragment"
                    "vsOutline|vsoutline|vertex" "psOutline|psoutline|fragment"
                    "vsOutlineScene|vsoutlinescene|vertex" "psOutlineScene|psoutlinescene|fragment")
@@ -795,7 +796,7 @@ foreach(_SRC ${NL_SHADER_SRCS})
         #（SPIR-V 树无该符号 → 无 SampleCmp 指令 → 无 s1 槽；Vulkan 深度比较
         # 仅限 depth 格式视图，R32F MIN 混合图回落手工 3×3——ASG-PLAN Q2 拍板）。
         set(_DXIL_HW_PCF "")
-        if(_SRC_NAME STREQUAL "model" AND _suffix STREQUAL "pscene" AND NL_BACKEND_UPPER STREQUAL "DX12")
+        if(_SRC_NAME STREQUAL "model" AND (_suffix STREQUAL "pscene" OR _suffix STREQUAL "psceneblend") AND NL_BACKEND_UPPER STREQUAL "DX12")
             set(_DXIL_HW_PCF -DNL_TOON_HW_PCF)
         endif()
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
