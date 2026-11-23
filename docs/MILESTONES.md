@@ -4711,3 +4711,17 @@
 **gz-drive 删纯 ECS（拍板落地）**：--nanite-city 缺省 city_gz_full_lm.nmesh（恒开）；静态城实体渲染分支/灰板注入整块删除（canton_tower/dongta/xita 补进退役名单——dongta.glb 63.7MB 完整高模此前不被跳过，与 nanite facade 版双画）；cullBack 恢复 true（动态实体绕序正确，纸片根因随静态城退役消失）；farZ 60km 无条件。**覆盖对账**：烘焙脚本读同一份 city.scene.real.engine，73126 楼盒全量收编（几何直接从 tier glb 读回不重算，仅跳零体积退化实例）+12866 路 slab+地形+水面——删 ECS 渲染无楼丢失。
 
 **验证**：gz-drive 双后端构建+selftest PASS；默认口径街景截图 DX12 349914B 与重构前逐字节一致、VULKAN 349828B；lm-pairing 闸卡 2/2 GREEN。
+
+## TERRAIN-V2 M-TERRAIN-V2 — 地形发射器覆盖模型 v2 重写 + 地面 L 形黑洞根因修复（主线 master，2026-11-24，tag `terrain-v2`）
+
+**拍板链**：用户质问截图黑洞「把他整好」→ 深挖定位 → 「从根本上解决问题 不要最小改动」→「不要老是想给老路擦屁股了」→「老资源该删就删 不要犹豫了」→「提交 打个tag」。
+
+**根因（100% 因果闭合）**：`build_terrain_only` 旧「挖洞+回填」补丁路径——占用 200m 格连带跳过 W/S/SW 三邻居粗格，但 25m 细分只回填占用格本身 → 每个孤立建筑格留 3 个 200m 格永不发射。glb 按三角 bbox 中心计格：**16035 个内部空格，100% 其 E/N/NE 邻格恰有细分格**（= 被挖未填的 W/S/SW），即 tetris 形黑块根因。附带破案：旧覆盖审计 bbox 栅格化把邻格三角形边界像素算成覆盖=误报绿；修正法=按格计三角数，空格=洞。
+
+**v2 重写（删补丁路径，单一覆盖规则）**：每个 200m 格恰发射一次——楼足迹 bbox（position±scale/2）与格相交 → 25m 细分（128 tri），否则粗 quad（2 tri）；无任何跨格跳过耦合；占用判定锚点单点 → 足迹相交；烘焙出口**自检闸**（覆盖缺失/格计数/三角守恒）违反 rc=1 拒绝出盘。
+
+**资产重烘全链 rc=0**：real_city --terrain-only（21065 fine cells，旧 16020；三角守恒 264055×2+21065×128=3224430 ✓）→ city2nanite --only-static → cluster（328MB）→ lod --fresh（L0..L9 九档）→ dag（四项 PASS，35502 groups）。双审计：覆盖空格 **16035→0**、绕序 glb/nmesh 均 100%、对账零差。配对闸绿（sidecar 契约值/材质槽/Ymax 全对）。
+
+**附带修复与清理**：①scene.cpp initCull 多链 vertexBase 跨链重定基（链内局部号错拿全局号→city 链整链蒸发；ng1 双后端 6/6 GREEN 验证）；②terrain lod0 续跑残留（lod 误判 ALREADY COMPLETE 3 秒假完成→--fresh 强制）；③gz-drive 根 33 张 debug 图、terrain_gz_tex.glb（零活引用）、旧 terrain_gz.obj/.mtl、build/DX12-trash-tmp（434MB）删除；city_gz_full_lm 经核实为配对闸/回归现役资产保留。
+
+**验证**：gz-drive 三机位实拍（p1 高空全帧覆盖零黑洞/p4 黑块消失/p5 塔完整）；BLAS fallback 287780 tris 与新 lod0 尾段逐位一致（运行期实锤吃新资产）；--only ng1 双后端回归 GREEN。p4 近景大色块=4096² landover 对 105km 城每 texel 25.6m 的密度极限（数据工程，非渲染 bug，另立项）。

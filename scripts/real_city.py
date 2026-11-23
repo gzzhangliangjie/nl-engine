@@ -984,11 +984,22 @@ def build_terrain_only(scene_path: Path, dem_path: Path, osm_paths: list[Path],
     下一次全量 real_city 跑时自然吸收新格网——real_city 高度场直接读
     terrain_gz.glb 格网顶点）。
 
-    分级格网（36）：全域 200m 粗格；含楼 ≥1 栋的 200m 大格内细分
-    city_step（25m）子格并从粗格挖洞。细分大格边界子顶点 y=粗格双线性
-    （含 carve 后的高度场）——粗/细两表面沿大格边界线逐点重合，零裂缝；
-    内部顶点 y=DEM。水域格点 y-=carve（35：河床下切，水面高度不动，
-    与河床天然拉开 3m 不再 z-fight）。
+    覆盖模型 v2（2026-11-24 根本性重写，删除旧「挖洞+回填」补丁路径）：
+    - 唯一覆盖规则：全域每个 200m 大格恰好发射一次——楼足迹 bbox 与格
+      相交 → 25m 细分（8×8 子格 = 128 三角）；否则 → 粗 quad（2 三角）。
+      不存在任何「连带跳过邻居」的跨格耦合。
+      （2026-11-24 破案：旧逻辑占用格连带跳 W/S/SW 三邻居粗格、而细分
+      只回填占用格本身 → 16035 个 L 形 200m 空格 = 地面 tetris 黑洞根因。
+      补丁式挖洞路径整体删除，不再保留。）
+    - 占用判定升级：楼足迹（position±scale/2）压到哪格就细化哪格，不再
+      用锚点单点判定（锚点在邻格、楼身压进本格的楼不再漏判）。
+    - 缝合不变量：细分大格边界子顶点 y=粗格双线性（含 carve 后高度场）
+      ——粗/细两表面沿大格边界线逐点重合，零裂缝；内部顶点 y=DEM。
+    - 自检闸（2026-11-24 新增，烘焙出口强制）：coarse+fine 必须恰好等于
+      域内格总数、每格恰发射一次、三角数守恒 2*coarse+128*fine；违反
+      rc=1 拒绝出盘。漏发在出口爆红，不再靠截图事后发现。
+    水域格点 y-=carve（35：河床下切，水面高度不动，与河床天然拉开 3m
+    不再 z-fight）。
     """
     scene = json.loads(scene_path.read_text(encoding="utf-8"))
     ways = load_building_ways(osm_paths)
@@ -1005,11 +1016,9 @@ def build_terrain_only(scene_path: Path, dem_path: Path, osm_paths: list[Path],
                             if water_glb and water_glb.exists()
                             else (lambda x, z: False, 0))
 
-    # 楼所在 200m 大格集合（细分依据）
-    big_cell = 200.0
-    occupied: set[tuple] = set()
+    # 楼足迹 bbox（占用判定依据）：position±scale/2
     xs, zs = [], []
-    bld_pts = []
+    bld_boxes = []
     for e in entities:
         nm = e.get("name", "")
         if nm.startswith("bld_") or nm.startswith("road_"):
@@ -1017,7 +1026,11 @@ def build_terrain_only(scene_path: Path, dem_path: Path, osm_paths: list[Path],
             xs.append(tr["position"][0])
             zs.append(tr["position"][2])
             if nm.startswith("bld_"):
-                bld_pts.append((tr["position"][0], tr["position"][2]))
+                sc = tr.get("scale", [0.0, 0.0, 0.0])
+                bld_boxes.append((tr["position"][0] - sc[0] * 0.5,
+                                  tr["position"][0] + sc[0] * 0.5,
+                                  tr["position"][2] - sc[2] * 0.5,
+                                  tr["position"][2] + sc[2] * 0.5))
 
     step = 200.0
     margin = 1500.0
@@ -1028,12 +1041,18 @@ def build_terrain_only(scene_path: Path, dem_path: Path, osm_paths: list[Path],
     nx = int((x1 - x0) / step) + 1
     nz = int((z1 - z0) / step) + 1
 
-    # occupied 键必须是格网索引（0-based），不能是 floor(px/200) 的世界坐标
-    # 降 200 取整——负坐标楼位（x<0 全城都是）floor 出负索引，加回 x0 会把
-    # 细分大格整体平移出域（2026-11-23 实测：4.5M 顶点飞到 -79200/-117400）。
-    occupied = set()
-    for px, pz in bld_pts:
-        occupied.add((int((px - x0) // step), int((pz - z0) // step)))
+    # 占用判定：楼足迹 bbox 与 200m 大格相交即占用（格网索引 0-based，
+    # x0/z0 对齐 step 所以负坐标楼位统一走 (v-x0)//step 得非负索引；
+    # 足迹 max 端减 epsilon——恰好压在格边界上不算侵入邻格）。
+    occupied: set[tuple] = set()
+    for bx_lo, bx_hi, bz_lo, bz_hi in bld_boxes:
+        ix_lo = int((bx_lo - x0) // step)
+        ix_hi = int((bx_hi - x0 - 1e-6) // step)
+        iz_lo = int((bz_lo - z0) // step)
+        iz_hi = int((bz_hi - z0 - 1e-6) // step)
+        for ix in range(ix_lo, ix_hi + 1):
+            for iz in range(iz_lo, iz_hi + 1):
+                occupied.add((ix, iz))
 
     # 粗格高度场（DEM + carve）
     grid_H = [[0.0] * nx for _ in range(nz)]
@@ -1051,8 +1070,12 @@ def build_terrain_only(scene_path: Path, dem_path: Path, osm_paths: list[Path],
                  "mtllib terrain_gz.mtl"]
     vn = 0
     fine_cells = 0
+    coarse_cells = 0
+    tris_emitted = 0
+    emitted: set[tuple] = set()
 
-    # (a) 粗格（挖掉细分大格）
+    # 唯一发射循环：每个大格恰好一次——占用格 25m 细分，其余粗 quad。
+    # 无挖洞、无跨格跳过（v2 覆盖模型，2026-11-24）。
     def emit_tri(p1, p2, p3):
         # p*=(x,y,z)；CCW-from-above（2026-11-19 修复口径：法线 +Y）。
         # 2026-11-23 棋盘修复：原 emit_tri(a,d,b) 几何法线朝 −Y（叉积 y 分量
@@ -1067,58 +1090,77 @@ def build_terrain_only(scene_path: Path, dem_path: Path, osm_paths: list[Path],
             ids.append(vn)
             obj_lines.append("v %.2f %.2f %.2f" % p)
         obj_lines.append("f %d/1/1 %d/1/1 %d/1/1" % tuple(ids))
+
+    big_cell = 200.0
+    sub = int(round(big_cell / city_step)) if city_step > 0 else 0
     for iz in range(nz - 1):
         for ix in range(nx - 1):
             gx, gz = ix, iz
-            if (gx, gz) in occupied or (gx + 1, gz) in occupied or \
-                    (gx, gz + 1) in occupied or (gx + 1, gz + 1) in occupied:
-                continue  # 细分大格（含跨大格边界单元由相邻大格各自细分覆盖）
-            a = (x0 + ix * step, grid_H[iz][ix], z0 + iz * step)
-            d = (x0 + (ix + 1) * step, grid_H[iz][ix + 1], z0 + iz * step)
-            c = (x0 + ix * step, grid_H[iz + 1][ix], z0 + (iz + 1) * step)
-            b = (x0 + (ix + 1) * step, grid_H[iz + 1][ix + 1],
-                 z0 + (iz + 1) * step)
-            # 2026-11-23 棋盘修复：剖分共用主对角线 TL–BR（与 section 4 的
-            # f a d b / f a c d 逐三角等价——那边 d=BR、这边 b=BR）。原第二三角
-            # emit_tri(a,c,d)=TL,BL,TR 走反对角线，与 tri1 重叠楔形 + BL 角缺口。
-            emit_tri(a, b, d)
-            emit_tri(a, c, b)
+            if sub > 0 and (gx, gz) in occupied:
+                # 细分大格：25m 子格；边界子顶点=粗格双线性（缝合零裂缝）
+                ox = x0 + gx * step
+                oz = z0 + gz * step
+                hy = {}
+                for jz in range(sub + 1):
+                    for jx in range(sub + 1):
+                        px = ox + jx * city_step
+                        pz = oz + jz * city_step
+                        on_edge = (jx == 0 or jx == sub or jz == 0 or jz == sub)
+                        y = (_bilinear(grid_H, nx, nz, x0, z0, step, px, pz)
+                             if on_edge else ground_at(px, pz))
+                        if carve > 0 and in_water(px, pz):
+                            y -= carve
+                            carved += 1
+                        hy[(jx, jz)] = y
+                for jz in range(sub):
+                    for jx in range(sub):
+                        a = (ox + jx * city_step, hy[(jx, jz)],
+                             oz + jz * city_step)
+                        d = (ox + (jx + 1) * city_step, hy[(jx + 1, jz)],
+                             oz + jz * city_step)
+                        c = (ox + jx * city_step, hy[(jx, jz + 1)],
+                             oz + (jz + 1) * city_step)
+                        b = (ox + (jx + 1) * city_step, hy[(jx + 1, jz + 1)],
+                             oz + (jz + 1) * city_step)
+                        # 2026-11-23 棋盘修复：与粗格同口径——a→b→d / a→c→b
+                        # （主对角线 TL–BR，双双 +Y；原 a→d→b 法线 −Y 被背面
+                        # 剔除 + a→c→d 反对角线重叠/缺口）。
+                        emit_tri(a, b, d)
+                        emit_tri(a, c, b)
+                fine_cells += 1
+                tris_emitted += sub * sub * 2
+            else:
+                a = (x0 + ix * step, grid_H[iz][ix], z0 + iz * step)
+                d = (x0 + (ix + 1) * step, grid_H[iz][ix + 1], z0 + iz * step)
+                c = (x0 + ix * step, grid_H[iz + 1][ix], z0 + (iz + 1) * step)
+                b = (x0 + (ix + 1) * step, grid_H[iz + 1][ix + 1],
+                     z0 + (iz + 1) * step)
+                # 2026-11-23 棋盘修复：剖分共用主对角线 TL–BR（与 section 4 的
+                # f a d b / f a c d 逐三角等价——那边 d=BR、这边 b=BR）。原第二三角
+                # emit_tri(a,c,d)=TL,BL,TR 走反对角线，与 tri1 重叠楔形 + BL 角缺口。
+                emit_tri(a, b, d)
+                emit_tri(a, c, b)
+                coarse_cells += 1
+                tris_emitted += 2
+            emitted.add((gx, gz))
 
-    # (b) 细分大格（city_step 子格）
-    if city_step > 0:
-        sub = int(round(big_cell / city_step))
-        for (gx, gz) in sorted(occupied):
-            ox = x0 + gx * step
-            oz = z0 + gz * step
-            # 子格顶点高度：边界线上的子顶点=粗格双线性（缝合），内部=DEM
-            hy = {}
-            for jz in range(sub + 1):
-                for jx in range(sub + 1):
-                    px = ox + jx * city_step
-                    pz = oz + jz * city_step
-                    on_edge = (jx == 0 or jx == sub or jz == 0 or jz == sub)
-                    y = (_bilinear(grid_H, nx, nz, x0, z0, step, px, pz)
-                         if on_edge else ground_at(px, pz))
-                    if carve > 0 and in_water(px, pz):
-                        y -= carve
-                        carved += 1
-                    hy[(jx, jz)] = y
-            for jz in range(sub):
-                for jx in range(sub):
-                    a = (ox + jx * city_step, hy[(jx, jz)],
-                         oz + jz * city_step)
-                    d = (ox + (jx + 1) * city_step, hy[(jx + 1, jz)],
-                         oz + jz * city_step)
-                    c = (ox + jx * city_step, hy[(jx, jz + 1)],
-                         oz + (jz + 1) * city_step)
-                    b = (ox + (jx + 1) * city_step, hy[(jx + 1, jz + 1)],
-                         oz + (jz + 1) * city_step)
-                    # 2026-11-23 棋盘修复：与粗格同口径——a→b→d / a→c→b
-                    # （主对角线 TL–BR，双双 +Y；原 a→d→b 法线 −Y 被背面
-                    # 剔除 + a→c→d 反对角线重叠/缺口）。
-                    emit_tri(a, b, d)
-                    emit_tri(a, c, b)
-            fine_cells += 1
+    # 自检闸（烘焙出口强制）：覆盖完整 + 每格恰一次 + 三角守恒，违反 rc=1
+    total_cells = (nx - 1) * (nz - 1)
+    gate_errs = []
+    if len(emitted) != total_cells:
+        gate_errs.append("覆盖缺失 %d 格 (发射 %d / 域内 %d)"
+                         % (total_cells - len(emitted), len(emitted), total_cells))
+    if coarse_cells + fine_cells != total_cells:
+        gate_errs.append("格计数不平 coarse=%d fine=%d sum=%d != %d"
+                         % (coarse_cells, fine_cells,
+                            coarse_cells + fine_cells, total_cells))
+    if tris_emitted != vn // 3:
+        gate_errs.append("三角数不守恒 计数=%d 实写=%d"
+                         % (tris_emitted, vn // 3))
+    if gate_errs:
+        for msg in gate_errs:
+            print("terrain rebuild GATE FAIL: " + msg)
+        return 1
 
     obj_lines.insert(2, "vn 0 1 0")
     obj_lines.insert(3, "vt 0.0 0.0")

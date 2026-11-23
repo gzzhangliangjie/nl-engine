@@ -736,6 +736,12 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
 
         // vertexPool：整份 nm.vertices 展平成 float（8 float/顶点，与 MeshVertex 布局一致）。
         // 簇 m 的顶点在池里的起址 = meshlet.vertexOffset（不重排，局部索引直接加偏移即得全局）。
+        // 11-24 多链黑洞修复：vertexPool 是跨链拼接的全局池，但 meshlet.vertexOffset
+        // 是链内局部号（每链从 0 起）。链 0 局部==全局恰好没事，链 1+ 的簇全去池头
+        // 错拿链 0 顶点 → 几何变垃圾坐标整链不可见（gz-drive 三链 city 链蒸发案）。
+        // 与 initDag「顶点/簇/组基址跨链累计」同口径：链基址 = 本链顶点入池前的池长。
+        const std::uint32_t chainVertexBase =
+            static_cast<std::uint32_t>(vertexPool.size() / 8u);
         vertexPool.reserve(vertexPool.size() + nm.vertices.size() * 8);
         for (const auto& mv : nm.vertices) {
             vertexPool.push_back(mv.pos[0]); vertexPool.push_back(mv.pos[1]); vertexPool.push_back(mv.pos[2]);
@@ -785,7 +791,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
                     localIndices.push_back(nm.triangles[base + t * 3 + static_cast<std::uint32_t>(k)]);
                 }
             }
-            clusterMeta.push_back(meshlet.vertexOffset);    // vertexBase
+            clusterMeta.push_back(chainVertexBase + meshlet.vertexOffset);   // vertexBase（多链重定基，11-24 黑洞案）
             clusterMeta.push_back(meshlet.triangleCount);  // triCount
             clusterMeta.push_back(localBase);               // localIndexBase
             clusterMeta.push_back(matBase + clusterMaterialId[m]);   // 全局材质槽
