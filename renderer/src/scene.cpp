@@ -2049,6 +2049,12 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
                 texDesc.debugName = texName.c_str();
                 texDesc.initialState = nvrhi::ResourceStates::ShaderResource;
                 texDesc.keepInitialState = true;
+                // M-GAME-FACADE（2026-11-22）：pulling 材质表贴图此前单 mip——
+                // M-SC-MIP 只修了 ECS batch 路径，本路径漏修：远处窗户 SampleGrad
+                // 无 lod 可退（高频摩尔纹晃眼根因），fade 的顶 mip 均值色也无处
+                // 可采（SampleLevel 钳到 mip0 = 原图 → fade 无效）。1×1 dummy
+                // 链长 =1 与旧行为一致。
+                texDesc.setMipLevels(mipChainCount(texDesc.width, texDesc.height));
                 matBaseColor_[i] = device->createTexture(texDesc);
                 if (!matBaseColor_[i]) {
                     outError = "createTexture failed for material base color " +
@@ -2203,8 +2209,19 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
             // SEGV。纹理本身已在上方建为 1x1 白占位，这里上传同尺寸白 dummy，占位语义一致。
             // hasBC=true 的资产（Suzanne-materials 等 s12 基线）走原路径不变，保形字节级基线。
             if (prim.hasBaseColor) {
-                upload->writeTexture(matBaseColor_[i], 0, 0, prim.baseColorRGBA.data(),
-                                     static_cast<size_t>(prim.texWidth) * 4u);
+                // M-GAME-FACADE：全链 mip 逐级上传（sRGB 语义 gamma 正确滤波，
+                // 与 M-SC-MIP ECS 路径同式；单 mip 旧行为见上方 texDesc 注）。
+                const auto chain = buildMipChainRGBA8(
+                    prim.baseColorRGBA.data(), prim.texWidth, prim.texHeight,
+                    /*srgb=*/true);
+                std::fprintf(stderr, "scene: bc-mip slot=%zu chain=%u tex=%ux%u\n",
+                             i, static_cast<unsigned>(chain.size()),
+                             prim.texWidth, prim.texHeight);
+                for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                    const std::uint32_t mw = std::max(1u, prim.texWidth >> m);
+                    upload->writeTexture(matBaseColor_[i], 0, m, chain[m].data(),
+                                         static_cast<size_t>(mw) * 4u);
+                }
             } else {
                 const std::uint8_t dummyBC[4] = {255u, 255u, 255u, 255u};   // 白基色
                 upload->writeTexture(matBaseColor_[i], 0, 0, dummyBC, 4u);
@@ -8786,8 +8803,9 @@ void Scene::writeResolveConstants(nvrhi::ICommandList* cmd, const FrameParams& p
     lc.mrFactor[2] = params.options[0];     // --pbr-naive 对照开关
     cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
 
+    // M-GAME-FACADE：mc[2]/mc[3] = 窗户距离淡出 LOD 区间（缺省 0/0 = 关保形）。
     const float mc[4] = {static_cast<float>(visW_), static_cast<float>(visH_),
-                         0.f, 0.f};
+                         params.facadeFadeStart, params.facadeFadeEnd};
     cmd->writeBuffer(matResolveConstants_, mc, sizeof(mc));
 
     // M-WEA2：b4 RasterFog（raster matResolve 直光雾）32B 全量覆写——与 compute

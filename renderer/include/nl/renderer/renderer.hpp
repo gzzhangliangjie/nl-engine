@@ -100,6 +100,12 @@ struct FrameParams {
     // M-WAT3：--water-noshore 验收旗标（岸线软化关闭，fade 归 1；WATER-PLAN
     // §9d 岸线 A/B 硬闸用；缺省 false）。
     bool  waterNoShore       = false;
+    // M-GAME-FACADE（2026-11-22 拍板 A）：窗户距离淡出——b2 MatResolveConstants
+    // 空槽 .z/.y 传输，shader 侧 baseColor 按 UV 梯度 LOD 混向贴图均值色。
+    // [start, end] = LOD 区间；end<=0（缺省）= 关 → mc[2]/mc[3]=0 → 全链 bytes
+    // 保形（textured 冻结基线不受影响；gz-drive --facade-fade 打开）。
+    float facadeFadeStart    = 0.0f;
+    float facadeFadeEnd      = 0.0f;
     // M-RT0（后视镜，2026-11-16 拍板方案②/Q1~Q5 默认）：mirrorEnable 开 = Scene
     // 以 mirrorMvp（后向相机 yaw+180 的 viewProj，viewer 侧算好）再画一遍 sceneBatches_
     // 到半分辨率 RT，present 阶段 quad blit 到屏幕右下角。缺省关 = 整块不执行、

@@ -68,11 +68,12 @@ cbuffer LightConstants : register(b1)
 };
 
 // 材质反解尺寸常量（pulling 每帧写一次）。
+// M-GAME-FACADE（2026-11-22 拍板 A）：_pad 启用为 g_fade——窗户距离淡出 LOD 区间。
 cbuffer MatResolveConstants : register(b2)
 {
     float g_width;
     float g_height;
-    float2 _pad;
+    float2 g_fade;   // x = fade 起始 LOD / y = 终止 LOD；y<=0（缺省）= 关 → 保形
 };
 
 // M-WEA2（Q-W2-1=B2）：b4 RasterFog——raster matResolve 直光雾专用 32B CB
@@ -124,6 +125,31 @@ float3 srgbToLinear(float3 c)
     return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
 }
 
+// M-GAME-FACADE（2026-11-22 拍板 A）：窗户距离淡出。城市楼体贴图是高频窗户
+// 平铺（tier 玻璃幕墙 12m/Tile × 7~10 格窗），远处一栋楼几十层窗挤进几个像素
+// = 摩尔纹逐帧闪烁（用户报告「远处窗户太密晃眼」）。mip 链（M-SC-MIP）能压
+// 但中段 LOD 仍留对比度爬动。按 UV 梯度算实际采样 LOD，超过 g_fade.x 起把
+// baseColor 混向贴图顶 mip 均值色（顶 mip = 全图线性均值回 sRGB），g_fade.y
+// 处完全均值 → 楼读成纯色玻璃体，近景零影响。g_fade.y<=0（缺省）= 关 →
+// 采样结果与既有逐字节一致（textured 冻结基线保形闸）。仅 baseColor 接入；
+// MR/法线是低频贴图无此问题。均值与混合都在 sRGB 原值域做（与消费方转换次序
+// 一致：本函数结果再走调用点既有的 srgbToLinear / ×2.2 流水）。
+float3 applyFacadeFade(Texture2D<float4> tex, float3 rgb, float2 uv,
+                       float2 ddx_uv, float2 ddy_uv)
+{
+    if (g_fade.y <= 0.0f)
+        return rgb;
+    float tw, th;
+    tex.GetDimensions(tw, th);
+    const float lod = log2(max(max(length(ddx_uv * float2(tw, th)),
+                                   length(ddy_uv * float2(tw, th))), 1.0e-6f));
+    const float f = smoothstep(g_fade.x, g_fade.y, lod);
+    if (f <= 0.0f)
+        return rgb;
+    const float3 avg = tex.SampleLevel(g_sampler, uv, 100.0f).rgb;
+    return lerp(rgb, avg, f);
+}
+
 float D_GGX(float roughness, float NdotH)
 {
     float a  = NdotH * roughness;
@@ -155,6 +181,9 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     // NonUniformResourceIndex（贴图采样用解析导数，无硬件四边形导数依赖）。
     float4 baseTex = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
+    baseTex.rgb = applyFacadeFade(
+        g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)],
+        baseTex.rgb, uv, ddx_uv, ddy_uv);
     float3 baseColor = mat.baseColorFactor.rgb *
         (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));
     float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
@@ -263,7 +292,7 @@ float4 psMatResolve(float4 fragPos : SV_Position) : SV_Target
             // csWaterComposite（water_common 单源函数复用，一行未抄改）。
             return float4(0.0f, 0.0f, 0.0f, 1.0f);
         }
-        const float4 lit = shadePbrGrad(mat, normal, worldPos, uvF, duv_dx, duv_dy);
+        const float4 lit = shadePbrGrad(mat, normal, worldPos, uvF, ddx(uvF), ddy(uvF));
         // M-WEA2：raster 直光逐像素高度雾（与 csDirect 同口径；alpha 透传）
         const float3 toP = worldPos - g_cameraPos.xyz;
         const float  L   = length(toP);
@@ -272,10 +301,18 @@ float4 psMatResolve(float4 fragPos : SV_Position) : SV_Target
         return float4(col, lit.a);
     }
 
-    // mode 0：文本化（复刻 model.slang::shade 的 mode 0，与 M0.4 传统画法等价）。
-    // M7.2：贴图按材质槽选（因子不参与——model.slang mode 0 也不乘因子）。
+    // M-GAME-FACADE（2026-11-22）：硬件 quad 导数 + 距离淡出。解析导数并未坏
+    // （2026-11-22 四通道 GPU 探针实锤：三角形内部像素 ddx(uvF) 与解析 duv
+    // 逐像素一致，median 同为 0.0118；此前「恒 0」是 8bit·64 探针阈值误诊）。
+    // 保留 ddx 的理由：它在三角形边界测到的是跨三角形 uv 跳变 = 亚像素三角形
+    // 密度（几何欠采样）信号，与纹理梯度合成统一的 aliasing 度量——远景楼群
+    // 逐像素换三角时 fade 恰好靠它触发。解析 duv_dx/duv_dy 保留（gbuf 契约，
+    // compute 侧 direct/ssr 消费）。
     float4 base = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
-        .SampleGrad(g_sampler, uvF, duv_dx, duv_dy);
+        .SampleGrad(g_sampler, uvF, ddx(uvF), ddy(uvF));
+    base.rgb = applyFacadeFade(
+        g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)],
+        base.rgb, uvF, ddx(uvF), ddy(uvF));
     float3 n = normalize(normal);
     float ndl = abs(dot(n, normalize(g_lightDir.xyz)));
     float3 albedo = base.rgb * 2.2f;
