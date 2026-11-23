@@ -71,7 +71,10 @@ cbuffer LightConstants : register(b1)
 // psScene 的 shadowFactor 恒为字面量 1.0f，x*1.0f 在 IEEE 下精确 → M-E1b.3 基线逐字节不变。
 cbuffer ShadowConstants : register(b2)
 {
-    float4x4 g_shadowViewProj[4];   // 每阴影灯一个正交 lightViewProj（列主序，D3D z∈[0,1]）
+    // column_major：CPU（scene.hpp ShadowConstantsCB）按列主序写——slang/HLSL
+    // cbuffer float4x4 缺省按行主序解释，缺此声明矩阵整体转置（clip.z 恒 0 →
+    // 阴影恒不落地的 G6.6 根因；相机 g_mvp 未暴露是游戏侧故意按转置组合矩阵）
+    column_major float4x4 g_shadowViewProj[4];   // 每阴影灯一个正交 lightViewProj（列主序，D3D z∈[0,1]）
     float4   g_shadowParams[4];     // x=enabled(0/1), y=depth bias, z=mapSize, w 未用
 };
 Texture2DArray<float> g_shadowMap : register(t7);
@@ -854,7 +857,6 @@ float4 psScene(PSInputScene input) : SV_Target
         }
         else                  // 方向灯
         {
-            // 与 E1b.2 同口径：abs() 关背面剔除时内壁也照亮；dirInt.xyz 已由 viewer 归一化。
             L = dirInt.xyz;
             NdotL = abs(dot(n, L));
             radiance = color.rgb * dirInt.w;
@@ -878,7 +880,9 @@ float4 psScene(PSInputScene input) : SV_Target
                     // 坡度缩放 bias：MIN 混合存 nearest 深度，斜面上 texel 内深度跨度
                     // ∝ (1-NdotL)（PROBE-D2 实测：地面 ~0.004 / 头部斜面 ~0.028），
                     // 固定 bias 0.003 盖不住 → 满屏自阴影。0.035×(1-NdotL) 实测覆盖。
-                    const float slopeBias = 0.035f * (1.0f - saturate(dot(n, L)));
+                    // G6.6：0.035 为城市尺度（深度跨度数 km）调的；足球场景深度跨度 ~400m、
+// 球员 1.8m 高 = 归一化深度差仅 ~0.004，大 bias 直接吃掉影子。缩到 1/10。
+                    const float slopeBias = 0.0035f * (1.0f - saturate(dot(n, L)));
                     const float bias = g_shadowParams[si].y + slopeBias;
                     const float2 uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
                     const int2 base = int2(floor(uv * size));

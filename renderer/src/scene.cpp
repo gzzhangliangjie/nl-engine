@@ -11075,7 +11075,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             shadowLookAt(eye, center, up, view);
             shadowMul(ortho, view, shadowViewProj_[slot]);
             // 固定 bias：正交 + 场景尺寸 ~个位数单位，0.002~0.005（归一化深度）实测干净。
-            shadowBias_[slot] = 0.003f;
+            // G6.6：足球场景深度跨度 ~400m，1.8m 球员 ≈ 0.004 归一化深度——bias 0.003
+            // 会吃掉球员影子，缩到 0.0005（与 shader slopeBias 同步缩，G8 收口再统一）
+            shadowBias_[slot] = 0.0005f;
         }
     }
 
@@ -12002,8 +12004,13 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 nvrhi::ResourceStates::RenderTarget);
 
             SceneConstants lcb{};   // b0 g_mvp = lightViewProj（shadow pass 语义）
+            // G6.6：g_mvp 在 slang 侧按行主序解释（vsScene 同款；游戏相机矩阵
+            // 也按转置组合）——列主序的 shadowViewProj_ 必须转置后写入，否则
+            // 阴影图深度整体错乱（接收侧 b2 已声明 column_major，两侧口径一致）。
             for (std::uint32_t s = 0; s < shadowCount_; ++s) {
-                std::memcpy(lcb.mvp, shadowViewProj_[s], sizeof(lcb.mvp));
+                for (int c = 0; c < 4; ++c)
+                    for (int r = 0; r < 4; ++r)
+                        lcb.mvp[r * 4 + c] = shadowViewProj_[s][c * 4 + r];
                 cmd->writeBuffer(shadowLightCB_, &lcb, sizeof(lcb));
                 for (const SceneMeshBatch& b : sceneBatches_) {
                     nvrhi::GraphicsState state;
