@@ -100,7 +100,7 @@ def parse_tfaces_raw(text):
             for m in re.finditer(r'\*MESH_TFACE\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)', text)]
 
 
-def convert_ase_to_obj(input_path, output_path, assign_map, tex_map, only_prefix=None):
+def convert_ase_to_obj(input_path, output_path, assign_map, tex_map, only_prefix=None, bump_map=None):
     """ASE -> OBJ（世界坐标、CCW、不翻 V——V 翻转交给 obj2glb）。返回 (材料名表, 摘要)。"""
     with open(input_path, 'r', errors='replace') as f:
         text = f.read()
@@ -187,6 +187,10 @@ def convert_ase_to_obj(input_path, output_path, assign_map, tex_map, only_prefix
             if tex:
                 # obj2glb 按 basename 从 --maps 目录解析（--tex kit=kit_a.png）
                 f.write('map_Kd %s\n' % os.path.basename(tex))
+            bump = (bump_map or {}).get(m.lower())
+            if bump:
+                # nl-football G6.5：法线贴图（obj2glb map_Bump → glTF normalTexture）
+                f.write('map_Bump %s\n' % os.path.basename(bump))
             f.write('\n')
 
     with open(output_path, 'w') as f:
@@ -221,6 +225,8 @@ def main():
     ap.add_argument('--maps', required=True, help='texture directory for map_Kd lookup')
     ap.add_argument('--assign', action='append', default=[],
                     help='nodeprefix=materialname（按节点名前缀绑材质）')
+    ap.add_argument('--bump', action='append', default=[],
+                    help='materialname=texturefile（材质 -> 法线贴图，nl-football G6.5）')
     ap.add_argument('--tex', action='append', default=[],
                     help='materialname=texturefile（材质 -> 贴图，obj2glb 从 --maps 解析）')
     ap.add_argument('--only', default=None, help='只导出 NODE_NAME 前缀匹配的 GEOMOBJECT')
@@ -231,13 +237,17 @@ def main():
         k, _, v = a.partition('=')
         assign_map[k.strip()] = v.strip()
     tex_map = {}
+    bump_map = {}
     for a in args.tex:
         k, _, v = a.partition('=')
         tex_map[k.strip().lower()] = v.strip()
+    for a in args.bump:
+        k, _, v = a.partition('=')
+        bump_map[k.strip().lower()] = v.strip()
 
     with tempfile.TemporaryDirectory(prefix='ase2glb_') as tmp:
         obj_path = os.path.join(tmp, 'stage1.obj')
-        mats, summary = convert_ase_to_obj(args.input, obj_path, assign_map, tex_map, args.only)
+        mats, summary = convert_ase_to_obj(args.input, obj_path, assign_map, tex_map, args.only, bump_map)
         print('[ase2glb] stage1 ASE->OBJ: mats=%s %s' % (mats, summary))
 
         obj2glb = os.path.join(HERE, 'obj2glb.py')

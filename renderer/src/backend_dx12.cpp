@@ -80,10 +80,6 @@ public:
               bool rmluiMode,
               std::string& outError) override {
         // M13.0：--cluster-blas 传入 Scene（initDag 链消费；缺省关零扰动）。
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step1: cluster/water set"); fflush(stderr); }
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] enter"); fflush(stderr); }
         scene_.setClusterBlas(clusterBlas);
         scene_.setWaterEnable(waterEnable);   // M-WAT1：--water（仅 pulling 链消费）
         if (!nativeWindow || extent.width == 0 || extent.height == 0) {
@@ -97,10 +93,6 @@ public:
         // 照 Donut DeviceManager_DX12 的写法，controller 是局部对象：EnableDebugLayer()
         // 是进程级开关，调用后即可 Release。长期持有它会让 Debug Layer 在
         // swapchain backbuffer 销毁 / ResizeBuffers 时抛 0x87d CORRUPTION（退出码 2173）。
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step2: before debug layer"); fflush(stderr); }
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step2 debug layer"); fflush(stderr); }
         if (enableDebugLayer) {
             ComPtr<ID3D12Debug> debugController;
             if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debugController)))) {
@@ -115,10 +107,6 @@ public:
         // DXGI_CREATE_FACTORY_DEBUG 会打开 DXGI 侧调试层；本机实测它在 swapchain
         // resize / 销毁时抛 0x87d。D3D12 Debug Layer 本身仍然启用，错误通过
         // ID3D12InfoQueue 统计，不需要 DXGI 那层。
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step3: before DXGI factory"); fflush(stderr); }
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step3 DXGI factory"); fflush(stderr); }
         HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_));
         if (FAILED(hr)) { outError = hrMessage("CreateDXGIFactory2", hr); return false; }
 
@@ -127,11 +115,6 @@ public:
             DXGI_ADAPTER_DESC1 desc{};
             if (SUCCEEDED(adapter->GetDesc1(&desc))) info_.adapterName = narrow(desc.Description);
         }
-
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step4: before D3D12CreateDevice"); fflush(stderr); }
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step4 D3D12CreateDevice"); fflush(stderr); }
         hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12_));
         if (FAILED(hr)) { outError = hrMessage("D3D12CreateDevice", hr); return false; }
 
@@ -145,11 +128,6 @@ public:
                 infoQueue_->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, FALSE);
             }
         }
-
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step5: before command queue"); fflush(stderr); }
-        { fprintf(stderr, "[dx12-init] %s
-", "[init] step5 command queue"); fflush(stderr); }
         D3D12_COMMAND_QUEUE_DESC queueDesc{};
         queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;

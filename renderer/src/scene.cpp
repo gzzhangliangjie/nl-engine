@@ -11505,13 +11505,18 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     modelName_ = sceneName;
     sceneInstanceCount_ = objectCount;
     triangleCount_ = 0;
-    for (const SceneMeshBatch& b : sceneBatches_) triangleCount_ += b.indexCount / 3;
+    std::uint32_t normalBatches = 0;
+    for (const SceneMeshBatch& b : sceneBatches_) {
+        triangleCount_ += b.indexCount / 3;
+        if (b.matFlags & 2u) ++normalBatches;   // bit2 = hasNormalTex（G6.5 诊断）
+    }
 
     nl::core::log::infoCh("scene", "ecs scene ready: ", sceneName,
                         " | objects=", objectCount, " lights=", lightCount,
                         " ambient=", ambient,
                         " shadowLights=", shadowCount_,
                         " | batches=", sceneBatches_.size(),
+                        " normalBatches=", normalBatches,
                         " | triangles=", triangleCount_,
                         " | shader=", shaderSuffix);
     return true;

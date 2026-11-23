@@ -114,6 +114,11 @@ def parse_mtl(path):
         elif p[0] == "map_Kd":
             raw_path = " ".join(p[1:]).strip('"')
             materials[current]["map_Kd"] = re.split(r"[\\/]", raw_path)[-1]
+        elif p[0] in ("map_Bump", "norm", "bump"):
+            # nl-football G6.5：法线贴图（末 token = 文件名，兼容 `-bm 0.5 f` 前缀）
+            raw_path = p[-1]
+            if raw_path not in ("map_Bump", "norm", "bump"):
+                materials[current]["map_Bump"] = re.split(r"[\\/]", raw_path)[-1]
         elif p[0] == "Kd" and len(p) >= 4:
             materials[current]["Kd"] = [float(x) for x in p[1:4]]
     return materials
@@ -262,12 +267,28 @@ class GlbBuilder:
         self.doc["materials"].append({"name": name, "pbrMetallicRoughness": pbr})
         return len(self.doc["materials"]) - 1
 
-    def add_material(self, name, base_color, texture_path):
+    def add_material(self, name, base_color, texture_path, normal_path=None):
         pbr = {
             "baseColorFactor": base_color,
             "metallicFactor": 0.0,
             "roughnessFactor": 0.9,
         }
+        if normal_path is not None:
+            # nl-football G6.5：法线贴图（engine mesh_io normalTexture→texNormal→
+            # model.slang perturbNormal 通路）；与 baseColor 同款字节去重
+            data = normal_path.read_bytes()
+            if not hasattr(self, "_img_dedupe"):
+                self._img_dedupe = {}
+            if data in self._img_dedupe:
+                ntex = self._img_dedupe[data]
+            else:
+                view = self.add_view(data)
+                image = len(self.doc["images"])
+                self.doc["images"].append({"bufferView": view, "mimeType": "image/png"})
+                ntex = len(self.doc["textures"])
+                self.doc["textures"].append({"sampler": 0, "source": image})
+                self._img_dedupe[data] = ntex
+            self._pending_normal = {"index": ntex}
         if texture_path is not None:
             # 【M-W1.1 2026-11-13】同字节 image 去重：多 submesh 共用同一贴图
             # 文件（如 city-tools 每 block 4 楼同密度档全引 tierN.jpg）时只嵌
@@ -290,7 +311,12 @@ class GlbBuilder:
                 self.doc["textures"].append({"sampler": 0, "source": image})
                 self._img_dedupe[data] = texture
             pbr["baseColorTexture"] = {"index": texture}
-        self.doc["materials"].append({"name": name, "pbrMetallicRoughness": pbr})
+        mat_dict = {"name": name, "pbrMetallicRoughness": pbr}
+        if getattr(self, "_pending_normal", None) is not None:
+            # glTF 2.0 §5.20：normalTexture 在 material 顶层（勿嵌 pbrMetallicRoughness）
+            mat_dict["normalTexture"] = self._pending_normal
+            self._pending_normal = None
+        self.doc["materials"].append(mat_dict)
         return len(self.doc["materials"]) - 1
 
     def write(self, out_path):
@@ -345,8 +371,9 @@ def main(argv=None):
     for group in groups:
         mat = materials.get(group["name"], {})
         tex_path = find_texture(mat.get("map_Kd"), maps_dir)
+        bump_path = find_texture(mat.get("map_Bump"), maps_dir)
         kd = mat.get("Kd", [1.0, 1.0, 1.0])
-        material = builder.add_material(group["name"], kd + [1.0], tex_path)
+        material = builder.add_material(group["name"], kd + [1.0], tex_path, bump_path)
         pos, nor, tex, idx = build_primitive(
             group, verts, normals, uvs, not args.no_flip_v)
         primitives.append(builder.add_primitive(pos, nor, tex, idx, material))

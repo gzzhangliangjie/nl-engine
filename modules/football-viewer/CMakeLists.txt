@@ -7,6 +7,7 @@ add_executable(football-viewer
     player.cpp
     gpf_math.hpp
     ${CMAKE_SOURCE_DIR}/thirdparty/crashrpt3/src/crashrpt/crashrpt.cpp
+    ${CMAKE_SOURCE_DIR}/thirdparty/crashrpt3/src/crashrpt/crashrpt_static.cpp
     ${CMAKE_SOURCE_DIR}/thirdparty/crashrpt3/src/crashrpt/CrashRptApp.cpp
     ${CMAKE_SOURCE_DIR}/thirdparty/crashrpt3/src/crashrpt/ErrorStack.cpp
     ${CMAKE_SOURCE_DIR}/thirdparty/crashrpt3/src/crashrpt/MiniDumpCreator.cpp
