@@ -124,6 +124,7 @@ public:
     virtual int  rmlLoadDocument(const char* path) = 0;
     virtual bool rmlCloseDocument(int handle) = 0;
     virtual bool rmlShowDocument(int handle, bool show) = 0;
+    virtual bool rmlLoadFontFace(const char* path) = 0;   // G7：额外字体注册
     virtual bool rmlElementSetText(int handle, const char* elId, const char* text) = 0;
     virtual bool rmlElementGetText(int handle, const char* elId, const char** outText) = 0;
     // M-SP1-d：sprite atlas 共享进 RmlUi（key 段常量见 renderer.hpp）+ atlas 纹理取用。

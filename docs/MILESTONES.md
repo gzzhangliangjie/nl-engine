@@ -4725,3 +4725,5 @@
 **附带修复与清理**：①scene.cpp initCull 多链 vertexBase 跨链重定基（链内局部号错拿全局号→city 链整链蒸发；ng1 双后端 6/6 GREEN 验证）；②terrain lod0 续跑残留（lod 误判 ALREADY COMPLETE 3 秒假完成→--fresh 强制）；③gz-drive 根 33 张 debug 图、terrain_gz_tex.glb（零活引用）、旧 terrain_gz.obj/.mtl、build/DX12-trash-tmp（434MB）删除；city_gz_full_lm 经核实为配对闸/回归现役资产保留。
 
 **验证**：gz-drive 三机位实拍（p1 高空全帧覆盖零黑洞/p4 黑块消失/p5 塔完整）；BLAS fallback 287780 tris 与新 lod0 尾段逐位一致（运行期实锤吃新资产）；--only ng1 双后端回归 GREEN。p4 近景大色块=4096² landover 对 105km 城每 texel 25.6m 的密度极限（数据工程，非渲染 bug，另立项）。
+
+| 2026-11-22 | FOOT M-F0/M-F1 | feat/football worktree：sqlite3 3.54.1 vendored + nl/db PIMPL + football-tools（A 类 5 ctest 全绿）+ ase2glb.py（pelvis.glb 实弹）+ 打包器 db 模块 | feat/football 首提交 | 构建（VS 并行）/ctest 全过 | build-m0.2 的 wt-gate 需 .wt_pool_busy.json 注册 track；NMake 单线程全量构建太慢改用 VS /m 并行；db.hpp 漏 <memory> 致 impl_ C2065；ctest --demo 分支 argc=5 漏处理 |

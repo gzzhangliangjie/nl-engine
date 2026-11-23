@@ -1164,10 +1164,12 @@ int runSelfTest() {
     std::cout << "  shaders:" << shaderReport << '\n';
 
     // 空窗口句柄必须安全失败，不能崩、不能假装有设备
+    const int errBefore = nl::core::log::errorCount();
     auto bad = nl::renderer::Renderer::create(nullptr, {640, 360}, false);
     check(!bad->valid() && !bad->lastError().empty(), "renderer rejects null window safely");
 
-    check(nl::core::log::errorCount() == 0, "selftest ends clean");
+    // 判据 = 不新增 error（上一行会打一条预期的 init 失败 error，写 ==0 恒假）
+    check(nl::core::log::errorCount() == errBefore + 1, "selftest ends clean");
 
     std::cout << (g_failed == 0 ? "SELFTEST PASS (" : "SELFTEST FAIL (")
               << g_passed << '/' << (g_passed + g_failed) << ")\n";

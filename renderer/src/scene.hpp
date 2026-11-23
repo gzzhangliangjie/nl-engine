@@ -1083,6 +1083,9 @@ private:
     // 既有路径（normal/cluster/cull/dag/hiz/skin）零改动。
     bool sceneMode_ = false;
     nvrhi::ShaderHandle        vsScene_, psScene_;
+    // G8 足球：alpha BLEND 管线专用像素入口（model.psceneblend）——仅
+    // pipelineSceneBlend_ 消费；不透明 batch 走 psScene_（alpha 恒 1.0f 保形）。
+    nvrhi::ShaderHandle        psSceneBlend_;
     nvrhi::BufferHandle        sceneLights_;      // StructuredBuffer<float4>，1+2/灯
                                                   //（[0]=(lightCount,ambient,1/ΣI,0)）
     nvrhi::InputLayoutHandle   sceneInputLayout_;
@@ -1115,6 +1118,9 @@ private:
         // P9 V2：GLB 标量因子（hasMR=0 且实例未显式覆盖时进实例 [5].xy）。
         float metallicFactor = 1.0f;         // glTF spec 缺省 1
         float roughnessFactor = 1.0f;        // glTF spec 缺省 1
+        // G8 足球：glTF alphaMode == "BLEND"（球网）→ blend 管线（深度只测不
+        // 写、不剔背面、不进 shadow pass）在 opaque 全部画完后追加绘制。
+        bool alphaBlend = false;
     };
     // P9 V2：共享中性兜底纹理（1×1，绑定恒非空、shader 在 matFlags 未置位时
     // 不采样）—— normal=(0.5,0.5,1,1)（切线空间零偏移）、MR=(1,1,1,1)、
@@ -1136,6 +1142,10 @@ private:
     bool instanceTrackSRV_ = false;
     nvrhi::GraphicsPipelineHandle pipelineSceneBack_, pipelineSceneNone_;         // solid × cull
     nvrhi::GraphicsPipelineHandle pipelineSceneWireBack_, pipelineSceneWireNone_; // wireframe × cull
+    // G8 足球：alpha BLEND batch 管线（球网）——cull None + 深度测试开/写入关 +
+    // SrcAlpha/InvSrcAlpha；opaque 全部画完后追加绘制（无排序，网面 double-sided
+    // 直接叠加）。缺省无 blend batch 时零使用，历史基线一像素不动。
+    nvrhi::GraphicsPipelineHandle pipelineSceneBlend_;
     // ---- M-NL2-C：scene 链天穹背景 pass（--sky-bg；sky_bg.slang 独立 vs/ps）----
     // 全屏大三角画在 clear 之后、几何 draw 之前；深度测试/写入全关。缺省关 =
     // 渲染路径零变化（历史用例 bytes 保形）。声明顺序：set 引用 layout+CB，

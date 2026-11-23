@@ -58,6 +58,10 @@ struct PrimitiveMesh {
     std::uint32_t emissiveHeight = 0;
     std::vector<std::uint8_t> emissiveRGBA;
     float emissiveFactor[3] = {0.f, 0.f, 0.f};
+    // glTF 材质 alphaMode == "BLEND"（足球球网等透明网面；默认 false=OPAQUE
+    // 逐字节保形）。渲染侧按此把 batch 分入 alpha blend 管线（深度只测不写、
+    // 后画）。
+    bool alphaBlend = false;
 };
 
 // 整个文件：遍历默认场景的所有 node × mesh × primitive，展平成子网格数组。

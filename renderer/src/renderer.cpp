@@ -1,4 +1,5 @@
 #include "nl/renderer/renderer.hpp"
+#include "nl/core/log.hpp"
 
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件委托实现）
 #include "backend.hpp"
@@ -73,6 +74,9 @@ static const Artifact kArtifacts[] = {
     {"model.pscluster", true}, {"model.pscluster", false},
     {"model.pscull", true}, {"model.pscull", false},
     {"model.pscene", true}, {"model.pscene", false},
+    // G8 足球：alpha BLEND 管线专用像素入口 × 双目标 = 2（仅 pipelineSceneBlend_
+    // 消费；M8.1 口径同步登记，漏登 = 产物丢失仍全绿）。
+    {"model.psceneblend", true}, {"model.psceneblend", false},
     // toon 穿插项：model.slang 描边壳入口对 × 双目标 = 4（M8.1 口径同步登记；
     // 注：vsshadow/psshadow 是 M8.1 纪律固化前的历史漏登，不回改）。
     {"model.vsoutline", true}, {"model.vsoutline", false},
@@ -300,6 +304,8 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
         nameOk = isNMesh ? validNMeshFileName(modelFile) : validModelFileName(modelFile);
     }
     if (!nameOk) {
+        nl::core::log::errorCh("renderer", "invalid --model file name: '",
+                               modelFile ? modelFile : "<null>", "'");
         r->impl_->error = std::string("invalid --model file name: '") +
                           (modelFile ? modelFile : "<null>") +
                           (isNMesh
@@ -307,7 +313,9 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
                                : "' (expected an ASCII *.glb file name in assets/models/)");
         return r;
     }
+    { std::fprintf(stderr, "[renderer-create] nameOk -> creating backend\n"); fflush(stderr); }
     r->impl_->backend = detail::createBackend();
+    { std::fprintf(stderr, "[renderer-create] backend created\n"); fflush(stderr); }
     if (!r->impl_->backend) {
         r->impl_->error = "no backend compiled in";
         return r;
@@ -320,16 +328,19 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
     // initDag 按列表并列注册；非法资产名在 init 期 outError 报错。
     if (naniteAssets && naniteAssetCount > 0)
         r->impl_->backend->setNaniteAssets(naniteAssets, naniteAssetCount);
+    { std::fprintf(stderr, "[renderer-create] calling backend->init sceneMode=%d pulling=%d model=%s\n", (int)sceneMode, (int)pullingMode, modelFile ? modelFile : "<null>"); fflush(stderr); }
     if (!r->impl_->backend->init(nativeWindow, extent, enableDebugLayer, modelFile,
                                  clusterMode, cullMode, frustumCull, dagMode, skinMode,
                                  hizMode, sceneMode, visbufMode, pullingMode, rtMode,
                                  shadowMode, referenceMode, probeMode, clusterBlas,
                                  waterEnable, restirMode, probeAdaptiveMode, rmluiMode,
                                  r->impl_->error)) {
+        { nl::core::log::errorCh("renderer", "backend->init failed: ", r->impl_->error); std::fprintf(stderr, "[renderer-create] backend->init FAILED\n"); fflush(stderr); }
         r->impl_->backend.reset();
         if (r->impl_->error.empty()) r->impl_->error = "backend init failed";
         return r;
     }
+    { std::fprintf(stderr, "[renderer-create] backend->init OK\n"); fflush(stderr); }
     r->impl_->info = r->impl_->backend->info();
     return r;
 }
@@ -383,6 +394,9 @@ bool Renderer::rmlCloseDocument(int handle) {
 }
 bool Renderer::rmlShowDocument(int handle, bool show) {
     return impl_->backend && impl_->backend->rmlShowDocument(handle, show);
+}
+bool Renderer::rmlLoadFontFace(const char* path) {
+    return impl_->backend && impl_->backend->rmlLoadFontFace(path);
 }
 bool Renderer::rmlElementSetText(int handle, const char* elId, const char* text) {
     return impl_->backend && impl_->backend->rmlElementSetText(handle, elId, text);

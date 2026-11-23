@@ -50,7 +50,7 @@ message(STATUS "nl-engine backend: ${NL_BACKEND_UPPER} (no vendor SDK, no networ
 # module 名 = modules/ 下目录名，一对一无映射。
 set(NL_MODULES "ALL" CACHE STRING "modules/<dir> build list: ALL (default) or semicolon list like anim-tools;nav-tools")
 set(NL_ALL_MODULES
-    anim-tools audio-tools cam-tools city-tools citygen gi-tools gl-tools input-tools
+    anim-tools audio-tools cam-tools city-tools citygen football-tools football-viewer football-field gi-tools gl-tools input-tools
     log-tools material-graph-tools nav-tools net-tools phys-tools sprite-tools
     traffic-tools vfx-tools nanite-scene nl-script nanite-console nanite-tools)
 
@@ -299,6 +299,61 @@ add_subdirectory(thirdparty/meshoptimizer EXCLUDE_FROM_ALL)
 add_library(nl_miniaudio STATIC thirdparty/miniaudio/miniaudio.c)
 target_include_directories(nl_miniaudio PUBLIC ${THIRDPARTY}/miniaudio)
 
+# ---- FOOT M-F1：SQLite amalgamation vendored（Public Domain，纯源码 / 零联网 / 零 DLL）----
+# 符号面隔离：sqlite3_* 只允许出现在 core/src/db/Db.cpp（PIMPL，公开头 nl/db/db.hpp 零
+# sqlite 符号）。Public Domain 与 MIT 无冲突，溯源见 thirdparty/sqlite3/VENDOR.md。
+# 消费者：nl/db（GPF 生涯数据库移植）与 modules/football-tools（A 类验收）。
+add_library(nl_sqlite3 STATIC thirdparty/sqlite3/sqlite3.c)
+target_include_directories(nl_sqlite3 PUBLIC ${THIRDPARTY}/sqlite3)
+if(MSVC)
+    target_compile_options(nl_sqlite3 PRIVATE /W3 /utf-8)
+    target_compile_definitions(nl_sqlite3 PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# ---- FOOT：crashrpt3 vendored（BSD-3-Clause；Windows 崩溃 minidump 报告）----
+# 静态库语义：CRASHRPT_STATIC → 公开头裸声明（VENDOR.md 修改项；上游只有 DLL
+# dllexport/dllimport 两种模式）。ATL 头（CComPtr）来自 vcvars 的 VCToolsInstallDir；
+# 消费方 exe 另链 atls.lib/rpcrt4/dbghelp（crashrpt 的实现依赖）。
+# 消费者：modules/football-viewer（--field 崩溃报告）与 nl-football（游戏 exe）。
+set(_CRASHRPT_SRC ${THIRDPARTY}/crashrpt3/src/crashrpt)
+add_library(nl_crashrpt STATIC
+    ${_CRASHRPT_SRC}/crashrpt.cpp
+    ${_CRASHRPT_SRC}/CrashRptApp.cpp
+    ${_CRASHRPT_SRC}/ErrorStack.cpp
+    ${_CRASHRPT_SRC}/MiniDumpCreator.cpp
+    ${_CRASHRPT_SRC}/SharedMemory.cpp
+    ${_CRASHRPT_SRC}/TestCrash.cpp
+    ${_CRASHRPT_SRC}/Utility.cpp
+    ${_CRASHRPT_SRC}/crashrpt_static.cpp
+)
+target_include_directories(nl_crashrpt
+    PUBLIC ${THIRDPARTY}/crashrpt3/include
+    PRIVATE ${_CRASHRPT_SRC} ${THIRDPARTY}/crashrpt3/3rdparty/nlohmann-3.12.0/include
+            "$ENV{VCToolsInstallDir}atlmfc/include")
+if(MSVC)
+    target_compile_options(nl_crashrpt PRIVATE /W3 /permissive- /utf-8)
+    target_compile_definitions(nl_crashrpt PRIVATE
+        CRASHRPT_STATIC NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+endif()
+
+# crashrptdump 辅助 exe（上游设计：崩溃后由外部进程附加写 dump——宿主进程已
+# 损坏时最可靠）。crInstall 要求它在宿主 exe 同目录，名字必须 crashrptdump<VER>.exe。
+# 经 SDK lib/<backend>/ 分发，游戏侧 post-build 拷到自家 exe 旁。
+add_executable(nl_crashrptdump WIN32 ${THIRDPARTY}/crashrpt3/src/crashrptdump/main.cpp)
+target_link_libraries(nl_crashrptdump PRIVATE nl_crashrpt dbghelp rpcrt4)
+if(MSVC)
+    target_compile_definitions(nl_crashrptdump PRIVATE
+        CRASHRPT_STATIC NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+    target_compile_options(nl_crashrptdump PRIVATE /W3 /utf-8)
+    target_link_libraries(nl_crashrptdump PRIVATE
+        "$ENV{VCToolsInstallDir}atlmfc/lib/x64/atls.lib")
+endif()
+# 名字必须与 crashrpt.h 的 CRASHRPT_VER 一致（CrashRptApp 自动解析 <name><VER>.exe）
+set(CRASHRPT_VER_OUTPUT 3100)
+set_target_properties(nl_crashrptdump PROPERTIES
+    OUTPUT_NAME "crashrptdump${CRASHRPT_VER_OUTPUT}"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # ---- P8 M-P0：Jolt Physics 5.3.1 vendored（纯 CPU，零图形 SDK / 零联网）----
 # 上游 Build/CMakeLists 作子目录接入；samples/tests 只在它是根项目时启用。
 # 统一 CRT / RTTI / 异常口径：默认是 /MT 静态 CRT，会和 nl_core/viewer 的 /MD
@@ -386,6 +441,7 @@ add_library(nl_core STATIC
     core/src/physics/ContactEventStream.cpp # P8 M-D1：双缓冲 ContactEventStream（bevy 两帧保活，Jolt-free）
     core/src/physics/ContactEventSystem.cpp # P8 M-D1：scene::System 消费者（owner->Entity 过滤，自足系统）
     core/src/physics/Vehicle.cpp # P8 M-D2：VehicleConstraint 探针式集成（fresh world，Jolt-free 公开头）
+    core/src/db/Db.cpp          # FOOT M-F1：nl/db sqlite PIMPL（core 内唯一 sqlite3 符号面）
 
     core/src/nav/Nav.cpp       # P8 M-N0：nl/nav 集成层（PIMPL，core 内唯一 Recast/Detour 符号面）
     core/src/nav/GeoLoad.cpp   # P8 M-N2：glb 几何汇集共享层（viewer 面板与 nav-tools 同源）
@@ -436,7 +492,7 @@ target_include_directories(nl_core PUBLIC ${THIRDPARTY}/tinygltf)
 target_link_libraries(nl_core PUBLIC taskflow)
 # M-TR0：profiler 薄封装头（宏空转 / ON 时透传 Tracy）对 core/renderer/viewer 全部可见。
 target_link_libraries(nl_core PUBLIC nl_profiler)
-target_link_libraries(nl_core PRIVATE glfw nl_metis imm32 nl_miniaudio Jolt nl_recast)
+target_link_libraries(nl_core PRIVATE glfw nl_metis imm32 nl_miniaudio nl_sqlite3 Jolt nl_recast)  # FOOT M-F1: nl/db PIMPL
 # M-LOG0：spdlog 内核只进 log.cpp（PIMPL 纪律：log.hpp 不暴露 spdlog 类型，故 PRIVATE）。
 target_link_libraries(nl_core PRIVATE nl_spdlog)
 # NET M-NET0：ENet 只进 net/Net.cpp（PIMPL 纪律：net/Net.hpp 不暴露 enet_ 类型，故 PRIVATE）。
@@ -556,6 +612,7 @@ set(_ENTRIES_MODEL "vsMain|vs|vertex" "vsCluster|vscluster|vertex" "vsCull|vscul
                    "vsScene|vsscene|vertex"
                    "psMain|ps|fragment" "psCluster|pscluster|fragment" "psCull|pscull|fragment"
                    "psScene|pscene|fragment"
+                   "psSceneBlend|psceneblend|fragment"
                    "vsShadow|vsshadow|vertex" "psShadow|psshadow|fragment"
                    "vsOutline|vsoutline|vertex" "psOutline|psoutline|fragment"
                    "vsOutlineScene|vsoutlinescene|vertex" "psOutlineScene|psoutlinescene|fragment")
@@ -739,7 +796,7 @@ foreach(_SRC ${NL_SHADER_SRCS})
         #（SPIR-V 树无该符号 → 无 SampleCmp 指令 → 无 s1 槽；Vulkan 深度比较
         # 仅限 depth 格式视图，R32F MIN 混合图回落手工 3×3——ASG-PLAN Q2 拍板）。
         set(_DXIL_HW_PCF "")
-        if(_SRC_NAME STREQUAL "model" AND _suffix STREQUAL "pscene" AND NL_BACKEND_UPPER STREQUAL "DX12")
+        if(_SRC_NAME STREQUAL "model" AND (_suffix STREQUAL "pscene" OR _suffix STREQUAL "psceneblend") AND NL_BACKEND_UPPER STREQUAL "DX12")
             set(_DXIL_HW_PCF -DNL_TOON_HW_PCF)
         endif()
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持

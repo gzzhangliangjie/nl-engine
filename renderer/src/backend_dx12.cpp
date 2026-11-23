@@ -115,7 +115,6 @@ public:
             DXGI_ADAPTER_DESC1 desc{};
             if (SUCCEEDED(adapter->GetDesc1(&desc))) info_.adapterName = narrow(desc.Description);
         }
-
         hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12_));
         if (FAILED(hr)) { outError = hrMessage("D3D12CreateDevice", hr); return false; }
 
@@ -129,7 +128,6 @@ public:
                 infoQueue_->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, FALSE);
             }
         }
-
         D3D12_COMMAND_QUEUE_DESC queueDesc{};
         queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
@@ -469,6 +467,9 @@ public:
     }
     bool rmlElementGetText(int handle, const char* elId, const char** outText) override {
         return rmlui_.elementGetText(handle, elId, outText);
+    }
+    bool rmlLoadFontFace(const char* path) override {
+        return rmlui_.loadFontFace(path);
     }
     // M-SP1-d：sprite atlas 共享进 RmlUi + atlas 纹理取用（转发 pass 成员）。
     bool rmlRegisterExternalTexture(std::uintptr_t key, nvrhi::ITexture* tex) override {

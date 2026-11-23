@@ -826,6 +826,7 @@ public:
     int  rmlLoadDocument(const char* path);
     bool rmlCloseDocument(int handle);
     bool rmlShowDocument(int handle, bool show);
+    bool rmlLoadFontFace(const char* path);   // G7：额外字体（Rml::LoadFontFace 透传，assets/ 双层解析）
     bool rmlElementSetText(int handle, const char* elId, const char* text);
     bool rmlElementGetText(int handle, const char* elId, const char** outText);
 

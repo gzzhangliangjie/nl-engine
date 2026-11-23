@@ -71,7 +71,10 @@ cbuffer LightConstants : register(b1)
 // psScene 的 shadowFactor 恒为字面量 1.0f，x*1.0f 在 IEEE 下精确 → M-E1b.3 基线逐字节不变。
 cbuffer ShadowConstants : register(b2)
 {
-    float4x4 g_shadowViewProj[4];   // 每阴影灯一个正交 lightViewProj（列主序，D3D z∈[0,1]）
+    // column_major：CPU（scene.hpp ShadowConstantsCB）按列主序写——slang/HLSL
+    // cbuffer float4x4 缺省按行主序解释，缺此声明矩阵整体转置（clip.z 恒 0 →
+    // 阴影恒不落地的 G6.6 根因；相机 g_mvp 未暴露是游戏侧故意按转置组合矩阵）
+    column_major float4x4 g_shadowViewProj[4];   // 每阴影灯一个正交 lightViewProj（列主序，D3D z∈[0,1]）
     float4   g_shadowParams[4];     // x=enabled(0/1), y=depth bias, z=mapSize, w 未用
 };
 Texture2DArray<float> g_shadowMap : register(t7);
@@ -764,7 +767,10 @@ float4 shadeToonScene(PSInputScene input, uint objGroup)
     return float4(encoded, 1.0f);
 }
 
-float4 psScene(PSInputScene input) : SV_Target
+// G8 足球：psScene 的 PBR 共享主体。alpha 透传 base.a（UNORM 直读，通道原样）
+// ——由两个 SV_Target 入口分别消费：psScene 强制 1.0f（历史基线保形），
+// psSceneBlend 原样透出（SrcAlpha/InvSrcAlpha 混合）。
+float4 shadeScenePBR(PSInputScene input)
 {
     // M-ASG1 §1：逐实例属性（t9 objAttr——bits[7:0] shadingMode 覆盖，0=跟随
     // 全局；bits[15:8] 光照组）。缺省 attr=0 → 与 M-ASG0 行为逐字节一致。
@@ -854,7 +860,6 @@ float4 psScene(PSInputScene input) : SV_Target
         }
         else                  // 方向灯
         {
-            // 与 E1b.2 同口径：abs() 关背面剔除时内壁也照亮；dirInt.xyz 已由 viewer 归一化。
             L = dirInt.xyz;
             NdotL = abs(dot(n, L));
             radiance = color.rgb * dirInt.w;
@@ -878,7 +883,9 @@ float4 psScene(PSInputScene input) : SV_Target
                     // 坡度缩放 bias：MIN 混合存 nearest 深度，斜面上 texel 内深度跨度
                     // ∝ (1-NdotL)（PROBE-D2 实测：地面 ~0.004 / 头部斜面 ~0.028），
                     // 固定 bias 0.003 盖不住 → 满屏自阴影。0.035×(1-NdotL) 实测覆盖。
-                    const float slopeBias = 0.035f * (1.0f - saturate(dot(n, L)));
+                    // G6.6：0.035 为城市尺度（深度跨度数 km）调的；足球场景深度跨度 ~400m、
+// 球员 1.8m 高 = 归一化深度差仅 ~0.004，大 bias 直接吃掉影子。缩到 1/10。
+                    const float slopeBias = 0.0035f * (1.0f - saturate(dot(n, L)));
                     const float bias = g_shadowParams[si].y + slopeBias;
                     const float2 uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
                     const int2 base = int2(floor(uv * size));
@@ -991,7 +998,27 @@ float4 psScene(PSInputScene input) : SV_Target
               + specSky
               + Lo_dir * invSumIntensity + Lo_point + emissive;
     float3 encoded = pow(saturate(Lo), 1.0f / 2.2f);        // 交换链 UNORM 直写 → gamma 编码
-    return float4(encoded, 1.0f);
+    // G8 足球：alpha 透传 base.a（UNORM 直读，通道原样）——blend 管线入口
+    // （psSceneBlend）用 SrcAlpha/InvSrcAlpha 消费；toon 分支（shadeToonScene）
+    // 仍返回 1.0f 不动。注意不透明入口不能直接用本返回值：实测 night-demo /
+    // ecs-e1b 贴图带 0 alpha 背景（billboard 树卡等），透传会把 PNG alpha 字节
+    // 打穿（mirror-scene / asg0shwhw 基线 2026-11-24 实锤）——opaque 走 psScene
+    // 包装层强制 1.0f。
+    return float4(encoded, base.a);
+}
+
+// opaque 主入口（ECS 场景缺省管线）：RGB 与 shadeScenePBR 同式，alpha 恒 1.0f
+// ——与 G8 改动前的 psScene 返回值逐字节一致（历史基线保形）。
+float4 psScene(PSInputScene input) : SV_Target
+{
+    return float4(shadeScenePBR(input).rgb, 1.0f);
+}
+
+// G8 足球：alpha BLEND 管线专用入口（仅 pipelineSceneBlend_ 消费，不透明
+// batch 永不到达）——alpha 透传 base.a 供 SrcAlpha/InvSrcAlpha 混合。
+float4 psSceneBlend(PSInputScene input) : SV_Target
+{
+    return shadeScenePBR(input);
 }
 
 // ============================================================================
