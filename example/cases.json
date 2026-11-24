@@ -1514,7 +1514,8 @@
       "-o",
       "{root}/build/qem/showcase-lod",
       "--max-levels",
-      "8"
+      "8",
+      "--fresh"
      ],
      "params": {
       "asset": {
@@ -1530,7 +1531,7 @@
      "preview": "example/s2-loop/lod-suzanne.png",
      "expectExit": 0,
      "expectLog": "lod files   : ",
-     "command": "nanite-tools lod assets/meshlets/<asset> -o build/qem/showcase-lod --max-levels 8"
+     "command": "nanite-tools lod assets/meshlets/<asset> -o build/qem/showcase-lod --max-levels 8 --fresh"
     },
     {
      "id": "negative-levels",
@@ -1888,11 +1889,12 @@
       "-o",
       "{root}/build/showcase/runs/s3-fallback/lod",
       "--max-levels",
-      "6"
+      "6",
+      "--fresh"
      ],
      "expectExit": 0,
      "expectLog": "fallback    : ",
-     "command": "nanite-tools lod assets/meshlets/Suzanne.nmesh -o build/showcase/runs/s3-fallback/lod --max-levels 6",
+     "command": "nanite-tools lod assets/meshlets/Suzanne.nmesh -o build/showcase/runs/s3-fallback/lod --max-levels 6 --fresh",
      "preview": "example/s3-fallback/fallback-preview.png"
     },
     {
@@ -2872,11 +2874,12 @@
       "--max-levels",
       "6",
       "--threads",
-      "1"
+      "1",
+      "--fresh"
      ],
      "expectExit": 0,
      "expectLog": "jobs        : parallel per-group qem/recluster",
-     "command": "nanite-tools lod assets/meshlets/Suzanne.nmesh -o build/showcase/runs/job-offline/lod --max-levels 6 --threads 1",
+     "command": "nanite-tools lod assets/meshlets/Suzanne.nmesh -o build/showcase/runs/job-offline/lod --max-levels 6 --threads 1 --fresh",
      "preview": "example/p8-jobs/lod-parallel.png"
     },
     {
@@ -16880,6 +16883,110 @@
      "expectLog": "SELFTEST PASS",
      "command": "viewer.exe --selftest",
      "script": "example/asg-m1/run.bat asg1selftest"
+    }
+   ]
+  },
+  {
+   "id": "asg-m2",
+   "label": "asg-m2",
+   "name": "ASG 三期：GTAO（nanite deferred 链 MRT2 法线 RT + 半分辨率 horizon AO，对标鸣潮轨 M-ASG2）",
+   "tag": "asg-m2",
+   "date": "2026-11-25",
+   "summary": "GTAO 环境遮蔽（方针拍板：nanite=defer / ECS=forward 不变；forward 不做 GTAO）。①--scene-nanite <nmesh,glb;...>：viewer 场景模式显式 nanite pulling 链（gz-drive 三链接线同款，NaniteAssetDesc 多资产）；②matResolve MRT2 变体（psMatResolveGtao：SV_Target1 = 八面体世界法线 + mrFactor，R16G16B16A16F→RGBA16F）；③gtao.slang 三 compute（bevy ssao/XeGTAO 思路：视空间重建 + horizon 位掩码 + s2 采样分布 + 边缘感知降噪；确定性噪声无 frame_count）；④深度 = t0Depth_ 瞬态 CopySource 拷贝（velocity prepass 先例，ECS 叠画后 = 全场景深度）；ECS 叠画像素法线 3-tap 回退；⑤compose RMW 乘进 hdrSceneColor_（ECS 叠画后、tonemap 前）。全链 --gtao 缺省关零扰动。",
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "acceptance": [
+    "缺省关保形：--only toon / asg-m0 / asg-m1 全 bytes + selftest 产物 192/192（+8 = psmatresolvegtao + gtao 三 compute ×2 后端）",
+    "--scene-nanite 三链城市 + --gtao 开/关对照：楼群墙角/屋檐/地面接缝出现接触暗部（目检 DX12/VK）；两帧 MD5 必不同",
+    "确定性：同参复跑 bytes 一致（固定噪声无时间抖动）；Scene 新增 GPU 对象（gtaoNormal_/Depth_/AoA/B_/fb/管线三件套/CB）全进 shutdown 清单"
+   ],
+   "cases": [
+    {
+     "id": "asg2off",
+     "name": "三链城市 nanite 载体（--scene-nanite，gtao 关 = 新载体基线）",
+     "kind": "pair",
+     "note": "viewer 场景模式显式 nanite pulling 链（terrain+water+city 三链，材质槽 1+1+6=8）。matResolve 原管线原 fb（gtaoActive=false 分支）。ng1 权威机位（pivot -520,-17250 / yaw 150 / pitch 55 / dist 2600）。--shading pbr（mode5）：ECS 场景 ambient=0.9 会让 mode0 的 albedo×2.2 补偿算式 clamp 全白（2026-11-25 实测），pbr 物理光照无该补偿且 GTAO compose 与 shading 模式正交。",
+     "baselines": {
+      "dx12": "example/asg-m2/asg2off-dx12.png",
+      "vulkan": "example/asg-m2/asg2off-vulkan.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--scene-nanite",
+      "terrain_gz_vg.nmesh,terrain_gz_vg.glb;water_gz_vg.nmesh,water_gz_vg.glb;city_gz_core_lm.nmesh,city_gz_core_lm.glb",
+      "--shading",
+      "pbr",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--pivot",
+      "-520,-17250",
+      "--yaw",
+      "150",
+      "--pitch",
+      "55",
+      "--dist",
+      "2600"
+     ],
+     "command": "viewer.exe --scene ecs-e1b-shadow.scene --scene-nanite <chains>",
+     "script": "example/asg-m2/run.bat asg2off"
+    },
+    {
+     "id": "asg2on",
+     "name": "GTAO 开（--gtao：MRT2 法线 + 半分辨率 horizon AO + compose）",
+     "kind": "pair",
+     "note": "与 asg2off 同机位同参，仅加 --gtao。链路：matResolveGtao（MRT2 法线 RT）→ t0Depth_ 瞬态拷贝 → csGtao（4 切片 × 6 采样侧）→ csGtaoDenoise → csGtaoCompose（RMW 乘 HDR）。--gtao-radius 60：2600m 航拍下 2m 半径投影 <1px 会 NaN 条纹（2026-11-25 实锤）。目检：墙角/屋檐/接缝接触暗部；与 off 帧 MD5 必不同。",
+     "baselines": {
+      "dx12": "example/asg-m2/asg2on-dx12.png",
+      "vulkan": "example/asg-m2/asg2on-vulkan.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--scene-nanite",
+      "terrain_gz_vg.nmesh,terrain_gz_vg.glb;water_gz_vg.nmesh,water_gz_vg.glb;city_gz_core_lm.nmesh,city_gz_core_lm.glb",
+      "--gtao",
+      "--shading",
+      "pbr",
+      "--gtao-radius",
+      "60",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--pivot",
+      "-520,-17250",
+      "--yaw",
+      "150",
+      "--pitch",
+      "55",
+      "--dist",
+      "2600"
+     ],
+     "command": "viewer.exe --scene ecs-e1b-shadow.scene --scene-nanite <chains> --gtao",
+     "script": "example/asg-m2/run.bat asg2on"
+    },
+    {
+     "id": "asg2selftest",
+     "name": "自检（产物 192/192 = +8 GTAO 入口）",
+     "kind": "selftest",
+     "note": "kArtifacts 新增 8 项：material.psmatresolvegtao ×2 + gtao.csgtao/csgtaodenoise/csgtaocompose ×2。",
+     "args": [
+      "--selftest"
+     ],
+     "expectLog": "SELFTEST PASS",
+     "command": "viewer.exe --selftest",
+     "script": "example/asg-m2/run.bat asg2selftest"
     }
    ]
   }

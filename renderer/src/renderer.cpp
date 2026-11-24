@@ -110,6 +110,12 @@ static const Artifact kArtifacts[] = {
     // selftest 只查列出项所以一直绿；kStage bump 纪律同理，新入口必须登记）。
     {"material.vsmatresolve", true}, {"material.vsmatresolve", false},
     {"material.psmatresolve", true}, {"material.psmatresolve", false},
+    // M-ASG2：material.psmatresolvegtao（--gtao MRT2 变体入口）+ gtao.slang 三
+    // compute（AO/降噪/compose）× 双目标 = 8。
+    {"material.psmatresolvegtao", true}, {"material.psmatresolvegtao", false},
+    {"gtao.csgtao", true}, {"gtao.csgtao", false},
+    {"gtao.csgtaodenoise", true}, {"gtao.csgtaodenoise", false},
+    {"gtao.csgtaocompose", true}, {"gtao.csgtaocompose", false},
     // M8.1：tlas_probe.slang 单 compute 入口（RayQuery 探针）× 双目标 = 2。
     {"tlas_probe.cs", true}, {"tlas_probe.cs", false},
     // M8.2：rt.slang 三入口（RayQuery 每像素射线 compute + 呈现 vs/ps）× 双目标 = 6。

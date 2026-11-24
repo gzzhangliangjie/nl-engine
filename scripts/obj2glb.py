@@ -373,7 +373,13 @@ def main(argv=None):
         tex_path = find_texture(mat.get("map_Kd"), maps_dir)
         bump_path = find_texture(mat.get("map_Bump"), maps_dir)
         kd = mat.get("Kd", [1.0, 1.0, 1.0])
-        material = builder.add_material(group["name"], kd + [1.0], tex_path, bump_path)
+        # 【M-ASG2 收口闸排障 2026-11-25】G6.5 引入 map_Bump 时 bump_path 被误传
+        # 进 roughness 形参槽（第 4 位）——城市 MTL 无 map_Bump → bump_path=None
+        # → roughnessFactor 变 null（glTF 缺省 1.0 ≠ 旧 0.9）→ drive 产物逐字节
+        # 漂移 → 全城渲染 78k px 差。改 keyword 传参：roughness 回 0.9 缺省，
+        # map_Bump 正确落 normal_path（G6.5 意图）。
+        material = builder.add_material(group["name"], kd + [1.0], tex_path,
+                                        normal_path=bump_path)
         pos, nor, tex, idx = build_primitive(
             group, verts, normals, uvs, not args.no_flip_v)
         primitives.append(builder.add_primitive(pos, nor, tex, idx, material))

@@ -628,7 +628,10 @@ set(_ENTRIES_VISBUF "vsVisRaster|vsvisraster|vertex" "psVisRaster|psvisraster|fr
 # M7.1（S7）：material.slang 单全屏 pass——vis 反解 + 材质着色。与 visbuf.slang 同源
 # visbuf_common.slangh，故也吃 _SHADER_EXTRA_DEPS（见下方 STREQUAL 条件）。
 # M7.2：NonUniformResourceIndex 选槽（材质 id 逐像素非一致）进白名单 sm_6_6。
-set(_ENTRIES_MATERIAL "vsMatResolve|vsmatresolve|vertex" "psMatResolve|psmatresolve|fragment")
+# M-ASG2：+psMatResolveGtao（--gtao 专用 MRT2 变体入口——SV_Target1 八面体法线
+# + mrFactor 打包；gtao 关 = 本入口不进任何管线，bytes 保形）。
+set(_ENTRIES_MATERIAL "vsMatResolve|vsmatresolve|vertex" "psMatResolve|psmatresolve|fragment"
+                      "psMatResolveGtao|psmatresolvegtao|fragment")
 # M15.0/M15.1（S15）：vsm.slang 五入口——深度 pass vs/ps（M15.0）+ 清页 quad
 # vs/ps（M15.1，blend 关覆写 1.0）+ 页请求标页 compute（M15.1，UE PageMarking 对位）。
 # M15.2：+剔除 4 compute（csHzb 12 级 min 链 + count/scan/fill 三段剔除，拍板 B）。
@@ -730,6 +733,11 @@ set(_ENTRIES_SSR "csSSRDepth|csssrdepth|compute" "csSSRDown|csssrdown|compute"
                  "csSSRCompose|csssrcompose|compute"
                  "csWaterCopy|cswatercopy|compute"
                  "csWaterComposite|cswatercomposite|compute")
+# M-ASG2（GTAO 轨）：gtao.slang 三 compute 入口——半分辨率 horizon AO / 空间
+# 降噪 / compose RMW 乘进 hdrSceneColor_（详见 gtao.slang 文件头；纯纹理读写
+# 无 RayQuery → 默认 profile，不入 _SM66 白名单）。
+set(_ENTRIES_GTAO "csGtao|csgtao|compute" "csGtaoDenoise|csgtaodenoise|compute"
+                  "csGtaoCompose|csgtaocompose|compute")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
     if(_SRC_NAME STREQUAL "model")
@@ -778,6 +786,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_FILTER_SPATIAL}")
     elseif(_SRC_NAME STREQUAL "ssr")
         set(_ENTRIES "${_ENTRIES_SSR}")
+    elseif(_SRC_NAME STREQUAL "gtao")
+        set(_ENTRIES "${_ENTRIES_GTAO}")
     else()
         set(_ENTRIES "${_ENTRIES_DEFAULT}")
     endif()

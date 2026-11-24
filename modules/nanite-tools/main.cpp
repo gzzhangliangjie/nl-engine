@@ -4295,7 +4295,7 @@ int selftestWeather() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int runMain(int argc, char** argv) {
     nl::crash::install();   // M-CRASH0：进程级崩溃捕获（第一行，幂等）
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--crash-test") == 0) nl::crash::trigger_test_crash();
@@ -4334,4 +4334,15 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "unknown subcommand: %s\n", cmd.c_str());
     printUsage();
     return 1;
+}
+
+// M-ASG2 收口闸排障（2026-11-24）：ThreadPool 路径（cluster 多子网格 / lod）
+// 偶发 exit=0 但 stdout 全丢（实测对照：串行单子网格 0/20 空、池路径 cluster
+// 5/20、lod 18/20、无池 dag 0/20）。exit 期 flush 被跳过 → main 收尾显式
+// fflush 兜底，不动任何命令逻辑。
+int main(int argc, char** argv) {
+    const int rc = runMain(argc, argv);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    return rc;
 }

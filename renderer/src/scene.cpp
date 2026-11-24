@@ -2341,6 +2341,10 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!loadMatShader("vsmatresolve", nvrhi::ShaderType::Vertex, vsMatResolve_) ||
             !loadMatShader("psmatresolve", nvrhi::ShaderType::Pixel, psMatResolve_))
             return false;
+        // M-ASG2：--gtao MRT2 变体入口（matResolveLayout_ 共用；blob 恒加载，
+        // 管线/draw 侧按 params.gtao 门控——gtao 关 = 既有 matResolve 路径零扰动）。
+        if (!loadMatShader("psmatresolvegtao", nvrhi::ShaderType::Pixel, psMatResolveGtao_))
+            return false;
 
         // b2 MatResolveConstants（16B）：(width, height, _, _)。
         nvrhi::BufferDesc mrcDesc;
@@ -8971,6 +8975,329 @@ void Scene::writeWaterConstants(nvrhi::ICommandList* cmd, const FrameParams& par
     cmd->writeBuffer(waterConstants_, wc, sizeof(wc));
 }
 
+// ============================================================================
+// M-ASG2：GTAO 环境遮蔽全链（--gtao，nanite deferred 链专用；口径详见
+// gtao.slang 文件头）。结构：
+//   ensureGtaoTargets   —— 法线 RT/深度拷贝/AO ping-pong/gtaoFb_（随视口懒建）
+//   ensureGtaoPipelines —— 三 compute 的 shader/PSO/布局/CB（尺寸无关）
+//   drawGtao            —— 深度瞬态拷贝 → AO → 降噪 → compose（tonemap 前）
+// ============================================================================
+
+// 懒建 GTAO 目标。依赖 hdrSceneColor_（draw 时 ensureRtTargets 之后调用）。
+bool Scene::ensureGtaoTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                              std::string& outError) {
+    const std::uint32_t w = static_cast<std::uint32_t>(viewportW + 0.5f);
+    const std::uint32_t h = static_cast<std::uint32_t>(viewportH + 0.5f);
+    if (w == 0 || h == 0) { outError = "gtao: zero viewport"; return false; }
+    if (gtaoNormal_ && gtaoW_ == w && gtaoH_ == h) return true;   // 懒建判据按视口尺寸
+    gtaoW_ = w;
+    gtaoH_ = h;
+
+    // 法线 RT（MRT2 输出）：RGBA16F，RT + SRV。每帧清零（全零 = 「无法线」
+    // 标记——VIS_EMPTY discard 不写 + ECS forward 叠画无 MRT2 → 深度 3-tap
+    // 回退）。创建态 = ShaderResource + keepInitialState（hdrSceneColor_ 同款：
+    // 与帧首 beginTracking 声明的上一帧末态对齐，probeDepth_ 同源注释）。
+    {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::RGBA16_FLOAT;
+        d.isRenderTarget = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "GtaoNormal";
+        gtaoNormal_ = device->createTexture(d);
+        if (!gtaoNormal_) { outError = "createTexture failed for gtao normal"; return false; }
+    }
+    // 深度拷贝（D32）：t0Depth_ 瞬态 CopySource copy 的目的地（probeDepth_
+    // 同款格式口径）。纯 copy/SRV 链——非 RT 附件禁 setClearValue（D3D12
+    // pOptimizedClearValue 约束，SSR 金字塔同款注释）。
+    {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::D32;
+        d.isRenderTarget = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "GtaoDepth";
+        gtaoDepth_ = device->createTexture(d);
+        if (!gtaoDepth_) { outError = "createTexture failed for gtao depth"; return false; }
+    }
+    // AO ping-pong：R32_FLOAT 半分辨率（typed UAV load 核心保证格式）。
+    for (int i = 0; i < 2; ++i) {
+        nvrhi::TextureDesc d;
+        d.width = (w + 1) / 2;
+        d.height = (h + 1) / 2;
+        d.format = nvrhi::Format::R32_FLOAT;
+        d.isUAV = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = (i == 0) ? "GtaoAoA" : "GtaoAoB";
+        const nvrhi::TextureHandle t = device->createTexture(d);
+        if (!t) { outError = "createTexture failed for gtao ao"; return false; }
+        if (i == 0) gtaoAoA_ = t; else gtaoAoB_ = t;
+    }
+    // MRT2 fb：hdrSceneColor_ + gtaoNormal_（无深度——matResolve 无深度态既有
+    // 口径，M-RD-RENDER 勘误）。hdr 句柄换新（视口 resize）→ fb 重建（句柄
+    // 登记，waterCopySetHdr_ 同款纪律）。
+    if (!gtaoFb_ || gtaoFbHdr_ != hdrSceneColor_) {
+        nvrhi::FramebufferDesc fb;
+        fb.addColorAttachment(hdrSceneColor_);
+        fb.addColorAttachment(gtaoNormal_);
+        gtaoFb_ = device->createFramebuffer(fb);
+        if (!gtaoFb_) { outError = "createFramebuffer failed for gtao fb"; return false; }
+        gtaoFbHdr_ = hdrSceneColor_;
+    }
+    // 纹理句柄已换新：绑定集全部失效重置（set 不可变对象，drawGtao 懒建重建）。
+    gtaoSet_ = nullptr;
+    gtaoDenoiseSet_ = nullptr;
+    gtaoComposeSet_ = nullptr;
+    return true;
+}
+
+// 懒建 GTAO 管线（三 compute shader/PSO/布局/CB；尺寸无关不随视口重建）。
+bool Scene::ensureGtaoPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                                std::string& outError) {
+    if (gtaoPSO_) return true;   // 已建判据（全组一起建/一起败）
+    auto gtaoPath = [shaderSuffix](const char* artifact) {
+        return nl::core::paths::shaderDir() + "/gtao." + artifact + "." + shaderSuffix;
+    };
+    auto loadGtao = [&](const char* artifact, nvrhi::ShaderHandle& out) -> bool {
+        std::vector<std::uint8_t> blob;
+        if (!readFileBytes(gtaoPath(artifact).c_str(), blob)) {
+            outError = std::string("failed to load gtao shader ") + artifact +
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(nvrhi::ShaderType::Compute).setEntryName("main");
+        out = device->createShader(desc, blob.data(), blob.size());
+        if (!out) outError = std::string("createShader failed for gtao ") + artifact;
+        return out != nullptr;
+    };
+    if (!loadGtao("csgtao", csGtao_) ||
+        !loadGtao("csgtaodenoise", csGtaoDenoise_) ||
+        !loadGtao("csgtaocompose", csGtaoCompose_))
+        return false;
+
+    // b0 GtaoConstants（volatile 224B：view 64 + invViewProj 64 + camera 16 +
+    // size 16 + params 16 + right/up/axis 48。view 槽位保留但不再消费——
+    // fp.view 在 pulling/ecs 路径未填（全零曾致 AO≡1.0，2026-11-25 实锤））。
+    nvrhi::BufferDesc cbDesc;
+    cbDesc.byteSize = 224;
+    cbDesc.isConstantBuffer = true;
+    cbDesc.isVolatile = true;
+    cbDesc.maxVersions = 16;
+    cbDesc.debugName = "GtaoConstants";
+    gtaoCB_ = device->createBuffer(cbDesc);
+    if (!gtaoCB_) { outError = "createBuffer failed for gtao constants"; return false; }
+
+    // 布局：按入口实际消费列（SSR 先例——同文件资源寄存器独占，见 gtao.slang 头）。
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        gtaoLayout_ = device->createBindingLayout(d);
+        if (!gtaoLayout_) { outError = "createBindingLayout failed for gtao"; return false; }
+    }
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        gtaoDenoiseLayout_ = device->createBindingLayout(d);
+        if (!gtaoDenoiseLayout_) { outError = "createBindingLayout failed for gtao denoise"; return false; }
+    }
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1));
+        gtaoComposeLayout_ = device->createBindingLayout(d);
+        if (!gtaoComposeLayout_) { outError = "createBindingLayout failed for gtao compose"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csGtao_).addBindingLayout(gtaoLayout_);
+        gtaoPSO_ = device->createComputePipeline(p);
+        if (!gtaoPSO_) { outError = "createComputePipeline failed for gtao"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csGtaoDenoise_).addBindingLayout(gtaoDenoiseLayout_);
+        gtaoDenoisePSO_ = device->createComputePipeline(p);
+        if (!gtaoDenoisePSO_) { outError = "createComputePipeline failed for gtao denoise"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csGtaoCompose_).addBindingLayout(gtaoComposeLayout_);
+        gtaoComposePSO_ = device->createComputePipeline(p);
+        if (!gtaoComposePSO_) { outError = "createComputePipeline failed for gtao compose"; return false; }
+    }
+    return true;
+}
+
+// M-ASG2：GTAO 全链。调用前提：pulling_ 链（draw 侧已闸）+ 本帧 HDR/深度已
+// 完成（ECS forward 叠画之后、presentTonemap 之前）。非 pulling 调用方不进。
+bool Scene::drawGtao(nvrhi::ICommandList* cmd, const FrameParams& params,
+                     const nvrhi::Viewport& viewport, std::string& outError) {
+    const float vpW = viewport.maxX - viewport.minX;
+    const float vpH = viewport.maxY - viewport.minY;
+    if (!ensureGtaoTargets(t0Device_, vpW, vpH, outError) ||
+        !ensureGtaoPipelines(t0Device_, shaderSuffix_.c_str(), outError))
+        return false;
+
+    const std::uint32_t w = gtaoW_, h = gtaoH_;
+    const std::uint32_t hw = (w + 1) / 2, hh = (h + 1) / 2;
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+
+    // ---- (0) 常量：invViewProj/camera/size/params + 数值推导切片基（世界空间）。
+    // ⚠️ 不消费 params.view：该字段在 pulling/ecs 路径未填（main.cpp 只在
+    // particles 模式填），全零阵曾致 pC=NaN → NaN 保护全 skip → AO≡1.0
+    //（2026-11-25 procviz 全黑实锤）。切片基/proj00 全部由 invViewProj + eye
+    // 数值差分推导，与 fp.view 无关。
+    nl::math::Mat4 viewProj{}, invViewProj{};
+    std::memcpy(viewProj.m, params.viewProj, sizeof(viewProj.m));
+    invViewProj = nl::math::inverseMat4(viewProj);
+
+    const float* ivp = invViewProj.m;   // 列主序：m[0..3]=第 0 列
+    const auto unproj = [&ivp](float nx, float ny, float nz, float out[3]) {
+        const float x = ivp[0]*nx + ivp[4]*ny + ivp[8]*nz + ivp[12];
+        const float y = ivp[1]*nx + ivp[5]*ny + ivp[9]*nz + ivp[13];
+        const float z = ivp[2]*nx + ivp[6]*ny + ivp[10]*nz + ivp[14];
+        const float w = ivp[3]*nx + ivp[7]*ny + ivp[11]*nz + ivp[15];
+        const float iw = (w != 0.0f) ? 1.0f / w : 0.0f;
+        out[0] = x*iw; out[1] = y*iw; out[2] = z*iw;
+    };
+    float pNear[3], pFar[3], pL[3], pR[3], pTop[3], pBot[3];
+    unproj(0.f, 0.f, 0.f, pNear);
+    unproj(0.f, 0.f, 1.f, pFar);
+    unproj(-1.f, 0.f, 0.5f, pL);
+    unproj(1.f, 0.f, 0.5f, pR);
+    unproj(0.f, 1.f, 0.5f, pTop);     // NDC y=+1 = 屏幕上
+    unproj(0.f, -1.f, 0.5f, pBot);
+    const auto sub3 = [](const float a[3], const float b[3], float o[3]) {
+        o[0]=a[0]-b[0]; o[1]=a[1]-b[1]; o[2]=a[2]-b[2];
+    };
+    const auto nrm3 = [](float v[3]) {
+        const float l = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+        if (l > 1.0e-8f) { v[0]/=l; v[1]/=l; v[2]/=l; }
+    };
+    float axis[3], right[3], up[3], e0[3], e1[3];
+    sub3(pFar, pNear, axis);  nrm3(axis);            // 视轴（指向远方）
+    sub3(pR, pL, right);      nrm3(right);           // 屏幕 +x 世界方向
+    sub3(pTop, pBot, e0);     nrm3(e0);              // 屏幕 -y（视空间 +y）世界方向
+    up[0]=e0[0]; up[1]=e0[1]; up[2]=e0[2];           // up = 屏幕 -y（bevy 视空间 y 同构）
+
+    // proj00 = 2*zv / |pR-pL|（ndc x=±1 同深度两点的视差精确式；
+    // zv = 中点沿视轴到眼点距离。等价旧 proj = viewProj×inv(view) 的 P00，
+    // 但不再依赖无效的 fp.view）。
+    const float mid[3] = {0.5f*(pL[0]+pR[0]), 0.5f*(pL[1]+pR[1]), 0.5f*(pL[2]+pR[2])};
+    sub3(mid, params.eye, e1);
+    const float zvMid = e1[0]*axis[0] + e1[1]*axis[1] + e1[2]*axis[2];
+    float dRL[3]; sub3(pR, pL, dRL);
+    const float dRLlen = std::sqrt(dRL[0]*dRL[0] + dRL[1]*dRL[1] + dRL[2]*dRL[2]);
+    const float proj00 = (dRLlen > 1.0e-6f && zvMid > 1.0e-4f)
+                       ? 2.0f * zvMid / dRLlen : 1.0f;
+
+    float dc[56] = {};
+    std::memcpy(dc + 16, invViewProj.m, 64);
+    dc[32] = params.eye[0]; dc[33] = params.eye[1]; dc[34] = params.eye[2];
+    dc[36] = static_cast<float>(w);  dc[37] = static_cast<float>(h);
+    dc[38] = static_cast<float>(hw); dc[39] = static_cast<float>(hh);
+    dc[40] = params.gtaoRadius;   // params.x = radius（世界米；--gtao-radius，缺省 2.0）
+    dc[41] = 1.0f;        // params.y = intensity
+    // params.z = thickness：XeGTAO 口径 = radius 的 15%（delta 归一化空间单位）。
+    // bevy ssao.wesl 同式但默认值适配近景（delta≈0.1~5m）；2600m 航拍 delta
+    // 数十~2500m，绝对 0.15m 的方向扰动低于 fp32 精度 → fb.y==fb.x → span 恒 0。
+    dc[42] = params.gtaoRadius * 0.15f;
+    dc[43] = proj00;      // params.w = proj00（数值推导，见上）
+    dc[44] = right[0]; dc[45] = right[1]; dc[46] = right[2];   // g_right
+    dc[48] = up[0];    dc[49] = up[1];    dc[50] = up[2];      // g_up
+    dc[52] = axis[0];  dc[53] = axis[1];  dc[54] = axis[2];    // g_axis
+    cmd->writeBuffer(gtaoCB_, dc, sizeof(dc));
+
+    // 绑定集懒建（纹理句柄换新/视口 resize 即重建；ensureGtaoTargets 已置空）。
+    if (!gtaoSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gtaoCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(0, gtaoDepth_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(1, gtaoNormal_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, gtaoAoA_,
+                      nvrhi::Format::R32_FLOAT));
+        gtaoSet_ = t0Device_->createBindingSet(sd, gtaoLayout_);
+        if (!gtaoSet_) { outError = "createBindingSet failed for gtao"; return false; }
+    }
+    if (!gtaoDenoiseSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gtaoCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(0, gtaoDepth_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, gtaoAoA_,
+                      nvrhi::Format::R32_FLOAT))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, gtaoAoB_,
+                      nvrhi::Format::R32_FLOAT));
+        gtaoDenoiseSet_ = t0Device_->createBindingSet(sd, gtaoDenoiseLayout_);
+        if (!gtaoDenoiseSet_) { outError = "createBindingSet failed for gtao denoise"; return false; }
+    }
+    if (!gtaoComposeSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gtaoCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, gtaoAoB_,
+                      nvrhi::Format::R32_FLOAT))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(1, hdrSceneColor_,
+                      nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(0, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)));
+        gtaoComposeSet_ = t0Device_->createBindingSet(sd, gtaoComposeLayout_);
+        if (!gtaoComposeSet_) { outError = "createBindingSet failed for gtao compose"; return false; }
+    }
+
+    // ---- (1) 深度瞬态拷贝（velocity prepass 先例：显式 CopySource 瞬态声明）。
+    // 此刻 = ECS forward 叠画之后 → t0Depth_ 已含全场景深度。
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::CopySource);
+    cmd->setTextureState(gtaoDepth_, allSub, nvrhi::ResourceStates::CopyDest);
+    cmd->copyTexture(gtaoDepth_, nvrhi::TextureSlice(), t0Depth_, nvrhi::TextureSlice());
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
+    cmd->setTextureState(gtaoDepth_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (2) 半分辨率 horizon AO（csGtao）。
+    cmd->setTextureState(gtaoAoA_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(gtaoPSO_).addBindingSet(gtaoSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((hw + 7u) / 8u, (hh + 7u) / 8u, 1u);
+    }
+    cmd->setTextureState(gtaoAoA_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (3) 空间降噪（ping → pong，csGtaoDenoise）。
+    cmd->setTextureState(gtaoAoB_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(gtaoDenoisePSO_).addBindingSet(gtaoDenoiseSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((hw + 7u) / 8u, (hh + 7u) / 8u, 1u);
+    }
+    cmd->setTextureState(gtaoAoB_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (4) compose：RMW 乘进 hdrSceneColor_（u1 全替换；hdr 留 UAV 态，
+    // presentTonemap 自己转回 SRV——SSR compose 尾注同款）。
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(gtaoComposePSO_).addBindingSet(gtaoComposeSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+    }
+    return true;
+}
+
 void Scene::writeResolveConstants(nvrhi::ICommandList* cmd, const FrameParams& params) {
     // 写 b1 光照常量 + b2 尺寸常量（每帧；原 pulling 分支逐字搬移，两链共享）。
     LightConstants lc{};
@@ -9237,7 +9564,8 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
         // M9.0：shadow 链不用 matResolvePSO_；放行条件改查 directPSO_，否则
         // material PSO 建失败会连 vis raster 一起被跳过 → 全屏黑。
         if (visRasterPSO_ && visVizPSO_ &&
-            (shadow_ ? (directPSO_ != nullptr) : (!pulling_ || matResolvePSO_))) return true;
+            (shadow_ ? (directPSO_ != nullptr)
+                     : (!pulling_ || (matResolvePSO_ && matResolveGtaoPSO_)))) return true;
         // 簇光栅：无顶点输入（VS 只读 SV_InstanceID/SV_VertexID + SSBO），
         // 深度测试照旧；PS 的 SV_Target 只是占位，真正产物是 u0 的 atomicMin。
         nvrhi::GraphicsPipelineDesc rDesc;
@@ -9286,6 +9614,29 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
 
             matResolvePSO_ = device->createGraphicsPipeline(mDesc, hdrInfo);
             if (!matResolvePSO_) { outError = "createGraphicsPipeline failed for mat resolve"; return false; }
+
+            // M-ASG2：--gtao MRT2 变体管线（psMatResolveGtao + 双 color fb info；
+            // gtaoFb_ 随视口懒建——PSO 按格式构造 info 不依赖真实纹理，hdrInfo
+            // 同款先例）。第二 color = 法线 RT（R16G16B16A16F）；无深度附件。
+            nvrhi::FramebufferInfo gtaoInfo;
+            gtaoInfo.addColorFormat(nvrhi::Format::RGBA32_FLOAT);           // hdrSceneColor_
+            gtaoInfo.addColorFormat(nvrhi::Format::RGBA16_FLOAT);     // gtaoNormal_
+            nvrhi::GraphicsPipelineDesc mgDesc;
+            mgDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+                  .setVertexShader(vsMatResolve_)
+                  .setFragmentShader(psMatResolveGtao_)
+                  .addBindingLayout(matResolveLayout_);
+            mgDesc.renderState.rasterState
+                .setFrontCounterClockwise(true)
+                .setFillMode(nvrhi::RasterFillMode::Solid)
+                .setCullMode(nvrhi::RasterCullMode::None);
+            // NVRHI DepthStencilState 默认 depthTest/Write=true（nvrhi.h:1250）；
+            // gtaoFb_ 无深度附件 → 必须显式全关，否则 createGraphicsPipeline
+            // 校验拒绝（"framebuffer info has no depth format"）。反解 pass
+            // 不需要深度读写。
+            mgDesc.renderState.depthStencilState.disableDepthTest().disableDepthWrite();
+            matResolveGtaoPSO_ = device->createGraphicsPipeline(mgDesc, gtaoInfo);
+            if (!matResolveGtaoPSO_) { outError = "createGraphicsPipeline failed for mat resolve gtao"; return false; }
         }
         return true;
     }
@@ -12026,9 +12377,27 @@ bool Scene::drawNaniteStatic(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* swap
     // (5) 材质反解：全屏大三角，逐像素 vis → 顶点拉取 → 材质着色进 HDR；
     // 空 vis 像素 discard（天穹/clear 色透出）。
     writeResolveConstants(cmd, pull);
+    // M-ASG2：--gtao 走 MRT2 变体（gtaoFb_ = hdr + 法线 RT；gtao 关 = 原 fb
+    // 原 PSO 一字不动——bytes 保形闸）。法线 RT 每帧清零：全零 = 「无法线」
+    // 标记（VIS_EMPTY discard 不写 + ECS forward 叠画无 MRT2 → 深度 3-tap 回退）。
+    bool gtaoActive = false;
+    if (params.gtao) {
+        std::string gErr;
+        if (!ensureGtaoTargets(t0Device_, viewport.maxX - viewport.minX,
+                               viewport.maxY - viewport.minY, gErr)) {
+            nl::core::log::deviceError("gtao", gErr);
+        } else {
+            const nvrhi::TextureSubresourceSet allSub(0,
+                nvrhi::TextureSubresourceSet::AllMipLevels, 0,
+                nvrhi::TextureSubresourceSet::AllArraySlices);
+            cmd->setTextureState(gtaoNormal_, allSub, nvrhi::ResourceStates::RenderTarget);
+            cmd->clearTextureFloat(gtaoNormal_, nvrhi::AllSubresources, nvrhi::Color(0.f));
+            gtaoActive = true;
+        }
+    }
     nvrhi::GraphicsState mstate;
-    mstate.setPipeline(matResolvePSO_)
-          .setFramebuffer(sceneFb)
+    if (gtaoActive) mstate.setFramebuffer(gtaoFb_); else mstate.setFramebuffer(sceneFb);
+    mstate.setPipeline(gtaoActive ? matResolveGtaoPSO_ : matResolvePSO_)
           .addBindingSet(matResolveSet_);
     mstate.viewport.addViewportAndScissorRect(viewport);
     cmd->setGraphicsState(mstate);
@@ -12036,6 +12405,14 @@ bool Scene::drawNaniteStatic(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* swap
     margs.setVertexCount(3);
     noteDraw();
     cmd->draw(margs);
+    if (gtaoActive) {
+        // matResolve 写完 → 法线 RT 转回 SRV（drawGtao csGtao 的 t1 消费态；
+        // 帧末声明态与 keepInitialState 对齐）。
+        const nvrhi::TextureSubresourceSet allSub(0,
+            nvrhi::TextureSubresourceSet::AllMipLevels, 0,
+            nvrhi::TextureSubresourceSet::AllArraySlices);
+        cmd->setTextureState(gtaoNormal_, allSub, nvrhi::ResourceStates::ShaderResource);
+    }
     return true;
 }
 
@@ -12502,6 +12879,21 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     viewport.maxY - viewport.minY, pipErr);
             if (!pipErr.empty()) nl::core::log::deviceError("pip", pipErr);
         }
+        // M-ASG2：GTAO 全链（--gtao；ECS forward 叠画/cityGi 之后、tonemap 之前，
+        // 深度瞬态拷贝含本帧全部几何）。仅 nanite deferred 链（visbuf_ && pulling_）
+        // 消费；非 pulling 组合一次性报错（不做 forward GTAO——用户拍板口径）。
+        // 关（缺省）= 一行不执行 = 冻结基线 bytes。
+        if (params.gtao && !(visbuf_ && pulling_)) {
+            if (!gtaoFailed_) {
+                nl::core::log::deviceError("gtao",
+                    "requires nanite deferred chain (--scene-nanite in viewer / --nanite-city in game)");
+                gtaoFailed_ = true;
+            }
+        } else if (params.gtao && t0Active) {
+            std::string gtaoErr;
+            if (!drawGtao(cmd, params, viewport, gtaoErr))
+                nl::core::log::deviceError("gtao", gtaoErr);
+        }
         // T0 T2：HDR 场景色 → swapchain 直通合成（HUD/overlay 在其后叠加）。
         if (t0Active) {
             std::string tmErr;
@@ -12590,12 +12982,34 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 } else if (pulling_) {
                     writeResolveConstants(cmd, params);
 
+                    // M-ASG2：--gtao 走 MRT2 变体（gtaoFb_ = hdr + 法线 RT；
+                    // gtao 关 = 原 fb 原 PSO 一字不动——bytes 保形闸）。法线 RT
+                    // 每帧清零（全零 = 无法线标记，深度 3-tap 回退）。
+                    bool gtaoActive = false;
+                    if (params.gtao) {
+                        std::string gErr;
+                        if (!ensureGtaoTargets(t0Device_, viewport.maxX - viewport.minX,
+                                               viewport.maxY - viewport.minY, gErr)) {
+                            nl::core::log::deviceError("gtao", gErr);
+                        } else {
+                            const nvrhi::TextureSubresourceSet allSub(0,
+                                nvrhi::TextureSubresourceSet::AllMipLevels, 0,
+                                nvrhi::TextureSubresourceSet::AllArraySlices);
+                            cmd->setTextureState(gtaoNormal_, allSub,
+                                                 nvrhi::ResourceStates::RenderTarget);
+                            cmd->clearTextureFloat(gtaoNormal_, nvrhi::AllSubresources,
+                                                   nvrhi::Color(0.f));
+                            gtaoActive = true;
+                        }
+                    }
+
                     // 全屏三角形覆盖整屏：每像素反解 vis → 顶点拉取 → 材质着色。
                     // M-PERF1：matResolve pass 计时。
                     const bool ptMat = passTimers_.begin(cmd, PassTimers::kPassMaterial);
                     nvrhi::GraphicsState mstate;
-                    mstate.setPipeline(matResolvePSO_)
-                          .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
+                    if (gtaoActive) mstate.setFramebuffer(gtaoFb_);
+                    else mstate.setFramebuffer(sceneFb);   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
+                    mstate.setPipeline(gtaoActive ? matResolveGtaoPSO_ : matResolvePSO_)
                           .addBindingSet(matResolveSet_);
                     mstate.viewport.addViewportAndScissorRect(viewport);
                     cmd->setGraphicsState(mstate);
@@ -12604,6 +13018,14 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     noteDraw();  // M-TR0 K1: draw-call counter
                     cmd->draw(margs);
                     if (ptMat) passTimers_.end(cmd, PassTimers::kPassMaterial);
+                    if (gtaoActive) {
+                        // matResolve 写完 → 法线 RT 转回 SRV（drawGtao t1 消费态）。
+                        const nvrhi::TextureSubresourceSet allSub(0,
+                            nvrhi::TextureSubresourceSet::AllMipLevels, 0,
+                            nvrhi::TextureSubresourceSet::AllArraySlices);
+                        cmd->setTextureState(gtaoNormal_, allSub,
+                                             nvrhi::ResourceStates::ShaderResource);
+                    }
                     // M10.0：probe-place 的 velocity prepass + cascade 布点
                     //（matResolve 之后——布点读的是本帧几何已经画完的状态；
                     // tonemap 之前——布点与本帧 HDR 输出同帧）。
@@ -12652,6 +13074,13 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         std::string sErr;
                         if (!drawSSR(cmd, viewport, params, sErr))
                             nl::core::log::deviceError("ssr", sErr);
+                    }
+                    // M-ASG2：GTAO 全链（SSR 之后、tonemap 之前；深度含本帧
+                    // 全部几何）。关（缺省）= 一行不执行 = 冻结基线 bytes。
+                    if (params.gtao) {
+                        std::string gErr;
+                        if (!drawGtao(cmd, params, viewport, gErr))
+                            nl::core::log::deviceError("gtao", gErr);
                     }
                     // T0 T2：HDR → swapchain 直通合成（reference/shadow 走自己的
                     // 呈现路径，tonemap 只挂在本分支，避免双重呈现）。
@@ -14772,6 +15201,32 @@ void Scene::shutdown() {
     ssrPyrMips_ = 0;
     ssrFailed_ = false;
     ssrLogged_ = false;
+    // M-ASG2：GTAO 资源 shutdown 清单同步（铁律：Scene 新增 GPU 资源必须进
+    // shutdown——S15 UAF 教训，~Scene 时 device 已死）。
+    gtaoNormal_ = nullptr;
+    gtaoDepth_ = nullptr;
+    gtaoAoA_ = nullptr;
+    gtaoAoB_ = nullptr;
+    gtaoFb_ = nullptr;
+    gtaoFbHdr_ = nullptr;
+    psMatResolveGtao_ = nullptr;
+    matResolveGtaoPSO_ = nullptr;
+    csGtao_ = nullptr;
+    csGtaoDenoise_ = nullptr;
+    csGtaoCompose_ = nullptr;
+    gtaoLayout_ = nullptr;
+    gtaoDenoiseLayout_ = nullptr;
+    gtaoComposeLayout_ = nullptr;
+    gtaoPSO_ = nullptr;
+    gtaoDenoisePSO_ = nullptr;
+    gtaoComposePSO_ = nullptr;
+    gtaoSet_ = nullptr;
+    gtaoDenoiseSet_ = nullptr;
+    gtaoComposeSet_ = nullptr;
+    gtaoCB_ = nullptr;
+    gtaoW_ = 0;
+    gtaoH_ = 0;
+    gtaoFailed_ = false;
     for (auto& b : modelBatches_) {
         b.set = nullptr;
         b.lightConstants = nullptr;

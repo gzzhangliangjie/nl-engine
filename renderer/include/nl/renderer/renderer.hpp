@@ -277,6 +277,12 @@ struct FrameParams {
     // cache-viz 之后、tonemap 之前；关 = 全链 bytes 保形（冻结基线口径）。
     bool  ssr               = false;
 
+    // ---- M-ASG2：GTAO 环境遮蔽（--gtao，缺省关零扰动）----
+    // 仅 nanite deferred（pulling/matResolve）链消费：matResolve MRT2 写法线 RT
+    // + 半分辨率 horizon AO compute 三段，compose 插 ECS forward 叠画之后、
+    // presentTonemap 之前。非 pulling 组合显式报错；关 = 全链 bytes 保形。
+    bool  gtao              = false;
+
     // ---- S12 M12.0：GI 分量独立时域累积（Q12-A 方案 A）----
     // 仅 --mode filter 消费；缺省全关 = 非 filter 路径零扰动（T5 保形硬边界：
     // 非 filter 的 csGatherCompose 绑定与执行顺序一字不动）。
@@ -306,6 +312,11 @@ struct FrameParams {
     // ---- M-PERF1：per-pass GPU 计时（Q-P5，--pass-timing 开启；默认关 = 渲染
     // 路径零变化，冻结基线 bytes 不动）。Scene 侧单向锁存（开了不关），query 懒建。
     bool  passTiming          = false;
+    // ---- M-ASG2：GTAO 参数（结构尾部追加，前置字段偏移零扰动）----
+    float gtaoRadius          = 2.0f;  // AO 世界半径（--gtao-radius，米）。缺省
+                                       // 2.0m = 地面视角口径；2600m 航拍需
+                                       // 30~100m 级（2m 投影仅 0.5px → 采样点
+                                       // 与中心重合 → NaN → 规律条纹，实测）。
 };
 
 // M0.5 HUD：viewer -> HUD 的显示数据 + HUD -> viewer 的控件值，双向 POD。

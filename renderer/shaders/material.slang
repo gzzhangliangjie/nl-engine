@@ -225,57 +225,11 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     return float4(encoded, alpha);
 }
 
-float4 psMatResolve(float4 fragPos : SV_Position) : SV_Target
+// M-ASG2：着色主体抽成共享函数（psMatResolve/psMatResolveGtao 双入口共用）。
+// 纯搬移：mode 分支逐字未改（编译期内联，bytes 保形由 pulling 链回归实测）。
+float4 matResolveShade(const GPUMaterial mat, const bool isWater,
+                       const float3 normal, const float3 worldPos, const float2 uvF)
 {
-    const uint2 pixel  = uint2(fragPos.xy);
-    const uint  width  = uint(g_width);
-    const uint  height = uint(g_height);
-    if (pixel.x >= width || pixel.y >= height)
-        return float4(0.0f, 0.0f, 0.0f, 1.0f);   // 超界（理论上不会，全屏三角形已裁剪）
-
-    const uint64_t v = g_visSRV[visIndex(pixel, width)];
-    // 空像素 = clear 值（无几何覆盖）。discard 让 viewer 清屏色透出，与 M0.4 一致。
-    if (v == VIS_EMPTY)
-        discard;
-
-    uint clusterId, triId;
-    float deviceZ;
-    visUnpack(v, clusterId, triId, deviceZ);
-
-    // 簇元数据：[vertexBase, triCount, localBase, materialId]。M7.2：槽 3 =
-    // 子网格序号（.nmesh NSUB 段约定，initCull 填充），即材质间接表下标。
-    const uint metaBase   = clusterId * 4u;
-    const uint vertexBase = g_clusterMeta[metaBase + 0u];
-    const uint localBase  = g_clusterMeta[metaBase + 2u];
-    const uint materialId = g_clusterMeta[metaBase + 3u];
-    // M-WAT1：水体伪 cluster 用保留标记（NL_WATER_MATERIAL_ID），不占
-    // GPUMaterial 表——标记命中时读槽 0 占位（值不被水体分支消费），禁越界读。
-    const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
-    const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
-
-    // vertex pulling：拉三顶点（8 float/顶点：pos/normal/uv）。
-    float3 pos[3], nrm[3];
-    float2 uv[3];
-    for (uint k = 0u; k < 3u; ++k) {
-        const uint localIdx = g_localIndices[localBase + triId * 3u + k];
-        const uint gv = vertexBase + localIdx;
-        const uint b  = gv * 8u;
-        pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
-        nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
-        uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
-    }
-
-    // M9.0：几何反解数学已抽进 gbuffer_common.slangh（S9/S10/S12 共用契约）。
-    // 纯搬移：表达式逐字未改，保形由 S7 / pbr-direct / s8.2 spot 回归实测。
-    const GBufGeometry gbuf = gbInterpolateVisTriangle(
-        pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
-        uv[0], uv[1], uv[2], g_mvp, g_model, fragPos.xy, g_width, g_height);
-    const float3 worldPos = gbuf.worldPos;
-    const float3 normal   = gbuf.normal;
-    const float2 uvF      = gbuf.uv;
-    const float2 duv_dx   = gbuf.ddxUv;
-    const float2 duv_dy   = gbuf.ddyUv;
-
     const uint mode = uint(g_options.x);
     if (mode == 1u) {                       // 法线可视化
         return float4(normalize(normal) * 0.5f + 0.5f, 1.0f);
@@ -335,4 +289,139 @@ float4 psMatResolve(float4 fragPos : SV_Position) : SV_Target
     lit = applyHeightFog(lit, g_cameraPos.y, toP / max(L, 1.0e-4f), L,
                          g_rFogA.x, g_rFogA.y, g_rFogB.rgb, 1.0e4f);
     return float4(lit, 1.0f);
+}
+
+float4 psMatResolve(float4 fragPos : SV_Position) : SV_Target
+{
+    const uint2 pixel  = uint2(fragPos.xy);
+    const uint  width  = uint(g_width);
+    const uint  height = uint(g_height);
+    if (pixel.x >= width || pixel.y >= height)
+        return float4(0.0f, 0.0f, 0.0f, 1.0f);   // 超界（理论上不会，全屏三角形已裁剪）
+
+    const uint64_t v = g_visSRV[visIndex(pixel, width)];
+    // 空像素 = clear 值（无几何覆盖）。discard 让 viewer 清屏色透出，与 M0.4 一致。
+    if (v == VIS_EMPTY)
+        discard;
+
+    uint clusterId, triId;
+    float deviceZ;
+    visUnpack(v, clusterId, triId, deviceZ);
+
+    // 簇元数据：[vertexBase, triCount, localBase, materialId]。M7.2：槽 3 =
+    // 子网格序号（.nmesh NSUB 段约定，initCull 填充），即材质间接表下标。
+    const uint metaBase   = clusterId * 4u;
+    const uint vertexBase = g_clusterMeta[metaBase + 0u];
+    const uint localBase  = g_clusterMeta[metaBase + 2u];
+    const uint materialId = g_clusterMeta[metaBase + 3u];
+    // M-WAT1：水体伪 cluster 用保留标记（NL_WATER_MATERIAL_ID），不占
+    // GPUMaterial 表——标记命中时读槽 0 占位（值不被水体分支消费），禁越界读。
+    const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
+    const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
+
+    // vertex pulling：拉三顶点（8 float/顶点：pos/normal/uv）。
+    float3 pos[3], nrm[3];
+    float2 uv[3];
+    for (uint k = 0u; k < 3u; ++k) {
+        const uint localIdx = g_localIndices[localBase + triId * 3u + k];
+        const uint gv = vertexBase + localIdx;
+        const uint b  = gv * 8u;
+        pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
+        nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
+        uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
+    }
+
+    // M9.0：几何反解数学已抽进 gbuffer_common.slangh（S9/S10/S12 共用契约）。
+    // 纯搬移：表达式逐字未改，保形由 S7 / pbr-direct / s8.2 spot 回归实测。
+    const GBufGeometry gbuf = gbInterpolateVisTriangle(
+        pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
+        uv[0], uv[1], uv[2], g_mvp, g_model, fragPos.xy, g_width, g_height);
+    const float3 worldPos = gbuf.worldPos;
+    const float3 normal   = gbuf.normal;
+    const float2 uvF      = gbuf.uv;
+    const float2 duv_dx   = gbuf.ddxUv;
+    const float2 duv_dy   = gbuf.ddyUv;   // gbuf 契约保留（compute 侧 direct/ssr 消费）
+
+    // M-ASG2：着色主体已抽进 matResolveShade（psMatResolveGtao 共用；编译期内联
+    // = 原机器码，bytes 保形由 pulling 链回归实测）。
+    return matResolveShade(mat, isWater, normal, worldPos, uvF);
+}
+
+// ============================================================================
+// M-ASG2：matResolve MRT2 变体（--gtao 专用；gtao 关 = 本入口不编译进任何管线）。
+// SV_Target0 = 与 psMatResolve 逐字同一 matResolveShade；
+// SV_Target1 = 八面体世界法线 + rough/metal 打包（R16G16B16A16F）：
+//   RG = octahedral(normal)*0.5+0.5，B = roughnessFactor，A = metallicFactor。
+// VIS_EMPTY discard 语义同源——空像素两 target 都不写；gtaoNormal_ 每帧清零，
+// 全零 = 「无法线」标记（八面体解码前判 0），GTAO compute 走深度 3-tap 回退。
+// ============================================================================
+struct MatResolveGtaoOut
+{
+    float4 color   : SV_Target0;
+    float4 gbuffer : SV_Target1;
+};
+
+float2 gbEncodeOcta(float3 n)
+{
+    n /= (abs(n.x) + abs(n.y) + abs(n.z));
+    float2 e = n.xy;
+    if (n.z < 0.0f)
+        e = (1.0f - abs(e.yx))
+          * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
+    return e * 0.5f + 0.5f;
+}
+
+MatResolveGtaoOut psMatResolveGtao(float4 fragPos : SV_Position)
+{
+    MatResolveGtaoOut output;
+    const uint2 pixel  = uint2(fragPos.xy);
+    const uint  width  = uint(g_width);
+    const uint  height = uint(g_height);
+    if (pixel.x >= width || pixel.y >= height) {
+        output.color   = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        output.gbuffer = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return output;
+    }
+    // vis 条目是 u64：高 32 = deviceZ，低 32 = clusterId<<8|triId。必须完整读——
+    // asuint 截断会让 VIS_EMPTY（全 1 u64）判空失效 → 空像素不 discard →
+    // 垃圾 clusterId 越界读 clusterMeta → chevron 噪声画面（2026-11-25 实锤）。
+    const uint64_t v = g_visSRV[visIndex(pixel, width)];
+    if (v == VIS_EMPTY)
+        discard;
+
+    uint clusterId, triId;
+    float deviceZ;
+    visUnpack(v, clusterId, triId, deviceZ);
+
+    const uint metaBase   = clusterId * 4u;
+    const uint vertexBase = g_clusterMeta[metaBase + 0u];
+    const uint localBase  = g_clusterMeta[metaBase + 2u];
+    const uint materialId = g_clusterMeta[metaBase + 3u];
+    const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
+    const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
+
+    float3 pos[3], nrm[3];
+    float2 uv[3];
+    for (uint k = 0u; k < 3u; ++k) {
+        const uint localIdx = g_localIndices[localBase + triId * 3u + k];
+        const uint gv = vertexBase + localIdx;
+        const uint b  = gv * 8u;
+        pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
+        nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
+        uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
+    }
+
+    const GBufGeometry gbuf = gbInterpolateVisTriangle(
+        pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
+        uv[0], uv[1], uv[2], g_mvp, g_model, fragPos.xy, g_width, g_height);
+    const float3 worldPos = gbuf.worldPos;
+    const float3 normal   = gbuf.normal;
+    const float2 uvF      = gbuf.uv;
+
+    output.color = matResolveShade(mat, isWater, normal, worldPos, uvF);
+    const float2 octa = gbEncodeOcta(normalize(normal));
+    // B = roughness（mrFactor.y），A = metallic（mrFactor.x）——占位按计划格式
+    // 打包；GTAO 本体只消费 RG 法线（AO 与 rough/metal 无关）。
+    output.gbuffer = float4(octa, mat.mrFactor.y, mat.mrFactor.x);
+    return output;
 }

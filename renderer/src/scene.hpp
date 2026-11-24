@@ -772,6 +772,12 @@ public:
     // presentTonemap 之前）；关 = 一行不执行 = 冻结基线 bytes。
     bool drawSSR(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
                  const FrameParams& params, std::string& outError);
+    // drawGtao（M-ASG2）：GTAO 全链——t0Depth_ 瞬态拷贝（ECS 叠画后全场景深度）
+    // → 半分辨率 horizon AO（bevy/XeGTAO 思路，vis 反投影+MRT2 八面体法线）
+    // → 空间降噪 → compose RMW 乘进 hdrSceneColor_。仅 pulling 链、params.gtao
+    // 开时调用（ECS forward 叠画之后、presentTonemap 之前）；关 = 一行不执行。
+    bool drawGtao(nvrhi::ICommandList* cmd, const FrameParams& params,
+                  const nvrhi::Viewport& viewport, std::string& outError);
   private:
     // 懒建 cache sets（依赖 probeDepth_ / hdrSceneColor_，句柄变了就重建——
     // set 是不可变对象，纹理重建后必须换新 set）。
@@ -785,6 +791,13 @@ public:
     // 懒建 SSR 管线（shader/PSO/CB/布局；尺寸无关不随视口重建）。
     bool ensureSsrPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
                             std::string& outError);
+    // 懒建 GTAO 目标（法线 RT/深度拷贝/AO ping-pong/gtaoFb_，随视口尺寸懒建重建；
+    // 依赖 hdrSceneColor_——draw 时 ensureRtTargets 之后调用）。
+    bool ensureGtaoTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                           std::string& outError);
+    // 懒建 GTAO 管线（三 compute shader/PSO/布局/CB；尺寸无关不随视口重建）。
+    bool ensureGtaoPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                             std::string& outError);
   public:
     // 懒建 probe 资源（D32 自建深度 / velocityFb_ / atlas×2 parity / prevDelta /
     // sets / PSO）。baseRes 变化（ImGui）→ 参数入闸 → 纹理与 set 整组重建。
@@ -1945,6 +1958,28 @@ private:
     nvrhi::BufferHandle          ssrComposeCB_;          // volatile 16B（compose dims b5）
     bool                         ssrFailed_ = false;     // 懒建失败只报一次，后续帧跳过
     bool                         ssrLogged_ = false;     // SSR 首跑日志锚
+
+    // ---- M-ASG2：GTAO 本体资源（懒建，详见 scene.cpp ensureGtaoTargets）----
+    // gtaoNormal_ = matResolve MRT2 输出（R16G16B16A16F：RG 八面体法线+rough/metal，
+    // 每帧清零——全零 = 「无法线」标记，ECS forward 叠画像素走深度 3-tap 回退）；
+    // gtaoDepth_ = t0Depth_ 瞬态 CopySource 拷贝（D32，ECS 叠画后 = 全场景深度）；
+    // gtaoAoA_/gtaoAoB_ = 半分辨率 R32F ping-pong（typed UAV load 核心保证格式）；
+    // gtaoFb_ = matResolve MRT2 fb（hdrSceneColor_ + gtaoNormal_，无深度——
+    // matResolve 无深度态既有口径，M-RD-RENDER 勘误）。
+    nvrhi::TextureHandle         gtaoNormal_;
+    nvrhi::TextureHandle         gtaoDepth_;
+    nvrhi::TextureHandle         gtaoAoA_, gtaoAoB_;
+    nvrhi::FramebufferHandle     gtaoFb_;
+    nvrhi::TextureHandle         gtaoFbHdr_;    // fb 依赖登记（hdr 句柄换新 → fb 重建）
+    std::uint32_t                gtaoW_ = 0, gtaoH_ = 0;         // 懒建判据（视口尺寸）
+    nvrhi::ShaderHandle          psMatResolveGtao_;              // MRT2 变体入口（initVisbuf 加载）
+    nvrhi::GraphicsPipelineHandle matResolveGtaoPSO_;            // 按 gtao fb info（双 color）锁定
+    nvrhi::ShaderHandle          csGtao_, csGtaoDenoise_, csGtaoCompose_;
+    nvrhi::BindingLayoutHandle   gtaoLayout_, gtaoDenoiseLayout_, gtaoComposeLayout_;
+    nvrhi::ComputePipelineHandle gtaoPSO_, gtaoDenoisePSO_, gtaoComposePSO_;
+    nvrhi::BindingSetHandle      gtaoSet_, gtaoDenoiseSet_, gtaoComposeSet_;
+    nvrhi::BufferHandle          gtaoCB_;               // volatile 224B（GtaoConstants b0；view 槽位保留不消费）
+    bool                         gtaoFailed_ = false;   // 懒建失败只报一次
 };
 
 } // namespace nl::renderer::detail

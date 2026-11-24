@@ -313,6 +313,12 @@ struct Options {
     float toonSoft = 0.0f;       // toon 全做：色阶软过渡半宽 e（--toon-soft <e>，0 = 硬阶梯保形）
     // M-ASG0：toon 三小项 + 阴影硬件 PCF（全部旗标门控，缺省 = tag toon 旧行为）
     std::string toonRampFile;    // --toon-ramp <path>（raw N×RGBA8；空 = 缺省复刻）
+    bool gtao = false;           // M-ASG2：--gtao（nanite deferred 链 GTAO；缺省关零扰动）
+    float gtaoRadius = 2.0f;     // M-ASG2：--gtao-radius（AO 世界半径，米；
+                                 //  2600m 航拍需 30~100 级，2m 投影 <1px 会 NaN 条纹）
+    std::string sceneNanite;     // --scene-nanite <nmesh1,glb1;nmesh2,glb2;...>
+                                 //（场景模式显式 nanite pulling 链，gz-drive 三链接线同款；
+                                 //  空 = 既有 forward ECS 路径，bytes 保形）
     float toonTint[3] = {1.0f, 1.0f, 1.0f};   // --toon-tint r,g,b（暗部偏色；白 = 恒等）
     float toonTintStrength = 0.0f;               // --toon-tint 第 4 段（0 = 恒等）
     float outlineColor[3] = {0.05f, 0.05f, 0.05f}; // --outline-color（缺省 = 旧写死近黑）
@@ -587,6 +593,23 @@ Options parseArgs(int argc, char** argv) {
             o.toonRampFile = argv[++i];
             if (o.toonRampFile.empty()) {
                 std::cerr << "invalid --toon-ramp: empty path\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--gtao") {                                          // M-ASG2：GTAO（nanite deferred 链，缺省关）
+            o.gtao = true;
+        }
+        else if (a == "--gtao-radius" && i + 1 < argc) {                    // M-ASG2：AO 世界半径（米）
+            o.gtaoRadius = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.gtaoRadius > 0.0f) || !std::isfinite(o.gtaoRadius)) {
+                std::cerr << "invalid --gtao-radius: expect positive number\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--scene-nanite" && i + 1 < argc) {                  // M-ASG2：场景模式显式 nanite pulling 链
+            o.sceneNanite = argv[++i];
+            if (o.sceneNanite.empty()) {
+                std::cerr << "invalid --scene-nanite: empty spec\n";
                 std::exit(1);
             }
         }
@@ -4510,6 +4533,8 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.outlineColor[1] = o.outlineColor[1];
         fp.outlineColor[2] = o.outlineColor[2];
         fp.shadowHw = o.shadowHw;
+        fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
+        fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
         fp.bloomThreshold = static_cast<float>(o.bloomThreshold);
@@ -6077,13 +6102,51 @@ int runScene(const Options& o) {
         static_cast<std::uint32_t>(nativeSize.width),
         static_cast<std::uint32_t>(nativeSize.height)
     };
+    // M-ASG2 步①：--scene-nanite "nmesh1,glb1;nmesh2,glb2;..." → 场景模式显式
+    // nanite pulling 链（gz-drive 三链接线同款，renderer.hpp NaniteAssetDesc 约定：
+    // 各链材质槽求和 ≤ kMaxVisMaterials(8)，首链 nmesh 名须过白名单）。
+    // 缺省空 = 既有 forward ECS 路径，bytes 保形。
+    // ⚠️ Desc 持 const char*——先建 string 保活容器再取 c_str()（substr 临时串
+    // 与 vector 重分配的 SSO 搬移都会悬垂）。
+    std::vector<std::string> sceneChainStrs;
+    std::vector<nl::renderer::NaniteAssetDesc> sceneChains;
+    if (!o.sceneNanite.empty()) {
+        size_t pos = 0;
+        while (pos < o.sceneNanite.size()) {
+            const size_t segEnd = o.sceneNanite.find(';', pos);
+            const std::string seg = (segEnd == std::string::npos)
+                ? o.sceneNanite.substr(pos)
+                : o.sceneNanite.substr(pos, segEnd - pos);
+            const size_t comma = seg.find(',');
+            if (comma == std::string::npos || comma == 0 || comma + 1 >= seg.size()) {
+                nl::core::log::errorCh("viewer",
+                    "invalid --scene-nanite segment (expect nmesh,glb): ", seg);
+                return 1;
+            }
+            sceneChainStrs.push_back(seg.substr(0, comma));
+            sceneChainStrs.push_back(seg.substr(comma + 1));
+            if (segEnd == std::string::npos) break;
+            pos = segEnd + 1;
+        }
+        for (size_t k = 0; k + 1 < sceneChainStrs.size(); k += 2)
+            sceneChains.push_back({sceneChainStrs[k].c_str(),
+                                   sceneChainStrs[k + 1].c_str()});
+        if (sceneChains.empty()) {
+            nl::core::log::errorCh("viewer", "--scene-nanite: no chain parsed");
+            return 1;
+        }
+        nl::core::log::infoCh("viewer", "scene nanite chains: ", sceneChains.size());
+    }
     auto renderer = nl::renderer::Renderer::create(window.nativeHandle(), extent, o.debug,
-                                                   /*modelFile=*/nullptr,
+                                                   /*modelFile=*/sceneChains.empty()
+                                                       ? nullptr
+                                                       : sceneChains.front().nmeshFile,
                                                    /*cluster=*/false, /*cullMode=*/false,
                                                    /*frustumCull=*/false, /*dagMode=*/false,
                                                    /*skinMode=*/false, /*hizMode=*/false,
                                                    /*sceneMode=*/true, /*visbufMode=*/false,
-                                                   /*pullingMode=*/false, /*rtMode=*/false,
+                                                   /*pullingMode=*/!sceneChains.empty(),
+                                                   /*rtMode=*/false,
                                                    /*shadowMode=*/false, /*referenceMode=*/false,
                                                    /*probeMode=*/false, /*clusterBlas=*/false,
                                                    /*waterEnable=*/false, /*restirMode=*/false,
@@ -6092,7 +6155,13 @@ int runScene(const Options& o) {
                                                    // M-ASG1 §0：ramp 文件透传（--toon-ramp，
                                                    // shadeToonScene 场景链 t8 消费；缺省空 =
                                                    // 旧三段复刻纹理，逐字节保形）。
-                                                   o.toonRampFile.c_str());
+                                                   o.toonRampFile.c_str(),
+                                                   // M-ASG2 步①：多链 nanite pulling
+                                                   //（sceneMode+pulling 组合；空 = 不走，
+                                                   // 既有 ECS forward 基线零扰动）。
+                                                   sceneChains.empty() ? nullptr
+                                                                       : sceneChains.data(),
+                                                   static_cast<std::uint32_t>(sceneChains.size()));
     if (!renderer->valid()) {
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
@@ -7150,6 +7219,8 @@ int runScene(const Options& o) {
         fp.outlineColor[0] = o.outlineColor[0];
         fp.outlineColor[1] = o.outlineColor[1];
         fp.outlineColor[2] = o.outlineColor[2];
+        fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
+        fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
         camera.eyePosition(eye3);
@@ -7489,6 +7560,13 @@ void printUsage() {
               << "  viewer.exe --tod <hour>            M-ASG1: time-of-day lighting ([0,24); drives sun dir/\n"
               << "                                     color/intensity/ambient/fog/sky from curve)\n"
               << "  viewer.exe --tod-curve <json>      M-ASG1: TOD curve file (default = built-in day cycle)\n"
+              << "  viewer.exe --scene-nanite <spec>   M-ASG2: scene-mode nanite pulling chains\n"
+              << "                                     (spec = \"nmesh1,glb1;nmesh2,glb2;...\",\n"
+              << "                                      material slots sum <= 8; empty = forward ECS)\n"
+              << "  viewer.exe --gtao                  M-ASG2: GTAO on the nanite deferred chain\n"
+              << "                                     (half-res horizon AO; requires --scene-nanite)\n"
+              << "  viewer.exe --gtao-radius <m>       M-ASG2: AO world radius in meters (default 2.0;\n"
+              << "                                      aerial views need 30~100)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"

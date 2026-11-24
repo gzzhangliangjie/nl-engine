@@ -4726,4 +4726,24 @@
 
 **验证**：gz-drive 三机位实拍（p1 高空全帧覆盖零黑洞/p4 黑块消失/p5 塔完整）；BLAS fallback 287780 tris 与新 lod0 尾段逐位一致（运行期实锤吃新资产）；--only ng1 双后端回归 GREEN。p4 近景大色块=4096² landover 对 105km 城每 texel 25.6m 的密度极限（数据工程，非渲染 bug，另立项）。
 
+## ASG M-ASG2 — 对标鸣潮轨三期：nanite deferred 链 GTAO（主线 master，2026-11-25，tag `asg-m2`）
+
+**拍板链**：「三期开工」→ 开工闸三源证据 + Explore 管线调研 → 五轮方案收敛（deferred-only GTAO → 城市 deferred 化 → 无兼容删逃生口 → 「合并一波主干重新评估」→ **「nanite走defer ecs走forward 方针不变」终拍板**）。冻结面：不做全量 GBuffer/MRT 转换（vis buffer 路线 = UE5 Nanite 同款），forward（psScene）不吃 GTAO，缺省关零扰动。
+
+**动作**：matResolve MRT2 变体 `psMatResolveGtao`（SV_Target1 八面体法线+mrFactor，RGBA16_FLOAT）→ t0Depth_ 瞬态 CopySource 拷贝（velocity prepass 先例，ECS 叠画后拷=全场景深度）→ 半分辨率 horizon AO `csGtao`（4 切片×6 采样侧，bevy ssao.wesl 逐式对齐）→ 3×3 边缘感知降噪 `csGtaoDenoise`（typed UAV load）→ compose RMW 乘 hdrSceneColor_（SSR 同款）。GtaoConstants 224B，切片基/proj00 由 invViewProj+eye 数值差分推导。viewer 新旗标 `--scene-nanite <spec>`（nmesh,glb 分号多链）+ `--gtao` + `--gtao-radius`（缺省 2.0 保形）；FrameParams 追加 `gtao/gtaoRadius`（结构尾部）。renderer.cpp kArtifacts 184→192。
+
+**三层 bug 剥洋葱（全靠中间产物可视化实证，禁盲猜）**：
+1. **chevron 条纹/白屏** = `psMatResolveGtao` vis 条目误写 `asuint(...)` 把 u64 截断成 32 位 → VIS_EMPTY 判空失效 + clusterId 垃圾越界读。定位链：compose 原样写回 == 乘法版 MD5 相同（bug 在更上游）→ AO 场可视化红版证实 AO 链无辜 → 与 psMatResolve 逐字比对抓到。修复 = `uint64_t v = g_visSRV[visIndex(...)]`。
+2. **AO≡1.0（位级精确）** = `fp.view` 在 pulling/ecs 路径从未填充（只有 particles 模式填）→ 全零阵 → 重建 w=0 除零 NaN → NaN 保护全 skip。定位链：occluded 可视化全黑 → processed 可视化全黑 → 确认全跳。修复 = **GTAO 主体世界空间重写**（viewVec/法线/切片基全坐标无关，CPU 数值差分推导 right/up/axis+proj00，彻底不碰 fp.view）。
+3. **thickness 量纲** = 绝对 0.15m 在 2600m 航拍 delta 数十~2500m 下低于 fp32 精度 → fb.y==fb.x → span 恒 0。修复 = XeGTAO 口径 radius×0.15 相对派生。
+4. 另修两处接线：matResolveGtao PSO 默认深度态开而 gtaoFb_ 无深度附件（NVRHI DepthStencilState 默认 true）→ disableDepthTest/Write；viewer runEcs `pullingMode` 硬编码 false（注释写组合实现没传）→ `!sceneChains.empty()`。
+
+**验收**：①保形 `--only toon/asg-m0/asg-m1/ng1` 全 bytes（matResolveShade 抽函数编译期保形实锤；asg-m1 4 用例 FAIL 根因=基线 11-22 拍摄早于 11-23 主干合并 football-g6.6 psScene 阴影双修，重拍后双后端 7/7）；②新卡 `--only asg-m2` 双后端 **6/6 ALL GREEN**（3 用例 × 双后端）；③asg2on vs asg2off MD5 双后端必不同 + 像素差量化（52% 像素正确变暗、建筑边缘最强 max≈11/255·通道、开阔地极微弱）；④目检：2600m 航拍 pbr 光照下建筑周边/街道接触暗部柔和自然；⑤selftest 194/194 ×2（产物 192）；⑥**全量回归总闸 1286/1286**（首轮 1182→过期基线 96 张重拍→末轮 6 张 city/refgi 基线甄别重拍→定向复验全绿，详见踩坑 ⑦⑧⑨）。
+
+**收口踩坑（三连根因，均有对照实验实锤）**：
+- ⑦ **nanite-tools ThreadPool 路径丢 stdout**（drive 用例随机挂 'PASS' 锚缺失）：对照实验 python/cmd 子进程 40/40 全输出（环境无罪，**M-W1.1 当年「沙箱干扰」实为误诊**）→ 串行单子网格 0/20 空 vs 线程池多子网格 5/20 空、lod（池）18/20、dag（无池）0/20 → 触发器=ThreadPool 路径 exit 期 stdout flush 被跳过（空输出时 .nmesh 照常写出、exit=0，纯观测侧）。修复 = main 拆 runMain + 收尾显式 `fflush(stdout/stderr)`，修复后 cluster/lod 0/20 复现，w1-m0 4/4 GREEN。
+- ⑧ **obj2glb bump_path 误传 roughness 槽**（G6.5 引入 map_Bump→normalTexture 时 `add_material(name, kd, tex_path, bump_path)` 把 bump 塞进 roughness 形参槽）→ 城市 MTL 无 map_Bump → `roughnessFactor: null`（glTF 缺省 1.0 ≠ 0.9）→ drive 产物字节漂移 → **重拍批与总闸谁先跑谁吃漂移产物**（city-top 基线差异 78139 px 双向对称的铁证）。修复 = keyword 传参（保 G6.5 法线意图），修复后 drive 全链产物与已提交版本**逐字节一致**（git status 零脏）。
+- ⑨ **s10-refgi/compare 批内依赖顺序**：compare 用例 `--compare` 贴 refgi-dx12.png 参考图，同批 refgi 在其之后重拍 → 基线贴旧图、总闸渲染用新图。重拍对齐即绿。
+- 处置纪律：重拍一律零并发单跑；drive 用例跑后必须还原 `assets/models assets/meshlets example/cg2-m0 example/w1-m0`（本轮多次 `git checkout --` 清现场）。
+
 | 2026-11-22 | FOOT M-F0/M-F1 | feat/football worktree：sqlite3 3.54.1 vendored + nl/db PIMPL + football-tools（A 类 5 ctest 全绿）+ ase2glb.py（pelvis.glb 实弹）+ 打包器 db 模块 | feat/football 首提交 | 构建（VS 并行）/ctest 全过 | build-m0.2 的 wt-gate 需 .wt_pool_busy.json 注册 track；NMake 单线程全量构建太慢改用 VS /m 并行；db.hpp 漏 <memory> 致 impl_ C2065；ctest --demo 分支 argc=5 漏处理 |
