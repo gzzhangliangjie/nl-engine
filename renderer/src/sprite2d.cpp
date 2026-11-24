@@ -267,6 +267,8 @@ void Sprite2DPass::build(const nl::sprite::SpriteDesc* sprites, std::size_t coun
     std::string atlasErr;
     for (std::uint32_t i = 0; atlases && i < atlasCount; ++i) {
         if (!ingestAtlas(atlases[i], atlasErr)) {
+            std::fprintf(stderr, "ATLASFAIL: id=%u err=%s\n", atlases[i].textureId,
+                         atlasErr.c_str());
             atlasErr.clear();   // degrade to builtin; no frame failure
         }
     }

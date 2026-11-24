@@ -3514,7 +3514,7 @@ bool Scene::applyGodRays(nvrhi::ICommandList* cmd, std::string& outError) {
         cmd->writeBuffer(shadowLightCB_, &ocb, sizeof(ocb));
     }
     for (const SceneMeshBatch& b : sceneBatches_) {
-        if (b.alphaBlend) continue;   // G8：网面整片深度会画出实心阴影板，不进遮挡
+        if (b.alphaBlend || b.skinned) continue;   // G8：网面整片深度会画出实心阴影板，不进遮挡
         nvrhi::GraphicsState state;
         state.setPipeline(godOcclPSO_)
              .setFramebuffer(godMaskFb_)
@@ -4890,8 +4890,8 @@ void Scene::drawMirror(nvrhi::ICommandList* cmd, const FrameParams& params,
     // 逐 batch 绘制（与 sceneMode 主 pass 完全同款，只换 fb + viewport + mvp）。
     const nvrhi::Viewport mView(static_cast<float>(w), static_cast<float>(h));
     for (const SceneMeshBatch& b : sceneBatches_) {
-        if (b.alphaBlend) continue;   // G8：mirror 只有不透明管线（pipelineSceneBack_），
-                                      // 网面会被画成实心板——与主 pass 跳过口径一致
+        if (b.alphaBlend || b.skinned) continue;   // G8：mirror 只有不透明管线（pipelineSceneBack_），
+                                      // 网面会被画成实心板——与主 pass 跳过口径一致；G9.4 蒙皮走主段
         nvrhi::GraphicsState bs;
         bs.setPipeline(pipelineSceneBack_)
           .setFramebuffer(mirrorFb_)
@@ -10635,6 +10635,7 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
 
     // ---- 2. meshFile 白名单 + 按文件分组（保持首次出现序，稳定确定）----
     std::vector<std::string> batchFiles;
+    std::vector<char> batchSkinned;   // G9.4：文件 + skinned 双键分组
     std::vector<std::vector<std::uint32_t>> batchObjects;
     for (std::uint32_t i = 0; i < objectCount; ++i) {
         if (!nl::scene::validGlbAssetName(objects[i].meshFile)) {
@@ -10644,10 +10645,13 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             return false;
         }
         const std::string file(objects[i].meshFile);
+        const bool objSkinned = objects[i].skinned;
         std::size_t b = 0;
-        while (b < batchFiles.size() && batchFiles[b] != file) ++b;
+        while (b < batchFiles.size() &&
+               (batchFiles[b] != file || (batchSkinned[b] != 0) != objSkinned)) ++b;
         if (b == batchFiles.size()) {
             batchFiles.push_back(file);
+            batchSkinned.push_back(objSkinned ? 1 : 0);
             batchObjects.emplace_back();
         }
         batchObjects[b].push_back(i);
@@ -10773,6 +10777,24 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     sceneBatchObjects_.clear();
     sceneBatchObjects_.reserve(prepared.size());
     for (std::uint32_t f : batchPrimFile) sceneBatchObjects_.push_back(batchObjects[f]);
+    // G9.4：objectIndex → (batch, 槽号) 反查表（updateSkinnedVertices 定位池切片）
+    std::vector<char> batchSkinnedFlags(prepared.size(), 0);
+    for (std::size_t b = 0; b < prepared.size(); ++b)
+        batchSkinnedFlags[b] = batchSkinned[batchPrimFile[b]];
+    sceneObjToBatch_.assign(objectCount, 0xFFFFFFFFu);
+    sceneObjSlot_.assign(objectCount, 0u);
+    sceneObjSkinned_.assign(objectCount, 0);
+    sceneObjPrimBatches_.assign(objectCount, {});
+    for (std::size_t b = 0; b < sceneBatchObjects_.size(); ++b) {
+        const bool bSk = batchSkinnedFlags[b] != 0;
+        for (std::uint32_t slot = 0; slot < sceneBatchObjects_[b].size(); ++slot) {
+            const std::uint32_t oi = sceneBatchObjects_[b][slot];
+            sceneObjToBatch_[oi] = static_cast<std::uint32_t>(b);
+            sceneObjSlot_[oi] = slot;
+            sceneObjSkinned_[oi] = bSk ? 1 : 0;
+            if (bSk) sceneObjPrimBatches_[oi].push_back(static_cast<std::uint32_t>(b));
+        }
+    }
 
     // ---- 4. 建 GPU 资源：volatile CB + 每 batch VB/IB/贴图/采样/布局槽位 ----
     nvrhi::BufferDesc cbDesc;
@@ -10899,6 +10921,30 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         batch.ib = device->createBuffer(ibDesc);
         if (!batch.vb || !batch.ib) { outError = "createBuffer failed for ecs scene VB/IB"; return false; }
         batch.indexCount = static_cast<std::uint32_t>(pb.indices.size());
+
+        // G9.4：蒙皮 batch 顶点池——instanceCount × vertexCount 动态 VB（初始
+        // 内容 = bind 顶点逐实例复制；每帧 updateSkinnedVertices 整写）。
+        batch.skinned = batchSkinnedFlags[b] != 0;
+        batch.skinVertexCount = static_cast<std::uint32_t>(pb.vertices.size());
+        if (batch.skinned) {
+            nvrhi::BufferDesc poolDesc;
+            poolDesc.byteSize = static_cast<std::size_t>(sceneBatchObjects_[b].size()) *
+                                batch.skinVertexCount * sizeof(SceneVertex);
+            poolDesc.isVertexBuffer = true;
+            poolDesc.debugName = (fileTag + "SkinPool").c_str();
+            poolDesc.initialState = nvrhi::ResourceStates::CopyDest;
+            batch.vbPool = device->createBuffer(poolDesc);
+            if (!batch.vbPool) { outError = "createBuffer failed for ecs scene skin pool"; return false; }
+            const std::uint32_t poolInstances = static_cast<std::uint32_t>(sceneBatchObjects_[b].size());
+            batch.skinPoolCPU_.resize(static_cast<std::size_t>(poolInstances) *
+                                      batch.skinVertexCount * 8u, 0.0f);
+            for (std::uint32_t inst = 0; inst < poolInstances; ++inst) {
+                std::memcpy(batch.skinPoolCPU_.data() +
+                            static_cast<std::size_t>(inst) * batch.skinVertexCount * 8u,
+                            pb.vertices.data(),
+                            static_cast<std::size_t>(batch.skinVertexCount) * 8u * sizeof(float));
+            }
+        }
 
         nvrhi::TextureDesc texDesc;
         texDesc.format = nvrhi::Format::RGBA8_UNORM;
@@ -11399,6 +11445,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         upload->beginTrackingBufferState(batch.vb, nvrhi::ResourceStates::CopyDest);
         upload->writeBuffer(batch.vb, pb.vertices.data(), pb.vertices.size() * sizeof(SceneVertex));
         upload->setPermanentBufferState(batch.vb, nvrhi::ResourceStates::VertexBuffer);
+        if (batch.skinned) {   // G9.4：顶点池初始 = bind 顶点逐实例复制（末态 VB，逐帧 tracking）
+            upload->beginTrackingBufferState(batch.vbPool, nvrhi::ResourceStates::CopyDest);
+            upload->writeBuffer(batch.vbPool, batch.skinPoolCPU_.data(),
+                                batch.skinPoolCPU_.size() * sizeof(float));
+        }
         upload->beginTrackingBufferState(batch.ib, nvrhi::ResourceStates::CopyDest);
         upload->writeBuffer(batch.ib, pb.indices.data(), pb.indices.size() * sizeof(std::uint32_t));
         upload->setPermanentBufferState(batch.ib, nvrhi::ResourceStates::IndexBuffer);
@@ -11577,6 +11628,69 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
 // float4 实例（矩阵 4 列 + tint + roughness/metallic）后 writeBuffer 各 batch.instances。
 // upload 三步（beginTracking CopyDest → writeBuffer → setPermanent ShaderResource）
 // 与 initScene 第 6 步同款；close+execute 同帧生效（renderFrame 在其后才开命令列表）。
+// G9.4：蒙皮实例顶点刷新——调用方（游戏）用 nl::anim::skinning 做 CPU LBS 后
+// 把世界坐标顶点（pos3+nrm3 交错）交进来；本函数按 objectIndex 定位 (batch, 槽)，
+// 散射进各 batch 的 CPU 镜像（保 UV 槽位），单 upload 列表整写各顶点池。
+// 池末态 VB（draw require），跟踪态跨帧（skinPoolTrackVB_），同 instances 口径。
+bool Scene::updateSkinnedVertices(nvrhi::IDevice* device,
+                                  const std::uint32_t* objectIndices,
+                                  const std::uint32_t* primIndices,
+                                  const float* const* posNrm, std::uint32_t count,
+                                  std::string& outError) {
+    if (!device) { outError = "updateSkinnedVertices: device null"; return false; }
+    if (sceneMode_ == false || sceneBatches_.empty()) {
+        outError = "updateSkinnedVertices: scene not initialized";
+        return false;
+    }
+    // 散射进 CPU 镜像（保 UV 槽位）
+    for (std::uint32_t u = 0; u < count; ++u) {
+        const std::uint32_t oi = objectIndices[u];
+        if (oi >= sceneObjToBatch_.size() || sceneObjToBatch_[oi] == 0xFFFFFFFFu ||
+            !sceneObjSkinned_[oi]) {
+            outError = "updateSkinnedVertices: objectIndex is not a skinned object";
+            return false;
+        }
+        // G9.4：file×prim 分 batch——objectIndex 的第 primIndex 个 prim batch。
+        // primIndex 越界显式拒绝（按 0 兜底会写错池）。
+        if (primIndices[u] >= sceneObjPrimBatches_[oi].size()) {
+            outError = "updateSkinnedVertices: primIndex out of range";
+            return false;
+        }
+        const std::uint32_t b = sceneObjPrimBatches_[oi][primIndices[u]];
+        SceneMeshBatch& batch = sceneBatches_[b];
+        const std::uint32_t slot = sceneObjSlot_[oi];
+        const std::size_t vertBase = (static_cast<std::size_t>(slot) * batch.skinVertexCount) * 8u;
+        if (batch.skinPoolCPU_.size() < vertBase + static_cast<std::size_t>(batch.skinVertexCount) * 8u) {
+            outError = "updateSkinnedVertices: pool staging size mismatch";
+            return false;
+        }
+        for (std::uint32_t v = 0; v < batch.skinVertexCount; ++v) {
+            float* dst = batch.skinPoolCPU_.data() + vertBase + static_cast<std::size_t>(v) * 8u;
+            const float* src = posNrm[u] + static_cast<std::size_t>(v) * 6u;
+            dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
+            dst[3] = src[3]; dst[4] = src[4]; dst[5] = src[5];
+            // dst[6..7] = UV（init 填入，保持不动）
+        }
+    }
+    // 聚合整写（每 skinned batch 一次 writeBuffer）
+    nvrhi::CommandListHandle upload = device->createCommandList();
+    upload->open();
+    const nvrhi::ResourceStates poolState = skinPoolTrackVB_
+        ? nvrhi::ResourceStates::VertexBuffer
+        : nvrhi::ResourceStates::CopyDest;
+    for (std::size_t b = 0; b < sceneBatches_.size(); ++b) {
+        SceneMeshBatch& batch = sceneBatches_[b];
+        if (!batch.skinned || batch.skinPoolCPU_.empty()) continue;
+        upload->beginTrackingBufferState(batch.vbPool, poolState);
+        upload->writeBuffer(batch.vbPool, batch.skinPoolCPU_.data(),
+                            batch.skinPoolCPU_.size() * sizeof(float));
+    }
+    upload->close();
+    device->executeCommandList(upload);
+    skinPoolTrackVB_ = true;    // 列表末态 = VB（draw require）；下帧 update 声明用
+    return true;
+}
+
 bool Scene::updateObjects(nvrhi::IDevice* device,
                           const SceneObjectDesc* objects, std::uint32_t objectCount,
                           std::string& outError) {
@@ -11606,6 +11720,28 @@ bool Scene::updateObjects(nvrhi::IDevice* device,
         for (std::uint32_t i : slotMap) {
             const float* w = objects[i].world;   // 列主序 m[col*4+row]
             float* dst = data.data() + static_cast<std::size_t>(slot) * 7 * 4;
+            if (batch.skinned) {   // G9.4：蒙皮实例矩阵恒 identity（世界变换在蒙皮输出里；
+                                   // 逐实例 draw SV_InstanceID=0 恒读槽 0，见 draw 段注释）
+                const float ident[16] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f,
+                                          0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
+                for (int c = 0; c < 4; ++c)
+                    for (int r = 0; r < 4; ++r)
+                        dst[c * 4 + r] = ident[c * 4 + r];
+                dst[16] = objects[i].tint[0];
+                dst[17] = objects[i].tint[1];
+                dst[18] = objects[i].tint[2];
+                dst[19] = 0.0f;
+                dst[20] = objects[i].hasPbrOverride ? objects[i].roughness : batch.roughnessFactor;
+                dst[21] = objects[i].hasPbrOverride ? objects[i].metallic : batch.metallicFactor;
+                dst[22] = batch.normalScale;
+                dst[23] = static_cast<float>(batch.matFlags);
+                dst[24] = batch.emissiveFactor[0];
+                dst[25] = batch.emissiveFactor[1];
+                dst[26] = batch.emissiveFactor[2];
+                dst[27] = batch.occlStrength;
+                ++slot;
+                continue;
+            }
             for (int c = 0; c < 4; ++c)
                 for (int r = 0; r < 4; ++r)
                     dst[c * 4 + r] = w[c * 4 + r];
@@ -11994,6 +12130,12 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             : nvrhi::ResourceStates::CopyDest;
         for (const SceneMeshBatch& batch : sceneBatches_)
             cmd->beginTrackingBufferState(batch.instances, instState);
+        // G9.4：蒙皮顶点池同款声明（末态 VB = draw require；update 写 CopyDest）
+        for (const SceneMeshBatch& batch : sceneBatches_)
+            if (batch.skinned)
+                cmd->beginTrackingBufferState(batch.vbPool,
+                    skinPoolTrackVB_ ? nvrhi::ResourceStates::VertexBuffer
+                                     : nvrhi::ResourceStates::CopyDest);
 
         // ---- M-SC-SH（缓解包③）：影锥跟眼。init 视锥包全场 AABB——城市 2~3km
         // 尺度下 1024² 阴影图 ≈ 0.3 texel/m，楼影糊成雾（M-CITY-LIT 实拍）。场景
@@ -12258,6 +12400,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         for (int pass = 0; pass < 2; ++pass) {
             for (const SceneMeshBatch& b : sceneBatches_) {
                 if (pass == 0 ? b.alphaBlend : !b.alphaBlend) continue;
+                if (b.skinned) continue;   // G9.4：蒙皮 batch 走下方逐实例段（世界变换在蒙皮输出）
                 nvrhi::GraphicsState state;
                 state.setPipeline(pass == 1 ? pipelineSceneBlend_ : pipeline)
                      .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
@@ -12273,6 +12416,31 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     .setInstanceCount(b.instanceCount);
                 noteDraw();  // M-TR0 K1: draw-call counter
                 cmd->drawIndexed(args);
+            }
+        }
+        // G9.4：蒙皮 batch 逐实例段——顶点池 per-instance VB offset（蒙皮输出已含
+        // 世界变换）；SV_InstanceID 恒 0 → 实例槽 0 = identity 矩阵（updateObjects
+        // 对 skinned batch 强制，见上）。
+        for (const SceneMeshBatch& b : sceneBatches_) {
+            if (!b.skinned || b.alphaBlend) continue;
+            for (std::uint32_t inst = 0; inst < b.instanceCount; ++inst) {
+                nvrhi::GraphicsState sstate;
+                sstate.setPipeline(pipeline)
+                     .setFramebuffer(sceneFb)
+                     .addBindingSet(b.set)
+                     .addVertexBuffer(nvrhi::VertexBufferBinding()
+                         .setBuffer(b.vbPool).setSlot(0)
+                         .setOffset(static_cast<std::uint64_t>(inst) * b.skinVertexCount *
+                                    sizeof(SceneVertex)))
+                     .setIndexBuffer(nvrhi::IndexBufferBinding()
+                         .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+                sstate.viewport.addViewportAndScissorRect(viewport);
+                cmd->setGraphicsState(sstate);
+                nvrhi::DrawArguments sargs;
+                sargs.setVertexCount(b.indexCount)
+                     .setInstanceCount(1);
+                noteDraw();
+                cmd->drawIndexed(sargs);
             }
         }
         instanceTrackSRV_ = true;   // 本列表末态 = SRV（所有绑定 require 已插 barrier）

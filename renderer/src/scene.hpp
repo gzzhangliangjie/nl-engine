@@ -494,6 +494,12 @@ public:
     // batch 内保持 objects 原序——与 initScene 同一规则，槽号一一对应）。
     // 世界矩阵逐字节来自 Transform::toMatrix()，parallel/serial 同 dt 序列下
     // 输出逐位一致（spin 系统确定性由 tickParallel 串行对拍保证）。
+    // G9.4：蒙皮实例顶点刷新（单 upload 列表聚合写各 skinned batch 顶点池）。
+    bool updateSkinnedVertices(nvrhi::IDevice* device,
+                               const std::uint32_t* objectIndices,
+                               const std::uint32_t* primIndices,
+                               const float* const* posNrm, std::uint32_t count,
+                               std::string& outError);
     bool updateObjects(nvrhi::IDevice* device,
                        const SceneObjectDesc* objects, std::uint32_t objectCount,
                        std::string& outError);
@@ -1102,6 +1108,14 @@ private:
         // G8 足球：glTF alphaMode == "BLEND"（球网）→ blend 管线（深度只测不
         // 写、不剔背面、不进 shadow pass）在 opaque 全部画完后追加绘制。
         bool alphaBlend = false;
+        // G9.4：蒙皮 batch——顶点池（instanceCount × vertexCount 动态 VB），
+        // 游戏侧 CPU 蒙皮（nl::anim::skinning）后 updateSkinnedVertices 写入；
+        // 逐实例 draw（SV_InstanceID 恒 0 → 实例槽 0 = identity 矩阵，蒙皮输出
+        // 已含世界变换）。主/描边循环跳过，独立逐实例段绘制。
+        bool skinned = false;
+        nvrhi::BufferHandle vbPool;          // 顶点池（动态，per-instance SceneVertex）
+        std::uint32_t skinVertexCount = 0;   // 每实例顶点数
+        std::vector<float> skinPoolCPU_;     // CPU 镜像（保 UV 槽位，逐帧散射后整写）
     };
     // P9 V2：共享中性兜底纹理（1×1，绑定恒非空、shader 在 matFlags 未置位时
     // 不采样）—— normal=(0.5,0.5,1,1)（切线空间零偏移）、MR=(1,1,1,1)、
@@ -1115,6 +1129,12 @@ private:
     // M-E1b.5：updateObjects 复用的 batch 分组映射（initScene 时固化——
     // meshFile 首现序 + batch 内 objects 原序，重打包规则与 initScene 一致）。
     std::vector<std::vector<std::uint32_t>> sceneBatchObjects_;
+    // G9.4：objectIndex → (batch, batch 内槽号) 反查表（updateSkinnedVertices 用）
+    std::vector<std::uint32_t> sceneObjToBatch_;
+    std::vector<std::uint32_t> sceneObjSlot_;
+    std::vector<std::vector<std::uint32_t>> sceneObjPrimBatches_;   // G9.4：file×prim batch 序号
+    std::vector<char> sceneObjSkinned_;
+    bool skinPoolTrackVB_ = false;       // 顶点池跟踪态（false=CopyDest 初值）
     std::uint32_t sceneObjectCount_ = 0;
     // instances 的 NVRHI 状态跟踪末态（不设 permanent——SRV 冻结会卡每帧
     // writeBuffer 的 require(CopyDest)，见 initScene/updateObjects 注释）。

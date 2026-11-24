@@ -42,10 +42,18 @@ bool loadGltfAnim(const std::string& path, Skeleton& skeleton,
 //     不烘 mesh node TRS（与 loadGltfScene 的静态烘焙语义相反，注意区分）。
 //   - 只取第一个含 mesh 的节点 + primitives[0]（TRIANGLES）；要求 POSITION +
 //     NORMAL + JOINTS_0 + WEIGHTS_0 + 索引齐全，缺一显式报错。
+struct SkinnedPrimitiveRange {
+    std::size_t vertexOffset = 0;   // positions/normals 内起点（多 primitive 顺序拼接）
+    std::size_t vertexCount = 0;
+    std::size_t indexOffset = 0;    // indices 内起点
+    std::size_t indexCount = 0;
+};
+
 struct SkinnedMeshData {
-    std::vector<Vec3>          positions;   // bind 空间
+    std::vector<Vec3>          positions;   // bind 空间（多 primitive 顺序拼接）
     std::vector<Vec3>          normals;     // bind 空间
     std::vector<std::uint32_t> indices;
+    std::vector<SkinnedPrimitiveRange> primitives;   // G9.4：按 primitive 的范围（材质组）
 };
 
 bool loadGltfSkinnedModel(const std::string& path, Skeleton& skeleton,

@@ -572,6 +572,17 @@ struct SceneObjectDesc {    float world[16];        // 列主序世界矩阵（T
     // 实例打包用 batch 级 GLB 因子做缺省（与 [22..27] 的 GLB 权威口径对齐）。
     bool hasPbrOverride = false;
     const char* meshFile;   // assets/ 下的 .glb 文件名（viewer 侧已过白名单校验）
+    // G9.4：蒙皮实例——该 batch 建顶点池（instanceCount × vertexCount 动态 VB），
+    // 游戏每帧经 updateEcsSkinnedVertices 写蒙皮后顶点（世界坐标），实例矩阵恒
+    // identity（vsScene 逐实例 draw 恒读槽 0，引擎保证填 identity）。
+    bool skinned = false;
+};
+
+// G9.4：蒙皮顶点更新（单 upload 列表聚合写各 batch 顶点池）。
+struct EcsSkinnedVertexUpdate {
+    std::uint32_t objectIndex = 0;   // loadEcsScene 的 objects 下标
+    std::uint32_t primIndex = 0;     // 该对象 meshFile 内 primitive 序号（file×prim 分 batch）
+    const float* posNrm = nullptr;   // 6 float/顶点（pos3+nrm3），顶点数 = 该 prim batch 顶点数
 };
 struct SceneLightDesc {
     float dir[3];           // 归一化后的光照传播方向（世界空间）
@@ -762,6 +773,13 @@ public:
     // objectCount 必须与 loadEcsScene 一致（batch 槽号一一对应）。viewer 在每帧
     // renderFrame 之前调用：World tick（serial/parallel）→ 收集矩阵 → 这里上传。
     bool updateEcsObjects(const SceneObjectDesc* objects, std::uint32_t objectCount);
+
+    // G9.4：蒙皮实例顶点刷新（CPU 蒙皮在调用方，nl::anim::skinning SDK 数学）。
+    // 单 upload 列表聚合写入各 skinned batch 顶点池；objectIndex 必须是
+    // loadEcsScene 时 skinned=true 的对象。与 updateObjects 同帧序约定
+    // （renderFrame 之前调用）。
+    bool updateEcsSkinnedVertices(const EcsSkinnedVertexUpdate* updates,
+                                  std::uint32_t count);
 
     // M-E7（Q-E7-1 用户拍板 A）：灯缓冲按需更新（light.* cvar 反射层 → 预览
     // 光照面板实时生效）。与 updateEcsObjects 严格同构的数据缓冲更新：单 upload

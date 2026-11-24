@@ -439,6 +439,25 @@ bool Renderer::loadEcsScene(const SceneObjectDesc* objects, std::uint32_t object
 }
 
 // M-E1b.5 渲染用例：转发 backend 的 updateEcsObjects（每帧实例数据刷新）。
+bool Renderer::updateEcsSkinnedVertices(const EcsSkinnedVertexUpdate* updates,
+                                        std::uint32_t count) {
+    if (!impl_->backend) return false;
+    std::vector<std::uint32_t> indices(count);
+    std::vector<std::uint32_t> prims(count);
+    std::vector<const float*> arrays(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        indices[i] = updates[i].objectIndex;
+        prims[i] = updates[i].primIndex;
+        arrays[i] = updates[i].posNrm;
+    }
+    std::string err;
+    if (!impl_->backend->updateEcsSkinnedVertices(indices.data(), prims.data(), arrays.data(), count, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
 bool Renderer::updateEcsObjects(const SceneObjectDesc* objects, std::uint32_t objectCount) {
     if (!impl_->backend) return false;
     std::string err;

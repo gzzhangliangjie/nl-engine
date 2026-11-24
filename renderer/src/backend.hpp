@@ -82,6 +82,11 @@ public:
                               std::string& outError) = 0;
 
     // M-E1b.5 渲染用例：每帧刷新实例数据（世界矩阵/tint/材质）。拓扑与灯不动。
+    // G9.4：蒙皮实例顶点刷新（scene 层实现，双后端共用）。
+    virtual bool updateEcsSkinnedVertices(const std::uint32_t* objectIndices,
+                                          const std::uint32_t* primIndices,
+                                          const float* const* posNrm,
+                                          std::uint32_t count, std::string& outError) = 0;
     virtual bool updateEcsObjects(const SceneObjectDesc* objects, std::uint32_t objectCount,
                                   std::string& outError) = 0;
 

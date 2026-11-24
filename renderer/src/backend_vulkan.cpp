@@ -330,6 +330,12 @@ public:
     }
 
     // M-E1b.5 渲染用例：转发 scene_.updateObjects（每帧实例数据刷新）。
+    bool updateEcsSkinnedVertices(const std::uint32_t* objectIndices,
+                                  const std::uint32_t* primIndices,
+                                  const float* const* posNrm, std::uint32_t count,
+                                  std::string& outError) override {
+        return scene_.updateSkinnedVertices(device_, objectIndices, primIndices, posNrm, count, outError);
+    }
     bool updateEcsObjects(const SceneObjectDesc* objects, std::uint32_t objectCount,
                           std::string& outError) override {
         return scene_.updateObjects(nvrhiDevice_, objects, objectCount, outError);

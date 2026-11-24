@@ -196,6 +196,13 @@ bool collectBones(const Model& model, const tinygltf::Scene& scene, Skeleton& sk
         }
         top.expanded = true;
         const tinygltf::Node& n = model.nodes[static_cast<std::size_t>(top.node)];
+        // G9.4：mesh 挂载节点不是骨骼（GPF fullbody：scene 根 = [身体根, mesh 节点]，
+        // LIFO 栈先弹 mesh → 若注册为骨 0，后续全部关节错位一格）。跳过注册但继续
+        // 遍历子节点（mesh 节点一般无子，本仓资产为叶）。
+        if (n.mesh >= 0 && n.children.empty()) {
+            work.pop_back();
+            continue;
+        }
         std::vector<Frame> children;
         for (const int child : n.children) children.push_back({ child, false });
         // 逆序压栈 = 正序弹出，子节点紧随父节点之后追加。
@@ -476,106 +483,122 @@ bool loadGltfSkinnedModel(const std::string& path, Skeleton& skeleton,
     }
     const tinygltf::Mesh& gmesh = model.meshes[static_cast<std::size_t>(
         model.nodes[static_cast<std::size_t>(meshNode)].mesh)];
-    if (gmesh.primitives.empty()) {
+    if (gmesh.primitives.empty()) {   //（原 front() 断言移入循环：G9.4 多 primitive）
         error = "gltf: mesh has no primitives";
         return false;
     }
-    const tinygltf::Primitive& prim = gmesh.primitives.front();
-    if (prim.mode != TINYGLTF_MODE_TRIANGLES) {
-        error = "gltf: primitive mode is not TRIANGLES";
-        return false;
-    }
-    auto attr = [&](const char* name) -> int {
-        auto it = prim.attributes.find(name);
-        return it == prim.attributes.end() ? -1 : it->second;
-    };
-    const int posAcc = attr("POSITION"), nrmAcc = attr("NORMAL");
-    const int jointAcc = attr("JOINTS_0"), weightAcc = attr("WEIGHTS_0");
-    // NORMAL 可选（Khronos Fox.glb 等资产无 NORMAL）：缺失时从三角网格算平滑法线。
-    if (posAcc < 0 || jointAcc < 0 || weightAcc < 0) {
-        error = "gltf: primitive lacks POSITION/JOINTS_0/WEIGHTS_0";
-        return false;
-    }
-    std::vector<float> px, nx, wx;
-    std::vector<std::array<int, 4>> jx;
-    if (!readVecAccessor(model, posAcc, 3, px) ||
-        (nrmAcc >= 0 && !readVecAccessor(model, nrmAcc, 3, nx)) ||
-        !readJointAccessor(model, jointAcc, jx) ||
-        !readVecAccessor(model, weightAcc, 4, wx)) {
-        error = "gltf: bad mesh attribute accessor";
-        return false;
-    }
-    const std::size_t vertexCount = px.size() / 3;
-    if ((nrmAcc >= 0 && nx.size() != vertexCount * 3) || jx.size() != vertexCount ||
-        wx.size() != vertexCount * 4) {
-        error = "gltf: mesh attribute sizes mismatch";
-        return false;
-    }
-    if (prim.indices >= 0) {
-        if (!readIndexAccessor(model, prim.indices, mesh.indices)) {
-            error = "gltf: bad mesh indices";
+    for (const tinygltf::Primitive& prim : gmesh.primitives) {
+        if (prim.mode != TINYGLTF_MODE_TRIANGLES) {
+            error = "gltf: primitive mode is not TRIANGLES";
             return false;
         }
-        for (std::uint32_t idx : mesh.indices)
-            if (idx >= vertexCount) {
-                error = "gltf: index out of range";
+        auto attr = [&](const char* name) -> int {
+            auto it = prim.attributes.find(name);
+            return it == prim.attributes.end() ? -1 : it->second;
+        };
+        const int posAcc = attr("POSITION"), nrmAcc = attr("NORMAL");
+        const int jointAcc = attr("JOINTS_0"), weightAcc = attr("WEIGHTS_0");
+        // NORMAL 可选（Khronos Fox.glb 等资产无 NORMAL）：缺失时从三角网格算平滑法线。
+        if (posAcc < 0 || jointAcc < 0 || weightAcc < 0) {
+            error = "gltf: primitive lacks POSITION/JOINTS_0/WEIGHTS_0";
+            return false;
+        }
+        std::vector<float> px, nx, wx;
+        std::vector<std::array<int, 4>> jx;
+        if (!readVecAccessor(model, posAcc, 3, px) ||
+            (nrmAcc >= 0 && !readVecAccessor(model, nrmAcc, 3, nx)) ||
+            !readJointAccessor(model, jointAcc, jx) ||
+            !readVecAccessor(model, weightAcc, 4, wx)) {
+            error = "gltf: bad mesh attribute accessor";
+            return false;
+        }
+        const std::size_t vertexCount = px.size() / 3;
+        if ((nrmAcc >= 0 && nx.size() != vertexCount * 3) || jx.size() != vertexCount ||
+            wx.size() != vertexCount * 4) {
+            error = "gltf: mesh attribute sizes mismatch";
+            return false;
+        }
+
+        // G9.4：多 primitive 顺序拼接（positions/normals/indices 追加，范围记录）
+        SkinnedPrimitiveRange range;
+        range.vertexOffset = mesh.positions.size();
+        range.indexOffset = mesh.indices.size();
+
+        if (prim.indices >= 0) {
+            const std::size_t idxBase = mesh.indices.size();
+            if (!readIndexAccessor(model, prim.indices, mesh.indices)) {
+                error = "gltf: bad mesh indices";
                 return false;
             }
-    } else {
-        // 非索引网格（Fox.glb）：顶点即逐三角展开，索引补 0..n-1 恒等映射。
-        mesh.indices.resize(vertexCount);
-        for (std::size_t i = 0; i < vertexCount; ++i)
-            mesh.indices[i] = static_cast<std::uint32_t>(i);
-    }
+            for (std::size_t k = idxBase; k < mesh.indices.size(); ++k)
+                if (mesh.indices[k] >= vertexCount) {
+                    error = "gltf: index out of range";
+                    return false;
+                }
+            for (std::size_t k = idxBase; k < mesh.indices.size(); ++k)
+                mesh.indices[k] += static_cast<std::uint32_t>(range.vertexOffset);   // 顶点全局偏移
+        } else {
+            // 非索引网格（Fox.glb）：顶点即逐三角展开，索引补恒等映射（全局偏移）。
+            for (std::size_t i = 0; i < vertexCount; ++i)
+                mesh.indices.push_back(static_cast<std::uint32_t>(range.vertexOffset + i));
+        }
 
-    mesh.positions.resize(vertexCount);
-    mesh.normals.resize(vertexCount);
-    for (std::size_t i = 0; i < vertexCount; ++i) {
-        mesh.positions[i] = { px[i * 3], px[i * 3 + 1], px[i * 3 + 2] };
-    }
-    if (nrmAcc >= 0) {
+        mesh.positions.insert(mesh.positions.end(), vertexCount, nl::anim::Vec3{});
+        mesh.normals.insert(mesh.normals.end(), vertexCount, nl::anim::Vec3{});
         for (std::size_t i = 0; i < vertexCount; ++i)
-            mesh.normals[i] = { nx[i * 3], nx[i * 3 + 1], nx[i * 3 + 2] };
-    } else {
-        // 无 NORMAL 属性：面积加权的平滑法线（面法线累计到顶点后归一化）。
-        for (auto& n : mesh.normals) n = { 0.0f, 0.0f, 0.0f };
-        for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
-            const nl::anim::Vec3& a = mesh.positions[mesh.indices[t]];
-            const nl::anim::Vec3& b = mesh.positions[mesh.indices[t + 1]];
-            const nl::anim::Vec3& c = mesh.positions[mesh.indices[t + 2]];
-            const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
-            const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
-            const nl::anim::Vec3 fn = { e1y * e2z - e1z * e2y,
-                                        e1z * e2x - e1x * e2z,
-                                        e1x * e2y - e1y * e2x };
-            for (int k = 0; k < 3; ++k) {
-                nl::anim::Vec3& n = mesh.normals[mesh.indices[t + static_cast<std::size_t>(k)]];
-                n.x += fn.x; n.y += fn.y; n.z += fn.z;
+            mesh.positions[range.vertexOffset + i] = { px[i * 3], px[i * 3 + 1], px[i * 3 + 2] };
+        if (nrmAcc >= 0) {
+            for (std::size_t i = 0; i < vertexCount; ++i)
+                mesh.normals[range.vertexOffset + i] = { nx[i * 3], nx[i * 3 + 1], nx[i * 3 + 2] };
+        } else {
+            // 无 NORMAL 属性：面积加权的平滑法线（面法线累计到顶点后归一化）。
+            for (std::size_t i = 0; i < vertexCount; ++i)
+                mesh.normals[range.vertexOffset + i] = { 0.0f, 0.0f, 0.0f };
+            for (std::size_t t = range.indexOffset; t + 2 < mesh.indices.size(); t += 3) {
+                const nl::anim::Vec3& a = mesh.positions[mesh.indices[t]];
+                const nl::anim::Vec3& b = mesh.positions[mesh.indices[t + 1]];
+                const nl::anim::Vec3& c = mesh.positions[mesh.indices[t + 2]];
+                const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
+                const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+                const nl::anim::Vec3 fn = { e1y * e2z - e1z * e2y,
+                                            e1z * e2x - e1x * e2z,
+                                            e1x * e2y - e1y * e2x };
+                for (int k = 0; k < 3; ++k) {
+                    nl::anim::Vec3& n = mesh.normals[mesh.indices[t + static_cast<std::size_t>(k)]];
+                    n.x += fn.x; n.y += fn.y; n.z += fn.z;
+                }
+            }
+            for (std::size_t i = 0; i < vertexCount; ++i) {
+                nl::anim::Vec3& n = mesh.normals[range.vertexOffset + i];
+                const float len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+                if (len > 1e-12f) { n.x /= len; n.y /= len; n.z /= len; }
             }
         }
-        for (auto& n : mesh.normals) {
-            const float len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-            if (len > 1e-12f) { n.x /= len; n.y /= len; n.z /= len; }
-        }
-    }
 
-    // joints 槽位 -> 骨架下标 + 权重归一化（bevy 语义）。
-    skin.joints.resize(vertexCount);
-    skin.weights.resize(vertexCount);
-    for (std::size_t i = 0; i < vertexCount; ++i) {
-        for (int k = 0; k < 4; ++k) {
-            const int slot = jx[i][static_cast<std::size_t>(k)];
-            skin.joints[i][static_cast<std::size_t>(k)] =
-                slot >= 0 && slot < static_cast<int>(jointSlotToBone.size())
-                    ? jointSlotToBone[static_cast<std::size_t>(slot)]
-                    : -1;
+        // joints 槽位 -> 骨架下标（bevy 语义）；顶点全局偏移追加。
+        const std::size_t jointBase = skin.joints.size();
+        skin.joints.resize(jointBase + vertexCount);
+        skin.weights.resize(jointBase + vertexCount);
+        for (std::size_t i = 0; i < vertexCount; ++i) {
+            for (int k = 0; k < 4; ++k) {
+                const int slot = jx[i][static_cast<std::size_t>(k)];
+                skin.joints[jointBase + i][static_cast<std::size_t>(k)] =
+                    slot >= 0 && slot < static_cast<int>(jointSlotToBone.size())
+                        ? jointSlotToBone[static_cast<std::size_t>(slot)]
+                        : -1;
+            }
+            skin.weights[jointBase + i] = { wx[i * 4], wx[i * 4 + 1], wx[i * 4 + 2], wx[i * 4 + 3] };
         }
-        skin.weights[i] = { wx[i * 4], wx[i * 4 + 1], wx[i * 4 + 2], wx[i * 4 + 3] };
-    }
+
+        range.vertexCount = vertexCount;
+        range.indexCount = mesh.indices.size() - range.indexOffset;
+        mesh.primitives.push_back(range);
+    }   // G9.4 多 primitive 循环尾
+
     normalizeJointWeights(skin.weights);
 
     if (const std::string bad =
-            validateSkinBinding(skin, vertexCount, skeleton.boneCount()); !bad.empty()) {
+            validateSkinBinding(skin, mesh.positions.size(), skeleton.boneCount()); !bad.empty()) {
         error = bad;
         return false;
     }
