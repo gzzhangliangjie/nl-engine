@@ -1,0 +1,170 @@
+# 能力吸收计划：Carrot / bevy 优点收敛（规划稿）
+
+> 状态：**规划稿（2026-11-26 起草）**。**未拍板、未落码**——本文只把「哪些值得吸收、按什么顺序、哪些不吸收」摊在桌面上，每一项被吸收时才单独立项。
+> 定位：跨轨道的**能力吸收台账**，不是里程碑轨；**不建 track、不 claim、不占 wt_pool**。落码时按各里程碑常规口径走。
+> 依据：2026-11-25~26 对 Carrot（MIT，596 源文件）、bevy（`0.20.0-dev`，65 crates）与本源仓的定向实读（证据索引见 §9）。
+> 硬约束：`AGENTS.md` 三处参考「抄思路不抄代码」（Carrot / bevy 即使 MIT 也不搬代码）；新引入第三方库必须过选型硬闸（宽松许可 + 零构建期依赖 + `VENDOR.md` 溯源）；UE 代码只读不抄。
+
+---
+
+## 0. 结论先行
+
+1. **可增量吸收，但「全部吸收」不成立**——有三类必须排除（§1），其中 lightmap 与「烘焙只烘 BaseColor/Emissive + 实时 GI」的既定路线直接冲突。
+2. **维护费是真约束**：单人维护 + 每项特性要跑双后端基线，P1 阶段**一次只推一项**，不并行开三个。
+3. **全表只有一条硬依赖**：RenderGraph 必须先于后续「加 pass」类吸收项（否则每个新 pass 都要手写屏障）。
+
+---
+
+## 1. 排除项（不吸收）
+
+| 类型 | 具体项 | 理由 |
+|---|---|---|
+| **架构互斥** | Rust 重写、wgpu 迁移、Vulkan 直写、Mono 脚本、`bevy_ecs` 整体替换 | 与已定的 C++17 + NVRHI 双后端 + dotnet hosting + 自研 ECS 二选一，混用只会双份维护 |
+| **路线冲突** | **lightmap**（bevy `bevy_pbr/src/lightmap`） | 2026-11-18 已钉死「烘焙只烘 BaseColor/Emissive，光照实时算」；加 lightmap = 并行维护两套光照管线，负收益 |
+| **与已拍板冲突** | **C++ 反射层（bevy_reflect 移植）** | M-SC10（2026-11-14 拍板）已定「C++ 侧零新反射层」：C# `[Prop]` 由 .NET 反射枚举 → POD 描述表 → ImGui 通用面板。侧栏再引入一套 C++ 反射 = 重复建设，且违反「显式优先于隐晦」内核 |
+| **重复 / 极低收益** | wgpu 平台广度（Metal/WebGPU/WASM）、VR/OpenXR、教学 samples、parallax、transmission | 本项目 Windows-only；三款游戏（科目二 / Brotato 类 / 广州驾驶）均不碰 VR；后两项对城市驾驶无可感收益 |
+
+---
+
+## 2. P0 · 已承诺，先清（约 4~5 天）
+
+> 前三项 2026-11-26 已拍板「要做」，参数待定（见 §8 Q1~Q3）；第 4 项为本稿新增建议，待拍板（Q5）。
+
+| 序 | 项 | 来源 | 收益 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| 1 | 文件/文件夹对话框（nativefiledialog-extended） | Carrot 同款（commit `6db343ad`，zlib） | 编辑器/工具链有原生入口 | 0.5d | 已拍板要做，参数待定 |
+| 2 | 手柄震动（XInput） | 无库，系统 API；结构参考 imgui_impl_win32（MIT） | 驾驶手感/碰撞反馈 | 0.5d | 已拍板要做，范围待定 |
+| 3 | 中文 IME（RmlUi 6.3 官方 Win32 后端，MIT） | RmlUi `Backends/RmlUi_Platform_Win32.{h,cpp}`（730 行，IMM32 完整实现） | 中文输入通道打通 | 1.5~2d | 已拍板要做，落点待定 |
+| 4 | **KTX2 / BC7 纹理压缩** | Carrot（KTX-Software + bc7enc_rdo） | **当前最大技术债**：13km 城贴图显存/采样带宽直接受益 | 2~3d | 待拍板 |
+
+第 4 项放 P0 的理由：城市资产贴图密集，现走 stb + 运行时 mip 链；该改造**完全独立于渲染架构**（离线烘焙 + 采样侧解码），可增量落地、风险最低。
+
+---
+
+## 3. P1 · 渲染主线增量（按依赖顺序，一次只起一项）
+
+| 序 | 项 | 来源 | 为什么这个位置 | 成本 |
+|---|---|---|---|---|
+| 5 | **RenderGraph 帧图** | Carrot `render/RenderGraph.cpp` | **唯一的顺序依赖**：先有图，后面所有 pass 都便宜；现 renderer.cpp 固定 pass 序列手写屏障 | 2~3d 设计 + 3~5d 迁移 |
+| 6 | **clustered lighting** | Carrot `render/ClusterManager.cpp` | 城市夜景/车灯/路灯是天然多光源场景；现固定光源表（LightConstants 96B）撑不住 | 3~4d |
+| 7 | **mesh shader 硬件光栅分支** | bevy `visibility_buffer_hardware_raster.wesl` | nanite 性能第二增长点；有软件光栅基线可逐卡对拍 | 3~5d |
+| 8 | **Solari 世界缓存 + DLSS RR 降噪** | bevy `bevy_solari/src/realtime/`（`world_cache_*` / `resolve_dlss_rr_textures`） | GI 质量与稳定性：解决探针漏光/闪烁；我们无参考实现对拍 | 5~8d |
+
+---
+
+## 4. P2 · 工程效率（痛点驱动，非阻塞）
+
+| 序 | 项 | 来源 | 触发条件 | 成本 |
+|---|---|---|---|---|
+| 9 | 资产热重载 + 依赖追踪 | bevy `bevy_asset/src/{processor,server,meta,folder}` | 现在改一个资产要重烘全链 | 3~5d |
+| 10 | C++ 热重载 | Carrot `jet-live`（`Engine.cpp:104~193`） | 改引擎代码必须重启 | 3~5d（Windows 需自研 DLL 热替换） |
+| 11 | mimalloc | Carrot | 低垂果实，换分配器即可 | 0.5d |
+
+> **勘误（2026-11-26）**：本稿初版把「反射驱动 Inspector」列为短板，**错了**。`PropertyPanelPlugin`（`editor/plugin.cpp:909`，M-E10 **DONE 2026-11-14**）已是描述表驱动的通用属性面板——`scene.getProps` 拉表、按 float/int/bool/vec3/color/quat/string 渲染控件、`scene.setProp` 写回，新增组件字段只需引擎侧描述表加一行、面板零改动；C# 侧 `[Prop]` 走 .NET 反射（M-SC10）。C++ 反射层已按 M-SC10 拍板不做，故 bevy_reflect 整条路线不吸收（§1）。
+
+---
+
+## 5. P3 · 触发才做
+
+| 项 | 来源 | 触发条件 |
+|---|---|---|
+| assimp 全格式导入 | Carrot | 美术给 FBX/OBJ 而非 glTF |
+| decal / LTC 面光源 / OIT | bevy `bevy_pbr/src/{decal,ltc}` + `core_pipeline/oit` | 具体画面需求（车漆反光、贴花、透明排序） |
+| volumetric fog | bevy `bevy_pbr/src/volumetric_fog` | 天气轨要体积光 |
+| 超分（DLSS / FSR） | bevy `core_pipeline/upscaling` | 4K 帧率不足 |
+| **path tracer 参考实现** | bevy `bevy_solari/src/pathtracer` | **建议提前**：它是 GI 的验收工具，让「看着像」变「可验证」 |
+| googletest | Carrot `tests/` | 单测规模再涨 |
+| 编辑器剩余能力（资产浏览器 / Dock 布局 / 操作命令化） | Carrot `editor/src/peeler` | 编辑器真给人用（**多选、undo 栈、Properties 面板已有**：M-E13 / M-E10） |
+
+---
+
+## 6. 明确不做
+
+VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono、Vulkan 直写、教学 samples。
+
+---
+
+## 7. 收敛建议（若只做 5 项）
+
+按「收益 ÷ 成本」：
+
+1. **KTX2 / BC7 纹理压缩**（P0-4，最大技术债）
+2. **RenderGraph**（后续一切的放大器）
+3. **资产热重载**（每天受益的开发效率）
+4. **clustered lighting**（城市夜景可用性）
+5. **path tracer 参考实现**（不产出画面，但让 GI 从「看着像」变「可数值对拍」）
+
+若要加第 6 项：**mimalloc**（0.5d，低垂果实）。
+
+> 编辑器的属性面板不在候选里——已有（M-E10），见 §4 勘误。
+
+---
+
+## 8. 待拍板清单（清零后才落码）
+
+| # | 问题 | 选项 |
+|---|---|---|
+| Q1 | NFDe 版本 | A：照 Carrot 同源复制 `6db343ad`；B：另取更新上游 tag（多一次联网校验） |
+| Q2 | 震动范围 | A：第一版只 XInput（Xbox 兼容手柄，0.5d）；B：连 DualSense HD 震动/自适应扳机（+hidapi + DS5 报告组包，2~3d） |
+| Q3 | IME 落点与范围 | 落点：A `thirdparty/rmlui/Backends/`（改 vendored 边界）；B 复制进 `core/src/` 标 MIT 来源。范围：只让 RmlUi 输入框支持中文 vs 自写 console/HUD 也吃中文（+0.5d） |
+| Q4 | P1 首项 | 是否确认 RenderGraph 作为吸收轨第一项 |
+| Q5 | KTX2/BC7 是否提到 P0 | 现在做 vs 排在 RenderGraph 之后 |
+| Q6 | path tracer 参考实现是否提前 | 作为 GI 验收工具插进 P1 vs 留在 P3 |
+
+另有两条**已知前置**（非选项，落码时必须处理）：
+- IME 开启与现有热键冲突：`core/src/window.cpp:178` 现为 `ImmAssociateContext(nullptr)`（防中文输入法抢反引号呼控制台），开 IME 必须同步重做热键通道（0.5~1d）。
+- 中文显示缺字体：`assets/ui/fonts/` 仅 `NotoSans-Regular.ttf`（无 CJK），需补 Noto Sans SC / 思源黑体（OFL 1.1，可再分发）。
+
+---
+
+## 9. 证据索引（2026-11-25~26 实读）
+
+### Carrot（MIT，596 源文件，Vulkan 单后端）
+
+| 结论 | 证据 |
+|---|---|
+| 有聚类光照 | `engine/engine/render/ClusterManager.{cpp,h}` |
+| 有帧图 | `engine/engine/render/RenderGraph.{cpp,h}` |
+| 有 C++ 热重载 | `jet-live`；`engine/engine/Engine.cpp:104~193`（`optJetLive` / `useCppHotReloading`） |
+| 无 D3D12 | `engine/core/cmake_modules/runtime` 全仓 grep 无 DX12 痕迹；渲染走 `engine/engine/vulkan/VulkanDriver` |
+| 纹理/内容管线厚 | thirdparty：`KTX-Software`、`bc7enc_rdo`、`assimp`、`OpenEXR`、`MikkTSpace`、`harfbuzz` |
+| 音频厚 | `openal-soft`（HRTF + EFX） |
+| 测试为单测 | `tests/core`（15 项）、`tests/engine`；**无像素基线** |
+| 编辑器成熟 | `editor/src`：panels / commands / ecs / layers / particle_editor / Inspector |
+| 文件对话框现成 | `thirdparty/nativefiledialog-extended`（git `6db343ad341ba2d7166f1a71b5b182a380e5bc08`，2025-06-06；zlib） |
+
+### bevy（`0.20.0-dev`，65 crates）
+
+| 结论 | 证据 |
+|---|---|
+| meshlet 软件 + 硬件双光栅 | `crates/bevy_pbr/src/meshlet/visibility_buffer_{software,hardware}_raster.wesl` |
+| meshlet 剔除三件套 | 同目录 `cull_bvh.wesl` / `cull_clusters.wesl` / `cull_instances.wesl` |
+| Solari GI 完整 | `crates/bevy_solari/src/realtime/`：`initial_path` / `restir` / `world_cache_{query,update,compact}` / `presample_light_tiles` / `resolve_dlss_rr_textures` |
+| 有 path tracer 参考 | `crates/bevy_solari/src/pathtracer` |
+| 资产管线 + 热重载 | `crates/bevy_asset/src/{processor,server,meta,folder}` |
+| 渲染广度 | `bevy_pbr/src/{atmosphere,decal,lightmap,ltc,volumetric_fog,ssao,ssr,cluster}`；`bevy_core_pipeline/src/{oit,tonemapping,upscaling}` |
+| Windows 默认 Vulkan（非 DX12） | `crates/bevy_render/src/settings.rs:32~35` 注释 |
+| 无物理/寻路/网络/脚本 crate | `ls crates`（65 项）中均不存在 |
+
+### 本源仓现状缺口（本次 grep 结论）
+
+| 缺口 | 证据 |
+|---|---|
+| 无 RenderGraph | `renderer/` 无 `RenderGraph` 符号 |
+| 无 clustered lighting | `cluster` 命中均为 nanite 几何簇，非光照聚类 |
+| 无 KTX2/BC7 | `thirdparty/` 无 `KTX-Software` / `bc7enc_rdo` |
+| 无 decal/lightmap/LTC/OIT/DLSS/FSR | `renderer`/`core` grep 全空 |
+| 软件光栅单路径 | `renderer/shaders/visbuf.slang:8` 仅注释引用 bevy 硬件光栅，未实现 |
+| 无资产热重载 | 无对应实现 |
+| **属性面板已有（非缺口）** | `editor/plugin.cpp:909` `PropertyPanelPlugin`（M-E10 **DONE 2026-11-14**，描述表驱动 + `scene.getProps/setProp`）；`docs/editor/EDITOR-PLAN.md:46` |
+| C++ 反射层按拍板不做 | M-SC10（2026-11-14）：C# `[Prop]` → .NET 反射 → POD 描述表 → ImGui；「C++ 侧零新反射层」 |
+| 固定光源表 | `LightConstants` 96B（M-TOON 扩充后） |
+
+---
+
+## 10. 变更记录
+
+| 日期 | 变更 |
+|---|---|
+| 2026-11-26 | 起草。用户拍板「Carrot/bevy 优点吸收」，本稿为优先级台账；P0 三项参数与 P1 首项待拍板。 |
+| 2026-11-26 | **勘误（用户当场指出）**：初版误判「编辑器没有自动属性面板」——`PropertyPanelPlugin`（`editor/plugin.cpp:909`）M-E10 **DONE 2026-11-14**，描述表驱动、新增字段零改面板。已删 P2「反射驱动 Inspector」、将 bevy_reflect 列入排除项（与 M-SC10 拍板冲突）、收敛建议第 5 项改为 path tracer。 |

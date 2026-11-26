@@ -434,6 +434,16 @@ TRACKS = {
                 "(no debugLines visualization). Plan docs/game3/STEP7-PLAN.md. "
                 "kStage S8.3 unchanged, renderer/viewer source untouched.",
     },
+    "absorb": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-absorb",
+        "branch": "feat/absorb", "state": "active",
+        "note": "Capability absorption P0 (docs/ABSORB-PLAN.md), opened 2026-11-26 "
+                "by user instruction ('推进 P0，整个 wt 开整'): (1) native file "
+                "dialog via nativefiledialog-extended, (2) gamepad rumble via "
+                "XInput, (3) Chinese IME via RmlUi 6.3 Win32 backend, "
+                "(4) KTX2/BC7 texture compression. Platform/tooling layer only - "
+                "zero rendering mainline change, kStage not bumped.",
+    },
 }
 
 LOCK_NAME = ".wt_pool_busy.json"
