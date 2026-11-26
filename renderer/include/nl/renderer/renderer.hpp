@@ -321,6 +321,11 @@ struct FrameParams {
                                        // 2.0m = 地面视角口径；2600m 航拍需
                                        // 30~100m 级（2m 投影仅 0.5px → 采样点
                                        // 与中心重合 → NaN → 规律条纹，实测）。
+    // ---- M-MS0：mesh shader 硬件光栅分支（结构尾部追加，前置字段零扰动）----
+    // --mesh-raster 开 = visbuf 光栅段走 NVRHI MeshletPipeline（DX12 DispatchMesh
+    // / VK VK_EXT_mesh_shader），与软件光栅同帧同 vis buffer 对拍；缺省 false =
+    // 软件光栅路径逐字节保形。特性不支持自动回落软件光栅（vis-mesh 一次报错）。
+    bool  meshRaster          = false;
 };
 
 // M0.5 HUD：viewer -> HUD 的显示数据 + HUD -> viewer 的控件值，双向 POD。

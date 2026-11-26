@@ -16989,6 +16989,82 @@
      "script": "example/asg-m2/run.bat asg2selftest"
     }
    ]
-  }
+  },
+ {
+  "id": "ms-m0",
+  "label": "M-MS0",
+  "name": "mesh shader 硬件光栅分支（M-MS0）",
+  "tag": "ms-m0",
+  "date": "2026-11-26",
+  "summary": "M-MS0（渲染轨 P1 三项之首）：visbuf 光栅段加 mesh shader 硬件分支（--mesh-raster，缺省关）。NVRHI MeshletPipeline（DX12 DispatchMesh / VK VK_EXT_mesh_shader）+ Slang mesh stage（DXIL lib_6_6 + SetMeshOutputCounts / SPIR-V SPV_EXT_mesh_shader）；新 visbuf_ms.slang 双入口——msVisRaster 每 group=1 簇每 thread=1 三角，组内 groupshared InterlockedMax 求最大簇内局部顶点号做顶点去重输出（DX12 mesh 输出上限 256，kMeshletMaxVertices=64 保证声明合法），psVisRasterMs 与 psVisRaster 逐字同式。对拍口径：同一 u64 vis buffer 打包（visbuf_common.slangh 唯一权威）+ 同一 atomicMin + 同一场景相机 → 硬件/软件 PNG 逐字节一致（DX12 实测 SHA256 相同、cluster/triangle 两档两机位全 MATCH）。kStage 保持 S8.3、默认旗标关 = 软件路径逐字节保形。",
+  "cases": [
+   {
+    "id": "ms-hw-triangle",
+    "name": "mesh 硬件光栅三角档（--mesh-raster，与软件基线逐字节对拍）",
+    "kind": "pair",
+    "note": "正向证据锚 vis-mesh: hardware mesh raster active (237 groups) 证明 MeshletPipeline 真实 dispatch；u64 vis buffer 数值口径与软件路径完全一致。",
+    "baselines": {
+     "dx12": "example/ms-m0/ms-hw-triangle-dx12.png",
+     "vulkan": "example/ms-m0/ms-hw-triangle-vulkan.png"
+    },
+    "args": [
+     "--mode",
+     "visbuf",
+     "--vis-viz",
+     "triangle",
+     "--mesh-raster",
+     "--screenshot",
+     "{out}",
+     "--frames",
+     "8",
+     "--no-hud",
+     "--size",
+     "960x540",
+     "--yaw",
+     "12",
+     "--pitch",
+     "9",
+     "--dist",
+     "4.2"
+    ],
+    "expectLog": "vis-mesh: hardware mesh raster active",
+    "command": "viewer.exe --mode visbuf --vis-viz triangle --mesh-raster --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2",
+    "script": "example/ms-m0/run.bat hw-triangle"
+   },
+   {
+    "id": "ms-hw-cluster",
+    "name": "mesh 硬件光栅簇档（--mesh-raster）",
+    "kind": "pair",
+    "note": "簇档 hash 输入 = clusterId（与 cull 模式同色），对拍 s7-visbuf cluster 基线逐字节一致。",
+    "baselines": {
+     "dx12": "example/ms-m0/ms-hw-cluster-dx12.png",
+     "vulkan": "example/ms-m0/ms-hw-cluster-vulkan.png"
+    },
+    "args": [
+     "--mode",
+     "visbuf",
+     "--vis-viz",
+     "cluster",
+     "--mesh-raster",
+     "--screenshot",
+     "{out}",
+     "--frames",
+     "8",
+     "--no-hud",
+     "--size",
+     "960x540",
+     "--yaw",
+     "12",
+     "--pitch",
+     "9",
+     "--dist",
+     "4.2"
+    ],
+    "expectLog": "vis-mesh: hardware mesh raster active",
+    "command": "viewer.exe --mode visbuf --vis-viz cluster --mesh-raster --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2",
+    "script": "example/ms-m0/run.bat hw-cluster"
+   }
+  ]
+ }
  ]
 }

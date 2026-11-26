@@ -1405,6 +1405,18 @@ private:
     nvrhi::BindingSetHandle      visVizSet_;
     nvrhi::GraphicsPipelineHandle visRasterPSO_;
     nvrhi::GraphicsPipelineHandle visVizPSO_;
+    // M-MS0：mesh shader 硬件光栅分支（--mesh-raster，缺省关）。管线懒建于首次
+    // 开旗标的帧（要 swapchain fbinfo；尺寸变了重建，ensureVisbufTargets 同款
+    // 纪律）。NVRHI MeshletPipeline：DX12 DispatchMesh / VK VK_EXT_mesh_shader。
+    // 特性不支持（queryFeatureSupport(Feature::Meshlets)=false）→ visMeshFailed_
+    // 锁存 + 回落软件光栅（不报 fatal，对拍工具语义）。
+    nvrhi::ShaderHandle          msVisRaster_, psVisRasterMs_;
+    nvrhi::MeshletPipelineHandle meshVisPipeline_;
+    std::uint32_t                meshVisW_ = 0, meshVisH_ = 0;   // 建管线时 fb 尺寸
+    bool                         visMeshFailed_ = false;         // 失败只报一次
+    bool                         visMeshLogged_ = false;         // 首帧正向证据锚（一次）
+    bool ensureVisMeshRaster(nvrhi::IFramebuffer* framebuffer, float viewportW, float viewportH,
+                             std::string& outError);
     // M7.1（S7.1）：材质反解 pass（pulling）。复用 vis 簇资源 + PBR 贴图。
     // M7.2：贴图升级为每材质数组（baseColor t4..t7 / MR t8..t11）+ 材质间接表
     // t12（GPUMaterial[kMaxVisMaterials]）；texture_/mrTexture_ 仍指材质 0 的

@@ -346,6 +346,7 @@ struct Options {
                               // 默认关保 M10.1 probe-viz 点色行为与 s10-probe 基线保形）
     std::string comparePath;  // M10.3：--compare <png>（Q14-2 右半参考图同屏贴片）
     std::string ktx2Path;     // M-RG1：--ktx2 <file>（BC7 原生上传，右半屏同类贴片）
+    bool meshRaster  = false; // M-MS0：--mesh-raster（mesh shader 硬件光栅分支，缺省关）
     bool skyBg       = false; // M10.3：--sky-bg（Q14-4 背景 = 解析天穹，probe 链生效）
     bool cacheVizRadiance = false; // M11.1：--cache-viz-radiance（viz 亮度=出射辐照度）
     bool ssr = false;              // M-WAT0（water 轨）：--ssr（pulling 模式 SSR 反射，
@@ -558,6 +559,7 @@ Options parseArgs(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--ktx2") == 0 && i + 1 < argc) o.ktx2Path = argv[++i];
         if (std::strcmp(argv[i], "--hot-reload") == 0) o.hotReload = true;  // M-EFF1（默认关）
+        if (std::strcmp(argv[i], "--mesh-raster") == 0) o.meshRaster = true;   // M-MS0
     }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
@@ -4630,6 +4632,7 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.shadowHw = o.shadowHw;
         fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
         fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
+        fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
         fp.bloomThreshold = static_cast<float>(o.bloomThreshold);
@@ -7407,6 +7410,7 @@ int runScene(const Options& o) {
         fp.outlineColor[2] = o.outlineColor[2];
         fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
         fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
+        fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
         camera.eyePosition(eye3);

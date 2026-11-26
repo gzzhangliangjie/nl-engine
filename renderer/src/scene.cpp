@@ -2069,6 +2069,23 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!out) outError = std::string("createShader failed for visbuf ") + artifact;
         return out != nullptr;
     };
+    // M-MS0：visbuf_ms.slang 产物带 <src>.<suffix> 全名（visbuf_ms.msvis.*），前缀
+    // 不同，单独一个小 lambda（复用同一读取/建 shader 体，只换拼名）。
+    auto loadVisMsShader = [&](const char* artifact, nvrhi::ShaderType type,
+                               nvrhi::ShaderHandle& out) -> bool {
+        std::vector<std::uint8_t> blob;
+        const std::string path = nl::core::paths::shaderDir() + "/visbuf_ms." + artifact + "." + shaderSuffix;
+        if (!readFileBytes(path.c_str(), blob)) {
+            outError = std::string("failed to load visbuf_ms shader ") + artifact +
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(type).setEntryName("main");
+        out = device->createShader(desc, blob.data(), blob.size());
+        if (!out) outError = std::string("createShader failed for visbuf_ms ") + artifact;
+        return out != nullptr;
+    };
     if (!loadVisShader("vsvisraster", nvrhi::ShaderType::Vertex, vsVisRaster_) ||
         !loadVisShader("psvisraster", nvrhi::ShaderType::Pixel, psVisRaster_) ||
         !loadVisShader("vsvisviz", nvrhi::ShaderType::Vertex, vsVisViz_) ||
@@ -2083,6 +2100,15 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
     hotPsoLink("visbuf.psvisraster", visRasterPSO_);
     hotPsoLink("visbuf.vsvisviz", visVizPSO_);
     hotPsoLink("visbuf.psvisviz", visVizPSO_);
+    // M-MS0：mesh shader 硬件光栅入口（--mesh-raster 才消费）。DXIL 侧 blob =
+    // lib_6_6 库字节码（[shader("mesh")] 导出），DX12 忽略 setEntryName；
+    // SPIR-V 侧入口恒 "main"（slangc 重命名，链路同款口径）。加载失败 = init
+    // 失败（与四个软件路径入口同纪律——产物恒建，blob 缺失是构建链坏了）。
+    // 注：不入 M-EFF1 热更账本（mesh PSO 走 ensureVisMeshRaster 懒建，账本槽位
+    // 表只覆盖 graphics PSO 直链路径；热更 mesh 光栅属后续增量）。
+    if (!loadVisMsShader("msvis", nvrhi::ShaderType::Mesh, msVisRaster_) ||
+        !loadVisMsShader("psvisms", nvrhi::ShaderType::Pixel, psVisRasterMs_))
+        return false;
 
     // VisConstants（visbuf.slang b1，16B）：(width, height, vizMode, unused)。
     // 每帧写一次，volatile CB 避免 frame-in-flight 相互覆盖。
@@ -9450,6 +9476,7 @@ bool Scene::ensureVisbufTargets(nvrhi::IDevice* device, float viewportW, float v
     return true;
 }
 
+<<<<<<< HEAD
 // ---- M-EFF1：shader 热更账本（实现；设计注释见 scene.hpp HotShaderEntry）----
 void Scene::hotShaderRegister(const char* file, nvrhi::ShaderType type, const char* entry,
                               nvrhi::ShaderHandle& slot) {
@@ -9538,6 +9565,38 @@ bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::stri
     }
     outError = "hot reload: unregistered texture (not watched): " + p;
     return false;
+=======
+// M-MS0：mesh shader 硬件光栅管线懒建（--mesh-raster 首帧触发）。绑定布局与
+// visRasterLayout_ 同构（MS 消费 b0/t1..t4/b2，PS 消费 b1/u0），直接复用
+// visRasterSet_。渲染态逐字照抄 visRasterPSO_（CCW 正面 + Back 剔除 + 深度
+// 测试/写入）——两条光栅路径对拍的前提就是除光栅器本体外的全部状态一致。
+// 尺寸变化（窗口 resize）重建：mesh PSO 与 fb 格式锁定，ensureVisbufTargets
+// 同款纪律。Feature::Meshlets 不支持 → 失败锁存 + 回落软件光栅（对拍工具
+// 语义，不 fatal）。
+bool Scene::ensureVisMeshRaster(nvrhi::IFramebuffer* framebuffer, float viewportW, float viewportH,
+                                std::string& outError) {
+    const std::uint32_t w = static_cast<std::uint32_t>(viewportW + 0.5f);
+    const std::uint32_t h = static_cast<std::uint32_t>(viewportH + 0.5f);
+    if (w == 0 || h == 0) { outError = "vis mesh: zero viewport"; return false; }
+    if (meshVisPipeline_ && meshVisW_ == w && meshVisH_ == h) return true;
+    if (!visbufDevice_) { outError = "vis mesh: device not ready"; return false; }
+
+    nvrhi::MeshletPipelineDesc mDesc;
+    mDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+         .setMeshShader(msVisRaster_)
+         .setPixelShader(psVisRasterMs_)
+         .addBindingLayout(visRasterLayout_);
+    mDesc.renderState.rasterState
+        .setFrontCounterClockwise(true)
+        .setFillMode(nvrhi::RasterFillMode::Solid)
+        .setCullMode(nvrhi::RasterCullMode::Back);
+    mDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
+    meshVisPipeline_ = visbufDevice_->createMeshletPipeline(mDesc, framebuffer->getFramebufferInfo());
+    if (!meshVisPipeline_) { outError = "createMeshletPipeline failed for vis raster"; return false; }
+    meshVisW_ = w;
+    meshVisH_ = h;
+    return true;
+>>>>>>> 6d8a3675 (M-MS0: mesh shader hardware raster branch (--mesh-raster, default off))
 }
 
 bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo& info,
@@ -9934,6 +9993,10 @@ void Scene::invalidatePipelines() {
     // vis buffer / 两个 binding set 按视口尺寸懒建，不在这里清。
     visRasterPSO_ = nullptr;
     visVizPSO_ = nullptr;
+    // M-MS0：mesh 光栅管线随 framebuffer 格式重建（懒建闸 keyed by 尺寸，
+    // resize 后必须失效让下一帧按新 fbinfo 重建）。
+    meshVisPipeline_ = nullptr;
+    meshVisW_ = meshVisH_ = 0;
     pipelineSceneBack_ = nullptr;      // M-E1b.0：ECS 场景四套随 resize 一起重建
     pipelineSceneNone_ = nullptr;
     pipelineSceneWireBack_ = nullptr;
@@ -13124,18 +13187,64 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 // (4) 簇光栅：PS 对 u64 做 InterlockedMin，深度测试照旧。
                 // M-PERF1：visRaster pass 计时（--pass-timing 关 = begin 直返 false）。
                 const bool ptVisRaster = passTimers_.begin(cmd, PassTimers::kPassVisRaster);
-                nvrhi::GraphicsState rstate;
-                rstate.setPipeline(visRasterPSO_)
-                      .setFramebuffer(framebuffer)
-                      .addBindingSet(visRasterSet_)
-                      .setIndexBuffer(nvrhi::IndexBufferBinding()
-                          .setBuffer(identityIndex_).setFormat(nvrhi::Format::R32_UINT)
-                          .setOffset(0));
-                rstate.viewport.addViewportAndScissorRect(viewport);
-                rstate.setIndirectParams(indirectArgs_);
-                cmd->setGraphicsState(rstate);
-                noteDraw();  // M-TR0 K1: draw-call counter
-                cmd->drawIndexedIndirect(0, 1);
+                // M-MS0：--mesh-raster 开 = 硬件 mesh shader 光栅分支（与软件路径
+                // 同帧同 vis buffer，对拍口径见 visbuf_ms.slang 头注）。特性不支持
+                // / 管线建败 → visMeshFailed_ 一次锁存回落软件光栅（工具语义，
+                // 不 fatal）。缺省关 = 本分支整块不进，软件路径逐字节保形。
+                bool meshRasterActive = false;
+                if (params.meshRaster && !visMeshFailed_) {
+                    if (!visbufDevice_->queryFeatureSupport(nvrhi::Feature::Meshlets)) {
+                        nl::core::log::deviceError("vis-mesh",
+                            "Feature::Meshlets unsupported on this device; falling back to software raster");
+                        visMeshFailed_ = true;
+                    } else {
+                        std::string meshErr;
+                        if (!ensureVisMeshRaster(framebuffer, viewport.maxX - viewport.minX,
+                                                 viewport.maxY - viewport.minY, meshErr)) {
+                            nl::core::log::deviceError("vis-mesh", meshErr);
+                            visMeshFailed_ = true;
+                        } else {
+                            nvrhi::MeshletState mstate;
+                            mstate.setPipeline(meshVisPipeline_)
+                                  .setFramebuffer(framebuffer)
+                                  .addBindingSet(visRasterSet_);
+                            mstate.viewport.addViewportAndScissorRect(viewport);
+                            cmd->setMeshletState(mstate);
+                            noteDraw();  // M-TR0 K1: draw-call counter
+                            // 每 group = 1 簇（visibleList 身份表，visbuf 路径 frustum
+                            // 恒关 = 全簇全画）。DX12 DispatchMesh 单维上限 65535；
+                            // 簇数超限截断并报警（对拍场景均在限内）。
+                            const std::uint32_t meshGroups =
+                                std::min<std::uint32_t>(clusterCount_, 65535u);
+                            if (clusterCount_ > meshGroups)
+                                nl::core::log::deviceError("vis-mesh",
+                                    "cluster count exceeds 65535 dispatch limit; clamped");
+                            cmd->dispatchMesh(meshGroups, 1, 1);
+                            meshRasterActive = true;
+                            // 正向证据锚（首帧一次）：对拍卡 expectLog 依赖本行。
+                            if (!visMeshLogged_) {
+                                nl::core::log::infoCh("scene", "vis-mesh: hardware mesh raster active (",
+                                                      meshGroups, " groups, ",
+                                                      clusterCount_, " clusters)");
+                                visMeshLogged_ = true;
+                            }
+                        }
+                    }
+                }
+                if (!meshRasterActive) {
+                    nvrhi::GraphicsState rstate;
+                    rstate.setPipeline(visRasterPSO_)
+                          .setFramebuffer(framebuffer)
+                          .addBindingSet(visRasterSet_)
+                          .setIndexBuffer(nvrhi::IndexBufferBinding()
+                              .setBuffer(identityIndex_).setFormat(nvrhi::Format::R32_UINT)
+                              .setOffset(0));
+                    rstate.viewport.addViewportAndScissorRect(viewport);
+                    rstate.setIndirectParams(indirectArgs_);
+                    cmd->setGraphicsState(rstate);
+                    noteDraw();  // M-TR0 K1: draw-call counter
+                    cmd->drawIndexedIndirect(0, 1);
+                }
                 if (ptVisRaster) passTimers_.end(cmd, PassTimers::kPassVisRaster);
 
                 // (5) reference ? 离线参考 : shadow ? compute 直光 : pulling ? 材质反解 : 全屏 viz。
@@ -15292,6 +15401,14 @@ void Scene::shutdown() {
     visW_ = visH_ = 0;
     visRasterPSO_ = nullptr;
     visVizPSO_ = nullptr;
+    // M-MS0：mesh 光栅分支句柄（Scene 新增 GPU 资源必须同步 shutdown 清单——
+    // 漏项 = VK 退出 139 既有实锤）。
+    meshVisPipeline_ = nullptr;
+    msVisRaster_ = nullptr;
+    psVisRasterMs_ = nullptr;
+    visMeshFailed_ = false;
+    visMeshLogged_ = false;
+    meshVisW_ = meshVisH_ = 0;
     visRasterSet_ = nullptr;
     visVizSet_ = nullptr;
     visRasterLayout_ = nullptr;
