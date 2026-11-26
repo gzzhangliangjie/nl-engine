@@ -254,16 +254,19 @@ public:
     // 原样保留，M-PT0 基线零回归）。失败返回 false 且不清 legacy 参数。
     bool loadNfx(const char* path, std::string& outError);
     bool nfxActive() const { return nfxActive_; }
+    const std::string& textureBasename() const { return textureBasename_; }   // M-EFF1.2
     const std::string& nfxName() const { return nfxName_; }
+
+    // M-PT2：nfx 贴图惰性建（textureDirty_ 门控；读 assets/efx/textures/<basename>
+    // → stbi 解码 RGBA → RGBA8_UNORM。失败返回 false，调用方回退软圆盘）。
+    // M-EFF1.2 起提升 public：热重载通道（Scene::hotReloadTexture）重跑本函数
+    // = 重读 png → CPU 缓存更新 → pendingUpload 置位 → 下一帧 draw 原位上传。
+    bool ensureTexture(nvrhi::IDevice* device, std::string& outError);
 
 private:
     // CPU 固定步长模拟（喷泉发射器：发射率/初速锥/重力/寿命曲线全部常数，
     // RNG = pcg(序列号) 确定性流——run-to-run 与跨后端逐位一致）。
     void step(float dt);
-
-    // M-PT2：nfx 贴图惰性建（textureDirty_ 门控；读 assets/efx/textures/<basename>
-    // → stbi 解码 RGBA → RGBA8_UNORM。失败返回 false，调用方回退软圆盘）。
-    bool ensureTexture(nvrhi::IDevice* device, std::string& outError);
 
     static constexpr std::uint32_t kMaxParticles = 4096;
 
@@ -657,6 +660,41 @@ public:
     bool loadKtx2Image(const char* path, std::string& outError);
     void drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                           const nvrhi::Viewport& viewport);
+
+    // ---- M-EFF1：shader 热更（真热更 = 增量依赖 + 原位替换，不重启进程）----
+    // 机制（slangpy HotReload 分工 + w-slang 失败保旧铁律）：
+    //   1. initXxx 建 shader 时 hotShaderRegister 登记（文件 stem <-> 成员槽位），
+    //      同处 hotPsoLink/hotPsoLinkC 挂上依赖 PSO 槽位（地址引用，PSO 可尚未建）。
+    //   2. hotReloadShader(fileStem)：重读字节码 -> createShader（任一步失败 =
+    //      保旧：不动槽位、不动 PSO）-> 覆盖 shader 槽位 -> 依赖 PSO 槽位置 nullptr
+    //      -> 下一帧 ensurePipelines 的 null 懒建段用新 shader 自动重建（与 resize
+    //      重建同一条路径，无需专用 rebuild 闭包）。
+    //   3. 覆盖后被替换的旧 shader 句柄引用计数由仍在用的 PSO 保活（NVRHI 延迟 GC）。
+    //   首批登记 = 有懒建重建路径的链（scene 主链 + visbuf/material resolve）；
+    //   shadow/present 链 PSO 为 init 一次性建（无懒建），待补懒建化后接入。
+    struct HotShaderEntry {
+        std::string  file;      // 字节码 stem（不含 .spv/.dxil），如 "model.vsscene"
+        nvrhi::ShaderType type = nvrhi::ShaderType::Vertex;
+        const char*  entry = nullptr;            // DXIL 入口名（SPIR-V 忽略）
+        nvrhi::ShaderHandle* slot = nullptr;     // shader 成员槽位
+        std::vector<nvrhi::GraphicsPipelineHandle*> gPsoSlots;  // 依赖 PSO（置 null 触发懒建）
+        std::vector<nvrhi::ComputePipelineHandle*>  cPsoSlots;
+    };
+    void hotShaderRegister(const char* file, nvrhi::ShaderType type, const char* entry,
+                           nvrhi::ShaderHandle& slot);
+    void hotPsoLink(const char* file, nvrhi::GraphicsPipelineHandle& pso);
+    void hotPsoLinkC(const char* file, nvrhi::ComputePipelineHandle& pso);
+    // 热重载入口（viewer 经 Renderer::hotReloadTick -> backend 转发）。fileStem 为
+    // 空时遍历重载全部已登记且字节码 mtime 变化的项（watcher 逐文件事件也可）。
+    // 未登记的文件返回 false（outError 说明）——登记面外 = 提示重启（无懒建路径）。
+    bool hotReloadShader(nvrhi::IDevice* device, const char* fileStem, std::string& outError);
+    // M-EFF1.2：png/ktx2 纹理热重载。命中范围（png/ktx2 独立文件加载点全仓仅 2 处）：
+    //   粒子贴图（assets/efx/textures/<basename>，重跑 ensureTexture——CPU 缓存 +
+    //   pendingUpload 模式天然支持原位替换）与 --ktx2 参考图（重跑 loadCompareImage +
+    //   compareSet_ 置 null 触发懒建重建）。glb 内嵌贴图 / sprite builtin atlas 不走
+    //   独立文件，不在监听面。未命中 = 未登记提示。
+    bool hotReloadTexture(nvrhi::IDevice* device, const char* path, std::string& outError);
+    std::vector<HotShaderEntry> hotShaders_;
     // ---- M-RT0（后视镜，--mirror）：sceneMode 下独立半分辨率 RT 二次绘制 + 角落呈现 ----
     // drawMirror：把 sceneBatches_ 用 params.mirrorMvp 再画一遍到 mirrorFb_；在
     // Scene::draw 主 pass 完成后、presentTonemap 之前、同一 cmd list 内调用（§2.8
@@ -1753,6 +1791,7 @@ private:
 
     // ---- M10.3：--compare 右半参考图（Q14-2）----
     nvrhi::TextureHandle         compareTex_;                // stb_image 解码 RGBA8
+    std::string                  comparePath_;               // M-EFF1.2：热重载匹配用
     nvrhi::ShaderHandle          psCompare_;                 // rt.pscompare（fragment）
     nvrhi::SamplerHandle         compareSampler_;            // 独立懒建（不依赖各 init 链）
     nvrhi::GraphicsPipelineHandle comparePSO_;               // 随 framebuffer 信息建

@@ -56,11 +56,11 @@
 
 ## 4. P2 · 工程效率（痛点驱动，非阻塞）
 
-| 序 | 项 | 来源 | 触发条件 | 成本 |
-|---|---|---|---|---|
-| 9 | 资产热重载 + 依赖追踪 | bevy `bevy_asset/src/{processor,server,meta,folder}` | 现在改一个资产要重烘全链 | 3~5d |
-| 10 | C++ 热重载 | Carrot `jet-live`（`Engine.cpp:104~193`） | 改引擎代码必须重启 | 3~5d（Windows 需自研 DLL 热替换） |
-| 11 | mimalloc | Carrot | 低垂果实，换分配器即可 | 0.5d |
+| 序 | 项 | 来源 | 触发条件 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| 9 | 资产热重载 + 依赖追踪 | bevy `bevy_asset/src/{processor,server,meta,folder}` | 现在改一个资产要重烘全链 | 3~5d | ✅ M-EFF1 落码收口（2026-11-27，`3969e0c1`：core hotwatch mtime 轮询+去抖 / shader 账本 12 shader·10 PSO 失败保旧 / 纹理+场景 json+rml 全文档 / cleanobjs；`--hot-reload` 默认关零像素；双后端 ctest 189/189 ×2 + 回归 30 用例 bytes 一致；挂账 traffic-city 场景、shadow/present 链账本） |
+| 10 | C++ 热重载 | Carrot `jet-live`（`Engine.cpp:104~193`） | 改引擎代码必须重启 | 3~5d（Windows 需自研 DLL 热替换） | ✅ 调研收口（2026-11-26 拍板：**不做**——jet-live Windows 死路/Live++ 商业/RCC++ 全仓宏手术/DLL 负收益；C# 层已有 reload-script、用户拍板改投 shader 热更+增量编译依赖洞修复，并入 M-EFF1。报告 `docs/efficiency/EFF2-HOTRELOAD-RESEARCH.md`） |
+| 11 | mimalloc | Carrot | 低垂果实，换分配器即可 | 0.5d | ✅ M-EFF0 落码收口（2026-11-26，v3.7.0 vendor + 全局重载单 TU；双后端 189×2 ctest + 保形 bytes 一致 + 350 帧长跑 + dotnet/SDK 三风险实测；**顺带修掉 master 潜伏真 bug**：collectBones 悬空引用（CRT 布局假绿/mi 布局 SEGV）。纪要 `docs/efficiency/EFF0-MIMALLOC-NOTES.md`。实际成本 >0.5d：ASAN 定位链 + 混树排查） |
 
 > **勘误（2026-11-26）**：本稿初版把「反射驱动 Inspector」列为短板，**错了**。`PropertyPanelPlugin`（`editor/plugin.cpp:909`，M-E10 **DONE 2026-11-14**）已是描述表驱动的通用属性面板——`scene.getProps` 拉表、按 float/int/bool/vec3/color/quat/string 渲染控件、`scene.setProp` 写回，新增组件字段只需引擎侧描述表加一行、面板零改动；C# 侧 `[Prop]` 走 .NET 反射（M-SC10）。C++ 反射层已按 M-SC10 拍板不做，故 bevy_reflect 整条路线不吸收（§1）。
 

@@ -14,6 +14,7 @@
 #include "nl/core/gamepad.hpp"      // M-ABS1：手柄震动（XInput 槽位寻址）
 #include "nl/core/modes.hpp"
 #include "nl/core/ktx2.hpp"  // M-RG1：KTX2 只读解析自检
+#include "nl/core/hotwatch.hpp"  // M-EFF1：资产热重载监听自检
 #include "nl/core/profiler.hpp"    // M-TR0：NL_PROFILE_* 薄封装（OFF 空转）
 #include "nl/core/weather.hpp"     // M-WEA1：天气链（evaluateWeather 纯函数消费）
 #include "nl/core/profiler_memory.hpp"  // M-TR1 K2：进程内存查询（始终可用）
@@ -393,6 +394,7 @@ struct Options {
     std::string pickAt;        // M-I4：--pick-at <px,py>（确定性注入拾取，首帧执行；不依赖真实鼠标）
     std::string dropSim;       // M-I5：--drop-sim <path>（模拟文件拖拽，首帧注入同一消费队列）
     bool rmluiDemo  = false;  // M-UI0：--rmlui-demo（RmlUi UI 层，默认关 = 零扰动）
+    bool hotReload  = false;  // M-EFF1：--hot-reload（资产热重载监听，默认关 = 零监听零扰动）
     bool spriteDemo = false;  // M-SP1：--sprite-demo（世界空间 2D 精灵 demo，默认关 = 零扰动）
     // M-UI0 验收：无头合成点击（A 类旗标缺省关）。--rmlui-click <frame>,<x>,<y>
     // = 第 frame 帧在 (x,y) 按下、frame+1 释放——走 RmlUi 完整 ProcessMouseButton
@@ -552,8 +554,10 @@ Options parseArgs(int argc, char** argv) {
     Options o;
     // M-RG1：--ktx2 独立预扫（主梯子 + 输入预扫环均已贴 MSVC C1061 嵌套上限，
     // 新旗标用单独循环取参，不碰任何既有 else-if 链）。
+    // M-EFF1：--hot-reload 同款独立预扫（两次实测并入链内即爆 C1061(1136)）。
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--ktx2") == 0 && i + 1 < argc) o.ktx2Path = argv[++i];
+        if (std::strcmp(argv[i], "--hot-reload") == 0) o.hotReload = true;  // M-EFF1（默认关）
     }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
@@ -1176,6 +1180,8 @@ int runSelfTest() {
     check(nl::core::modeSelfTest(), "view mode dispatcher (normal + cluster + lod + dag-top)");
     check(nl::core::ktx2::selfTest(),
           "M-RG1 KTX2: BC7 header + level index + negative cases");
+    check(nl::core::hotwatch::Watcher::selfTest(),
+          "M-EFF1 hotwatch: register/poll/debounce/remove lifecycle");
 
     const auto st = nl::renderer::status();
     std::cout << "  backend: " << st.backend << " (configured, no vendor SDK)\n"
@@ -3203,6 +3209,11 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
     }
+    // M-EFF1：--hot-reload（默认关）。监听 shader 字节码 + scene json（若有值）。
+    if (o.hotReload) renderer->enableHotReload(o.scenePath.c_str());
+    if (o.hotReload && !o.ktx2Path.empty()) {
+        renderer->addHotWatchTexture(o.ktx2Path.c_str());   // M-EFF1.2：参考图热更
+    }
 
     // M-ASG1 §1：--prim-mode idx:mode 逐 prim 着色模式覆盖（模型加载后一次下发；
     // 下标 = prim 批次序，未列出的 prim 跟随全局 --shading）。
@@ -4232,6 +4243,12 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         NL_PROFILE_ZONE("viewer.frame");   // M-TR0：整帧 zone
         window.pollEvents();
         edEmbed.pump();   // M-E2：编辑器 RPC 泵（未连接时空操作）
+        // M-EFF1：资产热重载轮询（--hot-reload 默认关 = 空操作）。
+        if (o.hotReload) {
+            renderer->hotReloadTick(
+                std::chrono::duration<double, std::milli>(
+                    clock::now().time_since_epoch()).count());
+        }
         syncCameraToCVar();   // M-C2：相机实际值回写 cam.fov/cam.dist（滚轮 zoom / reset 后不陈旧）
         // M-C1：` 边沿切换控制台；ESC 开着控制台时先收控制台，再退出
         if (window.keyPressed(nl::core::Key::Grave)) {
@@ -6250,6 +6267,11 @@ int runScene(const Options& o) {
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
     }
+    // M-EFF1：--hot-reload（默认关）。监听 shader 字节码 + 当前场景文件。
+    if (o.hotReload) renderer->enableHotReload(scenePath.c_str());
+    if (o.hotReload && !o.ktx2Path.empty()) {
+        renderer->addHotWatchTexture(o.ktx2Path.c_str());   // M-EFF1.2：参考图热更
+    }
     const std::string sceneName =
         std::filesystem::path(scenePath).filename().string();
     // M-E7（Q-E7-1 拍板 A）：preview 场景内建一盏方向灯（JSON 不放灯——psScene 的
@@ -6491,6 +6513,76 @@ int runScene(const Options& o) {
         nl::core::log::infoCh("viewer", "ecs scene rebuilt: ", objects.size(),
                             " objects ", lights.size(), " lights (frame-boundary rebuild)");
         return true;
+    };
+
+    // ---- M-EFF1.3：场景 json 热重载（Scene 事件帧边界消费，主循环调 consumeHotSceneReload）----
+    // World::deserialise 内部 = 结构校验 + 清空重建：version/nextID 校验失败发生在
+    // 清空**之前**（保旧）；语法错误在解析 doc 时拦截（保旧）。已知限制：语义错
+    // 中途失败 = 半新（可接受——改坏 json 本就是要修的状态，log 显式报错）。
+    // traffic-city 场景不重建（路网/交通系统重挂不在本轮范围，提示重启）。
+    // 灯/模型重收集 + loadEcsScene（M-SC7 可重入）+ interp 重置走 rebuild* 现成通道。
+    auto reloadWorldFromJson = [&]() -> bool {
+        if (trafficCity) {
+            nl::core::log::warnCh("viewer",
+                                 "hot reload: traffic-city scene change needs restart (not supported)");
+            return false;
+        }
+        std::ifstream f(scenePath, std::ios::binary);
+        if (!f) {
+            nl::core::log::errorCh("viewer", "hot reload: cannot open ", scenePath);
+            return false;
+        }
+        nlohmann::json doc;
+        try {
+            f >> doc;
+        } catch (const nlohmann::json::exception& ex) {
+            nl::core::log::errorCh("viewer", "hot reload: malformed json (kept old scene): ",
+                                 ex.what());
+            return false;
+        }
+        std::string derr;
+        bool ok = false;
+        try {
+            ok = world.deserialise(doc, derr);
+        } catch (const std::exception& ex) {
+            nl::core::log::errorCh("viewer", "hot reload: deserialise threw: ", ex.what());
+            return false;
+        }
+        if (!ok) {
+            nl::core::log::errorCh("viewer", "hot reload: deserialise rejected: ", derr);
+            return false;
+        }
+        if (doc.contains("ambient") && doc["ambient"].is_number())
+            ambient = doc["ambient"].get<float>();
+        // --preview-model 覆写重跑（与初始段同口径；失败不终止热更，仅报错）。
+        if (!o.previewModel.empty()) {
+            const std::string want = o.previewModel;
+            auto ent = world.findEntityByName("preview-model");
+            if (!ent) {
+                nl::core::log::errorCh("viewer",
+                                     "hot reload: --preview-model entity missing");
+            } else {
+                auto* model = world.getComponent<nl::scene::ModelComponent>(ent->id);
+                if (!model) {
+                    nl::core::log::errorCh("viewer",
+                                         "hot reload: preview-model has no Model component");
+                } else if (want.size() < 5 ||
+                           want.compare(want.size() - 4, 4, ".glb") != 0) {
+                    nl::core::log::errorCh("viewer", "hot reload: preview-model '",
+                                         want.c_str(), "' rejected by whitelist (.glb)");
+                } else {
+                    model->meshFile = want;
+                }
+            }
+        }
+        // demo 系统重注册（deserialise 清空 systems_；SpinSystem/ReadCountSystem
+        // 为函数局部类，同作用域可见）。
+        if (ticking && !trafficCity) {
+            world.registerSystem(std::make_unique<SpinSystem>(world));
+            world.registerSystem(std::make_unique<ReadCountSystem>(world));
+        }
+        rebuildLightsFromWorld();
+        return rebuildSceneObjects();
     };
 
 
@@ -6842,6 +6934,16 @@ int runScene(const Options& o) {
         NL_PROFILE_ZONE("viewer.frame");   // M-TR0：整帧 zone
         window.pollEvents();
         edEmbed.pump();   // M-E2：编辑器 RPC 泵（未连接时空操作）
+        // M-EFF1：资产热重载轮询（--hot-reload 默认关 = 空操作）。
+        if (o.hotReload) {
+            renderer->hotReloadTick(
+                std::chrono::duration<double, std::milli>(
+                    clock::now().time_since_epoch()).count());
+        }
+        // M-EFF1.3：场景 json 热重载消费（帧边界；失败保旧，log 显式报错）。
+        if (renderer->consumeHotSceneReload()) {
+            (void)reloadWorldFromJson();
+        }
         if (window.keyPressed(nl::core::Key::F10)) {   // M-I3：指针锁定切换（Esc=退出约定让位，§7.3 留痕）
             const bool nowCap = !window.mouseCaptured();
             window.setMouseCaptured(nowCap);
@@ -7599,6 +7701,8 @@ void printUsage() {
               << "  viewer.exe                         textured Suzanne + ImGui HUD; drag=orbit, wheel=zoom\n"
               << "                                     C=culling, V=wireframe, N=shading, R=reset, SPACE=clear, F12=PNG, ESC=quit\n"
               << "  viewer.exe --selftest              headless checks\n"
+              << "  viewer.exe --hot-reload            M-EFF1: asset hot-reload watching (shader bytecode +\n"
+              << "                                     scene json; default off = zero watching)\n"
               << "  viewer.exe --editor-bridge         connect external editor at 127.0.0.1:29110;\n"
               << "                                     window gets embedded via SetParent (M-E2);\n"
               << "                                     no editor running -> standalone (graceful)\n"

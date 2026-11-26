@@ -367,6 +367,15 @@ public:
         return scene_.loadKtx2Image(path, outError);
     }
 
+    // M-EFF1：shader 热重载（转发 scene_.hotReloadShader，失败保旧）。
+    bool hotReloadShader(const char* fileStem, std::string& outError) override {
+        return scene_.hotReloadShader(nvrhiDevice_, fileStem, outError);
+    }
+
+    bool hotReloadTexture(const char* path, std::string& outError) override {
+        return scene_.hotReloadTexture(nvrhiDevice_, path, outError);
+    }
+
     bool renderFrame(ClearColor color, const FrameParams& frame,
                      const char* screenshotPath, HudFrame* hud, RmlUiFrame* rml,
                      Sprite2DFrame* sprite2d,
