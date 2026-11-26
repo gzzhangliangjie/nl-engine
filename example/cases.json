@@ -17065,6 +17065,81 @@
     "script": "example/ms-m0/run.bat hw-cluster"
    }
   ]
+ },
+ {
+  "id": "ltc-m0",
+  "label": "M-LTC0",
+  "name": "LTC 矩形面光（M-LTC0）",
+  "tag": "ltc-m0",
+  "date": "2026-11-26",
+  "summary": "M-LTC0（渲染轨 P1 任务 B）：g_lights 扩面光 type=2（--rect-light 测试旗标，缺省关），psScene 走 Heitz 2016 LTC 矩形光解析积分（Frostbite/three.js 向量 form factor 口径：closed-loop Σ cross(v1,v2)·θ/sinθ 有理近似 + LTC_ClippedSphereFormFactor 解析地平线补偿 + 单面光背面剔除；无多边形裁剪）。LUT = 官方 selfshadow ltc.inc tabM/tabMagnitude 全量 4096 表项（tools/ltc_gen.py 生成 renderer/src/ltc_lut_data.hpp，CPU 一次性上传 StructuredBuffer t10，192KB 超 DXBC 常量上限故不走 shader static const）；漫反射 = 单位阵精确 Lambert form factor（能量可被 path tracer 对拍），镜面 = tabM 拟合阵 × tabMagnitude × Schlick F（VENDOR 数据无 tabMagFresn，N·V 五次方近似为已声明口径）。b3 RectLightConstants volatile 恒绑定（4 float4 = 64B，dxc dumpbin 实测），无面光场景写全 0 = 分支死码保形。rect 卡 = 纯矩形面光（无实体灯），point 卡 = 等位点光对照（证明旗标真实改变画面，不只打日志）。",
+  "exe": {
+   "dx12": "build/dx12/viewer.exe",
+   "vulkan": "build/vulkan/viewer.exe"
+  },
+  "cases": [
+   {
+    "id": "ltc-rect",
+    "name": "矩形面光（--rect-light，LTC 解析积分，无实体灯）",
+    "kind": "pair",
+    "note": "正向证据锚：--rect-light injected（viewer 装载）+ ltc: rect light active（b3 快照）双锚；跨后端 bytes 逐字节一致（verify.py）。缺省面光：原点上方 4m、2x2、朝下、暖白 8 强度。",
+    "baselines": {
+     "dx12": "example/ltc-m0/shot-rect-DX12.png",
+     "vulkan": "example/ltc-m0/shot-rect-VULKAN.png"
+    },
+    "args": [
+     "--scene",
+     "{root}/example/ltc-m0/ltc-rect.scene",
+     "--rect-light",
+     "--no-hud",
+     "--screenshot",
+     "{out}",
+     "--frames",
+     "8",
+     "--size",
+     "960x540",
+     "--yaw",
+     "12",
+     "--pitch",
+     "9",
+     "--dist",
+     "18"
+    ],
+    "expectLog": "ltc: rect light active",
+    "command": "viewer.exe --scene {root}/example/ltc-m0/ltc-rect.scene --rect-light --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --dist 18",
+    "script": "example/ltc-m0/run.bat"
+   },
+   {
+    "id": "ltc-point",
+    "name": "等位点光对照（同几何同强度，无 --rect-light）",
+    "kind": "pair",
+    "note": "点光径向衰减对照卡：rect != point bytes（verify.py 第 2 判据）证明 --rect-light 真实进入 shading 分支而非仅日志。点光 (0,4,0) intensity 8 range 12 与面光同位同色同强度。",
+    "baselines": {
+     "dx12": "example/ltc-m0/shot-point-DX12.png",
+     "vulkan": "example/ltc-m0/shot-point-VULKAN.png"
+    },
+    "args": [
+     "--scene",
+     "{root}/example/ltc-m0/ltc-point.scene",
+     "--no-hud",
+     "--screenshot",
+     "{out}",
+     "--frames",
+     "8",
+     "--size",
+     "960x540",
+     "--yaw",
+     "12",
+     "--pitch",
+     "9",
+     "--dist",
+     "18"
+    ],
+    "expectLog": "1 lights (1 point)",
+    "command": "viewer.exe --scene {root}/example/ltc-m0/ltc-point.scene --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --dist 18",
+    "script": "example/ltc-m0/run.bat"
+   }
+  ]
  }
- ]
+]
 }

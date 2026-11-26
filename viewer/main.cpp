@@ -347,6 +347,7 @@ struct Options {
     std::string comparePath;  // M10.3：--compare <png>（Q14-2 右半参考图同屏贴片）
     std::string ktx2Path;     // M-RG1：--ktx2 <file>（BC7 原生上传，右半屏同类贴片）
     bool meshRaster  = false; // M-MS0：--mesh-raster（mesh shader 硬件光栅分支，缺省关）
+    bool rectLight   = false; // M-LTC0：--rect-light（ECS 场景追加测试矩形面光，缺省关）
     bool skyBg       = false; // M10.3：--sky-bg（Q14-4 背景 = 解析天穹，probe 链生效）
     bool cacheVizRadiance = false; // M11.1：--cache-viz-radiance（viz 亮度=出射辐照度）
     bool ssr = false;              // M-WAT0（water 轨）：--ssr（pulling 模式 SSR 反射，
@@ -560,6 +561,7 @@ Options parseArgs(int argc, char** argv) {
         if (std::strcmp(argv[i], "--ktx2") == 0 && i + 1 < argc) o.ktx2Path = argv[++i];
         if (std::strcmp(argv[i], "--hot-reload") == 0) o.hotReload = true;  // M-EFF1（默认关）
         if (std::strcmp(argv[i], "--mesh-raster") == 0) o.meshRaster = true;   // M-MS0
+        if (std::strcmp(argv[i], "--rect-light") == 0) o.rectLight = true;     // M-LTC0
     }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
@@ -6291,6 +6293,23 @@ int runScene(const Options& o) {
         lightIds.push_back(nl::scene::kInvalidEntity);   // M-E9：key 非实体灯
         nl::core::log::infoCh("viewer", "preview: built-in key light injected (light.* cvar driven)");
     }
+    // M-LTC0：--rect-light 测试矩形面光（type=2）——追加到灯集尾（不覆盖场景灯）。
+    // 缺省口径：原点上方 4m、2×2 面、朝下（right×up = -Y 被照侧）、暖白 8 强度。
+    // 仅 shadeScenePBR 消费（toon 场景忽略）；updateEcsLights 每帧重打包会经
+    // updateLights 同步 b3 快照（scene.cpp packRectLightCB）。
+    if (o.rectLight) {
+        nl::renderer::SceneLightDesc rect{};
+        rect.type = 2;
+        rect.position[0] = 0.0f; rect.position[1] = 4.0f; rect.position[2] = 0.0f;
+        rect.color[0] = 1.0f; rect.color[1] = 0.95f; rect.color[2] = 0.85f;
+        rect.intensity = 8.0f;
+        rect.rectRight[0] = 1.0f; rect.rectRight[1] = 0.0f; rect.rectRight[2] = 0.0f;
+        rect.rectUp[0] = 0.0f; rect.rectUp[1] = 0.0f; rect.rectUp[2] = 1.0f;
+        rect.rectHalfW = 2.0f; rect.rectHalfH = 2.0f;
+        lights.push_back(rect);
+        lightIds.push_back(nl::scene::kInvalidEntity);
+        nl::core::log::infoCh("viewer", "--rect-light: test rect light injected (type=2)");
+    }
     // 机器出口（run.bat findstr 断言）：对象数 / 灯数（含点光计数）/ ambient 一行。
     std::uint32_t pointLights = 0;
     for (const auto& l : lights) if (l.type == 1) ++pointLights;
@@ -6433,6 +6452,20 @@ int runScene(const Options& o) {
             key.intensity = 2.2f;
             key.type = 0;
             lights.push_back(key);
+            lightIds.push_back(nl::scene::kInvalidEntity);
+        }
+        // M-LTC0：rebuild 路径同步 --rect-light 注入（语义同初始收集段尾，
+        // 否则编辑 RPC 触发灯集重建会静默丢测试面光）。
+        if (o.rectLight) {
+            nl::renderer::SceneLightDesc rect{};
+            rect.type = 2;
+            rect.position[0] = 0.0f; rect.position[1] = 4.0f; rect.position[2] = 0.0f;
+            rect.color[0] = 1.0f; rect.color[1] = 0.95f; rect.color[2] = 0.85f;
+            rect.intensity = 8.0f;
+            rect.rectRight[0] = 1.0f; rect.rectRight[1] = 0.0f; rect.rectRight[2] = 0.0f;
+            rect.rectUp[0] = 0.0f; rect.rectUp[1] = 0.0f; rect.rectUp[2] = 1.0f;
+            rect.rectHalfW = 2.0f; rect.rectHalfH = 2.0f;
+            lights.push_back(rect);
             lightIds.push_back(nl::scene::kInvalidEntity);
         }
     };

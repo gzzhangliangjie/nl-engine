@@ -1,0 +1,26 @@
+[nl:info] window created 960x540 | no GL context | drag=orbit, wheel=zoom, C=cull, R=reset, ESC=quit
+[renderer-create] nameOk -> creating backend
+[renderer-create] backend created
+[renderer-create] calling backend->init sceneMode=1 pulling=0 model=<null>
+[nl:info|renderer] rt extensions enabled: acceleration_structure+ray_query+buffer_device_address
+[nl:info|renderer] features: rayQuery=1 shaderInt64Atomics=1 indirectDraw=1
+[nl:info|renderer] HUD ready: ImGui 1.91.9 | font atlas 512x64 | shader=spv
+[nl:info|renderer] device ready: NVIDIA GeForce RTX 4060 Laptop GPU | NVRHI validation (Vulkan, no VVL, zero vendor SDK) | swapchain 960x540
+[renderer-create] backend->init OK
+[nl:info|viewer] --rect-light: test rect light injected (type=2)
+[nl:info|viewer] ecs scene: 7 objects | 1 lights (0 point) | ambient 0.05
+[nl:info|scene] ltc: rect light active (center=0,4,0 | halfW=2 halfH=2 | intensity=8)
+[nl:info|scene] cityblas: 1 batch BLAS built (ray-traceable city)
+[nl:info|scene] citytlas: built once | instances=7
+[nl:info|scene] ecs scene ready: ltc-rect.scene | objects=7 lights=1 ambient=0.05 shadowLights=0 | batches=1 normalBatches=0 | triangles=3936 | shader=spv
+[nl:info|viewer] tick groups: PrePhysics->PostPhysics->PostUpdateWork (registered=3)
+[nl:info|viewer] backend: vulkan | NVIDIA GeForce RTX 4060 Laptop GPU
+[nl:info|viewer] mode: scene | objects=7 triangles=3936 model=ltc-rect.scene | HUD: off | case: ESC=quit, F12=PNG
+[nl:info|viewer] screenshot mode: 8 frames -> E:\UE_STUDY_2026\nl-engine-render-p1\example\ltc-m0\shot-rect-VULKAN.png
+[nl:info|viewer] sceneChanged notify: connected=0
+[nl:info|scene] t0: offscreen HDR scene targets ready (raster path)
+[nl:info|renderer] gpu timer resolved [frame]: 0.0712 ms (first successful NVRHI timestamp query)
+[nl:info|viewer] screenshot written: E:\UE_STUDY_2026\nl-engine-render-p1\example\ltc-m0\shot-rect-VULKAN.png
+[nl:info|viewer] shutdown ok (frames=8 screenshots=1 deviceErrors=0)
+[nl:info|viewer] frame timing: avg 36.4676 ms  max 281.017 ms  over 8 frames (unthrottled)
+[nl:info] window destroyed

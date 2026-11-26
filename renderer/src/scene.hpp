@@ -1143,6 +1143,15 @@ private:
     nvrhi::ShaderHandle        psSceneBlend_;
     nvrhi::BufferHandle        sceneLights_;      // StructuredBuffer<float4>，1+2/灯
                                                   //（[0]=(lightCount,ambient,1/ΣI,0)）
+    // M-LTC0：矩形面光（type=2，--rect-light）。b3 volatile CB（4 float4，恒
+    // 绑定，无面光时写全 0 = 分支死码）+ t10 LTC LUT（initScene 一次性上传，
+    // 4096 表项 × 3 float4 = 192KB，renderer/src/ltc_lut_data.hpp 生成物）。
+    // 恒建恒绑（t7/t8 恒绑定纪律）；GPU 对象进 shutdown 清单（VK 退出 139 纪律）。
+    nvrhi::BufferHandle        rectLightCB_;
+    nvrhi::BufferHandle        ltcLutBuf_;
+    bool                       hasRectLight_ = false;
+    float                      rectCbData_[16] = {};   // b3 内容快照（updateLights 重填）
+    bool                       ltcLutSRV_ = false;     // 跟踪态跨列表不持久（sceneLightsSRV_ 同款）
     nvrhi::InputLayoutHandle   sceneInputLayout_;
     nvrhi::BindingLayoutHandle sceneBindingLayout_;   // 单 layout：t0+s0+b0+t5+t6（§2.7）
     // 每 mesh 一个批次（同一 meshFile 的所有实例共享 VB/IB/贴图/BindingSet）。

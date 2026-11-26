@@ -615,6 +615,13 @@ struct SceneLightDesc {
     // M-ASG1 §2：光照组（0=场景 / 1=角色…；物体经逐实例属性表按组取灯，
     // 缺省 0 = 全场景共用，与旧布局逐字节一致——值不变只挪位置）。
     int   group       = 0;
+    // M-LTC0 尾部追加：矩形面光（type=2）专属几何。right/up 为单位轴（forward
+    // = right×up 指向被照侧），halfW/halfH 半宽/半高；非矩形光忽略。POD 尾部
+    // 追加（M-E1b.2 同款）：既有 `SceneLightDesc l{}` 零初始化不受影响。
+    float rectRight[3] = {1.0f, 0.0f, 0.0f};
+    float rectUp[3]    = {0.0f, 0.0f, 1.0f};
+    float rectHalfW    = 2.0f;
+    float rectHalfH    = 2.0f;
 };
 
 // 真拆多资产（2026-11-23 用户拍板「不搞中间方案」）：渲染器原生并列注册多条

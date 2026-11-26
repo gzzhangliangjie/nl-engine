@@ -549,6 +549,28 @@ StructuredBuffer<uint>   g_objAttrs     : register(t9);
 // 互不干扰）。整数 Load 无采样器状态，双后端逐位一致（M-ASG0 同款纪律）。
 Texture2D<float4> g_toonRampScene : register(t8);
 
+// ----------------------------------------------------------------------------
+// M-LTC0：矩形面光（--rect-light 测试旗标；type=2）。仅 shadeScenePBR 引用，
+// 其余入口不碰 → 编译产物无该槽（t5/t6 per-entry 纪律同款）。
+//   b3 = RectLightConstants（4 float4，volatile 恒绑定——t7/t8 恒绑定纪律）：
+//        [0]=(center.xyz, intensity) [1]=(right.xyz, halfW)
+//        [2]=(up.xyz, halfH)         [3]=(color.rgb, 0)
+//        灯朝向 = right×up（指向被照侧）；角点 CCW：c0=-R-U c1=+R-U c2=+R+U c3=-R+U。
+//   t10 = LTC LUT（CPU 从官方 ltc.inc 上传，renderer/src/ltc_lut_data.hpp）：
+//        每表项 3 float4：row0=(m0..m3) row1=(m4..m7) row2=(m8, magnitude, 0,0)，
+//        m[0..8]=glm::mat3 列主序（tabM 语义 = M^-1，Heitz demo 口径直接乘顶点），
+//        索引 = ia + it*64（a=alpha 维最快）。最近邻取整（双后端逐位一致，§2.8）。
+// ----------------------------------------------------------------------------
+cbuffer RectLightConstants : register(b3)
+{
+    float4 g_rectPosI;    // xyz=center(world), w=intensity
+    float4 g_rectRight;   // xyz=right axis (unit), w=halfWidth
+    float4 g_rectUp;      // xyz=up axis (unit), w=halfHeight
+    float4 g_rectColor;   // rgb=color, w=unused
+}
+
+StructuredBuffer<float4> g_ltcLut : register(t10);
+
 struct VSInputScene
 {
     float3 position : POSITION;
@@ -767,6 +789,94 @@ float4 shadeToonScene(PSInputScene input, uint objGroup)
     return float4(encoded, 1.0f);
 }
 
+// ----------------------------------------------------------------------------
+// M-LTC0：矩形面光解析积分（Heitz 2016 "Linearly Transformed Cosines"，
+// Frostbite/three.js 向量 form factor 口径——无多边形裁剪，解析式地平线补偿）。
+// 数据溯源：thirdparty/ltc-format/VENDOR.md（官方 fitLTC tabM/tabMagnitude）。
+// 口径与实现要点：
+//   * 边积分 = closed-loop Σ cross(v1,v2)·(θ/sinθ)，θ/sinθ 用论文补充材料的
+//     有理多项式近似（three.js LTC_EdgeVectorFormFactor 同式，避免 acos 分支）；
+//   * 地平线补偿 = max((|f|²+f.z)/(|f|+1), 0)（LTC_ClippedSphereFormFactor，
+//     "Real-Time Area Lighting" p.102）；
+//   * 背面剔除：lightNormal= cross(c1-c0, c3-c0)，dot 与片元位置 < 0 → 0
+//     （单面光，CCW 角点；twoSided 不做——M-LTC0 范围外）；
+//   * 漫反射 = 单位阵（Lambert 精确 form factor，能量可被 path tracer 对拍）；
+//   * 镜面 = tabM 拟合阵（LUT 最近邻）× tabMagnitude × Schlick F（VENDOR 数据
+//     无 tabMagFresn，Fresnel 用 N·V 五次方近似——M-LTC0 已声明口径）；
+//   * T2 镜像不改变标量结果仅当边积分闭合环 Σcross 与地平线补偿符号一致——
+//     这里按 Heitz demo 口径 T2 = cross(N, T1)（未镜像），角点 CCW 配套。
+// ----------------------------------------------------------------------------
+float3 ltcEdgeFormFactor(float3 v1, float3 v2)
+{
+    const float x = dot(v1, v2);
+    const float y = abs(x);
+    const float a = 0.8543985f + (0.4965155f + 0.0145206f * y) * y;
+    const float b = 3.4175940f + (4.1616724f + y) * y;
+    const float v = a / b;
+    const float thetaSinTheta =
+        (x > 0.0f) ? v : (0.5f * rsqrt(max(1.0f - x * x, 1e-7f)) - v);
+    return cross(v1, v2) * thetaSinTheta;
+}
+
+// 单次求值：mInv 拟合阵 + magnitude 标量（漫反射传 identity/1.0f）。
+// 返回 form factor × magnitude（标量 irradiance 项，未乘灯色/BRDF 系数）。
+float ltcRectFormFactor(float3x3 mInv, float mag, float3 n, float3 v, float3 p)
+{
+    // 角点（CB 口径：right/up 已含半宽/半高缩放前的单位轴，此处乘半宽）
+    const float3 cR = g_rectRight.xyz * g_rectRight.w;
+    const float3 cU = g_rectUp.xyz * g_rectUp.w;
+    const float3 C  = g_rectPosI.xyz;
+    const float3 c0 = C - cR - cU;
+    const float3 c1 = C + cR - cU;
+    const float3 c2 = C + cR + cU;
+    const float3 c3 = C - cR + cU;
+    // 背面剔除（单面光）：dot(lightNormal, P - c0) < 0 → 零贡献
+    const float3 ln = cross(c1 - c0, c3 - c0);
+    if (dot(ln, p - c0) < 0.0f)
+        return 0.0f;
+
+    // N 空间基（Heitz demo 口径，未镜像 T2）
+    const float3 T1 = normalize(v - n * dot(n, v));
+    const float3 T2 = cross(n, T1);
+    // Slang float3x3 三参构造 = 行主序：行 = T1/T2/n，即 d→(T1·d, T2·d, n·d)
+    const float3x3 toN = float3x3(T1, T2, n);
+    const float3x3 mat = mul(mInv, toN);
+
+    float3 f = float3(0.0f, 0.0f, 0.0f);
+    const float3 corners[4] = { c0, c1, c2, c3 };
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const float3 a = normalize(mul(mat, corners[k] - p));
+        const float3 b = normalize(mul(mat, corners[(k + 1u) & 3u] - p));
+        f += ltcEdgeFormFactor(a, b);
+    }
+    const float l = length(f);
+    return max((l * l + f.z) / (l + 1.0f), 0.0f) * mag;
+}
+
+// LUT 取数 + 矩阵重建：索引 = ia + it*64（a=alpha 维最快）；最近邻取整。
+// row0..row2 → float3x3：m[0..8] 列主序 → 行主序构造 row=(m0,m3,m6)/(m1,m4,m7)/
+// (m2,m5,m8)。magnitude 在 row2.y。
+void ltcFetchFit(float alpha, float3 n, float3 v,
+                 out float3x3 mInv, out float mag)
+{
+    const float dotNV = saturate(dot(n, v));
+    const float a = sqrt(saturate(alpha));            // LUT 参数化 a = sqrt(alpha)
+    const float t = sqrt(1.0f - dotNV);               // LUT 参数化 t = sqrt(1-cosTheta)
+    const uint ia = clamp(uint(a * 63.0f + 0.5f), 0u, 63u);
+    const uint it = clamp(uint(t * 63.0f + 0.5f), 0u, 63u);
+    const uint e = ia + it * 64u;
+    const float4 r0 = g_ltcLut[e * 3u + 0u];
+    const float4 r1 = g_ltcLut[e * 3u + 1u];
+    const float4 r2 = g_ltcLut[e * 3u + 2u];
+    mInv = float3x3(
+        float3(r0.x, r0.w, r1.z),
+        float3(r0.y, r1.x, r1.w),
+        float3(r0.z, r1.y, r2.x));
+    mag = r2.y;
+}
+
 // G8 足球：psScene 的 PBR 共享主体。alpha 透传 base.a（UNORM 直读，通道原样）
 // ——由两个 SV_Target 入口分别消费：psScene 强制 1.0f（历史基线保形），
 // psSceneBlend 原样透出（SrcAlpha/InvSrcAlpha 混合）。
@@ -842,6 +952,25 @@ float4 shadeScenePBR(PSInputScene input)
         float NdotL;
         float3 radiance;
         float shadowFactor = 1.0f;   // M-E1b.4：方向灯分支可改写；点光恒 1。
+        if (color.w > 1.5f)   // M-LTC0：矩形面光（type=2，--rect-light 测试旗标）
+        {
+            // 漫反射 = 单位阵精确 Lambert form factor；镜面 = LUT 拟合阵 ×
+            // magnitude × Schlick F（口径见 ltcRectFormFactor 段注释）。
+            // 累加沿用点光「绝对强度独立累加」结构（不进方向灯 1/ΣI 归一化）。
+            float3x3 mInv; float mag;
+            ltcFetchFit(roughness, n, v, mInv, mag);
+            const float3x3 identity3 =
+                float3x3(float3(1.0f, 0.0f, 0.0f),
+                         float3(0.0f, 1.0f, 0.0f),
+                         float3(0.0f, 0.0f, 1.0f));
+            const float diffF = ltcRectFormFactor(identity3, 1.0f, n, v, input.worldPos);
+            const float specF = ltcRectFormFactor(mInv, mag, n, v, input.worldPos);
+            const float NdotV = saturate(dot(n, v));
+            const float3 F = F0 + (1.0f - F0) * pow(1.0f - NdotV, 5.0f);
+            const float3 radianceRect = color.rgb * dirInt.w;
+            Lo_point += radianceRect * (cDiff * (diffF * (1.0f / kPi)) + F * specF);
+            continue;
+        }
         if (color.w > 0.5f)   // 点光
         {
             // M-E1b.2 同款 UE DeferredLightingCommon.ush:480-486 实读口径：

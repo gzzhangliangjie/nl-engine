@@ -7,6 +7,7 @@
 #include "nl/core/mesh_io.hpp"     // M1.0：glTF 解析抽到 core，与 nanite-tools 共用
 #include "nl/core/meshlet_io.hpp"  // M1.3：cluster 场景吃 .nmesh 资产
 #include "nl/core/ktx2.hpp"        // M-RG1：KTX2 只读解析（原生 BC7 上传）
+#include "ltc_lut_data.hpp"        // M-LTC0：官方 Heitz 2016 LUT（tools/ltc_gen.py 生成）
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件原为语义复制点）
 #include "json.hpp"                // M-PT1：.nfx v1 解析（vendored nlohmann，与 core 同源）
 
@@ -11291,6 +11292,31 @@ void Scene::pollVsmHud(HudFrame* hud) const {
     hud->vsmDebug.lineCount = n;
 }
 
+// M-LTC0：首个矩形面光（type=2）→ b3 RectLightConstants 快照（4 float4：
+// [0]=(center.xyz, intensity) [1]=(rightUnit.xyz, halfW) [2]=(upUnit.xyz, halfH)
+// [3]=(color.rgb, 0)）。axis 轴防御性归一化（shader 口径 = 单位轴 × 半宽）。
+// 返回是否有面光；无面光时 cb 全 0（shader 分支死码，恒绑定纪律）。
+static bool packRectLightCB(const SceneLightDesc* lights, std::uint32_t lightCount,
+                            float* cb) {
+    for (int k = 0; k < 16; ++k) cb[k] = 0.0f;
+    for (std::uint32_t i = 0; i < lightCount; ++i) {
+        if (lights[i].type != 2) continue;
+        auto norm3 = [](const float* a, float* o) {
+            const float len = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            if (len > 1e-8f) { o[0] = a[0] / len; o[1] = a[1] / len; o[2] = a[2] / len; }
+            else { o[0] = 1.0f; o[1] = 0.0f; o[2] = 0.0f; }   // 零轴兜底 = +X
+        };
+        cb[0] = lights[i].position[0]; cb[1] = lights[i].position[1];
+        cb[2] = lights[i].position[2]; cb[3] = lights[i].intensity;
+        norm3(lights[i].rectRight, cb + 4); cb[7] = lights[i].rectHalfW;
+        norm3(lights[i].rectUp, cb + 8);    cb[11] = lights[i].rectHalfH;
+        cb[12] = lights[i].color[0]; cb[13] = lights[i].color[1];
+        cb[14] = lights[i].color[2]; cb[15] = 0.0f;
+        return true;
+    }
+    return false;
+}
+
 bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                       const char* vsEntry, const char* psEntry,
                       const SceneObjectDesc* objects, std::uint32_t objectCount,
@@ -11586,7 +11612,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         // 但绑定恒非空——与 t7 同款恒绑定纪律）。
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))
         // M-ASG1 §1：t9 逐实例属性表（mode|group；缺省全 0 = 全局行为保形）。
-        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9));
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9))
+        // M-LTC0：b3 矩形面光 CB（volatile 恒绑定，无面光全 0）+ t10 LTC LUT
+        //（恒绑定；t7/t8 恒绑定纪律——单 set 布局不随面光有无变化）。
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(3))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(10));
     // M-ASG0（--shadow-hw，仅 dxil 编译树）：比较采样器 s1——SPIR-V 树的
     // pscene 产物不含该符号（CMake 只给 model.pscene 的 DXIL 加 -DNL_TOON_HW_PCF），
     // 布局不能多绑（NVRHI 校验 set 与 layout 逐项一致）。
@@ -11836,7 +11866,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             const std::uint32_t g = (lights[i].group > 0) ? 1u : 0u;
             sumIntensity[g] += lights[i].intensity;
         }
-        else ++pointCount;
+        // M-LTC0：矩形面光（type=2）不计入 pointCount（[0].w 语义 = 点光数，
+        // 面光 type 判定在 shader 走专属分支，与该 uniform 判据无关）。
+        else if (lights[i].type == 1) ++pointCount;
     }
     // [0].z = 组 0 方向灯归一化因子的倒数、[1].x = 组 1——CPU 端算好让 shader
     // 只做乘法（双后端 bytes 口径，见下方原注释）。
@@ -11846,6 +11878,17 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     lightData[4] = (sumIntensity[1] > 0.0f) ? (1.0f / sumIntensity[1]) : 0.0f;
     // M-NL2 后续（拍板 B）：头部快照——天气 ambient 昼因子调制每帧重组用。
     sceneLightInvSumI_    = lightData[2];
+    // M-LTC0：矩形面光 b3 快照（首个 type=2；无 = 全 0）。状态翻转打一次日志
+    // （正向证据锚：场景里有面光 ≠ shader 分支执行，但 CPU 装载必须先自证）。
+    {
+        const bool hadRect = hasRectLight_;
+        hasRectLight_ = packRectLightCB(lights, lightCount, rectCbData_);
+        if (hasRectLight_ && !hadRect)
+            nl::core::log::infoCh("scene", "ltc: rect light active (center=",
+                                  rectCbData_[0], ",", rectCbData_[1], ",", rectCbData_[2],
+                                  " | halfW=", rectCbData_[7], " halfH=", rectCbData_[11],
+                                  " | intensity=", rectCbData_[3], ")");
+    }
     sceneLightInvSumI1_   = lightData[4];
     sceneLightPointCount_ = pointCount;
 
@@ -11916,6 +11959,29 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     lightDesc.initialState = nvrhi::ResourceStates::CopyDest;
     sceneLights_ = device->createBuffer(lightDesc);
     if (!sceneLights_) { outError = "createBuffer failed for ecs scene lights"; return false; }
+
+    // ---- 5.5 M-LTC0：LTC LUT（t10，一次性上传）+ 矩形面光 CB（b3 volatile）----
+    // 恒建恒绑（t7/t8 恒绑定纪律）：LUT = 4096 表项 × 3 float4 = 192KB（官方
+    // ltc.inc 全量，tools/ltc_gen.py 生成 renderer/src/ltc_lut_data.hpp）；无面光
+    // 场景也绑定（SRV 空 costs 一次 192KB 显存，换来单 set 布局不变）。
+    {
+        nvrhi::BufferDesc lutDesc;
+        lutDesc.byteSize = sizeof(kLtcLutRows);
+        lutDesc.structStride = 16;               // StructuredBuffer<float4>
+        lutDesc.canHaveTypedViews = true;
+        lutDesc.debugName = "LtcLut";
+        lutDesc.initialState = nvrhi::ResourceStates::CopyDest;
+        ltcLutBuf_ = device->createBuffer(lutDesc);
+        if (!ltcLutBuf_) { outError = "createBuffer failed for ltc lut"; return false; }
+        nvrhi::BufferDesc rlDesc;
+        rlDesc.byteSize = sizeof(rectCbData_);   // 64B = 4 float4（dxc dumpbin 已验）
+        rlDesc.isConstantBuffer = true;
+        rlDesc.isVolatile = true;
+        rlDesc.maxVersions = 16;
+        rlDesc.debugName = "RectLightConstants";
+        rectLightCB_ = device->createBuffer(rlDesc);
+        if (!rectLightCB_) { outError = "createBuffer failed for rect light cb"; return false; }
+    }
 
     // ---- 5.6 M-E1b.4：阴影资源（恒建，无阴影场景也绑定空转的 b2/t7——
     // §2.7 单 set 纪律下 layout 与 set 必须对齐；R32F 1024x1024x4 ≈ 16MB，
@@ -12135,7 +12201,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                // M-ASG1 §0：t8 场景链 toon ramp LUT（全 batch 共享同一纹理）。
                .addItem(nvrhi::BindingSetItem::Texture_SRV(8, toonRampTex_))
                // M-ASG1 §1：t9 逐实例属性表（全 batch 共享同一缓冲）。
-               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, objAttrs_));
+               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, objAttrs_))
+               // M-LTC0：b3 矩形面光 CB（volatile 每帧写）+ t10 LTC LUT（静态）。
+               .addItem(nvrhi::BindingSetItem::ConstantBuffer(3, rectLightCB_))
+               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(10, ltcLutBuf_));
         // M-ASG0（--shadow-hw）：s1 比较采样器——仅 dxil 树且采样器已建时追加
         //（SPIR-V 产物无该符号，布局亦无该槽，set 不能多绑）。
         if (shadowCmpSampler_)
@@ -12241,6 +12310,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     upload->beginTrackingBufferState(sceneLights_, nvrhi::ResourceStates::CopyDest);
     upload->writeBuffer(sceneLights_, lightData.data(), lightData.size() * sizeof(float));
+    // M-LTC0：LUT 一次性上传（后续不再写——数据静态，SRV 态由 draw 列表 require）。
+    upload->beginTrackingBufferState(ltcLutBuf_, nvrhi::ResourceStates::CopyDest);
+    upload->writeBuffer(ltcLutBuf_, kLtcLutRows, sizeof(kLtcLutRows));
     // M-ASG1 §1：objAttrs_ 零初始化（缺省全 0 = 全局行为；setObjectAttrs 后续
     // 经自身 upload 列表覆写）。tracking 模型与灯缓冲同款（不设 permanent）。
     {
@@ -12482,13 +12554,24 @@ bool Scene::updateLights(nvrhi::IDevice* device,
             const std::uint32_t g = (lights[i].group > 0) ? 1u : 0u;
             sumIntensity[g] += lights[i].intensity;
         }
-        else ++pointCount;
+        // M-LTC0：矩形面光（type=2）不计入 pointCount（[0].w 语义 = 点光数，
+        // 面光 type 判定在 shader 走专属分支，与该 uniform 判据无关）。
+        else if (lights[i].type == 1) ++pointCount;
     }
     lightData[2] = (sumIntensity[0] > 0.0f) ? (1.0f / sumIntensity[0]) : 0.0f;
     lightData[3] = static_cast<float>(pointCount);
     lightData[4] = (sumIntensity[1] > 0.0f) ? (1.0f / sumIntensity[1]) : 0.0f;
     sceneLightInvSumI_  = lightData[2];
     sceneLightInvSumI1_ = lightData[4];
+    // M-LTC0：updateLights 同步矩形面光 b3 快照（状态翻转打一次日志）。
+    {
+        const bool hadRect = hasRectLight_;
+        hasRectLight_ = packRectLightCB(lights, lightCount, rectCbData_);
+        if (hasRectLight_ != hadRect)
+            nl::core::log::infoCh("scene", "ltc: rect light ",
+                                  hasRectLight_ ? "active" : "removed",
+                                  " (updateLights)");
+    }
 
     // §2.8 铁律同 updateObjects：单 upload 命令列表一次 open/close/execute，
     // 帧内不开第二列表（viewer 帧首调用，renderFrame 随后才开 frameCmd_）。
@@ -12961,6 +13044,22 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
         lc.toonP2[2] = static_cast<float>(toonRampWidth_);
         cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
+
+        // M-LTC0：b3 矩形面光 CB 每帧写一版（volatile 恒绑定纪律；无面光 =
+        // rectCbData_ 全 0 快照，shader 分支死码，输出与 E1b.3 逐字节一致）。
+        cmd->writeBuffer(rectLightCB_, rectCbData_, sizeof(rectCbData_));
+
+        // M-NL2 后续（拍板 B）：sceneLights_ 不设 permanent（E1b.5 instances 同款
+        // 教训）——跟踪态不跨命令列表，每个新列表在首次绑定前声明当前态。
+        cmd->beginTrackingBufferState(sceneLights_,
+            sceneLightsSRV_ ? nvrhi::ResourceStates::ShaderResource
+                            : nvrhi::ResourceStates::CopyDest);
+        // M-LTC0：LUT 同款声明——首个场景列表声明 CopyDest（init upload 末态），
+        // 绑定 require 转 SRV；ltcLutSRV_ 置位后恒 SRV（零转换）。
+        cmd->beginTrackingBufferState(ltcLutBuf_,
+            ltcLutSRV_ ? nvrhi::ResourceStates::ShaderResource
+                       : nvrhi::ResourceStates::CopyDest);
+        ltcLutSRV_ = true;   // 本列表 batch set 绑定 require(SRV) 后末态 = SRV
 
         nvrhi::GraphicsPipelineHandle pipeline = params.wireframe
             ? (params.cullBack ? pipelineSceneWireBack_ : pipelineSceneWireNone_)
@@ -14854,6 +14953,11 @@ void Scene::shutdownEcsScene() {
     psScene_ = nullptr;
     psSceneBlend_ = nullptr;   // G8：blend 专用像素入口（shutdown 清单纪律）
     sceneLights_ = nullptr;
+    // M-LTC0：矩形面光 CB + LTC LUT（shutdown 清单纪律：Scene 新增 GPU 对象必进，
+    // 漏 = Vulkan 退出 139）。
+    rectLightCB_ = nullptr;
+    ltcLutBuf_ = nullptr;
+    ltcLutSRV_ = false;
     sceneInputLayout_ = nullptr;
     sceneBindingLayout_ = nullptr;
     // M-NL2-C：天穹背景资源（set 引用 layout+CB，按声明逆序 = set 先置空）。
