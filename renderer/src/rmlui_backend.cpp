@@ -246,6 +246,7 @@ struct RmlUiBackend::Impl : Rml::RenderInterface, Rml::SystemInterface, Rml::Fil
     struct DocRec {
         Rml::ElementDocument* doc = nullptr;   // Close 后置 null（tombstone）
         std::filesystem::path path;            // 热重载 stat 用
+        std::string src;                       // M-EFF1.4：loadDocument 入参原样（重建用）
         std::filesystem::file_time_type mtime{};
     };
     std::vector<DocRec> documents;             // handle = 下标 + 1
@@ -752,21 +753,26 @@ void RmlUiBackend::build(RmlUiFrame& frame) {
         frame.imeActive = (tag == "input" || tag == "textarea");
     }
 
-    // ---- 热重载（demo 文档 mtime 驱动；无编辑器的体验补偿）----
-    if (impl.demoDocHandle > 0) {
-        Impl::DocRec& demo = impl.documents[static_cast<std::size_t>(impl.demoDocHandle) - 1];
-        if (demo.doc != nullptr && !demo.path.empty()) {
-            std::error_code ec;
-            const auto cur = std::filesystem::last_write_time(demo.path, ec);
-            if (!ec && demo.mtime != std::filesystem::file_time_type{} && cur != demo.mtime) {
-                nl::core::log::infoCh("rmlui", "hot reload: ", demo.path.string());
-                // 复用 loadDocument 通道重建（事件挂接 + mtime 快照全一致）；旧 handle
-                // 变 tombstone，脚本若持有旧 handle 得 kUiInvalid = 失效安全拒绝。
-                const int fresh = loadDocument("ui/demo.rml");
-                if (fresh > 0) impl.demoDocHandle = fresh;
-            } else if (!ec) {
-                demo.mtime = cur;
+    // ---- 热重载（M-EFF1.4：全部已开文档 mtime 驱动；原 demo-only 扩全）----
+    // 每 handle 独立 mtime 快照（loadDocument 登记时已记录）。重建复用 loadDocument
+    // 通道（事件挂接 + mtime 快照全一致）；旧 handle 变 tombstone，脚本持有旧
+    // handle 得 kUiInvalid = 失效安全拒绝。demoDocHandle 特判更新（viewer 直接持有）。
+    // 注意：重建在遍历中 push_back 到 documents——用下标循环 + 捕获 size 前缀，
+    // 新记录（含重建出的）本帧不重复检查（下帧起纳入）。
+    for (std::size_t i = 0, n = impl.documents.size(); i < n; ++i) {
+        Impl::DocRec& rec = impl.documents[i];
+        if (rec.doc == nullptr || rec.src.empty()) continue;   // tombstone / 无源跳过
+        std::error_code ec;
+        const auto cur = std::filesystem::last_write_time(rec.path, ec);
+        if (ec) continue;
+        if (rec.mtime != std::filesystem::file_time_type{} && cur != rec.mtime) {
+            nl::core::log::infoCh("rmlui", "hot reload: ", rec.path.string());
+            const int fresh = loadDocument(rec.src.c_str());
+            if (fresh > 0 && static_cast<int>(i) + 1 == impl.demoDocHandle) {
+                impl.demoDocHandle = fresh;
             }
+        } else {
+            rec.mtime = cur;
         }
     }
 
@@ -867,6 +873,7 @@ int RmlUiBackend::loadDocument(const char* path) {
     Impl::DocRec rec;
     rec.doc = doc;
     rec.path = impl.resolve(path);
+    rec.src = path;   // M-EFF1.4
     std::error_code ec;
     rec.mtime = std::filesystem::last_write_time(rec.path, ec);
     impl.documents.push_back(std::move(rec));

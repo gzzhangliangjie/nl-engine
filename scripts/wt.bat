@@ -62,7 +62,8 @@ if /i "%OP%"=="build" goto :op_build
 if /i "%OP%"=="ctest" goto :op_ctest
 if /i "%OP%"=="regression" goto :op_regression
 if /i "%OP%"=="clean" goto :op_clean
-echo WT.BAT FAIL: unknown op "%OP%" (build ^| ctest ^| regression ^| clean).
+if /i "%OP%"=="cleanobjs" goto :op_cleanobjs
+echo WT.BAT FAIL: unknown op "%OP%" (build ^| ctest ^| regression ^| clean ^| cleanobjs).
 exit /b 4
 
 :op_build
@@ -122,6 +123,24 @@ if exist "%WT%\build\%~1\nanite-tools.exe" (
   echo WT.BAT clean: none %WT%\build\%~1\nanite-tools.exe
 )
 goto :eof
+
+:op_cleanobjs
+rem M-EFF1.5: full-rebuild entry for layout-class headers (scene.hpp etc.).
+rem Deletes *.obj only, keeps CMake configure/generate state: next build =
+rem full TU recompile with zero re-configure. (ASCII-only: bat@CP936 rule.)
+if "%A1%"=="" set "A1=DX12"
+if /i not "%A1%"=="DX12" if /i not "%A1%"=="VULKAN" (
+  echo WT.BAT FAIL: cleanobjs needs DX12^|VULKAN (got "%A1%").
+  exit /b 4
+)
+if not exist "%WT%\build\%A1%" (
+  echo WT.BAT cleanobjs: no build tree %WT%\build\%A1%
+  exit /b 0
+)
+for /f %%c in ('dir /s /b "%WT%\build\%A1%\*.obj" 2^>nul ^| find /c /v ""') do set "CNT=%%c"
+del /s /q "%WT%\build\%A1%\*.obj" >nul 2>&1
+echo WT.BAT cleanobjs: %CNT% obj removed from %WT%\build\%A1% (CMake state kept)
+exit /b 0
 
 :notrack
 echo WT.BAT FAIL: no active worktree for track "%TRACK%" (details on stderr).

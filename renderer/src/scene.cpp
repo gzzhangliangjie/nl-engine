@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>   // M-EFF1: std::addressof（RefCountPtr operator& 被劫持）
 #include <sstream>
 #include <fstream>
 #include <vector>
@@ -2073,6 +2074,15 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         !loadVisShader("vsvisviz", nvrhi::ShaderType::Vertex, vsVisViz_) ||
         !loadVisShader("psvisviz", nvrhi::ShaderType::Pixel, psVisViz_))
         return false;
+    // M-EFF1：visbuf 链登记（entry 恒 main——DX12 忽略 entryName，两后端统一）。
+    hotShaderRegister("visbuf.vsvisraster", nvrhi::ShaderType::Vertex, "main", vsVisRaster_);
+    hotShaderRegister("visbuf.psvisraster", nvrhi::ShaderType::Pixel, "main", psVisRaster_);
+    hotShaderRegister("visbuf.vsvisviz", nvrhi::ShaderType::Vertex, "main", vsVisViz_);
+    hotShaderRegister("visbuf.psvisviz", nvrhi::ShaderType::Pixel, "main", psVisViz_);
+    hotPsoLink("visbuf.vsvisraster", visRasterPSO_);
+    hotPsoLink("visbuf.psvisraster", visRasterPSO_);
+    hotPsoLink("visbuf.vsvisviz", visVizPSO_);
+    hotPsoLink("visbuf.psvisviz", visVizPSO_);
 
     // VisConstants（visbuf.slang b1，16B）：(width, height, vizMode, unused)。
     // 每帧写一次，volatile CB 避免 frame-in-flight 相互覆盖。
@@ -2346,6 +2356,14 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         // 管线/draw 侧按 params.gtao 门控——gtao 关 = 既有 matResolve 路径零扰动）。
         if (!loadMatShader("psmatresolvegtao", nvrhi::ShaderType::Pixel, psMatResolveGtao_))
             return false;
+        // M-EFF1：material resolve 链登记（vsMatResolve_ 同时喂两条 PSO）。
+        hotShaderRegister("material.vsmatresolve", nvrhi::ShaderType::Vertex, "main", vsMatResolve_);
+        hotShaderRegister("material.psmatresolve", nvrhi::ShaderType::Pixel, "main", psMatResolve_);
+        hotShaderRegister("material.psmatresolvegtao", nvrhi::ShaderType::Pixel, "main", psMatResolveGtao_);
+        hotPsoLink("material.vsmatresolve", matResolvePSO_);
+        hotPsoLink("material.vsmatresolve", matResolveGtaoPSO_);
+        hotPsoLink("material.psmatresolve", matResolvePSO_);
+        hotPsoLink("material.psmatresolvegtao", matResolveGtaoPSO_);
 
         // b2 MatResolveConstants（16B）：(width, height, _, _)。
         nvrhi::BufferDesc mrcDesc;
@@ -4860,6 +4878,7 @@ bool Scene::presentRefTarget(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
 // ============================================================================
 bool Scene::loadCompareImage(const char* path, std::string& outError) {
     if (!path || !*path) { outError = "compare: empty path"; return false; }
+    comparePath_ = path;   // M-EFF1.2：热重载匹配用
     int w = 0, h = 0, comp = 0;
     stbi_uc* pixels = stbi_load(path, &w, &h, &comp, 4);   // 强制 RGBA8
     if (!pixels) {
@@ -7561,7 +7580,7 @@ bool Scene::ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffi
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(1))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(2))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(5))
-        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(6));   // slang g_hdrOut u6（E39001 修复）
     cacheVizLayout_ = device->createBindingLayout(vDesc);
     if (!cacheVizLayout_) { outError = "createBindingLayout failed for cache viz"; return false; }
 
@@ -7803,7 +7822,7 @@ bool Scene::drawCacheViz(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewpo
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(1, wcChecksums_));
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(2, wcLife_));
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, wcRadiance_));
-        d.addItem(nvrhi::BindingSetItem::Texture_UAV(0, hdrSceneColor_));
+        d.addItem(nvrhi::BindingSetItem::Texture_UAV(6, hdrSceneColor_));  // slang u6
         cacheVizSet_ = probeDevice_->createBindingSet(d, cacheVizLayout_);
         if (!cacheVizSet_) { outError = "createBindingSet failed for cache viz"; return false; }
         cacheVizSetHdr_ = hdrSceneColor_;
@@ -9429,6 +9448,96 @@ bool Scene::ensureVisbufTargets(nvrhi::IDevice* device, float viewportW, float v
         if (!matResolveSet_) { outError = "createBindingSet failed for mat resolve"; return false; }
     }
     return true;
+}
+
+// ---- M-EFF1：shader 热更账本（实现；设计注释见 scene.hpp HotShaderEntry）----
+void Scene::hotShaderRegister(const char* file, nvrhi::ShaderType type, const char* entry,
+                              nvrhi::ShaderHandle& slot) {
+    for (auto& h : hotShaders_) {
+        if (h.file == file) { h.slot = std::addressof(slot); h.type = type; h.entry = entry; return; }
+    }
+    HotShaderEntry e;
+    e.file  = file;
+    e.type  = type;
+    e.entry = entry;
+    e.slot  = std::addressof(slot);
+    hotShaders_.push_back(std::move(e));
+}
+
+void Scene::hotPsoLink(const char* file, nvrhi::GraphicsPipelineHandle& pso) {
+    for (auto& h : hotShaders_) {
+        if (h.file == file) { h.gPsoSlots.push_back(std::addressof(pso)); return; }
+    }
+    // 顺序错误（link 先于 register）：登记面缺口，热更时该 PSO 不参与重建。
+    nl::core::log::warnCh("scene", "hot reload: pso link before register: ", file);
+}
+
+void Scene::hotPsoLinkC(const char* file, nvrhi::ComputePipelineHandle& pso) {
+    for (auto& h : hotShaders_) {
+        if (h.file == file) { h.cPsoSlots.push_back(std::addressof(pso)); return; }
+    }
+    nl::core::log::warnCh("scene", "hot reload: pso link before register: ", file);
+}
+
+bool Scene::hotReloadShader(nvrhi::IDevice* device, const char* fileStem, std::string& outError) {
+    for (auto& h : hotShaders_) {
+        if (h.file != fileStem || h.slot == nullptr) continue;
+        const std::string path =
+            nl::core::paths::shaderDir() + "/" + fileStem + "." + shaderSuffix_;
+        std::vector<std::uint8_t> blob;
+        // 失败保旧（w-slang 铁律）：读失败/建失败都不动槽位与 PSO，画面停在旧态。
+        if (!readFileBytes(path.c_str(), blob)) {
+            outError = "hot reload: read failed: " + path;
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(h.type).setEntryName(h.entry);
+        nvrhi::ShaderHandle fresh = device->createShader(desc, blob.data(), blob.size());
+        if (!fresh) {
+            outError = std::string("hot reload: createShader failed: ") + fileStem;
+            return false;
+        }
+        *h.slot = fresh;                            // 原位替换（旧 handle 由存活 PSO 保活）
+        for (auto* p : h.gPsoSlots) *p = nullptr;   // 下一帧 ensurePipelines 懒建重建
+        for (auto* p : h.cPsoSlots) *p = nullptr;
+        nl::core::log::infoCh("scene", "hot reload: ", fileStem, " -> ",
+                              h.gPsoSlots.size() + h.cPsoSlots.size(), " PSO invalidated");
+        return true;
+    }
+    outError = "hot reload: unregistered shader (restart to apply): " + std::string(fileStem);
+    return false;
+}
+
+// ---- M-EFF1.2：png/ktx2 纹理热重载（范围与机制见 scene.hpp 声明处注释）----
+bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::string& outError) {
+    const std::string p(path);
+    // 粒子贴图：路径尾段 == 当前 nfx basename → 重跑 ensureTexture（重读 png →
+    // CPU 缓存更新 → texturePendingUpload_ = true → 下一帧 draw writeTexture 原位上传）。
+    if (particles_.nfxActive() && !particles_.textureBasename().empty() &&
+        p.size() >= particles_.textureBasename().size() &&
+        p.compare(p.size() - particles_.textureBasename().size(),
+                  particles_.textureBasename().size(),
+                  particles_.textureBasename()) == 0) {
+        if (particles_.ensureTexture(device, outError)) {
+            nl::core::log::infoCh("scene", "hot reload: particle texture ", path);
+            return true;
+        }
+        outError = "hot reload: particle texture failed: " + outError;
+        return false;
+    }
+    // --ktx2 参考图：与登记路径一致 → 重跑 loadCompareImage + binding 置 null
+    // （compareSet_ 懒建持有旧纹理 SRV，必须重建；PSO 不依赖纹理保留）。
+    if (!comparePath_.empty() && p == comparePath_) {
+        if (loadCompareImage(path, outError)) {
+            compareSet_ = nullptr;   // 下一帧 drawCompareImage 懒建段用新纹理重建
+            nl::core::log::infoCh("scene", "hot reload: compare image ", path);
+            return true;
+        }
+        outError = "hot reload: compare image failed: " + outError;
+        return false;
+    }
+    outError = "hot reload: unregistered texture (not watched): " + p;
+    return false;
 }
 
 bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo& info,
@@ -11160,6 +11269,17 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     vsScene_ = device->createShader(vsDesc, vsBlob.data(), vsBlob.size());
     psScene_ = device->createShader(psDesc, psBlob.data(), psBlob.size());
     if (!vsScene_ || !psScene_) { outError = "createShader failed for ecs scene shaders"; return false; }
+    // M-EFF1：热更账本登记（scene 主链——PSO 槽位由 ensurePipelines 懒建段重建）。
+    hotShaderRegister("model.vsscene", nvrhi::ShaderType::Vertex, vsEntry, vsScene_);
+    hotShaderRegister("model.pscene", nvrhi::ShaderType::Pixel, psEntry, psScene_);
+    nvrhi::GraphicsPipelineHandle* sceneSlots[] = {std::addressof(pipelineSceneBack_),
+                                                   std::addressof(pipelineSceneNone_),
+                                                   std::addressof(pipelineSceneWireBack_),
+                                                   std::addressof(pipelineSceneWireNone_)};
+    for (nvrhi::GraphicsPipelineHandle* p : sceneSlots) {
+        hotPsoLink("model.vsscene", *p);
+        hotPsoLink("model.pscene", *p);
+    }
     // G8 足球：alpha BLEND 专用像素入口（model.psceneblend，psSceneBlend）。
     // 必须存在——blend batch 若回落 psScene_ 会把网面当不透明画（回归绿板）。
     std::vector<std::uint8_t> psbBlob;
@@ -11175,6 +11295,8 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     psbDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName(psEntry);
     psSceneBlend_ = device->createShader(psbDesc, psbBlob.data(), psbBlob.size());
     if (!psSceneBlend_) { outError = "createShader failed for ecs scene blend shader"; return false; }
+    hotShaderRegister("model.psceneblend", nvrhi::ShaderType::Pixel, psEntry, psSceneBlend_);
+    hotPsoLink("model.psceneblend", pipelineSceneBlend_);
 
     // ---- 1b. M-NL2-C：天穹背景 pass 资源（--sky-bg 消费；缺省关 = 路径零变化）。
     // 独立 blob（sky_bg.vsskybg/psskybg）——psScene 冻结 blob 零扰动（M15.1 同款
@@ -11200,6 +11322,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         vsSkyBg_ = device->createShader(skyVsDesc, skyVsBlob.data(), skyVsBlob.size());
         psSkyBg_ = device->createShader(skyPsDesc, skyPsBlob.data(), skyPsBlob.size());
         if (!vsSkyBg_ || !psSkyBg_) { outError = "createShader failed for sky_bg shaders"; return false; }
+        hotShaderRegister("sky_bg.vsskybg", nvrhi::ShaderType::Vertex, "main", vsSkyBg_);
+        hotShaderRegister("sky_bg.psskybg", nvrhi::ShaderType::Pixel, "main", psSkyBg_);
+        hotPsoLink("sky_bg.vsskybg", pipelineSkyBg_);
+        hotPsoLink("sky_bg.psskybg", pipelineSkyBg_);
 
         nvrhi::BufferDesc skyCbDesc;
         skyCbDesc.byteSize = 144;
@@ -11911,6 +12037,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!vsOutlineScene_ || !psOutlineScene_) {
             outError = "createShader failed for ecs outline"; return false;
         }
+        hotShaderRegister("model.vsoutlinescene", nvrhi::ShaderType::Vertex, "main", vsOutlineScene_);
+        hotShaderRegister("model.psoutlinescene", nvrhi::ShaderType::Pixel, "main", psOutlineScene_);
+        hotPsoLink("model.vsoutlinescene", pipelineOutlineScene_);
+        hotPsoLink("model.psoutlinescene", pipelineOutlineScene_);
         nvrhi::BindingLayoutDesc oLayout;
         oLayout.setVisibility(nvrhi::ShaderType::All)
             .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))

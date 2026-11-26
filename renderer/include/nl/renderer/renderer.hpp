@@ -778,6 +778,23 @@ public:
     // 把当前后端调试层里积累的消息转成日志并返回新增的设备错误数（验收要求为 0）。
     int drainMessages();
 
+    // ---- M-EFF1：资产热重载（--hot-reload，默认关 = 零监听零扰动）----
+    // 结构对齐 slangpy Hot Reload System 双件套分工：Watcher（core/hotwatch，
+    // mtime 轮询+去抖，本类持有）+ HotReload 协调器（Scene 侧，重载动作随
+    // 里程碑后续步接入）。失败保旧是铁律（w-slang 同款）：重载失败保留旧资源。
+    // enableHotReload：注册 shader 字节码（shaderDir 下全部 kArtifacts 产物）与
+    // scenePath（空 = 只监听 shader）。重复调用幂等。返回 false = 无可监听路径。
+    bool enableHotReload(const char* scenePath);
+    // Scene json 变化回调（viewer 侧重载 World 用；cb==nullptr 清除）。
+    void setHotReloadSceneChanged(void (*cb)(void* user), void* user);
+    // M-EFF1.2：追加纹理监听（enableHotReload 之后调用；watcher 未启用时空操作）。
+    void addHotWatchTexture(const char* path);
+    // M-EFF1.3：取走场景 json 重载请求（Scene 事件帧边界一次消费）。
+    bool consumeHotSceneReload();
+    // 每帧调用（viewer 主循环）。nowMs = 单调毫秒时钟（steady_clock）。
+    // 未启用时为空操作。
+    void hotReloadTick(double nowMs);
+
     // M2.3：切到第 level 层（0 = 最细原始层）。只对 lod 场景有效：
     // 读 assets/meshlets/<stem>.lod<level>.nmesh，重建 VB/IB 后一次性上传，
     // pipeline / binding set 不动。越界或文件缺失返回 false（lastError() 带可用层数），
