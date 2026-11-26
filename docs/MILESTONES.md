@@ -4784,7 +4784,7 @@
 
 **动作**：`thirdparty/mimalloc/` v3.7.0（2026-11-17 上游最新 release，MIT，sha256 `1b8653…acf8`）vendor + VENDOR.md 溯源（**`mimalloc.pc.in` 必须入库**——上游 CMakeLists 无条件 configure_file，缺了 configure 直接失败）；`core/src/allocator.cpp` 单 TU 全局 `operator new/delete` 全变体 → `mi_new/mi_free`（Carrot 同款接法，`NL_USE_ASAN` 逃生口）；根 CMakeLists `mimalloc-static` 静态链（`MI_OVERRIDE=OFF` + `MI_SKIP_COLLECT_ON_EXIT=ON` 护 VK 退出闸）+ `NL_USE_ASAN=ON` 全仓 `/fsanitize=address` 编译面升级为正式能力；`tools/package.py` SDK_BASE_LIBS 加 `thirdparty/mimalloc/mimalloc.lib`。**顺带修掉 master 潜伏真 bug**：`collectBones` 的 `Frame& top = work.back()` 引用跨 `work.push_back` 失效（ASAN 定罪 heap-use-after-free @ gltf_anim.cpp:204；CRT 布局假绿/mimalloc 布局 SEGV），`top.node` 改值拷贝。
 
-**提交版本**：`feat/efficiency` 分支 `59c8f9c0`（M-EFF0）+ `3025a585`（M-EFF2 调研报告收口稿 v1.2）；本地提交，未 merge / 未 push / 未 tag。
+**提交版本**：`feat/efficiency` 分支 `59c8f9c0`（M-EFF0）+ `3025a585`（M-EFF2 调研报告收口稿 v1.2）；**整轨 merge 回 master `37136efe`**（2026-11-26 夜，M-EFF0+EFF2+EFF1 一次性），**annotated tag `efficiency-m0` @ `37136efe`**（2026-11-27 收口）；push 另行拍板。
 
 **完成情况**：DX12 + VULKAN 双后端 BUILD OK（SELFTEST 18/18，shader 194/194）；双后端回归套 189/189 ×2 全绿；保形回归 `pbr-direct` **10/10** + `s8.3/mirror-scene` **2/2** bytes 逐字节一致（kStage 保持 S8.3）；长跑 nanite 城（core_lm）**350 帧** `shutdown ok, deviceErrors=0`（full_lm 走 game 专用 10 材质路径超 visbuf 上限 8，viewer 用 core_lm）；内存成对采样 120 帧：**mimalloc 2356MB vs 默认堆 2399MB 峰值 Private（−1.8%）**；`nl-script selftest` 全 14 项目 **PASS 0 failures**（reload 全链 + 句柄漂移 0，dotnet hosting 无扰）；SDK 打包 `--sdk --backend both` rc=0 双后端 `mimalloc.lib` 落位；`server.py --check` rc=0。三条风险核查全销账，纪要 `docs/efficiency/EFF0-MIMALLOC-NOTES.md`。
 
@@ -4794,7 +4794,7 @@
 
 **动作**：coverage=A 全量（场景 json+png+ktx2+rml，.nmesh 排除）+ shader 热更 + 增量编译两洞。① core `hotwatch`（mtime 轮询 + quiet 去抖，零线程零图形，主循环 tick；对齐 slangpy/sgl 官方 Windows 方案）；② viewer `--hot-reload`（默认关，独立预扫环）；③ shader 真热更 = `HotShaderEntry` 账本（file stem↔shader 槽位 + PSO 依赖地址表，12 shader/10 PSO：scene 主链/sky_bg/outline/visbuf 四入口/material 三入口），重读字节码→createShader 失败保旧→覆盖槽位→依赖 PSO 置 null→下一帧 ensurePipelines 懒建段自动重建（复用 resize 重建路径）；④ 纹理热更（粒子贴图 ensureTexture 原位替换 + compare 参考图懒建重建 + efx 目录级注册）；⑤ 场景 json 热更（复用 M-SC7 帧边界 rebuild 通道，`World::deserialise` 校验失败发生在清空前=保旧；traffic-city 拦截提示重启挂账）；⑥ rml 热更扩全文档（DocRec 补 src + 循环化，demoDocHandle 特判）；⑦ `wt.bat cleanobjs`（只删 obj 保 CMake 配置状态；洞① add_dependencies 仅顺序已消解）。
 
-**提交版本**：`feat/efficiency` 分支 `3969e0c1`（M-EFF1）；本地提交，未 merge / 未 push / 未 tag。
+**提交版本**：`feat/efficiency` 分支 `3969e0c1`（M-EFF1）；随整轨 merge 回 master `37136efe` + tag `efficiency-m0`。
 
 **完成情况**：DX12 + VULKAN 双后端 BUILD OK + SELFTEST 19/19 + **ctest 189/189 ×2 全绿**；默认关零像素验收：回归 `s8.3` **2/2** + `toon` **14/14** + `asg-m1` **14/14** bytes 逐字节一致（共 30 用例，FAIL 0）；顺带修 `world_cache.slang` E39001 历史遗留（`g_hdrOut` u0→u6 + viz layout/set UAV(6) 同步——DXIL 不查跨入口 overlap、旧 VK 树靠 slang 缓存潜伏，全新树全量烘焙首次暴露；DX12 零行为变化）。计划文档 `docs/efficiency/EFF1-HOTRELOAD-PLAN.md`。
 
@@ -4804,7 +4804,7 @@
 
 **动作**：`--mesh-raster` 旗标（默认关）的 mesh shader 硬件光栅分支，与软件 visbuf 光栅逐字节对拍。① 生存力门先行：NVRHI 双后端 MeshletPipeline API + slangc 2026.21 mesh stage（DXIL 需 `-profile lib_6_6` + 显式 `SetMeshOutputCounts`）+ GPU（RTX 4060 Ada）+ DXBC dumpbin 实验四路全过；② `visbuf_ms.slang` 双入口（`msVisRaster` numthreads(128)=kMsMaxTri、64 输出顶点，顶点槽=组内 `InterlockedMax` 最大本地索引；`psVisRasterMs` = psVisRaster 逐字节同源）；③ NVRHI 侧 MeshletState/dispatchMesh（bevy meshlet 链路同构，仓内 meshlet 常量以 `core/include/nl/core/meshlet.hpp` 唯一事实源）；④ Vulkan 后端补 VK_EXT_mesh_shader 条件扩展 + Features2 特性位（原后端没列，真机 `Feature::Meshlets` 恒 false）；⑤ 正向证据锚 `vis-mesh: hardware mesh raster active`。
 
-**提交版本**：`feat/render-p1` `bd49be07`（M-MS0）+ `518540ed`（run.bat 编码 fixup）+ 变基后 `677dd8bb`（冲突标记 fixup）；未 push / 未 tag。
+**提交版本**：`feat/render-p1` `bd49be07`（M-MS0）+ `518540ed`（run.bat 编码 fixup）+ 变基后 `677dd8bb`（冲突标记 fixup）；**整轨 merge 回 master `77eeb76c`**（2026-11-27 凌晨，M-MS0+LTC0+PTR0 一次性），**annotated tag `render-p1` @ `77eeb76c`**（2026-11-27 收口）；push 另行拍板。
 
 **完成情况**：双后端 BUILD OK；`example/ms-m0` 验收卡全绿——sw==hw 字节一致（DX12 三角/簇 ×2 机位 SHA256 MATCH）+ VK 扩展修复后三向一致（vk hw == dx hw == dx sw）；跨后端 hw 一致；`server.py --check` rc=0；ctest rc=0（DX12 189/189）；保形回归 pbr-direct 10/10 + s8.3/mirror-scene 2/2 bytes；kStage 保持 S8.3 零像素漂移。
 
@@ -4814,7 +4814,7 @@
 
 **动作**：`--rect-light` 旗标（默认关）+ `g_lights` 扩 type=2 面光。① vendored selfshadow/ltc_code 官方数据 `thirdparty/ltc-format/`（BSD 风格 + 论文引用，`VENDOR.md` 溯源；不含 glm/CImg）；② `tools/ltc_gen.py` 解析 ltc.inc → 产 `renderer/src/ltc_lut_data.hpp`（tabM/tabMagnitude 全量 4096 表项 ×3 float4；192KB 超 DXBC 常量上限 → CPU 建 StructuredBuffer t10 SRV，弃 shader static const）；③ `model.slang`：b3 `RectLightConstants`（64B，dxc dumpbin 实测）+ Frostbite/three.js 向量 form factor 口径矩形积分（closed-loop Σ cross(v1,v2)·θ/sinθ 有理近似 + LTC_ClippedSphereFormFactor 解析地平线补偿 + 单面光背面剔除，无多边形裁剪）+ `shadeScenePBR` 矩形分支（漫反射=单位阵精确 Lambert form factor 可被 path tracer 对拍；镜面=LUT×mag×Schlick F，VENDOR 无 tabMagFresn 已声明口径）；④ LUT/CB 恒建恒绑（b3 volatile，无面光场景写全 0=分支死码保形）；⑤ rect/point 双卡对照（等位点光同位同色同强度，证明旗标真实进 shading 分支）。
 
-**提交版本**：`feat/render-p1` `4423b08a`（M-LTC0）；未 push / 未 tag。
+**提交版本**：`feat/render-p1` `4423b08a`（M-LTC0）；随整轨 merge 回 master `77eeb76c` + tag `render-p1`。
 
 **完成情况**：双后端 slangc 四路预验 → BUILD OK + selftest 18/18（当时口径）；`example/ltc-m0` 验收卡全绿（双锚 `--rect-light injected` + `ltc: rect light active`；目检中央猴头顶部受光对称衰减正确；rect≠point bytes）；保形回归 pbr-direct 10/10 + mirror-scene 2/2 bytes；跨后端 near 档（psScene 链既有属性，ecs-e1b 对照实锤）。
 
@@ -4824,7 +4824,7 @@
 
 **动作**：`--pathtrace <spp>`（默认无）路径追踪验收标尺，非实时 GI 变更。① `direct.slang` 新入口 `csPathTrace`：主射线走 vis buffer 反解（M9.2 参考尺约定 jittered fragPos + 真实材质 shadePbrLinear NEE），弹射段 TLAS RayQuery 多跳（kPtMaxBounce=4）+ 俄罗斯轮盘赌（第 2 跳起 p=max3(throughput) clamp [0.05,0.95]，sampleJitter PCG 逐后端确定性）+ 每跳 NEE；命中数据降级口径沿用 M10.3（粗代理 TLAS 无命中法线/材质）；② 渐进累积/呈现与 M9.2 完全同机制（rtTarget_ + RefConstants + psRefPresent ÷samplesDone），管线挂 refComputeLayout_ 第三成员（`csrefpt`）；③ kArtifacts 198→202；④ viewer `--pathtrace <spp>` 隐含 reference 模式 + spp→帧数换算（64 spp/frame）。
 
-**提交版本**：`feat/render-p1` `36e06d32`（M-PTR0）+ `828227e1`（pbr-direct selftest 锚 18/18→19/19 同步，EFF1 第 19 条断言遗留）；未 push / 未 tag。
+**提交版本**：`feat/render-p1` `36e06d32`（M-PTR0）+ `828227e1`（pbr-direct selftest 锚 18/18→19/19 同步，EFF1 第 19 条断言遗留）；随整轨 merge 回 master `77eeb76c` + tag `render-p1`。
 
 **完成情况**：双后端 BUILD OK + selftest 19/19；`example/ptr-m0` 验收卡全绿（256 spp 收敛图 5 秒/后端；四锚 `total spp=256` / `256 / 256 spp (100%)` / `screenshot written` / `deviceErrors=0`；跨后端 diff 0.000% max-delta 2；目检三猴头柔光无噪点）；四条回归全绿（pbr-direct 10/10 + mirror-scene 2/2 + ltc-m0 4/4 + ptr-m0 2/2）；`server.py --check` rc=0；merge `77eeb76c` `--no-ff` 回主干。
 
