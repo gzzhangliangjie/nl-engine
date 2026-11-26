@@ -176,6 +176,15 @@ set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
 add_subdirectory(thirdparty/glfw EXCLUDE_FROM_ALL)
 
+# ---- M-ABS0：NFDe v1.4.1（原生文件对话框，zlib，见 thirdparty/nativefiledialog-extended/VENDOR.md）----
+# 只编 Windows 实现 nfd_win.cpp（IFileDialog COM）；ole32/uuid/shell32 全是 Windows SDK 系统库。
+# 仅 nl_core 的 file_dialog.cpp 引 nfd.h，公开头不暴露任何 nfd 类型（PIMPL 纪律）。
+add_library(nl_nfd STATIC ${THIRDPARTY}/nativefiledialog-extended/src/nfd_win.cpp)
+target_include_directories(nl_nfd PUBLIC ${THIRDPARTY}/nativefiledialog-extended/src/include)
+target_compile_options(nl_nfd PRIVATE /utf-8)
+target_compile_definitions(nl_nfd PRIVATE NOMINMAX)
+target_link_libraries(nl_nfd PUBLIC ole32 uuid shell32)
+
 # ---- M0.5：ImGui 1.91.9 核心源码本地 vendored（零网络、零厂商 SDK） ----
 # 只用 core 文件；官方 D3D12/Vulkan 后端不用——HUD 由 renderer/src/hud.cpp 一份
 # NVRHI 共享代码绘制，避免两套裸 API 后端把图形符号散到 renderer/ 之外。
@@ -470,6 +479,8 @@ add_library(nl_core STATIC
     core/src/net/SnapshotCodec.cpp # NET M-NET1：快照位打包编解码（PIMPL，core 内唯一 bitsery 符号面）
     core/src/net/Sync.cpp      # NET M-NET2：同步层（控制消息严格解码 + 插值缓冲 + 会话）
     core/src/paths.cpp         # 发版打包：shader/asset/meshlet 目录双层解析（B1 拍板 2026-11-15）
+    core/src/file_dialog.cpp   # M-ABS0：原生文件/文件夹对话框（NFDe Windows 实现，UTF-8 进出）
+    core/src/gamepad_rumble.cpp # M-ABS1：手柄震动（XInput，槽位寻址；公开头零 windows.h）
 )
 # NET M-NET1：bitsery header-only 只进 SnapshotCodec.cpp 单 TU（PIMPL 纪律：
 # net/Snapshot.hpp 不暴露 bitsery 类型，故 PRIVATE）。
@@ -493,6 +504,11 @@ target_link_libraries(nl_core PUBLIC taskflow)
 # M-TR0：profiler 薄封装头（宏空转 / ON 时透传 Tracy）对 core/renderer/viewer 全部可见。
 target_link_libraries(nl_core PUBLIC nl_profiler)
 target_link_libraries(nl_core PRIVATE glfw nl_metis imm32 nl_miniaudio nl_sqlite3 Jolt nl_recast)  # FOOT M-F1: nl/db PIMPL
+# M-ABS0：文件对话框静态库只进 core（公开头仅 nl::core::fileDialog POD）。
+target_link_libraries(nl_core PRIVATE nl_nfd)
+# M-ABS1：XInput 震动（Windows SDK 系统库 xinput.lib，非厂商 SDK）。
+# 注意：Win8+ SDK 导入库名为 xinput.lib；xinput1_4.lib 是旧 DirectX SDK 的名字，本机不存在。
+target_link_libraries(nl_core PRIVATE xinput)
 # M-LOG0：spdlog 内核只进 log.cpp（PIMPL 纪律：log.hpp 不暴露 spdlog 类型，故 PRIVATE）。
 target_link_libraries(nl_core PRIVATE nl_spdlog)
 # NET M-NET0：ENet 只进 net/Net.cpp（PIMPL 纪律：net/Net.hpp 不暴露 enet_ 类型，故 PRIVATE）。

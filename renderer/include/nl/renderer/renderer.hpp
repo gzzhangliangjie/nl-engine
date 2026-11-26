@@ -549,6 +549,9 @@ struct RmlUiFrame {
     int  keyEventCount  = 0;
     unsigned int textChars[32] = {};     // 本帧文本字符（codepoint）
     int  textCharCount  = 0;
+    // M-ABS2 输出字段：backend build() 写入，viewer renderFrame() 后读回，
+    // 决定本帧是否把 HWND 的 IME 临时打开（RmlUi 输入框聚焦时 true）。
+    bool imeActive = false;
 };
 
 // M-SP0：世界空间 2D 精灵帧描述（viewer -> renderer 单向喂，POD + 指针）。

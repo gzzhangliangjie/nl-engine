@@ -24,10 +24,16 @@
 - `LICENSE.txt` — 上游原文，零改动。
 - `VENDOR.md` — 本文件（nl-engine 溯源记录）。
 
-Intentionally **not** vendored：`Backends/`（官方后端参考件——渲染接口签名以
-`Include/RmlUi/Core/RenderInterface.h` 为权威，「抄思路不抄代码」口径）、`Samples/`、
-`Tests/`、`CMake/`、`Dependencies/`（上游自带 freetype 下载逻辑，本仓自 vendored
-freetype）、`Utilities/`、Lua/SVG/Lottie 可选模块、上游 `CMakeLists.txt`。
+Intentionally **not** vendored：`Samples/`、`Tests/`、`CMake/`、`Dependencies/`
+（上游自带 freetype 下载逻辑，本仓自 vendored freetype）、`Utilities/`、Lua/SVG/Lottie
+可选模块、上游 `CMakeLists.txt`。
+
+`Backends/` 例外（M-ABS2，2026-11-26）：本仓只收 **Win32 平台 IME 后端三件**
+（`RmlUi_Platform_Win32.{h,cpp}` + `RmlUi_Include_Windows.h`，上游 6.3 tag 原件，
+MIT 同源），用于中文输入法 IMM32 通道——这是自写 IMM32 的高风险重复劳动，
+用户拍板「现成方案优先」。渲染接口仍以 `Include/RmlUi/Core/RenderInterface.h` 为
+权威，**不收**官方渲染后端（GL/VK/D3D11/D3D12 等），「抄思路不抄代码」口径对
+渲染侧不变。这三件只读、不改上游文件；要改以补丁文件形式另记，不就地修改。
 
 ## Build integration（master `CMakeLists.txt`）
 

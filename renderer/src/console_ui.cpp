@@ -72,6 +72,7 @@ bool                  g_wasOpen = false;
 bool                  g_refocus = false; // EnterReturnsTrue 会让 InputText 失活——终端语义要求执行后输入行保持焦点
 bool                  g_prefilled = false;
 std::size_t           g_prevLogCount = 0;
+// M-ABS4：中文由 hud.cpp 以 MergeMode 合并进默认字体，本文件无需切字体。
 
 // ↑↓ 历史（ImGuiInputTextFlags_CallbackHistory，ImGui 内建通道）
 int historyCallback(ImGuiInputTextCallbackData* data) {
@@ -175,7 +176,7 @@ void drawConsoleWindow(HudFrame& frame) {
     ImGui::BeginChild("console log", ImVec2(0.0f, -inputH), ImGuiChildFlags_Borders);
     for (const auto& l : log) {
         ImGui::PushStyleColor(ImGuiCol_Text, severityColor(l.sev));
-        ImGui::TextUnformatted(l.text.c_str());
+        ImGui::TextUnformatted(l.text.c_str());   // M-ABS4：中文由合并字形自动覆盖
         ImGui::PopStyleColor();
     }
     const bool grew = log.size() != g_prevLogCount;
