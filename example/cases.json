@@ -3974,7 +3974,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (18/18)",
+     "expectLog": "SELFTEST PASS (19/19)",
      "command": "viewer.exe --selftest",
      "script": "example/pbr-direct/run.bat selftest"
     }
