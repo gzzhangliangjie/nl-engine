@@ -1183,6 +1183,8 @@ int runSelfTest() {
     check(fp.shading == 0 && !fp.wireframe,
           "M0.8 debug shading / wireframe POD defaults (= M0.7 behavior)");
     check(nl::renderer::hudSelfTest(), "HUD POD + projection arithmetic");
+    check(nl::renderer::renderGraphSelfTest(),
+          "M-RG0 render graph: hazards + stable topo + cycle rejection");
     std::string shaderReport;
     check(nl::renderer::shaderArtifactsSelfTest(shaderReport),
           "Slang single-source -> SPIR-V + DXIL (108 artifacts)");

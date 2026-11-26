@@ -11,7 +11,7 @@
 
 1. **可增量吸收，但「全部吸收」不成立**——有三类必须排除（§1），其中 lightmap 与「烘焙只烘 BaseColor/Emissive + 实时 GI」的既定路线直接冲突。
 2. **维护费是真约束**：单人维护 + 每项特性要跑双后端基线，P1 阶段**一次只推一项**，不并行开三个。
-3. **全表只有一条硬依赖**：RenderGraph 必须先于后续「加 pass」类吸收项（否则每个新 pass 都要手写屏障）。
+3. **全表只有一条硬依赖**：RenderGraph 必须先于后续「加 pass」类吸收项（否则每个新 pass 都要改一遍命令链）。**2026-11-26 开工闸勘误**：原文「手写屏障」不成立——本仓 barrier 由 NVRHI 状态跟踪 + 绑定 `require` 自动插（`scene.cpp :3383/:4450/:4711/:6941/:10954`）；RenderGraph 的真实收益是声明式编排让加 pass 便宜 + 调试可读，不是省屏障。
 
 ---
 
@@ -47,7 +47,7 @@
 
 | 序 | 项 | 来源 | 为什么这个位置 | 成本 |
 |---|---|---|---|---|
-| 5 | **RenderGraph 帧图** | Carrot `render/RenderGraph.cpp` | **唯一的顺序依赖**：先有图，后面所有 pass 都便宜；现 renderer.cpp 固定 pass 序列手写屏障 | 2~3d 设计 + 3~5d 迁移 |
+| 5 | **RenderGraph 帧图**（M-RG0 **已落码过闸**，`feat/rendergraph`，双后端 12 张 PNG 全 bytes） | Carrot `render/RenderGraph.cpp` | **唯一的顺序依赖**：先有图，后面所有 pass 都便宜；开工闸勘误——barrier 由 NVRHI 自动插，真实收益是声明式编排（详见 §3 勘误 + `docs/MILESTONES.md` M-RG0 段） | A 薄图已交付；B 全量迁移未采纳 |
 | 6 | **clustered lighting** | Carrot `render/ClusterManager.cpp` | 城市夜景/车灯/路灯是天然多光源场景；现固定光源表（LightConstants 96B）撑不住 | 3~4d |
 | 7 | **mesh shader 硬件光栅分支** | bevy `visibility_buffer_hardware_raster.wesl` | nanite 性能第二增长点；有软件光栅基线可逐卡对拍 | 3~5d |
 | 8 | **Solari 世界缓存 + DLSS RR 降噪** | bevy `bevy_solari/src/realtime/`（`world_cache_*` / `resolve_dlss_rr_textures`） | GI 质量与稳定性：解决探针漏光/闪烁；我们无参考实现对拍 | 5~8d |
@@ -112,14 +112,14 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 | Q2 | 震动范围 | **A：只做 XInput**（Xbox 兼容手柄）；DualSense HD 震动/自适应扳机列二期 |
 | Q3 | IME 落点与范围 | **A：`thirdparty/rmlui/Backends/` + 仅 RmlUi 输入框**；HUD/console 中文另立 `M-ABS4` 候选 |
 | Q5 | KTX2/BC7 是否提到 P0 | **B：后排**到 RenderGraph 之后（P1 首位） |
+| Q4 | P1 首项 | **RenderGraph（2026-11-26 拍板）**，先 A 薄图；B 全量迁移 / C 纯 DAG 观测均否 |
+| Q7 | `M-ABS4`（HUD/console 中文）是否立项 | **已消解**：2026-11-26 用户追加提 P0，随 M-ABS2 同批落码收口 |
 
 ### 仍待拍板
 
 | # | 问题 | 选项 |
 |---|---|---|
-| Q4 | P1 首项 | 是否确认 RenderGraph 作为吸收轨第一项 |
 | Q6 | path tracer 参考实现是否提前 | 作为 GI 验收工具插进 P1 vs 留在 P3 |
-| Q7 | `M-ABS4`（HUD/console 中文）是否立项 | 现在排期 vs 等有中文命名/搜索需求再开 |
 
 
 另有两条**已知前置**（非选项，落码时必须处理）：

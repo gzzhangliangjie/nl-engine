@@ -435,14 +435,31 @@ TRACKS = {
                 "kStage S8.3 unchanged, renderer/viewer source untouched.",
     },
     "absorb": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-absorb",
-        "branch": "feat/absorb", "state": "active",
+        "wt": "",
+        "branch": "feat/absorb", "state": "closed",
         "note": "Capability absorption P0 (docs/ABSORB-PLAN.md), opened 2026-11-26 "
                 "by user instruction ('推进 P0，整个 wt 开整'): (1) native file "
                 "dialog via nativefiledialog-extended, (2) gamepad rumble via "
                 "XInput, (3) Chinese IME via RmlUi 6.3 Win32 backend, "
-                "(4) KTX2/BC7 texture compression. Platform/tooling layer only - "
-                "zero rendering mainline change, kStage not bumped.",
+                "(4) HUD/console CJK via ImGui MergeMode. Platform/tooling layer "
+                "only - zero rendering mainline change, kStage not bumped. M-ABS0/1/2/4 "
+                "merged to master 1af5ee25 (docs cf085c08), tag absorb-p0 @ ae459397; "
+                "close gate + release --done passed 2026-11-26. wt torn down same day "
+                "(2 junctions removed via native API + worktree prune; branch + tag "
+                "kept per PARALLEL-TRACKS 7.6). Not pushed (separate decision). "
+                "KTX2/BC7 deferred to P1. Reopen via 7.1b.",
+    },
+    "rendergraph": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-rendergraph",
+        "branch": "feat/rendergraph", "state": "active",
+        "note": "Capability absorption P1 first item (docs/ABSORB-PLAN.md §3/Q4), "
+                "opened 2026-11-26 by user decision ('走 A' = thin declarative "
+                "graph: pass registration + resource read/write declaration + "
+                "topological order + auto execution; barriers stay with NVRHI). "
+                "Barriers are NOT hand-written in this repo - acceptance reads "
+                "scene.cpp require-based state tracking. Zero pixel change, no "
+                "baseline reshoot, kStage not bumped. B/C tiers rejected: B buys "
+                "what NVRHI already does; C does not solve pass-add cost.",
     },
 }
 

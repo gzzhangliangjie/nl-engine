@@ -976,7 +976,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest",
      "script": "example/m0.9/run.bat selftest"
     },
@@ -1710,7 +1710,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest",
      "script": "example/s2-done/run.bat selftest"
     },
@@ -2144,7 +2144,7 @@
      "name": "selftest（16/16，阶段校验 S3.2）",
      "kind": "selftest",
      "note": "stage 检查升为 S3.2；modeSelfTest 覆盖 dag-top 名字往返；check 数保持 16（M5.0 起 16/16，历史卡 expectLog 同步演进；exe=current 断言的是当前构建）。",
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "script": "example/s3-done/run.bat selftest",
      "args": [
       "--selftest"
@@ -2958,7 +2958,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3058,7 +3058,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3159,7 +3159,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3252,7 +3252,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3349,7 +3349,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3595,7 +3595,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3974,7 +3974,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest",
      "script": "example/pbr-direct/run.bat selftest"
     }
@@ -4432,7 +4432,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest",
      "script": "example/s7-visbuf/run.bat selftest"
     }
@@ -4992,7 +4992,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (16/16)",
+     "expectLog": "SELFTEST PASS (17/17)",
      "command": "viewer.exe --selftest",
      "script": "example/s7-pulling/run.bat selftest"
     }

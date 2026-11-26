@@ -1,4 +1,5 @@
 #include "nl/renderer/renderer.hpp"
+#include "nl/renderer/render_graph.hpp"  // M-RG0：薄图纯 CPU selftest
 #include "nl/core/log.hpp"
 
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件委托实现）
@@ -39,6 +40,11 @@ bool validNMeshFileName(const char* name) {
 
 Status status() {
     return Status{ kBackend, kStage, false };
+}
+
+// M-RG0：薄图纯 CPU 自检（头内 Impl，这里只做转发，避免 viewer 依赖内部头）。
+bool renderGraphSelfTest() {
+    return nl::renderer::renderGraphSelfTestImpl();
 }
 
 bool shaderArtifactsSelfTest(std::string& report) {
