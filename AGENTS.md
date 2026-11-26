@@ -235,8 +235,9 @@
   ②**R2 ctest 必带 repeat**：裸 ctest 无 `until-pass:3` → 拦；`wt.bat <track> ctest` 入口放行（内部已注入）；逃生口 `NL_CTEST_ALLOW=1`；
   ③**R3 后台必写锚**：`run_in_background=true` 且命令无 `bg-last.log` → 拦（§9b；逃生口 `NL_HOOK_ALLOW=1`）；
   ④**R4 递归 rm 须锚点**：`rm -r/-rf` 无树锚 → 拦并引导走 `wt.bat clean`；非递归 `rm -f`（index.lock 例行）放行。
-  ⑤**R5 长命令禁前台（2026-11-14 晚拍板，起因：另一会话前台跑回归烧 120+）**：构建/ctest/regression 类（`wt.bat <track> build|ctest|regression|clean`、`cmake --build`、`tools/regression.py`、裸 ctest）在 `run_in_background=false` 下执行 → 拦并提示改后台 + 写锚；`git commit` 命令整体豁免（message 字样误伤）；逃生口 `NL_FG_ALLOW=1`。
-  探针离线实测生效（R1~R5 各正反例 + 豁免）。新增硬闸照第 9 条维护铁律四步流程；逃生口一览：`NL_REG_FULL` / `NL_CTEST_ALLOW` / `NL_HOOK_ALLOW` / `NL_FG_ALLOW`。
+  ⑤**R5 长命令禁前台（2026-11-14 晚拍板，2026-11-27 扩渲染类）**：构建/ctest/regression 类（`wt.bat <track> build|ctest|regression|clean`、`cmake --build`、`tools/regression.py`、裸 ctest）**+ 渲染/出图/打包/起服务类（2026-11-27 扩，起因 ptr-m0 验收卡前台跑双后端路径追踪烧 400+ 积分：`example/*/run.bat`、`reshoot_cases.py`、裸 `viewer.exe`/`nanite-tools.exe`、`build-m0.2.bat`/`scripts/build.bat`、`package.py`、`server.py` 起服务——`--check` 秒级校验豁免）**在 `run_in_background=false` 下执行 → 拦并提示改后台 + 写锚；`git commit` 命令整体豁免（message 字样误伤）；`timeout N` 前缀 WARN 放行；逃生口 `NL_FG_ALLOW=1`。
+  ⑥**R6 前台看门狗强杀（2026-11-27 用户拍板「前台指令跑太久直接中断 + 两者结合限制」，上限 5 分钟）**：R5 放行的前台命令由闸写状态文件（`~/.workbuddy/hooks/fg-wd/<tag>.json`，指纹=按 `&&`/`;`/`||` 拆段剔 cd/pwd/环境变量前缀的工作段，**零进程派生**），全局**单例**收割进程 `fg_watchdog.py`（psutil 7.2.2 枚举主通道、空闲 180s 自杀、全链路 CREATE_NO_WINDOW）对**过截止（挂载后 300s，`NL_FG_KILL_SECS=N` 可调）仍存活**的本轮派生进程 `taskkill /T /F` 连树强杀，落账 `rule=R6-KILL`。兜底 120s 工具超时自动转后台后的弃养僵尸（M15.2 13 分钟 GPU 事故族）。分层防御：R5 提交拦截 → timeout 前缀自杀 → R6 看门狗强杀。豁免：后台命令不挂；全段纯只读快命令不挂；`NL_FG_NO_WATCH=1` 跳过。实现教训（勿重踩）：**活判禁 `os.kill(pid,0)`**（detached 进程抛 WinError 87 → 守护误判死重复拉起，potato M0-B8-09 同坑，用 psutil.pid_exists/OpenProcess）；**指纹必须按段提取**（Bash 工具 payload 文件机制，命令全文不在任何进程命令行，整串指纹永不命中）；**匹配用整段∨段尾 30 字符双探针**（`python.exe -c` vs `python -c` 可执行名差异）；**所有子进程必须 CREATE_NO_WINDOW**（弹窗轰炸案发）。机制对码成熟范式 `E:\potato_ue\Tools\gate_watchdog.py`。
+  探针离线实测生效（R1~R6 各正反例 + 豁免）。新增硬闸照第 9 条维护铁律四步流程；逃生口一览：`NL_REG_FULL` / `NL_CTEST_ALLOW` / `NL_HOOK_ALLOW` / `NL_FG_ALLOW` / `NL_FG_NO_WATCH`（R6 免挂）/ `NL_FG_KILL_SECS=N`（R6 截止秒数，默认 300）。
 > 完整版（含占用说明、M-J0 等里程碑衔接）见 `docs/PARALLEL-TRACKS.md` §7。
 
 ---

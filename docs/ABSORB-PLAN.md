@@ -117,9 +117,7 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 
 ### 仍待拍板
 
-| # | 问题 | 选项 |
-|---|---|---|
-| Q6 | path tracer 参考实现是否提前 | 作为 GI 验收工具插进 P1 vs 留在 P3 |
+> 2026-11-26 全部清零：Q6 用户拍板 **path tracer 提前进 P1**（与 mesh shader 硬件光栅、LTC 面光源同一 wt 一条轨，三项连续做、最后一次性 merge）。理由：本仓 RT 基建全在（BLAS/TLAS/Ray Query + probe/world_cache/`csReferenceGI` 单弹射参考链），bevy_solari pathtracer 参考仅 403 行；产物作为 GI 验收尺，供后续 M-RG 序 8（Solari 世界缓存+降噪）定量验收。体积雾维持 P3 远期（WEA M-WEA2 解析高度雾已覆盖当前需求，等画面要体积光再动）。
 
 
 另有两条**已知前置**（非选项，落码时必须处理）：

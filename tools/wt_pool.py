@@ -461,6 +461,35 @@ TRACKS = {
                 "baseline reshoot, kStage not bumped. B/C tiers rejected: B buys "
                 "what NVRHI already does; C does not solve pass-add cost.",
     },
+    "render-p1": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-render-p1",
+        "branch": "feat/render-p1", "state": "active",
+        "note": "Render track P1 three-in-a-row (user task brief 2026-11-26, one wt "
+                "one track, three tasks then single merge): M-MS0 mesh shader "
+                "hardware raster branch (ABSORB P1 item 7; NVRHI MeshletPipeline + "
+                "Slang mesh stage verified; flag default off, side-by-side vs "
+                "software raster visbuf u64), M-LTC0 LTC rect area light (ABSORB P3 "
+                "pulled forward; g_lights type id extension + self-generated Heitz "
+                "2016 LUT + --rect-light), M-PTR0 path tracer reference (Q6 decided "
+                "early; multi-bounce + per-pixel accumulation, --pathtrace <samples>, "
+                "GI acceptance ruler for follow-up Solari world cache milestone). "
+                "Frozen: software raster main path, clustered lighting, kStage S8.3, "
+                "default flags all off zero pixel drift.",
+    },
+    "efficiency": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-efficiency",
+        "branch": "feat/efficiency", "state": "active",
+        "note": "Engineering efficiency track (docs/ABSORB-PLAN.md §4 items 9/10/11), "
+                "opened 2026-11-26 by user instruction ('工程效率轨开工：mimalloc + "
+                "资产热重载 + C++ 热重载调研，一个 wt 一条轨，连续做、最后一次性 merge'). "
+                "M-EFF0 mimalloc (vendored upstream, global operator new/delete in "
+                "single TU, mixed-heap/dotnet/SDK-overflow risk review), M-EFF1 "
+                "asset hot reload (--hot-reload, scene json + textures; .nmesh "
+                "excluded; rml already has F8 manual reload from M-UI0), M-EFF2 "
+                "C++ hot reload RESEARCH ONLY - report then user decision, no "
+                "code until approved. One wt, sequential, single no-ff merge at "
+                "the end. kStage not bumped, renderer shader behavior frozen.",
+    },
 }
 
 LOCK_NAME = ".wt_pool_busy.json"
