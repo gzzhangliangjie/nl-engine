@@ -6,6 +6,7 @@
 #include "nl/core/paths.hpp"  // 发版打包：路径双层解析（B1 拍板 2026-11-15）
 #include "nl/core/mesh_io.hpp"     // M1.0：glTF 解析抽到 core，与 nanite-tools 共用
 #include "nl/core/meshlet_io.hpp"  // M1.3：cluster 场景吃 .nmesh 资产
+#include "nl/core/ktx2.hpp"        // M-RG1：KTX2 只读解析（原生 BC7 上传）
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件原为语义复制点）
 #include "json.hpp"                // M-PT1：.nfx v1 解析（vendored nlohmann，与 core 同源）
 
@@ -4893,7 +4894,42 @@ bool Scene::loadCompareImage(const char* path, std::string& outError) {
     comparePendingUpload_ = true;
     compareW_ = static_cast<std::uint32_t>(w);
     compareH_ = static_cast<std::uint32_t>(h);
+    compareRowPitch_ = static_cast<std::size_t>(w) * 4u;
     nl::core::log::infoCh("scene", "compare: loaded ", path, " (", w, "x", h, ")");
+    return true;
+}
+
+// M-RG1：--ktx2 <file>。解析 KTX2（vkFormat 145/146 BC7、无超压缩），建
+// BC7_UNORM[_SRGB] 纹理，块字节原样 writeTexture——GPU 硬件解 BC7，运行时
+// 零解码。复用 compare 通道的 shader/PSO/set（采样同一张 SRV），只换纹理
+// 格式与 rowPitch（BC7 = ceil(w/4)*16，不是 w*4）。失败原因进 outError。
+bool Scene::loadKtx2Image(const char* path, std::string& outError) {
+    nl::core::ktx2::Image img;
+    if (!nl::core::ktx2::loadFile(path, img, outError)) return false;
+    nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
+    if (!dev) { outError = "ktx2: device not ready"; return false; }
+
+    nvrhi::TextureDesc td;
+    td.width  = img.width;
+    td.height = img.height;
+    td.format = img.srgb ? nvrhi::Format::BC7_UNORM_SRGB : nvrhi::Format::BC7_UNORM;
+    // 建纹时无 cmd list → initialState=CopyDest，首帧 drawCompareImage 里
+    // writeTexture + setTextureState(SRV) 同列表转换（compare PNG 同款纪律）。
+    td.initialState = nvrhi::ResourceStates::CopyDest;
+    td.keepInitialState = true;
+    td.debugName = "Ktx2CompareImage";
+    compareTex_ = dev->createTexture(td);
+    if (!compareTex_) { outError = "ktx2: createTexture failed for BC7"; return false; }
+
+    // 单 level 足够验证端到端；多级 mip 的 case 当前 test card 不用，拒绝在
+    // 解析层未做（>1 级仍可载），这里只上传 level 0，后续 M-RG1.x 扩逐级。
+    comparePixels_ = img.levels[0];
+    comparePendingUpload_ = true;
+    compareW_ = img.width;
+    compareH_ = img.height;
+    compareRowPitch_ = static_cast<std::size_t>((img.width + 3u) / 4u) * 16u;
+    nl::core::log::infoCh("scene", "ktx2: loaded ", path, " (", img.width, "x", img.height,
+                          ", ", img.srgb ? "BC7_SRGB" : "BC7_UNORM", ")");
     return true;
 }
 
@@ -4907,7 +4943,8 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
     if (comparePendingUpload_) {
         cmd->beginTrackingTextureState(compareTex_, nvrhi::AllSubresources,
                                        nvrhi::ResourceStates::CopyDest);
-        cmd->writeTexture(compareTex_, 0, 0, comparePixels_.data(), compareW_ * 4u);
+        cmd->writeTexture(compareTex_, 0, 0, comparePixels_.data(),
+                          compareRowPitch_ ? compareRowPitch_ : static_cast<std::size_t>(compareW_) * 4u);
         cmd->setTextureState(compareTex_, nvrhi::AllSubresources,
                              nvrhi::ResourceStates::ShaderResource);
         comparePixels_.clear();

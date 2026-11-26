@@ -1,4 +1,5 @@
 #include "nl/renderer/renderer.hpp"
+#include "nl/renderer/render_graph.hpp"  // M-RG0：薄图纯 CPU selftest
 #include "nl/core/log.hpp"
 
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件委托实现）
@@ -39,6 +40,11 @@ bool validNMeshFileName(const char* name) {
 
 Status status() {
     return Status{ kBackend, kStage, false };
+}
+
+// M-RG0：薄图纯 CPU 自检（头内 Impl，这里只做转发，避免 viewer 依赖内部头）。
+bool renderGraphSelfTest() {
+    return nl::renderer::renderGraphSelfTestImpl();
 }
 
 bool shaderArtifactsSelfTest(std::string& report) {
@@ -512,6 +518,18 @@ bool Renderer::loadCompareImage(const char* path) {
     if (!impl_->backend) return false;
     std::string err;
     if (!impl_->backend->loadCompareImage(path, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
+// M-RG1：--ktx2 加载端。转发 backend 的 scene_.loadKtx2Image；
+// KTX2 解析失败 / BC7 纹理创建失败都进 lastError()，画面保持全 live。
+bool Renderer::loadKtx2Image(const char* path) {
+    if (!impl_->backend) return false;
+    std::string err;
+    if (!impl_->backend->loadKtx2Image(path, err)) {
         impl_->error = err;
         return false;
     }

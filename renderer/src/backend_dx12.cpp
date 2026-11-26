@@ -4,6 +4,7 @@
 #include "rmlui_backend.hpp"
 #include "sprite2d.hpp"     // M-SP0：世界空间 2D 精灵批渲染 pass
 #include "gpu_timer.hpp"
+#include "nl/renderer/render_graph.hpp"  // M-RG0：声明式 pass 编排（薄图，barrier 仍归 NVRHI）
 
 #if defined(NL_BACKEND_DX12)
 
@@ -431,6 +432,10 @@ public:
     bool loadCompareImage(const char* path, std::string& outError) override {
         return scene_.loadCompareImage(path, outError);
     }
+    // M-RG1：--ktx2 参考图加载（转发 scene_.loadKtx2Image）。
+    bool loadKtx2Image(const char* path, std::string& outError) override {
+        return scene_.loadKtx2Image(path, outError);
+    }
 
     bool renderFrame(ClearColor color, const FrameParams& frame,
                      const char* screenshotPath, HudFrame* hud, RmlUiFrame* rml,
@@ -588,93 +593,110 @@ private:
         nvrhi::ICommandList* cmd = frameCmd_;
         cmd->open();
         scene_.resetDrawCalls();   // M-TR0 K1：帧开始清零，之后所有 scene draw 累加
-        // M0.6：timer query 包住整帧 GPU 命令（clear + scene + hud）；
-        // 找不到空闲 slot 时 begin 返回 false，本帧不计时、不报错。
-        const bool gpuTiming = gpuTimer_.begin(cmd);
-        // M8.1：TLAS 每帧全量 rebuild + 探针 dispatch（进帧命令列表——§2.8 帧内
-        // 禁第二 cmd list，正好满足 0x87d 同列表纪律；BLAS 未就位时内部直接返回）。
-        scene_.buildTlasFrame(cmd, frame);
-        cmd->clearTextureFloat(rhiTargets_[index], nvrhi::TextureSubresourceSet(),
-                               nvrhi::Color(color.r, color.g, color.b, color.a));
+        // M0.6：timer query 包住整帧 GPU 命令；begin 失败则本帧不计时、不报错。
+        // M-RG0：timer begin/end 也纳入图（begin 无资源依赖、end after=HUD），
+        // 保证「帧命令只从图执行」的单一落点。
+        bool gpuTiming = false;
+        nvrhi::StagingTextureHandle staging;
 
-        // ---- M0.4：清深度 + 画带贴图的 Suzanne（MVP / 剔除开关来自 FrameParams）----
-        if (depth_) {
-            cmd->clearDepthStencilTexture(depth_, nvrhi::TextureSubresourceSet(),
-                                          true, 1.0f, false, 0);
-        }
-        if (index < framebuffers_.size() && framebuffers_[index] && scene_.ready() && depth_) {
-            scene_.draw(cmd, framebuffers_[index],
-                        nvrhi::Viewport(float(extent_.width), float(extent_.height)), frame);
-        }
-        // M-P3：物理调试线框叠加层（LINE_LIST）。仅当 frame.debugLines 且数据非空才绘制，
-        // 缺省零开销；画在主场景之后、HUD 之前（尊重已有深度，不写深度）。
-        if (index < framebuffers_.size() && framebuffers_[index] && depth_) {
-            scene_.drawDebugLines(cmd, framebuffers_[index],
-                                 nvrhi::Viewport(float(extent_.width), float(extent_.height)), frame);
-        }
-        // M-PT0：粒子叠加层（instanced billboard，alpha blend、深度测试开写入关）。
-        // 画在调试线框之后、HUD 之前；仅 frame.particles 开启时步进 + 绘制（缺省零开销）。
-        if (index < framebuffers_.size() && framebuffers_[index] && depth_) {
-            scene_.drawParticles(cmd, framebuffers_[index],
-                                 nvrhi::Viewport(float(extent_.width), float(extent_.height)), frame);
-        }
-        // M10.3：--compare 参考图右半贴片（Q14-2）。加载成功即画（HUD 之下）。
-        if (index < framebuffers_.size() && framebuffers_[index]) {
-            scene_.drawCompareImage(cmd, framebuffers_[index],
-                                    nvrhi::Viewport(float(extent_.width), float(extent_.height)));
-        }
-        // M-UI0：RmlUi 叠加（画在 compare 之后、ImGui HUD 之前——ImGui 调试面板
-        // 永远压顶；仅 rml 非空且 enabled 时生效，缺省零开销）。
-        if (rml && rml->enabled && index < framebuffers_.size() && framebuffers_[index]) {
-            std::string rmlErr;
-            if (rmlui_.ensurePipeline(device_, framebuffers_[index]->getFramebufferInfo(), rmlErr)) {
-                rmlui_.draw(cmd, framebuffers_[index],
-                            nvrhi::Viewport(float(extent_.width), float(extent_.height)));
-            } else {
-                nl::core::log::errorCh("renderer", "RmlUi pipeline: ", rmlErr);
+        // ---- M-RG0：声明式 pass 图 ----
+        // 每个 pass 无条件注册；原 if 条件移入 lambda 内部（跨帧图结构恒定，
+        // 拓扑序 = 注册序，像素逐字节不变）。资源声明驱动依赖边 + 调试可读，
+        // barrier/layout 仍由 NVRHI 状态跟踪负责，本图不碰。
+        RenderGraph graph;
+        std::string graphErr;
+        const auto viewport = nvrhi::Viewport(float(extent_.width), float(extent_.height));
+        const auto fullView = viewport;
+
+        graph.addPass({"timer.begin", {}, {}, {}, [&] { gpuTiming = gpuTimer_.begin(cmd); }}, graphErr);
+        graph.addPass({"tlas.build", {}, {"tlas"}, {}, [&] { scene_.buildTlasFrame(cmd, frame); }}, graphErr);
+        graph.addPass({"rt.clear", {}, {"colorRT", "depth"}, {}, [&] {
+            cmd->clearTextureFloat(rhiTargets_[index], nvrhi::TextureSubresourceSet(),
+                                   nvrhi::Color(color.r, color.g, color.b, color.a));
+            if (depth_) {
+                cmd->clearDepthStencilTexture(depth_, nvrhi::TextureSubresourceSet(),
+                                              true, 1.0f, false, 0);
             }
+        }}, graphErr);
+        graph.addPass({"scene.draw", {"tlas", "colorRT", "depth"},
+                       {"colorRT", "depth"}, {"rt.clear"}, [&] {
+            if (index < framebuffers_.size() && framebuffers_[index] && scene_.ready() && depth_) {
+                scene_.draw(cmd, framebuffers_[index], viewport, frame);
+            }
+        }}, graphErr);
+        graph.addPass({"scene.debugLines", {"colorRT", "depth"}, {"colorRT"}, {"scene.draw"}, [&] {
+            if (index < framebuffers_.size() && framebuffers_[index] && depth_) {
+                scene_.drawDebugLines(cmd, framebuffers_[index], viewport, frame);
+            }
+        }}, graphErr);
+        graph.addPass({"scene.particles", {"colorRT", "depth"}, {"colorRT"}, {"scene.debugLines"}, [&] {
+            if (index < framebuffers_.size() && framebuffers_[index] && depth_) {
+                scene_.drawParticles(cmd, framebuffers_[index], viewport, frame);
+            }
+        }}, graphErr);
+        graph.addPass({"scene.compare", {"colorRT"}, {"colorRT"}, {"scene.particles"}, [&] {
+            if (index < framebuffers_.size() && framebuffers_[index]) {
+                scene_.drawCompareImage(cmd, framebuffers_[index], viewport);
+            }
+        }}, graphErr);
+        graph.addPass({"ui.rml", {"colorRT"}, {"colorRT"}, {"scene.compare"}, [&] {
+            if (rml && rml->enabled && index < framebuffers_.size() && framebuffers_[index]) {
+                std::string rmlErr;
+                if (rmlui_.ensurePipeline(device_, framebuffers_[index]->getFramebufferInfo(), rmlErr)) {
+                    rmlui_.draw(cmd, framebuffers_[index], viewport);
+                } else {
+                    nl::core::log::errorCh("renderer", "RmlUi pipeline: ", rmlErr);
+                }
+            }
+        }}, graphErr);
+        // DX12 既有次序：RmlUi → mirror → pip → sprite → HUD（与 Vulkan 不同，
+        // 两后端各自注册，不统一——统一即像素漂移）。
+        graph.addPass({"mirror.present", {"colorRT"}, {"colorRT"}, {"ui.rml"}, [&] {
+            if (frame.mirrorEnable && scene_.mirrorReady()) {
+                scene_.presentMirror(cmd, framebuffers_[index], fullView);
+            }
+        }}, graphErr);
+        graph.addPass({"pip.present", {"colorRT"}, {"colorRT"}, {"mirror.present"}, [&] {
+            if (frame.pipEnable && scene_.pipReady()) {
+                scene_.presentPip(cmd, framebuffers_[index], fullView);
+            }
+        }}, graphErr);
+        graph.addPass({"sprite2d.draw", {"colorRT"}, {"colorRT"}, {"pip.present"}, [&] {
+            if (sprite2d && sprite2d->enabled && sprite2dInited_ &&
+                index < framebuffers_.size() && framebuffers_[index]) {
+                sprite2d_.draw(cmd, framebuffers_[index], viewport);
+            }
+        }}, graphErr);
+        graph.addPass({"hud.draw", {"colorRT"}, {"colorRT"}, {"sprite2d.draw"}, [&] {
+            if (hud && index < framebuffers_.size() && framebuffers_[index]) {
+                hud_.draw(cmd, framebuffers_[index], viewport);
+            }
+        }}, graphErr);
+        graph.addPass({"screenshot.copy", {"colorRT"}, {"staging"}, {"hud.draw"}, [&] {
+            if (screenshotPath) {
+                const auto stagingDesc = nvrhi::TextureDesc()
+                    .setWidth(extent_.width)
+                    .setHeight(extent_.height)
+                    .setFormat(nvrhi::Format::RGBA8_UNORM)
+                    .setDebugName("ScreenshotReadback");
+                staging = device_->createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read);
+                if (staging) {
+                    cmd->copyTexture(staging, nvrhi::TextureSlice(),
+                                     rhiTargets_[index], nvrhi::TextureSlice());
+                }
+            }
+        }}, graphErr);
+        graph.addPass({"timer.end", {}, {}, {"screenshot.copy"}, [&] {
+            if (gpuTiming) gpuTimer_.end(cmd);
+        }}, graphErr);
+
+        if (!graph.compile(graphErr) || !graphErr.empty()) {
+            nl::core::log::errorCh("renderer", "render graph: ", graphErr);
         }
-        // M-RT0：后视镜角落贴片（presentTonemap 之后、overlay/HUD 之前）。仅
-        // --mirror 旗标开时调；mirror pass 本体在 Scene::draw 主 pass 内已画到 RT。
-        if (frame.mirrorEnable && scene_.mirrorReady()) {
-            nvrhi::Viewport fullView(float(extent_.width), float(extent_.height));
-            scene_.presentMirror(cmd, framebuffers_[index], fullView);
-        }
-        // M-GAME2：固定机位画中画右上角贴片（同 mirror 契约：presentTonemap
-        // 之后、HUD 之前；pip pass 本体在 Scene::draw 主 pass 内已画到 RT）。
-        if (frame.pipEnable && scene_.pipReady()) {
-            nvrhi::Viewport fullView(float(extent_.width), float(extent_.height));
-            scene_.presentPip(cmd, framebuffers_[index], fullView);
-        }
-        // M-SP0：2D 精灵画在 compare/RmlUi 之后、ImGui HUD 之前（世界层压在
-        // 调试面板下）。仅 enabled + 资源就绪时生效，缺省零开销。
-        if (sprite2d && sprite2d->enabled && sprite2dInited_ &&
-            index < framebuffers_.size() && framebuffers_[index]) {
-            sprite2d_.draw(cmd, framebuffers_[index],
-                           nvrhi::Viewport(float(extent_.width), float(extent_.height)));
-        }
-        // M0.5：HUD 叠在模型之后、截图回读之前——PNG 里能看到的就是用户看到的画面。
-        if (hud && index < framebuffers_.size() && framebuffers_[index]) {
-            hud_.draw(cmd, framebuffers_[index],
-                      nvrhi::Viewport(float(extent_.width), float(extent_.height)));
-        }
+        graph.cacheNames();
+        graph.execute();
         info_.drawCalls = scene_.drawCalls();   // M-TR0 K1：本帧所有 scene draw 已记录
 
-        nvrhi::StagingTextureHandle staging;
-        if (screenshotPath) {
-            const auto stagingDesc = nvrhi::TextureDesc()
-                .setWidth(extent_.width)
-                .setHeight(extent_.height)
-                .setFormat(nvrhi::Format::RGBA8_UNORM)
-                .setDebugName("ScreenshotReadback");
-            staging = device_->createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read);
-            if (staging) {
-                cmd->copyTexture(staging, nvrhi::TextureSlice(),
-                                 rhiTargets_[index], nvrhi::TextureSlice());
-            }
-        }
-        // M0.6：结束整帧计时（clear + scene + hud 都已记录）。
-        if (gpuTiming) gpuTimer_.end(cmd);
         cmd->close();
         device_->executeCommandList(frameCmd_);
         return staging;

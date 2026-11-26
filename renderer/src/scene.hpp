@@ -651,6 +651,10 @@ public:
     // direct.slang csReferenceGI 注释）。
     // M10.3（Q14-2）：--compare <png> 右半屏参考图贴片（present 层 quad）。
     bool loadCompareImage(const char* path, std::string& outError);
+    // M-RG1：--ktx2 <file> 右半屏参考图贴片，走 GPU 原生 BC7 上传（零运行时解码）。
+    // 复用 compare 呈现通道（同一 shader/PSO/set），只把纹理格式与上传字节换掉；
+    // 与 --compare 互斥，后调用者覆盖前者。失败返回 false + outError，画面全 live。
+    bool loadKtx2Image(const char* path, std::string& outError);
     void drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                           const nvrhi::Viewport& viewport);
     // ---- M-RT0（后视镜，--mirror）：sceneMode 下独立半分辨率 RT 二次绘制 + 角落呈现 ----
@@ -1760,6 +1764,7 @@ private:
                                                             //  同列表（0x87d 第一坑同款纪律）
     std::vector<std::uint8_t>    comparePixels_;             // CPU 侧像素（首帧上传后清）
     std::uint32_t                compareW_ = 0, compareH_ = 0;
+    std::size_t                  compareRowPitch_ = 0;       // M-RG1：RGBA8=w*4 / BC7=ceil(w/4)*16
 
     // ---- M10.1：probe 探针追踪（Q12-1/Q12-2/Q12-3 拍板 UE 口径）----
     // 每探针每八面体 texel 1 条方向射线（8×8 core + 1 texel border = 10×10 存储

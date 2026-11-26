@@ -13,6 +13,7 @@
 #include "nl/core/file_dialog.hpp"  // M-ABS0：原生文件/文件夹对话框（NFDe）
 #include "nl/core/gamepad.hpp"      // M-ABS1：手柄震动（XInput 槽位寻址）
 #include "nl/core/modes.hpp"
+#include "nl/core/ktx2.hpp"  // M-RG1：KTX2 只读解析自检
 #include "nl/core/profiler.hpp"    // M-TR0：NL_PROFILE_* 薄封装（OFF 空转）
 #include "nl/core/weather.hpp"     // M-WEA1：天气链（evaluateWeather 纯函数消费）
 #include "nl/core/profiler_memory.hpp"  // M-TR1 K2：进程内存查询（始终可用）
@@ -343,6 +344,7 @@ struct Options {
     bool probeGather = false; // M10.2：--probe-gather（probe-viz gather 态，Q13-3；
                               // 默认关保 M10.1 probe-viz 点色行为与 s10-probe 基线保形）
     std::string comparePath;  // M10.3：--compare <png>（Q14-2 右半参考图同屏贴片）
+    std::string ktx2Path;     // M-RG1：--ktx2 <file>（BC7 原生上传，右半屏同类贴片）
     bool skyBg       = false; // M10.3：--sky-bg（Q14-4 背景 = 解析天穹，probe 链生效）
     bool cacheVizRadiance = false; // M11.1：--cache-viz-radiance（viz 亮度=出射辐照度）
     bool ssr = false;              // M-WAT0（water 轨）：--ssr（pulling 模式 SSR 反射，
@@ -548,6 +550,11 @@ static void maybeTriggerRenderDocCapture(std::uint64_t frameOneBased, int wantFr
 
 Options parseArgs(int argc, char** argv) {
     Options o;
+    // M-RG1：--ktx2 独立预扫（主梯子 + 输入预扫环均已贴 MSVC C1061 嵌套上限，
+    // 新旗标用单独循环取参，不碰任何既有 else-if 链）。
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--ktx2") == 0 && i + 1 < argc) o.ktx2Path = argv[++i];
+    }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
     // 主梯子保持 master 原样不动）。
@@ -1167,6 +1174,8 @@ int runSelfTest() {
     check(nl::core::cameraSelfTest(), "orbit camera matrices, zoom clamps, reset");
     check(nl::core::lodErrorSelfTest(), "M5.0 screen-error projection, hand-computed cases");
     check(nl::core::modeSelfTest(), "view mode dispatcher (normal + cluster + lod + dag-top)");
+    check(nl::core::ktx2::selfTest(),
+          "M-RG1 KTX2: BC7 header + level index + negative cases");
 
     const auto st = nl::renderer::status();
     std::cout << "  backend: " << st.backend << " (configured, no vendor SDK)\n"
@@ -1183,6 +1192,8 @@ int runSelfTest() {
     check(fp.shading == 0 && !fp.wireframe,
           "M0.8 debug shading / wireframe POD defaults (= M0.7 behavior)");
     check(nl::renderer::hudSelfTest(), "HUD POD + projection arithmetic");
+    check(nl::renderer::renderGraphSelfTest(),
+          "M-RG0 render graph: hazards + stable topo + cycle rejection");
     std::string shaderReport;
     check(nl::renderer::shaderArtifactsSelfTest(shaderReport),
           "Slang single-source -> SPIR-V + DXIL (108 artifacts)");
@@ -3209,6 +3220,11 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     // M10.3（Q14-2）：--compare <png> 右半参考图。失败只告警不断言——画面保持全 live。
     if (!o.comparePath.empty() && !renderer->loadCompareImage(o.comparePath.c_str())) {
         nl::core::log::errorCh("viewer", "compare load failed: ", renderer->lastError());
+    }
+    // M-RG1：--ktx2 <file>（GPU 原生 BC7 上传）。失败只告警不断言。加载次序
+    // 在 --compare 之后 → 两者同传时 KTX2 覆盖 compare 贴片（同一 compareTex_）。
+    if (!o.ktx2Path.empty() && !renderer->loadKtx2Image(o.ktx2Path.c_str())) {
+        nl::core::log::errorCh("viewer", "ktx2 load failed: ", renderer->lastError());
     }
 
     // M-PT1：--nfx <path> 加载 .nfx v1（成功后模拟走 nfx 参数面；失败退 legacy 喷泉）。

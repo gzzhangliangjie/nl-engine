@@ -35,6 +35,10 @@ Status status();
 // M0.5 HUD 的无 GPU 自检（顶点布局 / 投影矩阵 / POD 尺寸），供 --selftest 调用。
 bool hudSelfTest();
 
+// M-RG0 薄图无 GPU 自检：依赖边推断（RAW/WAR/WAW）、稳定拓扑（注册序
+// tie-break）、显式 after 拉前、环拒绝、重复名拒绝。供 --selftest 调用。
+bool renderGraphSelfTest();
+
 // S0 第三条硬指标的机械证据：核对字节码目录（nl::core::paths::shaderDir()）下
 // 每份 .slang 都同时产出了
 // SPIR-V（魔数 0x07230203）与 DXIL（魔数 'DXBC'）的 vs/ps 四个文件，共 8 个产物。
@@ -832,6 +836,11 @@ public:
     // 贴参考图（present 层 quad，HUD 之下）。失败返回 false（lastError() 带原因），
     // 画面保持全 live 不受影响。
     bool loadCompareImage(const char* path);
+
+    // M-RG1：--ktx2 <file> 参考图加载（GPU 原生 BC7 上传，运行时零解码）。
+    // KTX2 只认 vkFormat 145/146 BC7、无超压缩的 2D 纹理；失败返回 false
+    // （lastError() 带原因），画面保持全 live。与 --compare 共用右半屏通道。
+    bool loadKtx2Image(const char* path);
 
     // M-UI0：UiSink 落点转发（viewer 实现 nl::script::UiSink 时调这五个方法转发到
     // RmlUiBackend；backend 未启用时恒失败码，Bindings 侧返回 rc）。handle 由
