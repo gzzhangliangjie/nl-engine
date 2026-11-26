@@ -611,6 +611,10 @@ bool RmlUiBackend::init(nvrhi::IDevice* device, const char* shaderSuffix,
         Rml::Shutdown();
         return false;
     }
+    // M-ABS2：CJK fallback 字体——主字体 Noto Sans 缺中文字形，回退到 Noto Sans SC
+    // 才能显示输入框的中文。缺失时静默降级（ASCII 照常，中文缺字）。
+    const std::string cjkPath = impl->resolve("ui/fonts/NotoSansSC-Regular.otf").string();
+    (void)Rml::LoadFontFace(cjkPath, true);   // 全局重载第 2 参即 fallback_face（非 face_index）
 
     // 调试器插件（F8 翻转可见性；backend 只在 --rmlui-demo 下创建，基线零扰动）。
     Rml::Debugger::Initialise(impl->context);
@@ -739,6 +743,14 @@ void RmlUiBackend::build(RmlUiFrame& frame) {
     }
     for (int i = 0; i < frame.textCharCount && i < 32; ++i)
         ctx->ProcessTextInput(static_cast<Rml::Character>(frame.textChars[i]));
+
+    // M-ABS2：焦点在 input/textarea 时通知 viewer 打开 IME（反之关闭）。
+    // tag 名来自 RmlUi Factory 注册（Factory.cpp "input"/"textarea"）。
+    frame.imeActive = false;
+    if (Rml::Element* focused = ctx->GetFocusElement()) {
+        const Rml::String& tag = focused->GetTagName();
+        frame.imeActive = (tag == "input" || tag == "textarea");
+    }
 
     // ---- 热重载（demo 文档 mtime 驱动；无编辑器的体验补偿）----
     if (impl.demoDocHandle > 0) {

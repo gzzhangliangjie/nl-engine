@@ -1,6 +1,6 @@
 # 能力吸收计划：Carrot / bevy 优点收敛（规划稿）
 
-> 状态：**规划稿（2026-11-26 起草）**。**未拍板、未落码**——本文只把「哪些值得吸收、按什么顺序、哪些不吸收」摊在桌面上，每一项被吸收时才单独立项。
+> 状态：**台账（2026-11-26 起草，同日 P0 已落码收口）**。P0 = M-ABS0/1/2/4 四项已实现；KTX2 后排 P1 首位，P1~P3 仍待拍板。本文只把「哪些值得吸收、按什么顺序、哪些不吸收」摊在桌面上，每一项被吸收时才单独立项。
 > 定位：跨轨道的**能力吸收台账**，不是里程碑轨；**不建 track、不 claim、不占 wt_pool**。落码时按各里程碑常规口径走。
 > 依据：2026-11-25~26 对 Carrot（MIT，596 源文件）、bevy（`0.20.0-dev`，65 crates）与本源仓的定向实读（证据索引见 §9）。
 > 硬约束：`AGENTS.md` 三处参考「抄思路不抄代码」（Carrot / bevy 即使 MIT 也不搬代码）；新引入第三方库必须过选型硬闸（宽松许可 + 零构建期依赖 + `VENDOR.md` 溯源）；UE 代码只读不抄。
@@ -28,16 +28,17 @@
 
 ## 2. P0 · 已承诺，先清（约 4~5 天）
 
-> 2026-11-26 用户拍板：**本轮只做 ①②③**（KTX2/BC7 后排到 P1 首位，见 Q5）。四个参数决定见 §8 已拍板表。轨道 `absorb`（`E:/UE_STUDY_2026/nl-engine-absorb`，`feat/absorb`），里程碑 `M-ABS0`~`M-ABS2`。
+> 2026-11-26 用户拍板：**本轮做 ①②③④（HUD/console 中文 M-ABS4 中途追加提 P0）**（KTX2/BC7 后排到 P1 首位，见 Q5）。参数决定见 §8 已拍板表。轨道 `absorb`（`E:/UE_STUDY_2026/nl-engine-absorb`，`feat/absorb`），里程碑 `M-ABS0`~`M-ABS2` + `M-ABS4`。
 
 | 序 | 项 | 来源 | 收益 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | 1 | 文件/文件夹对话框（nativefiledialog-extended **v1.4.1**） | 上游 tag `65b2f07`（zlib） | 编辑器/工具链有原生入口 | 0.5d | **M-ABS0 DONE**（DX12 构建 PASS / ctest 189/189 / `help` 实测三命令已注册） |
 | 2 | 手柄震动（**仅 XInput**） | 无库，系统 API；结构参考 imgui_impl_win32（MIT） | 驾驶手感/碰撞反馈 | 0.5d | **M-ABS1 DONE**（`pad.rumble/pad.stop` 实测执行；无手柄时按预期返回失败） |
-| 3 | 中文 IME（RmlUi 6.3 官方 Win32 后端，MIT；**落 `thirdparty/rmlui/Backends/`，范围仅 RmlUi 输入框**） | RmlUi `Backends/RmlUi_Platform_Win32.{h,cpp}`（730 行，IMM32 完整实现） | 中文输入通道打通 | 1.5~2d | M-ABS2 待开 |
+| 3 | 中文 IME（**方案 A 最小接线**：按输入焦点开关 HWND IME + GLFW `WM_CHAR` 提交串；官方 Win32 后端源码已 vendor 备查但不接整套 SystemInterface） | RmlUi 6.3 `Backends/`（MIT，已 vendor 未接线）+ Win32 `ImmAssociateContext` | RmlUi 输入框与 console 都能输中文 | 1d | **M-ABS2 DONE**（DX12/VULKAN 构建 PASS / ctest 189/189 / `--console-exec` 正向路径 rc=0；组合串与候选窗不做） |
 | 4 | KTX2 / BC7 纹理压缩 | Carrot（KTX-Software + bc7enc_rdo） | 当前最大技术债：13km 城贴图显存/采样带宽直接受益 | 2~3d | **后排**（Q5=B，转 P1 首位） |
+| 5 | **HUD / console 中文显示**（M-ABS4，用户 2026-11-26 中途追加提 P0） | 自研：ImGui `MergeMode` 把 CJK 合进 Font0（最终方案） | console 日志/输入行、HUD 中文可见 | 0.5~1d | **M-ABS4 DONE**（Font0 ASCII 像素不变；`pbr-direct` 双后端 10/10 bytes 通过，HUD 基线未重拍） |
 
-> **HUD/console 中文不在本轮**：那两条链路是 ImGui（`hud.cpp` 默认字体图集 + `console_ui.cpp` 自建 `textChars` 队列），RmlUi 的 IME 后端覆盖不到，需另接 ImGui IME 桥 + CJK 字体 + `--hud` 用例口径重拍（约 1.5~2d）。候选 `M-ABS4`，待单独立项。
+> **方案收敛记录**：初版设想接 RmlUi 官方整套 `SystemInterface_Win32`，实读发现与本仓 `Impl : RenderInterface + SystemInterface + FileInterface` 多继承冲突、且 `demo.rml` 原本无输入框。用户拍板走 **A 最小接线**：GLFW 3.5 本就把 `WM_CHAR`（含 IME 提交串）转成 `textChars`，只需按焦点开关 IME；组合串/候选窗跟随暂不做。HUD/console 中文与 IME 共用同一开关（`window.setImeEnabled`）。
 
 
 ---
@@ -179,3 +180,5 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 | 2026-11-26 | 起草。用户拍板「Carrot/bevy 优点吸收」，本稿为优先级台账；P0 三项参数与 P1 首项待拍板。 |
 | 2026-11-26 | **勘误（用户当场指出）**：初版误判「编辑器没有自动属性面板」——`PropertyPanelPlugin`（`editor/plugin.cpp:909`）M-E10 **DONE 2026-11-14**，描述表驱动、新增字段零改面板。已删 P2「反射驱动 Inspector」、将 bevy_reflect 列入排除项（与 M-SC10 拍板冲突）、收敛建议第 5 项改为 path tracer。 |
 | 2026-11-26 | **M-ABS0/M-ABS1 收口**：`thirdparty/nativefiledialog-extended/` v1.4.1（Windows 子集 + VENDOR.md）；`nl/core/file_dialog.hpp` + `gamepad.hpp`（公开头零第三方类型）；viewer 控制台 `dialog.open/save/folder`、`pad.rumble/stop`。DX12 构建 rc=0（SELFTEST 16/16）、ctest 189/189、`--console-exec` 实机验证命令注册与执行。链接坑：Win8+ SDK 导入库是 `xinput.lib`（非旧 `xinput1_4.lib`）。 |
+| 2026-11-26 | **M-ABS2/4 IME + 中文显示整合**：用户追加「HUD/console 中文」提 P0。收敛为方案 A 最小接线——`window.setImeEnabled(bool)` 按焦点（RmlUi `input` 或 console 输入行）逐帧幂等开关 HWND IMC，默认关保反引号热键；GLFW `WM_CHAR` 提交串本已通到 `textChars`。ImGui 用 `MergeMode` 把 CJK 字形合进 Font0（ASCII 像素不变保基线），RmlUi 用 `LoadFontFace(fallback=true)`。新增 OFL 字体 `NotoSansSC-Regular.otf`（8.33MB）+ `demo.rml` 输入框（rmlui-demo 基线 0 卡）。 |
+| 2026-11-26 | **M-ABS2/M-ABS4 收口**。闸：DX12 / VULKAN 双后端 BUILD OK（SELFTEST 16/16，DX12 shader 194/194）、DX12 ctest 189/189、`--console-exec` 正向路径 rc=0（`help` 列出 dialog/pad 命令、`pad.stop` 正常、`deviceErrors=0`）、`regression --only pbr-direct` 10/10 bytes（含 HUD 面板双后端逐字节一致，基线未重拍）。坑：① `runScene` 的 HUD cvar 变量是 `viewerHudEnabled`，误抄 `runNormal` 的 `hudEnabled` 直接 C2065；② ctest 二轮跑在旧 `lod-suzanne.*.nmesh` / `fb-suzanne.*.nmesh` 上触发 `nanite-tools` 的 ALREADY COMPLETE 早退，锚字符串变化导致 2 卡假红，14 个产物移入 `build/DX12/modules/nanite-tools/stale-suzanne-20261126/` 后 189/189；③ VULKAN 首次构建撞 MSVC `C1090 PDB API call failed (0x6BE)`，原样重试 rc=0；④ `--console-exec "pad.rumble ..."` 无手柄按设计返回失败并计入错误计数器，会触发 viewer 的零错误验收闸，负向验证需单独跑。 |

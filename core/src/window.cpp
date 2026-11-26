@@ -65,6 +65,12 @@ struct Window::Impl {
     // M-I5：文件拖拽队列（consumeDroppedPaths 消费制）。
     std::vector<std::string> droppedPaths;
 
+    // M-ABS2：IME 状态。默认关；句柄在窗口创建时保存，按需切换。
+#if defined(_WIN32)
+    HIMC defaultImc = nullptr;   // 创建时从 ImmGetContext 取回，切换时复用
+    bool  imeEnabled = false;
+#endif
+
     void onKey(int glfwKey, int action, int mods) {
         // 游戏热键边沿（PRESS 才记，读一次即清）
         if (action == GLFW_PRESS) {
@@ -173,9 +179,13 @@ Window::Window(const WindowDesc& desc) : impl_(std::make_unique<Impl>()) {
     glfwSetDropCallback(impl_->handle, &Impl::dropCallback);   // M-I5 文件拖拽
 #if defined(_WIN32)
     // M-C1：中文 IME 会把反引号（VK_OEM_3）当编辑键抢走，WM_KEYDOWN 根本到不了
-    // GLFW（插桩实证：ESC/TAB 有事件、grave 无）——viewer 全窗口解除 IME 关联。
-    // 控制台输入本就 ASCII（ImGui 默认字体无 CJK 字形），游戏视口也不该被 IME 拦热键。
-    ImmAssociateContext(glfwGetWin32Window(impl_->handle), nullptr);
+    // GLFW（插桩实证：ESC/TAB 有事件、grave 无）。M-ABS2 改为「默认关闭 + 按需开启」：
+    // 保存默认 IMC 后解除关联，仅 RmlUi 输入框聚焦时由 Viewer 调 setImeEnabled(true)
+    // 临时恢复；失焦立刻关回。控制台/游戏视口保持 ASCII 热键语义不变。
+    HWND hwnd = glfwGetWin32Window(impl_->handle);
+    impl_->defaultImc = ImmGetContext(hwnd);   // 可能为 nullptr（系统无 IME，属正常）
+    ImmAssociateContext(hwnd, nullptr);
+    impl_->imeEnabled = false;
 #endif
     glfwSetScrollCallback(impl_->handle, &Impl::scrollCallback);
     log::info("window created ", desc.width, "x", desc.height,
@@ -285,6 +295,20 @@ std::vector<std::string> Window::consumeDroppedPaths() {
 
 void Window::feedDroppedPath(const std::string& path) {
     if (valid()) impl_->droppedPaths.push_back(path);
+}
+
+void Window::setImeEnabled(bool enabled) {
+#if defined(_WIN32)
+    if (!valid() || enabled == impl_->imeEnabled) return;   // 幂等
+    HWND hwnd = glfwGetWin32Window(impl_->handle);
+    if (enabled) {
+        // 只有拿到过默认 IMC 才能恢复；系统无 IME 时静默保持关闭。
+        if (impl_->defaultImc != nullptr) ImmAssociateContext(hwnd, impl_->defaultImc);
+    } else {
+        ImmAssociateContext(hwnd, nullptr);
+    }
+    impl_->imeEnabled = enabled && impl_->defaultImc != nullptr;
+#endif
 }
 
 void* Window::nativeHandle() const {

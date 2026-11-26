@@ -5276,6 +5276,12 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             break;
         }
         renderer->drainMessages();
+        // M-ABS2/4：IME 统一开关——RmlUi 输入框聚焦 或 console 输入行激活才开，
+        // 其余帧一律关（反引号等热键不被中文输入法抢走）。逐帧幂等调用。
+        if (o.rmluiDemo || (hudEnabled && hud.wantCaptureKeyboard))
+            window.setImeEnabled(rmlFrame.imeActive || (hudEnabled && hud.wantCaptureKeyboard));
+        else
+            window.setImeEnabled(false);
         if (hud.propPanel) propPanelState = hud.propPanelState;   // M-SC10：编辑拷回
         NL_PROFILE_FRAME();   // M-TR0：present 完成处，对齐 RenderDoc 帧边界
         // M-PT0：稳态机械证据——最终帧的活粒子数（固定步长下 = 帧号的纯函数；
@@ -7399,6 +7405,12 @@ int runScene(const Options& o) {
             break;
         }
         renderer->drainMessages();
+        // M-ABS2/4：IME 统一开关——RmlUi 输入框聚焦 或 console 输入行激活才开，
+        // 其余帧一律关（反引号等热键不被中文输入法抢走）。逐帧幂等调用。
+        if (o.rmluiDemo || (viewerHudEnabled && hud.wantCaptureKeyboard))
+            window.setImeEnabled(rmlFrame.imeActive || (viewerHudEnabled && hud.wantCaptureKeyboard));
+        else
+            window.setImeEnabled(false);
         if (hud.propPanel) propPanelState = hud.propPanelState;   // M-SC10：编辑拷回
         NL_PROFILE_FRAME();   // M-TR0：present 完成处，对齐 RenderDoc 帧边界
         if (capturePath) {

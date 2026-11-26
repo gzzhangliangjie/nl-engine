@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>   // M-ABS4：malloc 字体副本交 ImGui atlas 接管
 #include <cstring>
 
 namespace nl::renderer::detail {
@@ -78,6 +79,29 @@ bool Hud::init(nvrhi::IDevice* device, const char* shaderSuffix,
     io.IniFilename = nullptr;   // 不写 imgui.ini：截图回归要确定性，也不污染工作区
     io.LogFilename = nullptr;
     io.Fonts->SetTexID((ImTextureID)(intptr_t)1);  // 单纹理，TexID 只作占位，不参与绑定
+
+    // M-ABS4：把 CJK 字形合并进默认字体（MergeMode=true）——ASCII 仍由 ProggyClean
+    // 提供（字形优先取先加载的 Font0，像素不变 → 54 个 --hud 基线不动）；中文字符
+    // 自动回退到 CJK 字形。HUD 与 console 一次性覆盖，无需逐处 PushFont。
+    // 字体缺失时静默降级（ASCII 照常，中文缺字），不阻断初始化。
+    {
+        const std::string cjkPath = nl::core::paths::assetDir() + "/ui/fonts/NotoSansSC-Regular.otf";
+        std::vector<std::uint8_t> cjkBlob;
+        if (readFileBytes(cjkPath.c_str(), cjkBlob) && !cjkBlob.empty()) {
+            // ImGui 延迟到 GetTexDataAsRGBA32 才解析字体数据；必须把所有权交给 atlas
+            // （malloc 副本 + FontDataOwnedByAtlas=true），否则局部 vector 释放后读到野指针。
+            void* owned = std::malloc(cjkBlob.size());
+            if (owned != nullptr) {
+                std::memcpy(owned, cjkBlob.data(), cjkBlob.size());
+                ImFontConfig cfg;
+                cfg.FontDataOwnedByAtlas = true;
+                cfg.MergeMode = true;            // 合并 CJK 字形到 Font0，ASCII 不被覆盖
+                (void)io.Fonts->AddFontFromMemoryTTF(
+                    owned, static_cast<int>(cjkBlob.size()), 13.0f,
+                    &cfg, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+            }
+        }
+    }
 
     unsigned char* pixels = nullptr;
     int fontW = 0, fontH = 0, bpp = 0;
