@@ -462,8 +462,8 @@ TRACKS = {
                 "what NVRHI already does; C does not solve pass-add cost.",
     },
     "render-p1": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-render-p1",
-        "branch": "feat/render-p1", "state": "active",
+        "wt": "",
+        "branch": "feat/render-p1", "state": "closed",
         "note": "Render track P1 three-in-a-row (user task brief 2026-11-26, one wt "
                 "one track, three tasks then single merge): M-MS0 mesh shader "
                 "hardware raster branch (ABSORB P1 item 7; NVRHI MeshletPipeline + "
