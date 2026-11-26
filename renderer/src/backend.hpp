@@ -109,6 +109,9 @@ public:
     // M10.3：--compare <png> 参考图加载（转发 scene_.loadCompareImage）。
     virtual bool loadCompareImage(const char* path, std::string& outError) = 0;
 
+    // M-RG1：--ktx2 <file> 参考图加载（转发 scene_.loadKtx2Image，GPU 原生 BC7）。
+    virtual bool loadKtx2Image(const char* path, std::string& outError) = 0;
+
     // 一帧：clear → 模型绘制（MVP / cull）→（可选）RmlUi 叠加（M-UI0，rml 非空
     // 且 enabled 时生效）→（可选）ImGui HUD 叠加 →（可选）回读 GPU 像素写 PNG →
     // present。hud 为空时不碰 ImGui，rml 为空/未启用时不碰 RmlUi（历史基线不变）。

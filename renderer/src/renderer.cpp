@@ -524,4 +524,16 @@ bool Renderer::loadCompareImage(const char* path) {
     return true;
 }
 
+// M-RG1：--ktx2 加载端。转发 backend 的 scene_.loadKtx2Image；
+// KTX2 解析失败 / BC7 纹理创建失败都进 lastError()，画面保持全 live。
+bool Renderer::loadKtx2Image(const char* path) {
+    if (!impl_->backend) return false;
+    std::string err;
+    if (!impl_->backend->loadKtx2Image(path, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
 } // namespace nl::renderer

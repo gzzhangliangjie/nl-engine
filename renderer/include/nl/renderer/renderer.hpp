@@ -837,6 +837,11 @@ public:
     // 画面保持全 live 不受影响。
     bool loadCompareImage(const char* path);
 
+    // M-RG1：--ktx2 <file> 参考图加载（GPU 原生 BC7 上传，运行时零解码）。
+    // KTX2 只认 vkFormat 145/146 BC7、无超压缩的 2D 纹理；失败返回 false
+    // （lastError() 带原因），画面保持全 live。与 --compare 共用右半屏通道。
+    bool loadKtx2Image(const char* path);
+
     // M-UI0：UiSink 落点转发（viewer 实现 nl::script::UiSink 时调这五个方法转发到
     // RmlUiBackend；backend 未启用时恒失败码，Bindings 侧返回 rc）。handle 由
     // loadDocument 发放（>0），脚本侧不透明。elementGetText 的 outText 指向

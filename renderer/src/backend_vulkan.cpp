@@ -362,6 +362,10 @@ public:
     bool loadCompareImage(const char* path, std::string& outError) override {
         return scene_.loadCompareImage(path, outError);
     }
+    // M-RG1：--ktx2 参考图加载（转发 scene_.loadKtx2Image）。
+    bool loadKtx2Image(const char* path, std::string& outError) override {
+        return scene_.loadKtx2Image(path, outError);
+    }
 
     bool renderFrame(ClearColor color, const FrameParams& frame,
                      const char* screenshotPath, HudFrame* hud, RmlUiFrame* rml,

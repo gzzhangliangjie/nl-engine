@@ -35,7 +35,7 @@
 | 1 | 文件/文件夹对话框（nativefiledialog-extended **v1.4.1**） | 上游 tag `65b2f07`（zlib） | 编辑器/工具链有原生入口 | 0.5d | **M-ABS0 DONE**（DX12 构建 PASS / ctest 189/189 / `help` 实测三命令已注册） |
 | 2 | 手柄震动（**仅 XInput**） | 无库，系统 API；结构参考 imgui_impl_win32（MIT） | 驾驶手感/碰撞反馈 | 0.5d | **M-ABS1 DONE**（`pad.rumble/pad.stop` 实测执行；无手柄时按预期返回失败） |
 | 3 | 中文 IME（**方案 A 最小接线**：按输入焦点开关 HWND IME + GLFW `WM_CHAR` 提交串；官方 Win32 后端源码已 vendor 备查但不接整套 SystemInterface） | RmlUi 6.3 `Backends/`（MIT，已 vendor 未接线）+ Win32 `ImmAssociateContext` | RmlUi 输入框与 console 都能输中文 | 1d | **M-ABS2 DONE**（DX12/VULKAN 构建 PASS / ctest 189/189 / `--console-exec` 正向路径 rc=0；组合串与候选窗不做） |
-| 4 | KTX2 / BC7 纹理压缩 | Carrot（KTX-Software + bc7enc_rdo） | 当前最大技术债：13km 城贴图显存/采样带宽直接受益 | 2~3d | **后排**（Q5=B，转 P1 首位） |
+| 4 | KTX2 / BC7 纹理压缩 | Khronos KTX2 规范（只读解析）+ Carrot 参考实现；**不 vendor 完整 KTX-Software**（225M 对零运行时解码路线是负收益） | 13km 城贴图显存/采样带宽直接受益 | 1d | **M-RG1 DONE**（2026-11-26）：`nl/core/ktx2` 只读解析 BC7 145/146 + `viewer --ktx2` 右半屏 GPU 原生上传；双后端 BUILD/SELFTEST 18/18、ctest 189/189、保形 12 张 PNG bytes、端到端两后端出图一致；超压缩/cubemap 明确拒绝留后续 |
 | 5 | **HUD / console 中文显示**（M-ABS4，用户 2026-11-26 中途追加提 P0） | 自研：ImGui `MergeMode` 把 CJK 合进 Font0（最终方案） | console 日志/输入行、HUD 中文可见 | 0.5~1d | **M-ABS4 DONE**（Font0 ASCII 像素不变；`pbr-direct` 双后端 10/10 bytes 通过，HUD 基线未重拍） |
 
 > **方案收敛记录**：初版设想接 RmlUi 官方整套 `SystemInterface_Win32`，实读发现与本仓 `Impl : RenderInterface + SystemInterface + FileInterface` 多继承冲突、且 `demo.rml` 原本无输入框。用户拍板走 **A 最小接线**：GLFW 3.5 本就把 `WM_CHAR`（含 IME 提交串）转成 `textChars`，只需按焦点开关 IME；组合串/候选窗跟随暂不做。HUD/console 中文与 IME 共用同一开关（`window.setImeEnabled`）。
@@ -163,7 +163,7 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 |---|---|
 | 无 RenderGraph | `renderer/` 无 `RenderGraph` 符号 |
 | 无 clustered lighting | `cluster` 命中均为 nanite 几何簇，非光照聚类 |
-| 无 KTX2/BC7 | `thirdparty/` 无 `KTX-Software` / `bc7enc_rdo` |
+| ~~无 KTX2/BC7~~（已补，2026-11-26 M-RG1） | `core/src/ktx2.cpp` 只读解析 + `viewer --ktx2`，GPU 原生 BC7 上传；格式契约见 `thirdparty/ktx-format/VENDOR.md`。完整 KTX-Software 仍未 vendor（零运行时解码路线不需要） |
 | 无 decal/lightmap/LTC/OIT/DLSS/FSR | `renderer`/`core` grep 全空 |
 | 软件光栅单路径 | `renderer/shaders/visbuf.slang:8` 仅注释引用 bevy 硬件光栅，未实现 |
 | 无资产热重载 | 无对应实现 |
@@ -181,4 +181,5 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 | 2026-11-26 | **勘误（用户当场指出）**：初版误判「编辑器没有自动属性面板」——`PropertyPanelPlugin`（`editor/plugin.cpp:909`）M-E10 **DONE 2026-11-14**，描述表驱动、新增字段零改面板。已删 P2「反射驱动 Inspector」、将 bevy_reflect 列入排除项（与 M-SC10 拍板冲突）、收敛建议第 5 项改为 path tracer。 |
 | 2026-11-26 | **M-ABS0/M-ABS1 收口**：`thirdparty/nativefiledialog-extended/` v1.4.1（Windows 子集 + VENDOR.md）；`nl/core/file_dialog.hpp` + `gamepad.hpp`（公开头零第三方类型）；viewer 控制台 `dialog.open/save/folder`、`pad.rumble/stop`。DX12 构建 rc=0（SELFTEST 16/16）、ctest 189/189、`--console-exec` 实机验证命令注册与执行。链接坑：Win8+ SDK 导入库是 `xinput.lib`（非旧 `xinput1_4.lib`）。 |
 | 2026-11-26 | **M-ABS2/4 IME + 中文显示整合**：用户追加「HUD/console 中文」提 P0。收敛为方案 A 最小接线——`window.setImeEnabled(bool)` 按焦点（RmlUi `input` 或 console 输入行）逐帧幂等开关 HWND IMC，默认关保反引号热键；GLFW `WM_CHAR` 提交串本已通到 `textChars`。ImGui 用 `MergeMode` 把 CJK 字形合进 Font0（ASCII 像素不变保基线），RmlUi 用 `LoadFontFace(fallback=true)`。新增 OFL 字体 `NotoSansSC-Regular.otf`（8.33MB）+ `demo.rml` 输入框（rmlui-demo 基线 0 卡）。 |
+| 2026-11-26 | **M-RG1 KTX2/BC7 落地**（feat/rendergraph 轨，用户「先做KTX」）：开工闸确认路线——GPU 原生 BC7 上传、运行时零解码、现成 bc7 资产验证；clustered 立项依据被三源证据推翻（Carrot `ClusterManager` 实为几何簇），用户拍板放弃。实现只 vendor Khronos KTX2 **格式契约**（`thirdparty/ktx-format/VENDOR.md`），不搬 225M KTX-Software：`core/src/ktx2.cpp` 只读解析 vkFormat 145/146、scheme=0、2D 单 face，超压缩/cubemap/3D 明确报错。测试卡由现成 Ryfjallet BC7_SRGB cubemap 离线 zstd 解压取 face0 合成（`assets/textures/bc7_test_sc.ktx2`，512×512 无压缩）。复用 `--compare` 右半屏通道 → `viewer --ktx2` 端到端 GPU 采样。闸：双后端 BUILD OK + SELFTEST 18/18；DX12 ctest 189/189（2 卡 stale nmesh 假红，备份后复验）；pbr-direct 5/5 ×2 + s8.3/mirror-scene 1/1 ×2 全 bytes（12 张 PNG 零漂、kStage 保持 S8.3）；两后端 KTX2 出图目检一致、deviceErrors=0；`server.py --check` rc=0。坑：① VkFormat BC7 = **145/146**（非坊间 100/101）；② viewer 参数梯子贴 MSVC C1061 嵌套上限，`--ktx2` 必须走独立预扫循环，插主梯子即 C1061 编译失败；③ `--repeat until-pass:3` 已内建于 `wt.bat`，重复传参被 cmake 拒。 |
 | 2026-11-26 | **M-ABS2/M-ABS4 收口**。闸：DX12 / VULKAN 双后端 BUILD OK（SELFTEST 16/16，DX12 shader 194/194）、DX12 ctest 189/189、`--console-exec` 正向路径 rc=0（`help` 列出 dialog/pad 命令、`pad.stop` 正常、`deviceErrors=0`）、`regression --only pbr-direct` 10/10 bytes（含 HUD 面板双后端逐字节一致，基线未重拍）。坑：① `runScene` 的 HUD cvar 变量是 `viewerHudEnabled`，误抄 `runNormal` 的 `hudEnabled` 直接 C2065；② ctest 二轮跑在旧 `lod-suzanne.*.nmesh` / `fb-suzanne.*.nmesh` 上触发 `nanite-tools` 的 ALREADY COMPLETE 早退，锚字符串变化导致 2 卡假红，14 个产物移入 `build/DX12/modules/nanite-tools/stale-suzanne-20261126/` 后 189/189；③ VULKAN 首次构建撞 MSVC `C1090 PDB API call failed (0x6BE)`，原样重试 rc=0；④ `--console-exec "pad.rumble ..."` 无手柄按设计返回失败并计入错误计数器，会触发 viewer 的零错误验收闸，负向验证需单独跑。 |

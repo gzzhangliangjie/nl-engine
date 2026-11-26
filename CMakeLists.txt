@@ -417,6 +417,7 @@ add_library(nl_core STATIC
     core/src/camera_smoother.cpp  # P8 M-CAM4：CameraSmoother / CameraTrauma（平滑/抖动，默认关）
     core/src/modes.cpp
     core/src/mesh_io.cpp       # M1.0：tinygltf 实现 TU 只在此展开（原在 scene.cpp）
+    core/src/ktx2.cpp          # M-RG1：KTX2 容器只读解析（原生 BC7，零运行时解码）
     core/src/meshlet.cpp       # M1.1：meshlet 贪心切簇（参考 meshoptimizer clusterizer）
     core/src/meshlet_io.cpp    # M1.2：.nmesh 二进制资产读写
     core/src/grouping.cpp      # M2.0：簇聚组（core 里唯一碰 METIS 符号的文件）
