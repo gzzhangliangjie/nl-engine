@@ -10,6 +10,8 @@
 #include "nl/core/lod_error.hpp"
 #include "nl/core/log.hpp"
 #include "nl/core/paths.hpp"  // 发版打包：路径双层解析（B1 拍板 2026-11-15）
+#include "nl/core/file_dialog.hpp"  // M-ABS0：原生文件/文件夹对话框（NFDe）
+#include "nl/core/gamepad.hpp"      // M-ABS1：手柄震动（XInput 槽位寻址）
 #include "nl/core/modes.hpp"
 #include "nl/core/profiler.hpp"    // M-TR0：NL_PROFILE_* 薄封装（OFF 空转）
 #include "nl/core/weather.hpp"     // M-WEA1：天气链（evaluateWeather 纯函数消费）
@@ -1291,10 +1293,70 @@ static bool applyLightCvars(nl::renderer::FrameParams& fp) {
     return true;
 }
 
-std::function<void()> registerViewerConsole(nl::viewer::ViewerCamera* camera, bool* hudEnabled) {
+std::function<void()> registerViewerConsole(nl::viewer::ViewerCamera* camera, bool* hudEnabled,
+                                           void* parentWindow = nullptr) {
     using namespace nl::core::console;
     Console& c = Console::get();
     c.installBuiltins();
+
+    // ---- M-ABS0：原生文件/文件夹对话框（真模态窗，只做手动验收，不进截图基线）----
+    // 用法：dialog.open [ext,ext] / dialog.save [默认文件名] / dialog.folder
+    // 路径全程 UTF-8（NFDe U8 变体），中文路径/中文标题直接可用；取消不算错误。
+    auto dialogOutcome = [](const char* name, const std::optional<std::string>& path) {
+        if (path) return CommandResult{true, std::string(name) + " -> " + *path};
+        const char* err = nl::core::fileDialogLastError();
+        return err ? CommandResult{false, std::string(name) + " failed: " + err}
+                   : CommandResult{false, std::string(name) + ": cancelled"};
+    };
+    c.registerCommand("dialog.open",
+        "M-ABS0：原生打开对话框；可选扩展名过滤（逗号分隔，如 glb,gltf；缺省=全部）",
+        [parentWindow, dialogOutcome](const std::vector<std::string>& args) {
+            nl::core::FileDialogFilter filter{"选中文件", args.empty() ? "*" : args[0].c_str()};
+            nl::core::FileDialogOptions opts;
+            opts.title        = "打开文件";
+            opts.filters      = &filter;
+            opts.filterCount  = 1;
+            opts.parentWindow = parentWindow;
+            return dialogOutcome("dialog.open", nl::core::openFileDialog(opts));
+        });
+    c.registerCommand("dialog.save", "M-ABS0：原生保存对话框；可选默认文件名",
+        [parentWindow, dialogOutcome](const std::vector<std::string>& args) {
+            nl::core::FileDialogFilter filter{"选中文件", "*"};
+            nl::core::FileDialogOptions opts;
+            opts.title        = "保存文件";
+            opts.filters      = &filter;
+            opts.filterCount  = 1;
+            opts.defaultName  = args.empty() ? nullptr : args[0].c_str();
+            opts.parentWindow = parentWindow;
+            return dialogOutcome("dialog.save", nl::core::saveFileDialog(opts));
+        });
+    c.registerCommand("dialog.folder", "M-ABS0：原生选择文件夹对话框",
+        [parentWindow, dialogOutcome](const std::vector<std::string>&) {
+            nl::core::FileDialogOptions opts;
+            opts.title        = "选择文件夹";
+            opts.parentWindow = parentWindow;
+            return dialogOutcome("dialog.folder", nl::core::pickFolderDialog(opts));
+        });
+
+    // ---- M-ABS1：手柄震动（XInput）。槽位寻址 0..3（GLFW jid ≠ XInput 槽位，见 gamepad.hpp）----
+    c.registerCommand("pad.rumble", "M-ABS1：手柄震动 pad.rumble <low 0..1> <high 0..1> [slot 0..3]",
+        [](const std::vector<std::string>& args) {
+            if (args.size() < 2) return CommandResult{false, "usage: pad.rumble <low 0..1> <high 0..1> [slot]"};
+            const float lo = static_cast<float>(std::strtod(args[0].c_str(), nullptr));
+            const float hi = static_cast<float>(std::strtod(args[1].c_str(), nullptr));
+            const int   slot = args.size() >= 3 ? static_cast<int>(std::strtol(args[2].c_str(), nullptr, 10)) : 0;
+            const bool ok = nl::core::gamepad::setRumble(slot, lo, hi);
+            return CommandResult{ok,
+                std::string("pad.rumble slot=") + std::to_string(slot) + " low=" + std::to_string(lo) +
+                " high=" + std::to_string(hi) + (ok ? "" : "  (no pad in slot / call failed)")};
+        });
+    c.registerCommand("pad.stop", "M-ABS1：停止震动（全槽位，或指定 slot）",
+        [](const std::vector<std::string>& args) {
+            if (args.empty()) { nl::core::gamepad::stopAllRumble(); return CommandResult{true, "pad.stop -> all slots"}; }
+            const int slot = static_cast<int>(std::strtol(args[0].c_str(), nullptr, 10));
+            nl::core::gamepad::stopRumble(slot);
+            return CommandResult{true, "pad.stop -> slot " + std::to_string(slot)};
+        });
 
     // cvar 初值取当前实际状态（相机可能被 --dist/--fov 类 CLI 预置过，别写死 45/4.2）
     CVar* const fov  = &c.registerFloat("cam.fov", camera->fovYDegrees(), "vertical fov in degrees (20..120)");
@@ -4080,7 +4142,7 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             }
         });
     }
-    const auto syncCameraToCVar = registerViewerConsole(&camera, &hudEnabled);
+    const auto syncCameraToCVar = registerViewerConsole(&camera, &hudEnabled, window.nativeHandle());
     edEmbed.bindCamera(&camera);   // M-E3：相机 RPC handler（normal 模式）
     edEmbed.bindScene(nullptr);           // M-E4d：model 模式（无实例表，getState 返回 mode=model）
     edEmbed.bindMaterials(o.modelFile.c_str());   // M-E5：材质查询（model 模式 .nmesh NSUB 表）
@@ -6504,7 +6566,7 @@ int runScene(const Options& o) {
     nl::audio::registerAudioConsole(sceneConsole);
     // P8 M-CAM b-segment：相机 cvars（cam.mode/cam.smooth.*/cam.shake.*/cam.chase.*/cam.free.*）
     bool viewerHudEnabled = o.hudEnabled;
-    registerViewerConsole(&camera, &viewerHudEnabled);
+    registerViewerConsole(&camera, &viewerHudEnabled, window.nativeHandle());
     // M-S3：AudioWorld（realtime；设备不可用降级 offline——位置读回同步不依赖设备，
     // 截图自动化无扬声器也能跑）。声源绑定实体（按名），每个逻辑帧同步位置。
     nl::audio::AudioConfig audioCfg{};

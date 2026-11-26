@@ -28,16 +28,17 @@
 
 ## 2. P0 · 已承诺，先清（约 4~5 天）
 
-> 前三项 2026-11-26 已拍板「要做」，参数待定（见 §8 Q1~Q3）；第 4 项为本稿新增建议，待拍板（Q5）。
+> 2026-11-26 用户拍板：**本轮只做 ①②③**（KTX2/BC7 后排到 P1 首位，见 Q5）。四个参数决定见 §8 已拍板表。轨道 `absorb`（`E:/UE_STUDY_2026/nl-engine-absorb`，`feat/absorb`），里程碑 `M-ABS0`~`M-ABS2`。
 
 | 序 | 项 | 来源 | 收益 | 成本 | 状态 |
 |---|---|---|---|---|---|
-| 1 | 文件/文件夹对话框（nativefiledialog-extended） | Carrot 同款（commit `6db343ad`，zlib） | 编辑器/工具链有原生入口 | 0.5d | 已拍板要做，参数待定 |
-| 2 | 手柄震动（XInput） | 无库，系统 API；结构参考 imgui_impl_win32（MIT） | 驾驶手感/碰撞反馈 | 0.5d | 已拍板要做，范围待定 |
-| 3 | 中文 IME（RmlUi 6.3 官方 Win32 后端，MIT） | RmlUi `Backends/RmlUi_Platform_Win32.{h,cpp}`（730 行，IMM32 完整实现） | 中文输入通道打通 | 1.5~2d | 已拍板要做，落点待定 |
-| 4 | **KTX2 / BC7 纹理压缩** | Carrot（KTX-Software + bc7enc_rdo） | **当前最大技术债**：13km 城贴图显存/采样带宽直接受益 | 2~3d | 待拍板 |
+| 1 | 文件/文件夹对话框（nativefiledialog-extended **v1.4.1**） | 上游 tag `65b2f07`（zlib） | 编辑器/工具链有原生入口 | 0.5d | **M-ABS0 DONE**（DX12 构建 PASS / ctest 189/189 / `help` 实测三命令已注册） |
+| 2 | 手柄震动（**仅 XInput**） | 无库，系统 API；结构参考 imgui_impl_win32（MIT） | 驾驶手感/碰撞反馈 | 0.5d | **M-ABS1 DONE**（`pad.rumble/pad.stop` 实测执行；无手柄时按预期返回失败） |
+| 3 | 中文 IME（RmlUi 6.3 官方 Win32 后端，MIT；**落 `thirdparty/rmlui/Backends/`，范围仅 RmlUi 输入框**） | RmlUi `Backends/RmlUi_Platform_Win32.{h,cpp}`（730 行，IMM32 完整实现） | 中文输入通道打通 | 1.5~2d | M-ABS2 待开 |
+| 4 | KTX2 / BC7 纹理压缩 | Carrot（KTX-Software + bc7enc_rdo） | 当前最大技术债：13km 城贴图显存/采样带宽直接受益 | 2~3d | **后排**（Q5=B，转 P1 首位） |
 
-第 4 项放 P0 的理由：城市资产贴图密集，现走 stb + 运行时 mip 链；该改造**完全独立于渲染架构**（离线烘焙 + 采样侧解码），可增量落地、风险最低。
+> **HUD/console 中文不在本轮**：那两条链路是 ImGui（`hud.cpp` 默认字体图集 + `console_ui.cpp` 自建 `textChars` 队列），RmlUi 的 IME 后端覆盖不到，需另接 ImGui IME 桥 + CJK 字体 + `--hud` 用例口径重拍（约 1.5~2d）。候选 `M-ABS4`，待单独立项。
+
 
 ---
 
@@ -102,14 +103,23 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 
 ## 8. 待拍板清单（清零后才落码）
 
+### 已拍板（2026-11-26）
+
+| # | 问题 | 决定 |
+|---|---|---|
+| Q1 | NFDe 版本 | **B：另取上游最新 tag** → v1.4.1（`65b2f07`，2026-10-01），vendored `thirdparty/nativefiledialog-extended/` + `VENDOR.md` |
+| Q2 | 震动范围 | **A：只做 XInput**（Xbox 兼容手柄）；DualSense HD 震动/自适应扳机列二期 |
+| Q3 | IME 落点与范围 | **A：`thirdparty/rmlui/Backends/` + 仅 RmlUi 输入框**；HUD/console 中文另立 `M-ABS4` 候选 |
+| Q5 | KTX2/BC7 是否提到 P0 | **B：后排**到 RenderGraph 之后（P1 首位） |
+
+### 仍待拍板
+
 | # | 问题 | 选项 |
 |---|---|---|
-| Q1 | NFDe 版本 | A：照 Carrot 同源复制 `6db343ad`；B：另取更新上游 tag（多一次联网校验） |
-| Q2 | 震动范围 | A：第一版只 XInput（Xbox 兼容手柄，0.5d）；B：连 DualSense HD 震动/自适应扳机（+hidapi + DS5 报告组包，2~3d） |
-| Q3 | IME 落点与范围 | 落点：A `thirdparty/rmlui/Backends/`（改 vendored 边界）；B 复制进 `core/src/` 标 MIT 来源。范围：只让 RmlUi 输入框支持中文 vs 自写 console/HUD 也吃中文（+0.5d） |
 | Q4 | P1 首项 | 是否确认 RenderGraph 作为吸收轨第一项 |
-| Q5 | KTX2/BC7 是否提到 P0 | 现在做 vs 排在 RenderGraph 之后 |
 | Q6 | path tracer 参考实现是否提前 | 作为 GI 验收工具插进 P1 vs 留在 P3 |
+| Q7 | `M-ABS4`（HUD/console 中文）是否立项 | 现在排期 vs 等有中文命名/搜索需求再开 |
+
 
 另有两条**已知前置**（非选项，落码时必须处理）：
 - IME 开启与现有热键冲突：`core/src/window.cpp:178` 现为 `ImmAssociateContext(nullptr)`（防中文输入法抢反引号呼控制台），开 IME 必须同步重做热键通道（0.5~1d）。
@@ -168,3 +178,4 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 |---|---|
 | 2026-11-26 | 起草。用户拍板「Carrot/bevy 优点吸收」，本稿为优先级台账；P0 三项参数与 P1 首项待拍板。 |
 | 2026-11-26 | **勘误（用户当场指出）**：初版误判「编辑器没有自动属性面板」——`PropertyPanelPlugin`（`editor/plugin.cpp:909`）M-E10 **DONE 2026-11-14**，描述表驱动、新增字段零改面板。已删 P2「反射驱动 Inspector」、将 bevy_reflect 列入排除项（与 M-SC10 拍板冲突）、收敛建议第 5 项改为 path tracer。 |
+| 2026-11-26 | **M-ABS0/M-ABS1 收口**：`thirdparty/nativefiledialog-extended/` v1.4.1（Windows 子集 + VENDOR.md）；`nl/core/file_dialog.hpp` + `gamepad.hpp`（公开头零第三方类型）；viewer 控制台 `dialog.open/save/folder`、`pad.rumble/stop`。DX12 构建 rc=0（SELFTEST 16/16）、ctest 189/189、`--console-exec` 实机验证命令注册与执行。链接坑：Win8+ SDK 导入库是 `xinput.lib`（非旧 `xinput1_4.lib`）。 |
