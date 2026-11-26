@@ -4746,4 +4746,14 @@
 - ⑨ **s10-refgi/compare 批内依赖顺序**：compare 用例 `--compare` 贴 refgi-dx12.png 参考图，同批 refgi 在其之后重拍 → 基线贴旧图、总闸渲染用新图。重拍对齐即绿。
 - 处置纪律：重拍一律零并发单跑；drive 用例跑后必须还原 `assets/models assets/meshlets example/cg2-m0 example/w1-m0`（本轮多次 `git checkout --` 清现场）。
 
-| 2026-11-22 | FOOT M-F0/M-F1 | feat/football worktree：sqlite3 3.54.1 vendored + nl/db PIMPL + football-tools（A 类 5 ctest 全绿）+ ase2glb.py（pelvis.glb 实弹）+ 打包器 db 模块 | feat/football 首提交 | 构建（VS 并行）/ctest 全过 | build-m0.2 的 wt-gate 需 .wt_pool_busy.json 注册 track；NMake 单线程全量构建太慢改用 VS /m 并行；db.hpp 漏 <memory> 致 impl_ C2065；ctest --demo 分支 argc=5 漏处理 |
+| 2026-11-22 | FOOT M-F0/M-F1 | feat/football worktree：sqlite3 3.54.1 vendored + nl/db PIMPL + football-tools（A 类 5 ctest 全绿）+ ase2glb.py（pelvis.glb 实弹）+ 打包器 db 模块 | feat/football 首提交 | 构建（VS 并行）/ctest 全过 | build-m0.2 的 wt-gate 需 .wt_pool_busy.json 注册 track；NMake 单线程全量构建太慢改用 VS /m 并行；db.hpp 漏 <memory> 致 impl_ C2065；ctest --demo 分支 argc=5 漏处理
+
+## ABSORB P0 M-ABS0/1/2/4 — Windows 平台层补全（absorb worktree，2026-11-26）
+
+**动作**：① `thirdparty/nativefiledialog-extended/` v1.4.1 Windows 子集（zlib）+ `nl/core/file_dialog.hpp/.cpp`（UTF-8 POD API，公开头零第三方类型），viewer 控制台 `dialog.open/save/folder`；② XInput 震动 `nl/core/gamepad.hpp` + `gamepad_rumble.cpp`（槽位 0..3、幂等去重、NaN 收敛）+ `pad.rumble/pad.stop`；③ IME 方案 A 最小接线——`window.setImeEnabled(bool)` 按焦点（RmlUi `input/textarea` 由 `RmlUiFrame::imeActive` 报，或 console 输入行）逐帧幂等开关 HWND IMC，默认关保反引号热键，GLFW `WM_CHAR` 提交串本已通到 `textChars`；RmlUi 6.3 官方 Win32 后端三件 vendor 备查但**不接整套 SystemInterface**，组合串/候选窗不做；④ HUD/console 中文——ImGui `MergeMode` 把 OFL 字体 `NotoSansSC-Regular.otf`（8.33MB）字形合进 Font0，RmlUi `LoadFontFace(path, true)` fallback，`demo.rml` 加输入框（`--rmlui-demo` 基线 0 卡）。KTX2/BC7 按 Q5=B 后排 P1，不属于本轮。
+
+**提交版本**：`feat/absorb` 分支，M-ABS0/1 = `9ea413b2`，M-ABS2/4 = `4a1cd696`；本地提交，未 merge / 未 push / 未 tag。
+
+**完成情况**：DX12 + VULKAN 双后端 BUILD OK（SELFTEST 16/16，DX12 shader 194/194）；DX12 ctest 189/189；`--console-exec` 正向路径 rc=0（`help` 列出 dialog/pad 全部命令、`pad.stop` 执行成功、`deviceErrors=0`）；`regression --only pbr-direct` 10/10 bytes ALL GREEN（含 HUD 面板双后端逐字节一致，基线零漂未重拍）；`tools/showcase/server.py --check` rc=0。保形：ASCII 字形像素不变，无新 PNG 基线需求。
+
+**踩坑**：① Win8+ SDK 导入库是 `xinput.lib` 而非 `xinput1_4.lib`（LNK1181）；② 全新 worktree 首构撞 scriptapi freshness（`exports.api` 比 `ApiTable.g.hpp` 新），先跑 `tools/scriptapi/gen.py`；③ `Rml::LoadFontFace` 第二参是 `fallback_face` 不是 face_index（`0,true` 是静默语义错）；④ ImGui CJK blob 必须用 malloc 副本 + `FontDataOwnedByAtlas=true`，局部 vector 早于 atlas 构建释放会悬空；⑤ `runScene` 的 cvar 变量叫 `viewerHudEnabled`，误抄 `runNormal` 的 `hudEnabled` → C2065；⑥ 同一 build 树二次 ctest 会在旧 `lod-suzanne.*.nmesh`/`fb-suzanne.*.nmesh` 上走 ALREADY COMPLETE 早退，锚从 `lod files :` 变为 `fallback rebuilt` → 2 卡假红（14 个产物移入 `stale-suzanne-20261126/` 后 189/189，非代码回归）；⑦ VULKAN 首构 MSVC `C1090 PDB API call failed (0x6BE)` 偶发，原样重试 rc=0；⑧ `pad.rumble` 无手柄负向调用按设计返回失败并计入日志错误计数器，会触发 viewer 零错误验收闸 rc=1，正向验收命令不要带这条。 |
