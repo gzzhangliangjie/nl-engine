@@ -477,8 +477,8 @@ TRACKS = {
                 "default flags all off zero pixel drift.",
     },
     "efficiency": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-efficiency",
-        "branch": "feat/efficiency", "state": "active",
+        "wt": "",
+        "branch": "feat/efficiency", "state": "closed",
         "note": "Engineering efficiency track (docs/ABSORB-PLAN.md §4 items 9/10/11), "
                 "opened 2026-11-26 by user instruction ('工程效率轨开工：mimalloc + "
                 "资产热重载 + C++ 热重载调研，一个 wt 一条轨，连续做、最后一次性 merge'). "
