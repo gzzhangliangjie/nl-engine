@@ -5,7 +5,7 @@ rem --mesh-raster: visbuf raster segment dispatches NVRHI MeshletPipeline
 rem (DX12 DispatchMesh / VK VK_EXT_mesh_shader) instead of the frozen
 rem drawIndexedIndirect vertex-pulling path. Same u64 vis buffer packing
 -- (visbuf_common.slangh), same atomicMin, same scene/camera => the PNG
-rem must be byte-identical to the software baseline (side-by-side瀵规媿).
+rem must be byte-identical to the software baseline (side-by-side对拍).
 rem usage: run.bat [all^|sw-triangle^|hw-triangle^|hw-cluster^|verify^|selftest]
 set "ROOT=%~dp0..\.."
 set "OUT=%ROOT%\build\showcase\runs"
@@ -44,7 +44,7 @@ exit /b 0
 echo === M-MS0 mesh shader hardware raster (triangle viz, --mesh-raster) ===
 "%DX%" --mode visbuf --vis-viz triangle --mesh-raster --screenshot "%OUT%\ms-hw-triangle-DX12.png" --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 || exit /b 1
 "%VK%" --mode visbuf --vis-viz triangle --mesh-raster --screenshot "%OUT%\ms-hw-triangle-VULKAN.png" --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 || exit /b 1
-echo expected: byte-identical to ms-sw-triangle same backend (u64 vis buffer瀵规媿)
+echo expected: byte-identical to ms-sw-triangle same backend (u64 vis buffer对拍)
 exit /b 0
 
 :hw-cluster
