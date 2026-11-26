@@ -146,6 +146,8 @@ static const Artifact kArtifacts[] = {
     // rt.pscompare（Q14-2 --compare 右半参考图贴片）× 双目标 = 2。
     {"direct.csrefgi", true}, {"direct.csrefgi", false},
     {"rt.pscompare", true}, {"rt.pscompare", false},
+    // M-PTR0：direct.csrefpt（路径追踪参考实现 compute，多弹射 + RR）× 双目标 = 2。
+    {"direct.csrefpt", true}, {"direct.csrefpt", false},
     // M-RT0：rt.psmirror（--mirror 后视镜 RT 角落贴片）× 双目标 = 2。
     {"rt.psmirror", true}, {"rt.psmirror", false},
     // S11 M11.0：world_cache.slang 三 compute 入口（fill/decay/viz，Q11-0 方案 A）

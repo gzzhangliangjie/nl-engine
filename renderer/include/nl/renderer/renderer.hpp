@@ -219,6 +219,11 @@ struct FrameParams {
     // GI 参考图（直光真值 + 单弹射蒙特卡洛）；false = M9.2 直光参考，保形。
     bool referenceGI = false;
 
+    // M-PTR0：路径追踪参考实现开关（--pathtrace <spp>；true = direct.csrefpt
+    // 渐进累积，多弹射 + 俄罗斯轮盘）。优先级高于 referenceGI；仅影响离线
+    // 参考模式，实时链零改动（验收标尺，非实时 GI 变更）。
+    bool pathTrace = false;
+
     // M-P3：物理调试线框叠加层（默认关闭 → S7.0 渲染基线字节不变）。
     // debugLineData 指向调用方（viewer）打包好的线顶点流；每顶点 6 个 float：
     //   px, py, pz, r, g, b（位置 + 顶点色）。debugLineVertexCount 为顶点数，

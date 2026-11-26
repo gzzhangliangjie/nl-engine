@@ -1796,9 +1796,11 @@ private:
     std::uint32_t                refW_ = 0, refH_ = 0;        // 计算 set 尺寸版本
     nvrhi::ShaderHandle          csReference_;               // direct.csref（compute）
     nvrhi::ShaderHandle          csReferenceGI_;             // direct.csrefgi（M10.3 GI 参考）
+    nvrhi::ShaderHandle          csPathTrace_;               // direct.csrefpt（M-PTR0 路径追踪参考）
     nvrhi::ShaderHandle          psRefPresent_;              // rt.psrefpresent（fragment）
     nvrhi::ComputePipelineHandle refPSO_;
     nvrhi::ComputePipelineHandle refGIPSO_;                  // M10.3 GI 参考 compute 管线
+    nvrhi::ComputePipelineHandle refPTPSO_;                  // M-PTR0 路径追踪 compute 管线
     nvrhi::GraphicsPipelineHandle refPresentPSO_;            // 随 framebuffer 信息建
     nvrhi::BindingLayoutHandle   refComputeLayout_;          // resolve + b3 + b4 + u0 + t13 TLAS
     nvrhi::BindingSetHandle      refComputeSet_;

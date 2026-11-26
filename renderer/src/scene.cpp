@@ -4716,6 +4716,24 @@ bool Scene::initReference(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     if (!refGIPSO_) { outError = "createComputePipeline failed for reference-gi"; return false; }
 
+    // M-PTR0（--pathtrace）：direct.csrefpt —— 路径追踪参考实现。绑定面与
+    // csReferenceGI 完全一致（同 layout，差异全在入口逻辑），同管线族第三成员。
+    {
+        const std::string ptPath = nl::core::paths::shaderDir() + "/direct.csrefpt." + shaderSuffix;
+        std::vector<std::uint8_t> ptBlob;
+        if (!readFileBytes(ptPath.c_str(), ptBlob)) {
+            outError = "failed to load direct.csrefpt (" + std::string(shaderSuffix) +
+                       ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        csPathTrace_ = device->createShader(desc, ptBlob.data(), ptBlob.size());
+        if (!csPathTrace_) { outError = "createShader failed for direct.csrefpt"; return false; }
+        nvrhi::ComputePipelineDesc ptDesc;
+        ptDesc.setComputeShader(csPathTrace_).addBindingLayout(refComputeLayout_);
+        refPTPSO_ = device->createComputePipeline(ptDesc);
+    }
+    if (!refPTPSO_) { outError = "createComputePipeline failed for pathtrace"; return false; }
+
     // psRefPresent（rt.psrefpresent）：÷samplesDone 再 gamma 的全屏呈现（复用 vsRtPresent_）。
     auto rtPath = [shaderSuffix](const char* artifact) {
         return nl::core::paths::shaderDir() + "/rt." + artifact + "." + shaderSuffix;
@@ -4836,7 +4854,10 @@ void Scene::drawReference(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
     // M-PERF1：csRefGI pass 计时（reference / reference-gi 累积 dispatch 段）。
     const bool ptRef = passTimers_.begin(cmd, PassTimers::kPassRefGI);
     nvrhi::ComputeState cstate;
-    cstate.setPipeline(params.referenceGI ? refGIPSO_ : refPSO_).addBindingSet(refComputeSet_);
+    // M-PTR0：pathTrace 优先于 referenceGI（三态：pt / gi / 直光参考）。
+    cstate.setPipeline(params.pathTrace ? refPTPSO_
+                                        : (params.referenceGI ? refGIPSO_ : refPSO_))
+              .addBindingSet(refComputeSet_);
     cmd->setComputeState(cstate);
     cmd->dispatch((rtW_ + 7) / 8, (rtH_ + 7) / 8, 1);
     if (ptRef) passTimers_.end(cmd, PassTimers::kPassRefGI);
@@ -4853,7 +4874,9 @@ void Scene::drawReference(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
     // 进度日志（截图模式 HUD 关，靠日志看累积进度；每 8 帧一次避免刷屏）。
     if (refFramesTarget_ > 0 && (samplesDone_ % (samplesPerFrame_ * 8) == 0 ||
                                  samplesDone_ >= totalTarget)) {
-        nl::core::log::infoCh("scene", params.referenceGI ? "reference-gi: " : "reference: ",
+        // M-PTR0：pathTrace 前缀（进度日志是机器断言锚之一）。
+        nl::core::log::infoCh("scene", params.pathTrace ? "pathtrace: "
+                                          : (params.referenceGI ? "reference-gi: " : "reference: "),
                             samplesDone_, " / ", static_cast<std::uint32_t>(totalTarget),
                             " spp (", static_cast<int>(refProgress_ * 100.0f), "%)");
     }
@@ -15118,6 +15141,9 @@ void Scene::shutdown() {
     csReferenceGI_ = nullptr;
     refGICB_ = nullptr;
     refGIPSO_ = nullptr;
+    // M-PTR0：路径追踪 shader + 管线（shutdown 清单纪律）。
+    csPathTrace_ = nullptr;
+    refPTPSO_ = nullptr;
     psCompare_ = nullptr;
     compareTex_ = nullptr;
     compareSampler_ = nullptr;

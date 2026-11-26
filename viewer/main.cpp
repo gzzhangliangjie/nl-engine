@@ -348,6 +348,7 @@ struct Options {
     std::string ktx2Path;     // M-RG1：--ktx2 <file>（BC7 原生上传，右半屏同类贴片）
     bool meshRaster  = false; // M-MS0：--mesh-raster（mesh shader 硬件光栅分支，缺省关）
     bool rectLight   = false; // M-LTC0：--rect-light（ECS 场景追加测试矩形面光，缺省关）
+    int  pathtraceSpp = 0;    // M-PTR0：--pathtrace <spp>（路径追踪参考图总样本数，0=关）
     bool skyBg       = false; // M10.3：--sky-bg（Q14-4 背景 = 解析天穹，probe 链生效）
     bool cacheVizRadiance = false; // M11.1：--cache-viz-radiance（viz 亮度=出射辐照度）
     bool ssr = false;              // M-WAT0（water 轨）：--ssr（pulling 模式 SSR 反射，
@@ -562,6 +563,9 @@ Options parseArgs(int argc, char** argv) {
         if (std::strcmp(argv[i], "--hot-reload") == 0) o.hotReload = true;  // M-EFF1（默认关）
         if (std::strcmp(argv[i], "--mesh-raster") == 0) o.meshRaster = true;   // M-MS0
         if (std::strcmp(argv[i], "--rect-light") == 0) o.rectLight = true;     // M-LTC0
+        // M-PTR0：--pathtrace <spp>（>=1；隐含 --mode reference，见 parseArgs 尾）
+        if (std::strcmp(argv[i], "--pathtrace") == 0 && i + 1 < argc)
+            o.pathtraceSpp = std::max(1, std::atoi(argv[++i]));
     }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
@@ -1144,6 +1148,17 @@ Options parseArgs(int argc, char** argv) {
     }
     // 截图模式默认小窗口：两后端 PNG 逐像素对照，跑得快、文件小。
     if (o.screenshot && !o.sizeSet) { o.width = 640; o.height = 360; }
+    // M-PTR0：--pathtrace <spp> 隐含 --mode reference；spp 总量换算帧数
+    //（64 spp/frame = samplesPerFrame_ 设计常量，scene.hpp 同源注释）。
+    // 显式 --frames 优先（可跑更多帧继续收敛）；否则按 spp 换算。
+    if (o.pathtraceSpp > 0) {
+        // 注意：main 流程会用 --mode 文本重新 parseViewMode 覆写 o.mode（7826 行），
+        // 所以这里必须覆写 modeText 而非只改 o.mode——否则覆写被洗掉（M-PTR0 实测坑）。
+        o.mode     = nl::core::ViewMode::Reference;
+        o.modeText = "reference";
+        if (!o.framesExplicit)
+            o.frames = (o.pathtraceSpp + 63) / 64;
+    }
     if (o.frames < 1) o.frames = 1;
     if (!o.hudSet) o.hudEnabled = !o.screenshot;
     // M-N3 补充：未显式 --nav-model 时沿用 --model（M-N2 零回归）。
@@ -4725,6 +4740,10 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.sceneSkyBg = probeSkyBgLocal;
         std::memcpy(fp.probeLevels, probeLevels, sizeof(probeLevels));
         fp.referenceGI = (o.mode == nl::core::ViewMode::ReferenceGI);  // Q14-1
+        // M-PTR0：--pathtrace <spp> → 路径追踪参考实现（mode 已在参数处理期强制
+        // Reference；spp 总量在预扫期换算成 frames = ceil(spp/64)，64 =
+        // samplesPerFrame_ 设计常量，scene.hpp 同源注释）。
+        fp.pathTrace = (o.pathtraceSpp > 0);
         // S11 M11.0：cache-viz（probe 链基建复用；gather/dots 关，伪彩即最终画面）。
         fp.cacheViz = (o.mode == nl::core::ViewMode::CacheViz);
         fp.cacheVizRadiance = o.cacheVizRadiance;   // M11.1：viz 亮度模式
@@ -5450,7 +5469,8 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             else
                 jsonPath += ".json";
             nlohmann::json side;
-            side["mode"] = fp.referenceGI ? "reference-gi" : "reference";
+            side["mode"] = fp.pathTrace ? "pathtrace"
+                                        : (fp.referenceGI ? "reference-gi" : "reference");
             side["model"] = o.modelFile;
             side["size"] = {static_cast<int>(o.width), static_cast<int>(o.height)};
             side["yaw"] = camera.yawDegrees();
@@ -7889,6 +7909,10 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--crash-test") == 0) nl::crash::trigger_test_crash();
     }
     Options o = parseArgs(argc, argv);
+    // M-PTR0：路径追踪模式播报（sink 已就绪；锚给机器断言用）。
+    if (o.pathtraceSpp > 0)
+        nl::core::log::infoCh("viewer", "--pathtrace: total spp=", o.pathtraceSpp,
+                            " (frames=", o.frames, " x 64 spp/frame, mode=reference)");
     initRenderDocCapture();   // M-TR2：拾取 RenderDoc in-app API（无 RenderDoc 时 no-op）
     if (o.selftest) return runSelfTest();
     if (o.help) { printUsage(); return 0; }

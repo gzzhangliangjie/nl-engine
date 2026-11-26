@@ -704,7 +704,8 @@ set(_ENTRIES_VSM "vsMain|vs|vertex" "psMain|ps|fragment"
 # M15.1：+csDirectVsm（--vsm 直光 pass，b6/t14/t15）——拆双入口（拍板 B）：
 # 纯净 csDirect blob 回 s9 冻结基线 bytes，VSM 代码隔离进 csvsm 产物。
 set(_ENTRIES_DIRECT "csDirect|cs|compute" "csDirectVsm|csvsm|compute"
-                    "csReference|csref|compute" "csReferenceGI|csrefgi|compute")
+                    "csReference|csref|compute" "csReferenceGI|csrefgi|compute"
+                    "csPathTrace|csrefpt|compute")
 # 公共头用 .slangh 后缀避免被上面的 GLOB 当成独立 shader 源；它只被 #include。
 set(_VISBUF_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/visbuf_common.slangh")
 # M9.0 (S9): GBuffer 反解公共头（material.slang include；S9.1/S10/S12 复用）
@@ -727,6 +728,7 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "direct.csvsm"
                     "direct.csref"
                     "direct.csrefgi"
+                    "direct.csrefpt"
                     "probe_trace.cstrace"
                     "world_cache.cscacheupdate"
                     "ssr.csssr"
