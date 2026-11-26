@@ -4799,3 +4799,33 @@
 **完成情况**：DX12 + VULKAN 双后端 BUILD OK + SELFTEST 19/19 + **ctest 189/189 ×2 全绿**；默认关零像素验收：回归 `s8.3` **2/2** + `toon` **14/14** + `asg-m1` **14/14** bytes 逐字节一致（共 30 用例，FAIL 0）；顺带修 `world_cache.slang` E39001 历史遗留（`g_hdrOut` u0→u6 + viz layout/set UAV(6) 同步——DXIL 不查跨入口 overlap、旧 VK 树靠 slang 缓存潜伏，全新树全量烘焙首次暴露；DX12 零行为变化）。计划文档 `docs/efficiency/EFF1-HOTRELOAD-PLAN.md`。
 
 **踩坑**：① 同 .slang 多入口复用 register 号是 Vulkan 隐雷（slang 增量缓存让它潜伏到全量烘焙）；② 后台沙箱环境 `cmake --build`（含 nmake all 的 check_build_system re-generate）永久挂死（Configuring done 后零 nmake，三次复现），前台同命令秒级过——解法=前台 configure 加 `-DCMAKE_SUPPRESS_REGENERATION=ON` + 后台直跑 nmake（设 INCLUDE/LIB/PATH/VCToolsInstallDir）；③ 手动 configure 漏 `VCToolsInstallDir` → `$ENV{}` 空前缀 → link.exe 补后缀 `atls.lib.lib` LNK1181（build-m0.2.bat:32 有设，绕行直跑必须带上）；④ 遗留后台链回收后孤儿 nmake 存活，双链同树文件锁竞争——重启构建前 `Get-Process nmake,cmake` 清点；⑤ s2-loop/s3-fallback 非幂等坑 EFF0⑦ 第二次踩（lod 产物=平铺 `*.lod*.nmesh` 文件非目录），重申：全量回归套前清产物；⑥ PowerShell `Remove-Item` 管道输入被沙箱 safe-delete 包装劫持，逐文件用 `[IO.File]::Delete`。 |
+
+## RENDER-P1 M-MS0 — mesh shader 硬件光栅分支（render-p1 worktree，2026-11-26）
+
+**动作**：`--mesh-raster` 旗标（默认关）的 mesh shader 硬件光栅分支，与软件 visbuf 光栅逐字节对拍。① 生存力门先行：NVRHI 双后端 MeshletPipeline API + slangc 2026.21 mesh stage（DXIL 需 `-profile lib_6_6` + 显式 `SetMeshOutputCounts`）+ GPU（RTX 4060 Ada）+ DXBC dumpbin 实验四路全过；② `visbuf_ms.slang` 双入口（`msVisRaster` numthreads(128)=kMsMaxTri、64 输出顶点，顶点槽=组内 `InterlockedMax` 最大本地索引；`psVisRasterMs` = psVisRaster 逐字节同源）；③ NVRHI 侧 MeshletState/dispatchMesh（bevy meshlet 链路同构，仓内 meshlet 常量以 `core/include/nl/core/meshlet.hpp` 唯一事实源）；④ Vulkan 后端补 VK_EXT_mesh_shader 条件扩展 + Features2 特性位（原后端没列，真机 `Feature::Meshlets` 恒 false）；⑤ 正向证据锚 `vis-mesh: hardware mesh raster active`。
+
+**提交版本**：`feat/render-p1` `bd49be07`（M-MS0）+ `518540ed`（run.bat 编码 fixup）+ 变基后 `677dd8bb`（冲突标记 fixup）；未 push / 未 tag。
+
+**完成情况**：双后端 BUILD OK；`example/ms-m0` 验收卡全绿——sw==hw 字节一致（DX12 三角/簇 ×2 机位 SHA256 MATCH）+ VK 扩展修复后三向一致（vk hw == dx hw == dx sw）；跨后端 hw 一致；`server.py --check` rc=0；ctest rc=0（DX12 189/189）；保形回归 pbr-direct 10/10 + s8.3/mirror-scene 2/2 bytes；kStage 保持 S8.3 零像素漂移。
+
+**踩坑**：① Slang mesh 语法 `SetVertex`/`Vertices<>` 均无效，须 `OutputVertices`/`OutputIndices` 下标赋值；② DXIL 报 "Missing SetMeshOutputCounts call"（dxc 验证层）；③ `loadVisShader` 硬编码 `visbuf.` 前缀 → 新 `loadVisMsShader`；④ `example/*/run.bat` LF+UTF-8 触发 bat 编码闸（须 CRLF+GBK），fixup 补课。
+
+## RENDER-P1 M-LTC0 — LTC 矩形面光源（render-p1 worktree，2026-11-26~27）
+
+**动作**：`--rect-light` 旗标（默认关）+ `g_lights` 扩 type=2 面光。① vendored selfshadow/ltc_code 官方数据 `thirdparty/ltc-format/`（BSD 风格 + 论文引用，`VENDOR.md` 溯源；不含 glm/CImg）；② `tools/ltc_gen.py` 解析 ltc.inc → 产 `renderer/src/ltc_lut_data.hpp`（tabM/tabMagnitude 全量 4096 表项 ×3 float4；192KB 超 DXBC 常量上限 → CPU 建 StructuredBuffer t10 SRV，弃 shader static const）；③ `model.slang`：b3 `RectLightConstants`（64B，dxc dumpbin 实测）+ Frostbite/three.js 向量 form factor 口径矩形积分（closed-loop Σ cross(v1,v2)·θ/sinθ 有理近似 + LTC_ClippedSphereFormFactor 解析地平线补偿 + 单面光背面剔除，无多边形裁剪）+ `shadeScenePBR` 矩形分支（漫反射=单位阵精确 Lambert form factor 可被 path tracer 对拍；镜面=LUT×mag×Schlick F，VENDOR 无 tabMagFresn 已声明口径）；④ LUT/CB 恒建恒绑（b3 volatile，无面光场景写全 0=分支死码保形）；⑤ rect/point 双卡对照（等位点光同位同色同强度，证明旗标真实进 shading 分支）。
+
+**提交版本**：`feat/render-p1` `4423b08a`（M-LTC0）；未 push / 未 tag。
+
+**完成情况**：双后端 slangc 四路预验 → BUILD OK + selftest 18/18（当时口径）；`example/ltc-m0` 验收卡全绿（双锚 `--rect-light injected` + `ltc: rect light active`；目检中央猴头顶部受光对称衰减正确；rect≠point bytes）；保形回归 pbr-direct 10/10 + mirror-scene 2/2 bytes；跨后端 near 档（psScene 链既有属性，ecs-e1b 对照实锤）。
+
+**踩坑**：① `%.6g` 产 `0f`/`1f` 非法 C++ 字面量（须补 `.0` 规则）；② cmd 链用 `;` 当分隔符（bash 习惯）→ 参数污染成 `VULKAN-echo` 废树，cmd 分隔只准 `&`/`&&`；③ Slang `float3x3` 构造行主序，ltc.inc 列主序须转置。
+
+## RENDER-P1 M-PTR0 — path tracer 参考实现（render-p1 worktree，2026-11-27）
+
+**动作**：`--pathtrace <spp>`（默认无）路径追踪验收标尺，非实时 GI 变更。① `direct.slang` 新入口 `csPathTrace`：主射线走 vis buffer 反解（M9.2 参考尺约定 jittered fragPos + 真实材质 shadePbrLinear NEE），弹射段 TLAS RayQuery 多跳（kPtMaxBounce=4）+ 俄罗斯轮盘赌（第 2 跳起 p=max3(throughput) clamp [0.05,0.95]，sampleJitter PCG 逐后端确定性）+ 每跳 NEE；命中数据降级口径沿用 M10.3（粗代理 TLAS 无命中法线/材质）；② 渐进累积/呈现与 M9.2 完全同机制（rtTarget_ + RefConstants + psRefPresent ÷samplesDone），管线挂 refComputeLayout_ 第三成员（`csrefpt`）；③ kArtifacts 198→202；④ viewer `--pathtrace <spp>` 隐含 reference 模式 + spp→帧数换算（64 spp/frame）。
+
+**提交版本**：`feat/render-p1` `36e06d32`（M-PTR0）+ `828227e1`（pbr-direct selftest 锚 18/18→19/19 同步，EFF1 第 19 条断言遗留）；未 push / 未 tag。
+
+**完成情况**：双后端 BUILD OK + selftest 19/19；`example/ptr-m0` 验收卡全绿（256 spp 收敛图 5 秒/后端；四锚 `total spp=256` / `256 / 256 spp (100%)` / `screenshot written` / `deviceErrors=0`；跨后端 diff 0.000% max-delta 2；目检三猴头柔光无噪点）；四条回归全绿（pbr-direct 10/10 + mirror-scene 2/2 + ltc-m0 4/4 + ptr-m0 2/2）；`server.py --check` rc=0；merge `77eeb76c` `--no-ff` 回主干。
+
+**踩坑**：① run.bat 内 findstr 断言段挂死（DX12 viewer 秒退后卡检查环节 2h02m 实锤）→ 断言全迁 verify.py，findstr 弃用；② `--pathtrace` 的 reference 模式覆写写在 parseArgs 被 main 的 modeText 重解析洗掉 → 改覆写 modeText（权限校验在 parseArgs 时序敏感）；③ 变基解冲突漏看 head -12 范围外第三处冲突块（scene.cpp 9503，EFF1 热更实现段 × M-MS0 ensureVisMeshRaster）→ `git add` 不拦残留标记被静默提交，构建才暴露；教训=**解冲突后必须全仓 grep 冲突标记再 add**；④ cases.json 18 处 selftest 锚 EFF1 合入未同步（18/18→19/19），本轨只修 pbr-direct 卡，其余 15 张旧版本卡欠账挂 master（下次全量回归会红，等拍板）。
