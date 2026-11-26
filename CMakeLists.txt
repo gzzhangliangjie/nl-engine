@@ -1,6 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
 project(nl-engine VERSION 0.0.1 LANGUAGES C CXX)
 
+# M-EFF0 诊断（2026-11-26）：NL_USE_ASAN=ON 时全仓 /fsanitize=address。
+# ⚠ ON 时必须位于所有 add_library/add_subdirectory 之前：注解元数据（annotate_vector/
+# annotate_string）按目录作用域落 obj，先定义的 target 拿不到旗标 → 链接 LNK2038
+# 0v1（r11/r12 实测：nvrhi=163 行、spdlog=111 行先后炸过）。
+if(NL_USE_ASAN)
+    add_compile_options(/fsanitize=address)
+endif()
+
 # S0 / M0.2：NVRHI device + swapchain + 程序内截图。
 # 搭建节奏参考 docs/s0/CARROT-BOOTSTRAP.md（Carrot 2020-11 从零起步的实况，仅作参考）。
 #
@@ -401,8 +409,30 @@ endif()
 # 版本锁 / 子集 / 风险核查见 thirdparty/enet/VENDOR.md。
 add_subdirectory(thirdparty/enet EXCLUDE_FROM_ALL)
 
+# ---- M-EFF0：mimalloc v3.7.0 vendored（MIT，全局堆接管；thirdparty/mimalloc/VENDOR.md）----
+# 静态链 mimalloc-static；MI_OVERRIDE=OFF 不接管 CRT malloc 层，operator new/delete
+# 重载只在 core/src/allocator.cpp 单 TU（见该文件头注释与 VENDOR.md）。
+# ASAN 逃逸口：NL_USE_ASAN=ON 时不编 allocator TU、不链 mimalloc，整体回退默认堆。
+# 诊断实验（M-EFF0）：临时 FORCE ON = 跳过 allocator TU + 不链 mimalloc，定位 ma4b/ma5 崩因
+set(NL_USE_ASAN OFF CACHE BOOL "" FORCE) # ON=全仓 /fsanitize=address（含 thirdparty，闸见文件顶注释）；M-EFF0 ma4b/ma5 SEGV 诊断已用毕收闸
+set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
+set(MI_DEBUG_FULL OFF CACHE BOOL "" FORCE)
+set(MI_SECURE OFF CACHE BOOL "" FORCE)
+set(MI_SKIP_COLLECT_ON_EXIT ON CACHE BOOL "" FORCE) # 退出时不整堆回收，规避 VK 退出 139 族干扰
+if(NOT NL_USE_ASAN)
+    add_subdirectory(thirdparty/mimalloc EXCLUDE_FROM_ALL)
+endif()
+
 # ---- core：日志 / 断言 / 窗口 / 轨道相机 / 模式分发器 / glTF 读取 / 切簇。不依赖任何图形 API 头 ----
+set(NL_ALLOCATOR_TU "")
+if(NOT NL_USE_ASAN)
+    set(NL_ALLOCATOR_TU core/src/allocator.cpp) # M-EFF0：全局 operator new/delete 覆盖（唯一 TU）
+endif()
 add_library(nl_core STATIC
+    ${NL_ALLOCATOR_TU}
     core/src/log.cpp
     core/src/assert.cpp
     core/src/window.cpp
@@ -514,6 +544,11 @@ target_link_libraries(nl_core PRIVATE xinput)
 target_link_libraries(nl_core PRIVATE nl_spdlog)
 # NET M-NET0：ENet 只进 net/Net.cpp（PIMPL 纪律：net/Net.hpp 不暴露 enet_ 类型，故 PRIVATE）。
 target_link_libraries(nl_core PRIVATE nl_enet)
+# M-EFF0：mimalloc 静态库只进 allocator.cpp 单 TU；nl_core 全体 TU 经链接期符号覆盖换堆。
+# ASAN 模式下不链（allocator TU 未编，回退默认堆）。
+if(NOT NL_USE_ASAN)
+    target_link_libraries(nl_core PRIVATE mimalloc-static)
+endif()
 # M-LOG0：文件落盘命名 `<exe>-<backend>-<时间戳>.log`（Q-L2 拍板）——backend 以编译期
 # 字符串宏注入 nl_core（与 viewer 的 NL_BACKEND_NAME 同源，core 不碰任何图形 API 头）。
 target_compile_definitions(nl_core PRIVATE NL_LOG_BACKEND_NAME="${NL_BACKEND_UPPER}")
