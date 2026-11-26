@@ -1,0 +1,274 @@
+{
+ "version": 1,
+ "nextID": 9,
+ "ambient": 0.05,
+ "entities": [
+  {
+   "id": 1,
+   "name": "obj-01",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -9.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.9,
+      0.9,
+      0.9
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Suzanne.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 2,
+   "name": "obj-02",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -6.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.9,
+      0.9,
+      0.9
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Suzanne.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 3,
+   "name": "obj-03",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -3.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.9,
+      0.9,
+      0.9
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Suzanne.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 4,
+   "name": "obj-04",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.9,
+      0.9,
+      0.9
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Suzanne.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 5,
+   "name": "obj-05",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      3.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.9,
+      0.9,
+      0.9
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Suzanne.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 6,
+   "name": "obj-06",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      6.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.9,
+      0.9,
+      0.9
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Suzanne.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 7,
+   "name": "obj-07",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      9.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.9,
+      0.9,
+      0.9
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Suzanne.glb",
+     "tint": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   }
+  },
+  {
+   "id": 8,
+   "name": "rect-equiv-point",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Light": {
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.95,
+      0.85
+     ],
+     "intensity": 8.0,
+     "type": 1,
+     "position": [
+      0.0,
+      4.0,
+      0.0
+     ],
+     "range": 12.0
+    }
+   }
+  }
+ ],
+ "systems": []
+}

@@ -7,6 +7,7 @@
 #include "nl/core/mesh_io.hpp"     // M1.0：glTF 解析抽到 core，与 nanite-tools 共用
 #include "nl/core/meshlet_io.hpp"  // M1.3：cluster 场景吃 .nmesh 资产
 #include "nl/core/ktx2.hpp"        // M-RG1：KTX2 只读解析（原生 BC7 上传）
+#include "ltc_lut_data.hpp"        // M-LTC0：官方 Heitz 2016 LUT（tools/ltc_gen.py 生成）
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件原为语义复制点）
 #include "json.hpp"                // M-PT1：.nfx v1 解析（vendored nlohmann，与 core 同源）
 
@@ -2069,6 +2070,23 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!out) outError = std::string("createShader failed for visbuf ") + artifact;
         return out != nullptr;
     };
+    // M-MS0：visbuf_ms.slang 产物带 <src>.<suffix> 全名（visbuf_ms.msvis.*），前缀
+    // 不同，单独一个小 lambda（复用同一读取/建 shader 体，只换拼名）。
+    auto loadVisMsShader = [&](const char* artifact, nvrhi::ShaderType type,
+                               nvrhi::ShaderHandle& out) -> bool {
+        std::vector<std::uint8_t> blob;
+        const std::string path = nl::core::paths::shaderDir() + "/visbuf_ms." + artifact + "." + shaderSuffix;
+        if (!readFileBytes(path.c_str(), blob)) {
+            outError = std::string("failed to load visbuf_ms shader ") + artifact +
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(type).setEntryName("main");
+        out = device->createShader(desc, blob.data(), blob.size());
+        if (!out) outError = std::string("createShader failed for visbuf_ms ") + artifact;
+        return out != nullptr;
+    };
     if (!loadVisShader("vsvisraster", nvrhi::ShaderType::Vertex, vsVisRaster_) ||
         !loadVisShader("psvisraster", nvrhi::ShaderType::Pixel, psVisRaster_) ||
         !loadVisShader("vsvisviz", nvrhi::ShaderType::Vertex, vsVisViz_) ||
@@ -2083,6 +2101,15 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
     hotPsoLink("visbuf.psvisraster", visRasterPSO_);
     hotPsoLink("visbuf.vsvisviz", visVizPSO_);
     hotPsoLink("visbuf.psvisviz", visVizPSO_);
+    // M-MS0：mesh shader 硬件光栅入口（--mesh-raster 才消费）。DXIL 侧 blob =
+    // lib_6_6 库字节码（[shader("mesh")] 导出），DX12 忽略 setEntryName；
+    // SPIR-V 侧入口恒 "main"（slangc 重命名，链路同款口径）。加载失败 = init
+    // 失败（与四个软件路径入口同纪律——产物恒建，blob 缺失是构建链坏了）。
+    // 注：不入 M-EFF1 热更账本（mesh PSO 走 ensureVisMeshRaster 懒建，账本槽位
+    // 表只覆盖 graphics PSO 直链路径；热更 mesh 光栅属后续增量）。
+    if (!loadVisMsShader("msvis", nvrhi::ShaderType::Mesh, msVisRaster_) ||
+        !loadVisMsShader("psvisms", nvrhi::ShaderType::Pixel, psVisRasterMs_))
+        return false;
 
     // VisConstants（visbuf.slang b1，16B）：(width, height, vizMode, unused)。
     // 每帧写一次，volatile CB 避免 frame-in-flight 相互覆盖。
@@ -4689,6 +4716,24 @@ bool Scene::initReference(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     if (!refGIPSO_) { outError = "createComputePipeline failed for reference-gi"; return false; }
 
+    // M-PTR0（--pathtrace）：direct.csrefpt —— 路径追踪参考实现。绑定面与
+    // csReferenceGI 完全一致（同 layout，差异全在入口逻辑），同管线族第三成员。
+    {
+        const std::string ptPath = nl::core::paths::shaderDir() + "/direct.csrefpt." + shaderSuffix;
+        std::vector<std::uint8_t> ptBlob;
+        if (!readFileBytes(ptPath.c_str(), ptBlob)) {
+            outError = "failed to load direct.csrefpt (" + std::string(shaderSuffix) +
+                       ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        csPathTrace_ = device->createShader(desc, ptBlob.data(), ptBlob.size());
+        if (!csPathTrace_) { outError = "createShader failed for direct.csrefpt"; return false; }
+        nvrhi::ComputePipelineDesc ptDesc;
+        ptDesc.setComputeShader(csPathTrace_).addBindingLayout(refComputeLayout_);
+        refPTPSO_ = device->createComputePipeline(ptDesc);
+    }
+    if (!refPTPSO_) { outError = "createComputePipeline failed for pathtrace"; return false; }
+
     // psRefPresent（rt.psrefpresent）：÷samplesDone 再 gamma 的全屏呈现（复用 vsRtPresent_）。
     auto rtPath = [shaderSuffix](const char* artifact) {
         return nl::core::paths::shaderDir() + "/rt." + artifact + "." + shaderSuffix;
@@ -4809,7 +4854,10 @@ void Scene::drawReference(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
     // M-PERF1：csRefGI pass 计时（reference / reference-gi 累积 dispatch 段）。
     const bool ptRef = passTimers_.begin(cmd, PassTimers::kPassRefGI);
     nvrhi::ComputeState cstate;
-    cstate.setPipeline(params.referenceGI ? refGIPSO_ : refPSO_).addBindingSet(refComputeSet_);
+    // M-PTR0：pathTrace 优先于 referenceGI（三态：pt / gi / 直光参考）。
+    cstate.setPipeline(params.pathTrace ? refPTPSO_
+                                        : (params.referenceGI ? refGIPSO_ : refPSO_))
+              .addBindingSet(refComputeSet_);
     cmd->setComputeState(cstate);
     cmd->dispatch((rtW_ + 7) / 8, (rtH_ + 7) / 8, 1);
     if (ptRef) passTimers_.end(cmd, PassTimers::kPassRefGI);
@@ -4826,7 +4874,9 @@ void Scene::drawReference(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
     // 进度日志（截图模式 HUD 关，靠日志看累积进度；每 8 帧一次避免刷屏）。
     if (refFramesTarget_ > 0 && (samplesDone_ % (samplesPerFrame_ * 8) == 0 ||
                                  samplesDone_ >= totalTarget)) {
-        nl::core::log::infoCh("scene", params.referenceGI ? "reference-gi: " : "reference: ",
+        // M-PTR0：pathTrace 前缀（进度日志是机器断言锚之一）。
+        nl::core::log::infoCh("scene", params.pathTrace ? "pathtrace: "
+                                          : (params.referenceGI ? "reference-gi: " : "reference: "),
                             samplesDone_, " / ", static_cast<std::uint32_t>(totalTarget),
                             " spp (", static_cast<int>(refProgress_ * 100.0f), "%)");
     }
@@ -9540,6 +9590,38 @@ bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::stri
     return false;
 }
 
+// M-MS0：mesh shader 硬件光栅管线懒建（--mesh-raster 首帧触发）。绑定布局与
+// visRasterLayout_ 同构（MS 消费 b0/t1..t4/b2，PS 消费 b1/u0），直接复用
+// visRasterSet_。渲染态逐字照抄 visRasterPSO_（CCW 正面 + Back 剔除 + 深度
+// 测试/写入）——两条光栅路径对拍的前提就是除光栅器本体外的全部状态一致。
+// 尺寸变化（窗口 resize）重建：mesh PSO 与 fb 格式锁定，ensureVisbufTargets
+// 同款纪律。Feature::Meshlets 不支持 → 失败锁存 + 回落软件光栅（对拍工具
+// 语义，不 fatal）。
+bool Scene::ensureVisMeshRaster(nvrhi::IFramebuffer* framebuffer, float viewportW, float viewportH,
+                                std::string& outError) {
+    const std::uint32_t w = static_cast<std::uint32_t>(viewportW + 0.5f);
+    const std::uint32_t h = static_cast<std::uint32_t>(viewportH + 0.5f);
+    if (w == 0 || h == 0) { outError = "vis mesh: zero viewport"; return false; }
+    if (meshVisPipeline_ && meshVisW_ == w && meshVisH_ == h) return true;
+    if (!visbufDevice_) { outError = "vis mesh: device not ready"; return false; }
+
+    nvrhi::MeshletPipelineDesc mDesc;
+    mDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+         .setMeshShader(msVisRaster_)
+         .setPixelShader(psVisRasterMs_)
+         .addBindingLayout(visRasterLayout_);
+    mDesc.renderState.rasterState
+        .setFrontCounterClockwise(true)
+        .setFillMode(nvrhi::RasterFillMode::Solid)
+        .setCullMode(nvrhi::RasterCullMode::Back);
+    mDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
+    meshVisPipeline_ = visbufDevice_->createMeshletPipeline(mDesc, framebuffer->getFramebufferInfo());
+    if (!meshVisPipeline_) { outError = "createMeshletPipeline failed for vis raster"; return false; }
+    meshVisW_ = w;
+    meshVisH_ = h;
+    return true;
+}
+
 bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo& info,
                             std::string& outError) {
     // T0：所有模式都会经后端 init 走到这里——存 device 供 raster 主路径在 draw()
@@ -9934,6 +10016,10 @@ void Scene::invalidatePipelines() {
     // vis buffer / 两个 binding set 按视口尺寸懒建，不在这里清。
     visRasterPSO_ = nullptr;
     visVizPSO_ = nullptr;
+    // M-MS0：mesh 光栅管线随 framebuffer 格式重建（懒建闸 keyed by 尺寸，
+    // resize 后必须失效让下一帧按新 fbinfo 重建）。
+    meshVisPipeline_ = nullptr;
+    meshVisW_ = meshVisH_ = 0;
     pipelineSceneBack_ = nullptr;      // M-E1b.0：ECS 场景四套随 resize 一起重建
     pipelineSceneNone_ = nullptr;
     pipelineSceneWireBack_ = nullptr;
@@ -11228,6 +11314,31 @@ void Scene::pollVsmHud(HudFrame* hud) const {
     hud->vsmDebug.lineCount = n;
 }
 
+// M-LTC0：首个矩形面光（type=2）→ b3 RectLightConstants 快照（4 float4：
+// [0]=(center.xyz, intensity) [1]=(rightUnit.xyz, halfW) [2]=(upUnit.xyz, halfH)
+// [3]=(color.rgb, 0)）。axis 轴防御性归一化（shader 口径 = 单位轴 × 半宽）。
+// 返回是否有面光；无面光时 cb 全 0（shader 分支死码，恒绑定纪律）。
+static bool packRectLightCB(const SceneLightDesc* lights, std::uint32_t lightCount,
+                            float* cb) {
+    for (int k = 0; k < 16; ++k) cb[k] = 0.0f;
+    for (std::uint32_t i = 0; i < lightCount; ++i) {
+        if (lights[i].type != 2) continue;
+        auto norm3 = [](const float* a, float* o) {
+            const float len = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            if (len > 1e-8f) { o[0] = a[0] / len; o[1] = a[1] / len; o[2] = a[2] / len; }
+            else { o[0] = 1.0f; o[1] = 0.0f; o[2] = 0.0f; }   // 零轴兜底 = +X
+        };
+        cb[0] = lights[i].position[0]; cb[1] = lights[i].position[1];
+        cb[2] = lights[i].position[2]; cb[3] = lights[i].intensity;
+        norm3(lights[i].rectRight, cb + 4); cb[7] = lights[i].rectHalfW;
+        norm3(lights[i].rectUp, cb + 8);    cb[11] = lights[i].rectHalfH;
+        cb[12] = lights[i].color[0]; cb[13] = lights[i].color[1];
+        cb[14] = lights[i].color[2]; cb[15] = 0.0f;
+        return true;
+    }
+    return false;
+}
+
 bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                       const char* vsEntry, const char* psEntry,
                       const SceneObjectDesc* objects, std::uint32_t objectCount,
@@ -11523,7 +11634,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         // 但绑定恒非空——与 t7 同款恒绑定纪律）。
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))
         // M-ASG1 §1：t9 逐实例属性表（mode|group；缺省全 0 = 全局行为保形）。
-        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9));
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9))
+        // M-LTC0：b3 矩形面光 CB（volatile 恒绑定，无面光全 0）+ t10 LTC LUT
+        //（恒绑定；t7/t8 恒绑定纪律——单 set 布局不随面光有无变化）。
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(3))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(10));
     // M-ASG0（--shadow-hw，仅 dxil 编译树）：比较采样器 s1——SPIR-V 树的
     // pscene 产物不含该符号（CMake 只给 model.pscene 的 DXIL 加 -DNL_TOON_HW_PCF），
     // 布局不能多绑（NVRHI 校验 set 与 layout 逐项一致）。
@@ -11773,7 +11888,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             const std::uint32_t g = (lights[i].group > 0) ? 1u : 0u;
             sumIntensity[g] += lights[i].intensity;
         }
-        else ++pointCount;
+        // M-LTC0：矩形面光（type=2）不计入 pointCount（[0].w 语义 = 点光数，
+        // 面光 type 判定在 shader 走专属分支，与该 uniform 判据无关）。
+        else if (lights[i].type == 1) ++pointCount;
     }
     // [0].z = 组 0 方向灯归一化因子的倒数、[1].x = 组 1——CPU 端算好让 shader
     // 只做乘法（双后端 bytes 口径，见下方原注释）。
@@ -11783,6 +11900,17 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     lightData[4] = (sumIntensity[1] > 0.0f) ? (1.0f / sumIntensity[1]) : 0.0f;
     // M-NL2 后续（拍板 B）：头部快照——天气 ambient 昼因子调制每帧重组用。
     sceneLightInvSumI_    = lightData[2];
+    // M-LTC0：矩形面光 b3 快照（首个 type=2；无 = 全 0）。状态翻转打一次日志
+    // （正向证据锚：场景里有面光 ≠ shader 分支执行，但 CPU 装载必须先自证）。
+    {
+        const bool hadRect = hasRectLight_;
+        hasRectLight_ = packRectLightCB(lights, lightCount, rectCbData_);
+        if (hasRectLight_ && !hadRect)
+            nl::core::log::infoCh("scene", "ltc: rect light active (center=",
+                                  rectCbData_[0], ",", rectCbData_[1], ",", rectCbData_[2],
+                                  " | halfW=", rectCbData_[7], " halfH=", rectCbData_[11],
+                                  " | intensity=", rectCbData_[3], ")");
+    }
     sceneLightInvSumI1_   = lightData[4];
     sceneLightPointCount_ = pointCount;
 
@@ -11853,6 +11981,29 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     lightDesc.initialState = nvrhi::ResourceStates::CopyDest;
     sceneLights_ = device->createBuffer(lightDesc);
     if (!sceneLights_) { outError = "createBuffer failed for ecs scene lights"; return false; }
+
+    // ---- 5.5 M-LTC0：LTC LUT（t10，一次性上传）+ 矩形面光 CB（b3 volatile）----
+    // 恒建恒绑（t7/t8 恒绑定纪律）：LUT = 4096 表项 × 3 float4 = 192KB（官方
+    // ltc.inc 全量，tools/ltc_gen.py 生成 renderer/src/ltc_lut_data.hpp）；无面光
+    // 场景也绑定（SRV 空 costs 一次 192KB 显存，换来单 set 布局不变）。
+    {
+        nvrhi::BufferDesc lutDesc;
+        lutDesc.byteSize = sizeof(kLtcLutRows);
+        lutDesc.structStride = 16;               // StructuredBuffer<float4>
+        lutDesc.canHaveTypedViews = true;
+        lutDesc.debugName = "LtcLut";
+        lutDesc.initialState = nvrhi::ResourceStates::CopyDest;
+        ltcLutBuf_ = device->createBuffer(lutDesc);
+        if (!ltcLutBuf_) { outError = "createBuffer failed for ltc lut"; return false; }
+        nvrhi::BufferDesc rlDesc;
+        rlDesc.byteSize = sizeof(rectCbData_);   // 64B = 4 float4（dxc dumpbin 已验）
+        rlDesc.isConstantBuffer = true;
+        rlDesc.isVolatile = true;
+        rlDesc.maxVersions = 16;
+        rlDesc.debugName = "RectLightConstants";
+        rectLightCB_ = device->createBuffer(rlDesc);
+        if (!rectLightCB_) { outError = "createBuffer failed for rect light cb"; return false; }
+    }
 
     // ---- 5.6 M-E1b.4：阴影资源（恒建，无阴影场景也绑定空转的 b2/t7——
     // §2.7 单 set 纪律下 layout 与 set 必须对齐；R32F 1024x1024x4 ≈ 16MB，
@@ -12072,7 +12223,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                // M-ASG1 §0：t8 场景链 toon ramp LUT（全 batch 共享同一纹理）。
                .addItem(nvrhi::BindingSetItem::Texture_SRV(8, toonRampTex_))
                // M-ASG1 §1：t9 逐实例属性表（全 batch 共享同一缓冲）。
-               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, objAttrs_));
+               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, objAttrs_))
+               // M-LTC0：b3 矩形面光 CB（volatile 每帧写）+ t10 LTC LUT（静态）。
+               .addItem(nvrhi::BindingSetItem::ConstantBuffer(3, rectLightCB_))
+               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(10, ltcLutBuf_));
         // M-ASG0（--shadow-hw）：s1 比较采样器——仅 dxil 树且采样器已建时追加
         //（SPIR-V 产物无该符号，布局亦无该槽，set 不能多绑）。
         if (shadowCmpSampler_)
@@ -12178,6 +12332,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     upload->beginTrackingBufferState(sceneLights_, nvrhi::ResourceStates::CopyDest);
     upload->writeBuffer(sceneLights_, lightData.data(), lightData.size() * sizeof(float));
+    // M-LTC0：LUT 一次性上传（后续不再写——数据静态，SRV 态由 draw 列表 require）。
+    upload->beginTrackingBufferState(ltcLutBuf_, nvrhi::ResourceStates::CopyDest);
+    upload->writeBuffer(ltcLutBuf_, kLtcLutRows, sizeof(kLtcLutRows));
     // M-ASG1 §1：objAttrs_ 零初始化（缺省全 0 = 全局行为；setObjectAttrs 后续
     // 经自身 upload 列表覆写）。tracking 模型与灯缓冲同款（不设 permanent）。
     {
@@ -12419,13 +12576,24 @@ bool Scene::updateLights(nvrhi::IDevice* device,
             const std::uint32_t g = (lights[i].group > 0) ? 1u : 0u;
             sumIntensity[g] += lights[i].intensity;
         }
-        else ++pointCount;
+        // M-LTC0：矩形面光（type=2）不计入 pointCount（[0].w 语义 = 点光数，
+        // 面光 type 判定在 shader 走专属分支，与该 uniform 判据无关）。
+        else if (lights[i].type == 1) ++pointCount;
     }
     lightData[2] = (sumIntensity[0] > 0.0f) ? (1.0f / sumIntensity[0]) : 0.0f;
     lightData[3] = static_cast<float>(pointCount);
     lightData[4] = (sumIntensity[1] > 0.0f) ? (1.0f / sumIntensity[1]) : 0.0f;
     sceneLightInvSumI_  = lightData[2];
     sceneLightInvSumI1_ = lightData[4];
+    // M-LTC0：updateLights 同步矩形面光 b3 快照（状态翻转打一次日志）。
+    {
+        const bool hadRect = hasRectLight_;
+        hasRectLight_ = packRectLightCB(lights, lightCount, rectCbData_);
+        if (hasRectLight_ != hadRect)
+            nl::core::log::infoCh("scene", "ltc: rect light ",
+                                  hasRectLight_ ? "active" : "removed",
+                                  " (updateLights)");
+    }
 
     // §2.8 铁律同 updateObjects：单 upload 命令列表一次 open/close/execute，
     // 帧内不开第二列表（viewer 帧首调用，renderFrame 随后才开 frameCmd_）。
@@ -12899,6 +13067,22 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.toonP2[2] = static_cast<float>(toonRampWidth_);
         cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
 
+        // M-LTC0：b3 矩形面光 CB 每帧写一版（volatile 恒绑定纪律；无面光 =
+        // rectCbData_ 全 0 快照，shader 分支死码，输出与 E1b.3 逐字节一致）。
+        cmd->writeBuffer(rectLightCB_, rectCbData_, sizeof(rectCbData_));
+
+        // M-NL2 后续（拍板 B）：sceneLights_ 不设 permanent（E1b.5 instances 同款
+        // 教训）——跟踪态不跨命令列表，每个新列表在首次绑定前声明当前态。
+        cmd->beginTrackingBufferState(sceneLights_,
+            sceneLightsSRV_ ? nvrhi::ResourceStates::ShaderResource
+                            : nvrhi::ResourceStates::CopyDest);
+        // M-LTC0：LUT 同款声明——首个场景列表声明 CopyDest（init upload 末态），
+        // 绑定 require 转 SRV；ltcLutSRV_ 置位后恒 SRV（零转换）。
+        cmd->beginTrackingBufferState(ltcLutBuf_,
+            ltcLutSRV_ ? nvrhi::ResourceStates::ShaderResource
+                       : nvrhi::ResourceStates::CopyDest);
+        ltcLutSRV_ = true;   // 本列表 batch set 绑定 require(SRV) 后末态 = SRV
+
         nvrhi::GraphicsPipelineHandle pipeline = params.wireframe
             ? (params.cullBack ? pipelineSceneWireBack_ : pipelineSceneWireNone_)
             : (params.cullBack ? pipelineSceneBack_ : pipelineSceneNone_);
@@ -13124,18 +13308,64 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 // (4) 簇光栅：PS 对 u64 做 InterlockedMin，深度测试照旧。
                 // M-PERF1：visRaster pass 计时（--pass-timing 关 = begin 直返 false）。
                 const bool ptVisRaster = passTimers_.begin(cmd, PassTimers::kPassVisRaster);
-                nvrhi::GraphicsState rstate;
-                rstate.setPipeline(visRasterPSO_)
-                      .setFramebuffer(framebuffer)
-                      .addBindingSet(visRasterSet_)
-                      .setIndexBuffer(nvrhi::IndexBufferBinding()
-                          .setBuffer(identityIndex_).setFormat(nvrhi::Format::R32_UINT)
-                          .setOffset(0));
-                rstate.viewport.addViewportAndScissorRect(viewport);
-                rstate.setIndirectParams(indirectArgs_);
-                cmd->setGraphicsState(rstate);
-                noteDraw();  // M-TR0 K1: draw-call counter
-                cmd->drawIndexedIndirect(0, 1);
+                // M-MS0：--mesh-raster 开 = 硬件 mesh shader 光栅分支（与软件路径
+                // 同帧同 vis buffer，对拍口径见 visbuf_ms.slang 头注）。特性不支持
+                // / 管线建败 → visMeshFailed_ 一次锁存回落软件光栅（工具语义，
+                // 不 fatal）。缺省关 = 本分支整块不进，软件路径逐字节保形。
+                bool meshRasterActive = false;
+                if (params.meshRaster && !visMeshFailed_) {
+                    if (!visbufDevice_->queryFeatureSupport(nvrhi::Feature::Meshlets)) {
+                        nl::core::log::deviceError("vis-mesh",
+                            "Feature::Meshlets unsupported on this device; falling back to software raster");
+                        visMeshFailed_ = true;
+                    } else {
+                        std::string meshErr;
+                        if (!ensureVisMeshRaster(framebuffer, viewport.maxX - viewport.minX,
+                                                 viewport.maxY - viewport.minY, meshErr)) {
+                            nl::core::log::deviceError("vis-mesh", meshErr);
+                            visMeshFailed_ = true;
+                        } else {
+                            nvrhi::MeshletState mstate;
+                            mstate.setPipeline(meshVisPipeline_)
+                                  .setFramebuffer(framebuffer)
+                                  .addBindingSet(visRasterSet_);
+                            mstate.viewport.addViewportAndScissorRect(viewport);
+                            cmd->setMeshletState(mstate);
+                            noteDraw();  // M-TR0 K1: draw-call counter
+                            // 每 group = 1 簇（visibleList 身份表，visbuf 路径 frustum
+                            // 恒关 = 全簇全画）。DX12 DispatchMesh 单维上限 65535；
+                            // 簇数超限截断并报警（对拍场景均在限内）。
+                            const std::uint32_t meshGroups =
+                                std::min<std::uint32_t>(clusterCount_, 65535u);
+                            if (clusterCount_ > meshGroups)
+                                nl::core::log::deviceError("vis-mesh",
+                                    "cluster count exceeds 65535 dispatch limit; clamped");
+                            cmd->dispatchMesh(meshGroups, 1, 1);
+                            meshRasterActive = true;
+                            // 正向证据锚（首帧一次）：对拍卡 expectLog 依赖本行。
+                            if (!visMeshLogged_) {
+                                nl::core::log::infoCh("scene", "vis-mesh: hardware mesh raster active (",
+                                                      meshGroups, " groups, ",
+                                                      clusterCount_, " clusters)");
+                                visMeshLogged_ = true;
+                            }
+                        }
+                    }
+                }
+                if (!meshRasterActive) {
+                    nvrhi::GraphicsState rstate;
+                    rstate.setPipeline(visRasterPSO_)
+                          .setFramebuffer(framebuffer)
+                          .addBindingSet(visRasterSet_)
+                          .setIndexBuffer(nvrhi::IndexBufferBinding()
+                              .setBuffer(identityIndex_).setFormat(nvrhi::Format::R32_UINT)
+                              .setOffset(0));
+                    rstate.viewport.addViewportAndScissorRect(viewport);
+                    rstate.setIndirectParams(indirectArgs_);
+                    cmd->setGraphicsState(rstate);
+                    noteDraw();  // M-TR0 K1: draw-call counter
+                    cmd->drawIndexedIndirect(0, 1);
+                }
                 if (ptVisRaster) passTimers_.end(cmd, PassTimers::kPassVisRaster);
 
                 // (5) reference ? 离线参考 : shadow ? compute 直光 : pulling ? 材质反解 : 全屏 viz。
@@ -14745,6 +14975,11 @@ void Scene::shutdownEcsScene() {
     psScene_ = nullptr;
     psSceneBlend_ = nullptr;   // G8：blend 专用像素入口（shutdown 清单纪律）
     sceneLights_ = nullptr;
+    // M-LTC0：矩形面光 CB + LTC LUT（shutdown 清单纪律：Scene 新增 GPU 对象必进，
+    // 漏 = Vulkan 退出 139）。
+    rectLightCB_ = nullptr;
+    ltcLutBuf_ = nullptr;
+    ltcLutSRV_ = false;
     sceneInputLayout_ = nullptr;
     sceneBindingLayout_ = nullptr;
     // M-NL2-C：天穹背景资源（set 引用 layout+CB，按声明逆序 = set 先置空）。
@@ -14905,6 +15140,9 @@ void Scene::shutdown() {
     csReferenceGI_ = nullptr;
     refGICB_ = nullptr;
     refGIPSO_ = nullptr;
+    // M-PTR0：路径追踪 shader + 管线（shutdown 清单纪律）。
+    csPathTrace_ = nullptr;
+    refPTPSO_ = nullptr;
     psCompare_ = nullptr;
     compareTex_ = nullptr;
     compareSampler_ = nullptr;
@@ -15292,6 +15530,14 @@ void Scene::shutdown() {
     visW_ = visH_ = 0;
     visRasterPSO_ = nullptr;
     visVizPSO_ = nullptr;
+    // M-MS0：mesh 光栅分支句柄（Scene 新增 GPU 资源必须同步 shutdown 清单——
+    // 漏项 = VK 退出 139 既有实锤）。
+    meshVisPipeline_ = nullptr;
+    msVisRaster_ = nullptr;
+    psVisRasterMs_ = nullptr;
+    visMeshFailed_ = false;
+    visMeshLogged_ = false;
+    meshVisW_ = meshVisH_ = 0;
     visRasterSet_ = nullptr;
     visVizSet_ = nullptr;
     visRasterLayout_ = nullptr;

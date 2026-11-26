@@ -83,6 +83,9 @@ static const Artifact kArtifacts[] = {
     {"visbuf.psvisraster", true}, {"visbuf.psvisraster", false},
     {"visbuf.vsvisviz", true}, {"visbuf.vsvisviz", false},
     {"visbuf.psvisviz", true}, {"visbuf.psvisviz", false},
+    // M-MS0：visbuf_ms.slang 双入口（mesh shader 硬件光栅分支）× 双目标 = 4。
+    {"visbuf_ms.msvis", true}, {"visbuf_ms.msvis", false},
+    {"visbuf_ms.psvisms", true}, {"visbuf_ms.psvisms", false},
     // M7.1：material.slang 双入口 × 双目标 = 4（M8.1 补登——此前清单漏收，
     // selftest 只查列出项所以一直绿；kStage bump 纪律同理，新入口必须登记）。
     {"material.vsmatresolve", true}, {"material.vsmatresolve", false},
@@ -143,6 +146,8 @@ static const Artifact kArtifacts[] = {
     // rt.pscompare（Q14-2 --compare 右半参考图贴片）× 双目标 = 2。
     {"direct.csrefgi", true}, {"direct.csrefgi", false},
     {"rt.pscompare", true}, {"rt.pscompare", false},
+    // M-PTR0：direct.csrefpt（路径追踪参考实现 compute，多弹射 + RR）× 双目标 = 2。
+    {"direct.csrefpt", true}, {"direct.csrefpt", false},
     // M-RT0：rt.psmirror（--mirror 后视镜 RT 角落贴片）× 双目标 = 2。
     {"rt.psmirror", true}, {"rt.psmirror", false},
     // S11 M11.0：world_cache.slang 三 compute 入口（fill/decay/viz，Q11-0 方案 A）

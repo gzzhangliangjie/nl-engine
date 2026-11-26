@@ -1143,6 +1143,15 @@ private:
     nvrhi::ShaderHandle        psSceneBlend_;
     nvrhi::BufferHandle        sceneLights_;      // StructuredBuffer<float4>，1+2/灯
                                                   //（[0]=(lightCount,ambient,1/ΣI,0)）
+    // M-LTC0：矩形面光（type=2，--rect-light）。b3 volatile CB（4 float4，恒
+    // 绑定，无面光时写全 0 = 分支死码）+ t10 LTC LUT（initScene 一次性上传，
+    // 4096 表项 × 3 float4 = 192KB，renderer/src/ltc_lut_data.hpp 生成物）。
+    // 恒建恒绑（t7/t8 恒绑定纪律）；GPU 对象进 shutdown 清单（VK 退出 139 纪律）。
+    nvrhi::BufferHandle        rectLightCB_;
+    nvrhi::BufferHandle        ltcLutBuf_;
+    bool                       hasRectLight_ = false;
+    float                      rectCbData_[16] = {};   // b3 内容快照（updateLights 重填）
+    bool                       ltcLutSRV_ = false;     // 跟踪态跨列表不持久（sceneLightsSRV_ 同款）
     nvrhi::InputLayoutHandle   sceneInputLayout_;
     nvrhi::BindingLayoutHandle sceneBindingLayout_;   // 单 layout：t0+s0+b0+t5+t6（§2.7）
     // 每 mesh 一个批次（同一 meshFile 的所有实例共享 VB/IB/贴图/BindingSet）。
@@ -1405,6 +1414,18 @@ private:
     nvrhi::BindingSetHandle      visVizSet_;
     nvrhi::GraphicsPipelineHandle visRasterPSO_;
     nvrhi::GraphicsPipelineHandle visVizPSO_;
+    // M-MS0：mesh shader 硬件光栅分支（--mesh-raster，缺省关）。管线懒建于首次
+    // 开旗标的帧（要 swapchain fbinfo；尺寸变了重建，ensureVisbufTargets 同款
+    // 纪律）。NVRHI MeshletPipeline：DX12 DispatchMesh / VK VK_EXT_mesh_shader。
+    // 特性不支持（queryFeatureSupport(Feature::Meshlets)=false）→ visMeshFailed_
+    // 锁存 + 回落软件光栅（不报 fatal，对拍工具语义）。
+    nvrhi::ShaderHandle          msVisRaster_, psVisRasterMs_;
+    nvrhi::MeshletPipelineHandle meshVisPipeline_;
+    std::uint32_t                meshVisW_ = 0, meshVisH_ = 0;   // 建管线时 fb 尺寸
+    bool                         visMeshFailed_ = false;         // 失败只报一次
+    bool                         visMeshLogged_ = false;         // 首帧正向证据锚（一次）
+    bool ensureVisMeshRaster(nvrhi::IFramebuffer* framebuffer, float viewportW, float viewportH,
+                             std::string& outError);
     // M7.1（S7.1）：材质反解 pass（pulling）。复用 vis 簇资源 + PBR 贴图。
     // M7.2：贴图升级为每材质数组（baseColor t4..t7 / MR t8..t11）+ 材质间接表
     // t12（GPUMaterial[kMaxVisMaterials]）；texture_/mrTexture_ 仍指材质 0 的
@@ -1775,9 +1796,11 @@ private:
     std::uint32_t                refW_ = 0, refH_ = 0;        // 计算 set 尺寸版本
     nvrhi::ShaderHandle          csReference_;               // direct.csref（compute）
     nvrhi::ShaderHandle          csReferenceGI_;             // direct.csrefgi（M10.3 GI 参考）
+    nvrhi::ShaderHandle          csPathTrace_;               // direct.csrefpt（M-PTR0 路径追踪参考）
     nvrhi::ShaderHandle          psRefPresent_;              // rt.psrefpresent（fragment）
     nvrhi::ComputePipelineHandle refPSO_;
     nvrhi::ComputePipelineHandle refGIPSO_;                  // M10.3 GI 参考 compute 管线
+    nvrhi::ComputePipelineHandle refPTPSO_;                  // M-PTR0 路径追踪 compute 管线
     nvrhi::GraphicsPipelineHandle refPresentPSO_;            // 随 framebuffer 信息建
     nvrhi::BindingLayoutHandle   refComputeLayout_;          // resolve + b3 + b4 + u0 + t13 TLAS
     nvrhi::BindingSetHandle      refComputeSet_;

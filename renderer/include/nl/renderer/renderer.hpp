@@ -219,6 +219,11 @@ struct FrameParams {
     // GI 参考图（直光真值 + 单弹射蒙特卡洛）；false = M9.2 直光参考，保形。
     bool referenceGI = false;
 
+    // M-PTR0：路径追踪参考实现开关（--pathtrace <spp>；true = direct.csrefpt
+    // 渐进累积，多弹射 + 俄罗斯轮盘）。优先级高于 referenceGI；仅影响离线
+    // 参考模式，实时链零改动（验收标尺，非实时 GI 变更）。
+    bool pathTrace = false;
+
     // M-P3：物理调试线框叠加层（默认关闭 → S7.0 渲染基线字节不变）。
     // debugLineData 指向调用方（viewer）打包好的线顶点流；每顶点 6 个 float：
     //   px, py, pz, r, g, b（位置 + 顶点色）。debugLineVertexCount 为顶点数，
@@ -321,6 +326,11 @@ struct FrameParams {
                                        // 2.0m = 地面视角口径；2600m 航拍需
                                        // 30~100m 级（2m 投影仅 0.5px → 采样点
                                        // 与中心重合 → NaN → 规律条纹，实测）。
+    // ---- M-MS0：mesh shader 硬件光栅分支（结构尾部追加，前置字段零扰动）----
+    // --mesh-raster 开 = visbuf 光栅段走 NVRHI MeshletPipeline（DX12 DispatchMesh
+    // / VK VK_EXT_mesh_shader），与软件光栅同帧同 vis buffer 对拍；缺省 false =
+    // 软件光栅路径逐字节保形。特性不支持自动回落软件光栅（vis-mesh 一次报错）。
+    bool  meshRaster          = false;
 };
 
 // M0.5 HUD：viewer -> HUD 的显示数据 + HUD -> viewer 的控件值，双向 POD。
@@ -610,6 +620,13 @@ struct SceneLightDesc {
     // M-ASG1 §2：光照组（0=场景 / 1=角色…；物体经逐实例属性表按组取灯，
     // 缺省 0 = 全场景共用，与旧布局逐字节一致——值不变只挪位置）。
     int   group       = 0;
+    // M-LTC0 尾部追加：矩形面光（type=2）专属几何。right/up 为单位轴（forward
+    // = right×up 指向被照侧），halfW/halfH 半宽/半高；非矩形光忽略。POD 尾部
+    // 追加（M-E1b.2 同款）：既有 `SceneLightDesc l{}` 零初始化不受影响。
+    float rectRight[3] = {1.0f, 0.0f, 0.0f};
+    float rectUp[3]    = {0.0f, 0.0f, 1.0f};
+    float rectHalfW    = 2.0f;
+    float rectHalfH    = 2.0f;
 };
 
 // 真拆多资产（2026-11-23 用户拍板「不搞中间方案」）：渲染器原生并列注册多条

@@ -678,6 +678,12 @@ set(_ENTRIES_DAG "csDag|cs|compute")
 # 与全屏可视化（解包 → 簇/三角颜色）。
 set(_ENTRIES_VISBUF "vsVisRaster|vsvisraster|vertex" "psVisRaster|psvisraster|fragment"
                     "vsVisViz|vsvisviz|vertex" "psVisViz|psvisviz|fragment")
+# M-MS0：visbuf_ms.slang 双入口——mesh shader 硬件光栅分支（--mesh-raster，缺省关）。
+# msVisRaster 是全仓首个 mesh stage 入口：DXIL 目标必须 lib profile（foreach 对
+# stage=mesh 特判注入 -profile lib_6_6；普通 stage 的 sm_6_6 白名单机制对 mesh
+# 不适用——lib_6_6 才能带 [shader("mesh")] 导出）；SPIR-V 走 VK_EXT_mesh_shader。
+# psVisRasterMs 与 psVisRaster 逐字同式（u64 atomicMin → SM6.6 白名单）。
+set(_ENTRIES_VISBUF_MS "msVisRaster|msvis|mesh" "psVisRasterMs|psvisms|fragment")
 # M7.1（S7）：material.slang 单全屏 pass——vis 反解 + 材质着色。与 visbuf.slang 同源
 # visbuf_common.slangh，故也吃 _SHADER_EXTRA_DEPS（见下方 STREQUAL 条件）。
 # M7.2：NonUniformResourceIndex 选槽（材质 id 逐像素非一致）进白名单 sm_6_6。
@@ -698,7 +704,8 @@ set(_ENTRIES_VSM "vsMain|vs|vertex" "psMain|ps|fragment"
 # M15.1：+csDirectVsm（--vsm 直光 pass，b6/t14/t15）——拆双入口（拍板 B）：
 # 纯净 csDirect blob 回 s9 冻结基线 bytes，VSM 代码隔离进 csvsm 产物。
 set(_ENTRIES_DIRECT "csDirect|cs|compute" "csDirectVsm|csvsm|compute"
-                    "csReference|csref|compute" "csReferenceGI|csrefgi|compute")
+                    "csReference|csref|compute" "csReferenceGI|csrefgi|compute"
+                    "csPathTrace|csrefpt|compute")
 # 公共头用 .slangh 后缀避免被上面的 GLOB 当成独立 shader 源；它只被 #include。
 set(_VISBUF_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/visbuf_common.slangh")
 # M9.0 (S9): GBuffer 反解公共头（material.slang include；S9.1/S10/S12 复用）
@@ -713,6 +720,7 @@ set(_VSM_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/vsm_common.slangh"
 # DXIL 需要 SM6.6 的产物白名单（SPIR-V 不需要，spike 实测直通）。
 set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "visbuf.vsvisviz" "visbuf.psvisviz"
+                    "visbuf_ms.psvisms"
                     "material.vsmatresolve" "material.psmatresolve"
                     "tlas_probe.cs"
                     "rt.cs"
@@ -720,6 +728,7 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "direct.csvsm"
                     "direct.csref"
                     "direct.csrefgi"
+                    "direct.csrefpt"
                     "probe_trace.cstrace"
                     "world_cache.cscacheupdate"
                     "ssr.csssr"
@@ -803,6 +812,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_HIZ}")
     elseif(_SRC_NAME STREQUAL "visbuf")
         set(_ENTRIES "${_ENTRIES_VISBUF}")
+    elseif(_SRC_NAME STREQUAL "visbuf_ms")
+        set(_ENTRIES "${_ENTRIES_VISBUF_MS}")
     elseif(_SRC_NAME STREQUAL "material")
         set(_ENTRIES "${_ENTRIES_MATERIAL}")
     elseif(_SRC_NAME STREQUAL "vsm")
@@ -855,6 +866,12 @@ foreach(_SRC ${NL_SHADER_SRCS})
         else()
             set(_DXIL_PROFILE "")
         endif()
+        # M-MS0：mesh stage 入口的 DXIL 必须用 lib profile（[shader("mesh")] 导出
+        # 进库字节码，NVRHI DX12 侧直接把该 blob 塞进 PSO MS 子对象）。sm_6_6 白名单
+        # 机制只对普通 stage 有意义，mesh 一律覆盖为 lib_6_6。
+        if(_stage STREQUAL "mesh")
+            set(_DXIL_PROFILE -profile lib_6_6)
+        endif()
         # M-ASG0（--shadow-hw）：硬件比较 PCF 只编进 DX12 树的 model.pscene DXIL
         #（SPIR-V 树无该符号 → 无 SampleCmp 指令 → 无 s1 槽；Vulkan 深度比较
         # 仅限 depth 格式视图，R32F MIN 混合图回落手工 3×3——ASG-PLAN Q2 拍板）。
@@ -865,6 +882,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
         # 原样（DEPENDS 列表一变，NMake 会把它们全部判为过期重编）。
         if(_SRC_NAME STREQUAL "visbuf")
+            set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
+        elseif(_SRC_NAME STREQUAL "visbuf_ms")
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
         elseif(_SRC_NAME STREQUAL "material" OR _SRC_NAME STREQUAL "direct"
                OR _SRC_NAME STREQUAL "probe")

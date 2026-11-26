@@ -750,3 +750,175 @@ void csReferenceGI(uint3 tid : SV_DispatchThreadID)
     if (g_refSamplesStart == 0u) g_out[pixel] = add;
     else                         g_out[pixel] = g_out[pixel] + add;
 }
+
+// ============================================================================
+// M-PTR0（--pathtrace <spp>）：路径追踪参考实现（验收标尺，非实时 GI 变更）。
+// 三源先例：bevy_solari pathtracer（多弹射 + RR + 渐进累积，本仓逐项对应）+
+// UE Path Tracer（SamplesPerPixel 渐进）+ 本仓 csReferenceGI（M10.3 参考尺口径）。
+//
+// 与 csReferenceGI 的差异（其余逐字同源）：
+//   * 弹射段多跳（kPtMaxBounce），每跳 NEE 一次（朝主灯阴影射线）+ 余弦加权
+//     采样一次（Malley 法，pdf=cos/π 消 diffuse 积分因子）；
+//   * 俄罗斯轮盘赌：第 2 跳起 p = saturate(max3(throughput))，clamp [0.05, 0.95]
+//     （bevy/Frostbite 口径），随机数走 sampleJitter PCG（逐后端确定性）；
+//   * 命中数据降级口径沿用 M10.3（粗代理 TLAS 无命中法线/材质）：弹射 albedo
+//     = g_refGI.rgb 统一暖灰、hit 直光项 = giAlbedo×(lightCol·I·sh/π + amb)、
+//     探针 trace 同款 origin 回退——参考尺内部自洽，弹射贡献只作趋势尺。
+// 累积/呈现/清屏背景/抖动种子与 M9.2 完全同机制（rtTarget_ + RefConstants +
+// psRefPresent ÷samplesDone）。
+// ============================================================================
+static const uint kPtMaxBounce = 4u;   // 主命中 + 3 弹射（标尺口径，非无限弹）
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csPathTrace(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 pixel  = tid.xy;
+    const uint  width  = uint(g_width);
+    const uint  height = uint(g_height);
+    if (pixel.x >= width || pixel.y >= height) return;
+
+    const uint64_t v = g_visSRV[visIndex(pixel, width)];
+    const float3 clearLinearRef = pow(g_clearColor.rgb, 2.2f);
+    const float  spp = float(g_refSamplesPerFrame);
+
+    float3 frameSum = 0.0f;
+    if (v != VIS_EMPTY) {
+        uint clusterId, triId;
+        float deviceZ;
+        visUnpack(v, clusterId, triId, deviceZ);
+
+        const uint metaBase   = clusterId * 4u;
+        const uint vertexBase = g_clusterMeta[metaBase + 0u];
+        const uint localBase  = g_clusterMeta[metaBase + 2u];
+        const uint materialId = g_clusterMeta[metaBase + 3u];
+        const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
+        const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
+
+        float3 pos[3], nrm[3];
+        float2 uv[3];
+        for (uint k = 0u; k < 3u; ++k) {
+            const uint localIdx = g_localIndices[localBase + triId * 3u + k];
+            const uint gv = vertexBase + localIdx;
+            const uint b  = gv * 8u;
+            pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
+            nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
+            uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
+        }
+
+        const float3 L = normalize(g_lightDirW.xyz);
+        const float3 bounceAlbedo = g_refGI.rgb;   // M10.3 降级口径（粗代理无命中材质）
+        const float  giAmb        = g_refGI.a;
+
+        for (uint s = 0u; s < g_refSamplesPerFrame; ++s) {
+            const float2 jitter  = sampleJitter(pixel, g_refSamplesStart + s);
+            const float2 fragPos = float2(pixel) + jitter;
+            const GBufGeometry gbuf = gbInterpolateVisTriangle(
+                pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
+                uv[0], uv[1], uv[2], g_mvp, g_model, fragPos, g_width, g_height);
+
+            // GI 入口同款：不接水体分支（volatile CB 6 槽上限，M-WAT2 域）。
+            float3 shadePos = gbuf.worldPos;
+            float3 n3 = normalize(gbuf.normal);
+
+            // ---- 路径积分：throughput × (每跳 NEE) ，主命中用真实材质 ----
+            float shadow = 0.0f;
+            if (dot(n3, L) > 0.0f) {
+                const float3 origin = shadePos + n3 * g_shadowParams.x;
+                RayDesc ray;
+                ray.Origin    = origin;
+                ray.Direction = L;
+                ray.TMin      = 0.0f;
+                ray.TMax      = g_shadowParams.y;
+                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+                q.TraceRayInline(g_tlas,
+                                 RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                                 0xFF, ray);
+                q.Proceed();
+                shadow = (q.CommittedStatus() != COMMITTED_NOTHING) ? 0.0f : 1.0f;
+            }
+            float3 throughput = float3(1.0f, 1.0f, 1.0f);
+            // 主命中：与 csReferenceGI 直光部分逐字同款（shadePbrLinear 含其小 ambient，
+            // M10.3 参考尺构成口径——对拍时两侧同构）。
+            float3 radiance = throughput * shadePbrLinear(mat, gbuf.normal, gbuf.worldPos,
+                                                          gbuf.uv, gbuf.ddxUv, gbuf.ddyUv,
+                                                          shadow);
+
+            // ---- 弹射段：余弦采样 + NEE + RR（bounce 1..kPtMaxBounce-1）----
+            float3 sp = shadePos;
+            float3 sn = n3;
+            for (uint b = 1u; b < kPtMaxBounce; ++b) {
+                // Malley 法余弦采样（抖动盐 = b 段独立，逐后端确定性）
+                const float2 gj = sampleJitter(pixel,
+                    g_refSamplesStart + s + 0x5bf03635u + b * 0x9e3779b9u);
+                const float  r   = sqrt(gj.x);
+                const float  phi = 6.2831853f * gj.y;
+                const float3 t1 = normalize(abs(sn.y) < 0.9f
+                                    ? cross(float3(0, 1, 0), sn) : cross(float3(1, 0, 0), sn));
+                const float3 t2 = cross(sn, t1);
+                const float3 d  = normalize(t1 * (r * cos(phi)) + t2 * (r * sin(phi))
+                                            + sn * sqrt(max(1.0f - gj.x, 0.0f)));
+                // diffuse 弹射：throughput ×= albedo（cos/π 与 pdf 相消）
+                throughput *= bounceAlbedo;
+
+                RayDesc bray;
+                bray.Origin    = sp + sn * g_shadowParams.x;
+                bray.Direction = d;
+                bray.TMin      = 0.001f;
+                bray.TMax      = 1.0e4f;
+                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> bq;
+                bq.TraceRayInline(g_tlas,
+                                  RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                                  0xFF, bray);
+                bq.Proceed();
+
+                if (bq.CommittedStatus() == COMMITTED_NOTHING) {
+                    // miss → 天穹 + 沿程高度雾（M10.3 同式）
+                    radiance += throughput * applyHeightFog(
+                        skyGradientParams(d, g_giZenith.rgb, g_giHorizon.rgb),
+                        bray.Origin.y, d, 1.0e4f, g_giFog.x, g_giFog.y,
+                        g_giHorizon.rgb, 500.0f);
+                    break;
+                }
+
+                // hit → 降级 NEE（M10.3 hit 项同式）：albedo×(light·I·sh/π + amb)
+                const float3 hitP = bray.Origin + d * bq.CommittedRayT();
+                const float3 so   = hitP - d * g_shadowParams.x;   // 探针 trace 同款回退
+                RayDesc sray;
+                sray.Origin    = so;
+                sray.Direction = L;
+                sray.TMin      = 0.0f;
+                sray.TMax      = g_shadowParams.y;
+                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sq;
+                sq.TraceRayInline(g_tlas,
+                                  RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                                  0xFF, sray);
+                sq.Proceed();
+                const float sh2 = (sq.CommittedStatus() != COMMITTED_NOTHING) ? 0.0f : 1.0f;
+                radiance += throughput * (bounceAlbedo
+                            * (g_lightColor.rgb * g_lightColor.a * sh2 * (1.0f / kPi) + giAmb));
+
+                // 下一跳起点（命中点继续；法线降级 = 沿弹射方向回退面）
+                sp = hitP;
+                sn = normalize(-d);
+
+                // 俄罗斯轮盘赌（第 2 跳起）：p = max3(throughput) clamp [0.05, 0.95]
+                if (b >= 2u) {
+                    const float p = clamp(max(throughput.r, max(throughput.g, throughput.b)),
+                                          0.05f, 0.95f);
+                    const float2 rj = sampleJitter(pixel,
+                        g_refSamplesStart + s + 0xdeadf00du + b * 0x2545f491u);
+                    if (rj.x > p) break;
+                    throughput *= (1.0f / p);
+                }
+            }
+            frameSum += radiance;
+        }
+    } else {
+        frameSum = clearLinearRef * spp;
+    }
+
+    float4 add = float4(frameSum, 0.0f);
+    if (g_refSamplesStart == 0u) g_out[pixel] = add;
+    else                         g_out[pixel] = g_out[pixel] + add;
+}

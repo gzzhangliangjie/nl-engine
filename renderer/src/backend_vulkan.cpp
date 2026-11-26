@@ -877,6 +877,32 @@ private:
                 if (std::strcmp(e.extensionName, name) == 0) return true;
             return false;
         };
+
+        // ---- M-MS0：mesh shader 扩展 + feature（--mesh-raster 硬件分支）----
+        // 与 atom64 同款条件挂法：驱动支持才开（RTX 4060 实测有 VK_EXT_mesh_shader）。
+        // NVRHI 从 DeviceDesc.deviceExtensions 映射 EXT_mesh_shader 内部标志（
+        // vulkan-device.cpp extensionStringMap），启用名单已在 deviceExts 里同步；
+        // Feature::Meshlets 查询 = 该标志。缺省不开时 --mesh-raster 走软回落。
+        bool meshShaderEnabled = false;
+        VkPhysicalDeviceMeshShaderFeaturesEXT meshEnable{};
+        meshEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+        if (hasExt(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+            // 特性位查询（同 atom64 先例，Features2 pNext 逐个挂）。
+            VkPhysicalDeviceFeatures2 f2q{};
+            f2q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            VkPhysicalDeviceMeshShaderFeaturesEXT mq{};
+            mq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+            f2q.pNext = &mq;
+            vkGetPhysicalDeviceFeatures2_(vulkanPhysicalDevice_, &f2q);
+            if (mq.meshShader == VK_TRUE) {
+                meshEnable.meshShader = VK_TRUE;
+                deviceExts.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+                meshShaderEnabled = true;
+            }
+        }
+        if (!meshShaderEnabled)
+            nl::core::log::warnCh("renderer", "VK_EXT_mesh_shader unavailable; --mesh-raster falls back to software raster");
+
         const bool rtAccel = hasExt(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
         const bool rtQuery = hasExt(VK_KHR_RAY_QUERY_EXTENSION_NAME);
         bool bdaEnabled = false, rtEnabled = false;
@@ -915,10 +941,12 @@ private:
         dci.enabledExtensionCount = static_cast<uint32_t>(deviceExts.size());
         dci.ppEnabledExtensionNames = deviceExts.data();
         dci.pEnabledFeatures = &features;
-        // pNext 链：atom64（M7.0，条件挂）→ RT 三兄弟（M8.0，条件挂）。
+        // pNext 链：atom64（M7.0，条件挂）→ RT 三兄弟（M8.0，条件挂）
+        // → meshShader（M-MS0，条件挂）。
         void* featureChain = nullptr;
         if (atom64Enabled) { atom64Enable.pNext = featureChain; featureChain = &atom64Enable; }
         if (bdaEnabled)    { bdaEnable.pNext = featureChain;    featureChain = &bdaEnable; }
+        if (meshShaderEnabled) { meshEnable.pNext = featureChain; featureChain = &meshEnable; }
         dci.pNext = featureChain;
 
         const VkResult r = vkCreateDevice_(vulkanPhysicalDevice_, &dci, nullptr, &vulkanDevice_);
