@@ -9500,7 +9500,6 @@ bool Scene::ensureVisbufTargets(nvrhi::IDevice* device, float viewportW, float v
     return true;
 }
 
-<<<<<<< HEAD
 // ---- M-EFF1：shader 热更账本（实现；设计注释见 scene.hpp HotShaderEntry）----
 void Scene::hotShaderRegister(const char* file, nvrhi::ShaderType type, const char* entry,
                               nvrhi::ShaderHandle& slot) {
@@ -9589,7 +9588,8 @@ bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::stri
     }
     outError = "hot reload: unregistered texture (not watched): " + p;
     return false;
-=======
+}
+
 // M-MS0：mesh shader 硬件光栅管线懒建（--mesh-raster 首帧触发）。绑定布局与
 // visRasterLayout_ 同构（MS 消费 b0/t1..t4/b2，PS 消费 b1/u0），直接复用
 // visRasterSet_。渲染态逐字照抄 visRasterPSO_（CCW 正面 + Back 剔除 + 深度
@@ -9620,7 +9620,6 @@ bool Scene::ensureVisMeshRaster(nvrhi::IFramebuffer* framebuffer, float viewport
     meshVisW_ = w;
     meshVisH_ = h;
     return true;
->>>>>>> 6d8a3675 (M-MS0: mesh shader hardware raster branch (--mesh-raster, default off))
 }
 
 bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo& info,
