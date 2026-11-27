@@ -317,6 +317,11 @@ struct Options {
     float toonTintStrength = 0.0f;               // --toon-tint 第 4 段（0 = 恒等）
     float outlineColor[3] = {0.05f, 0.05f, 0.05f}; // --outline-color（缺省 = 旧写死近黑）
     bool  shadowHw = false;                      // --shadow-hw（DX12 硬件 PCF；Vulkan 回落）
+    bool  gpf = false;                           // --gpf 0|1（GPF defer 链；缺省关 = forward）
+    int   gpfView = 3;                           // --gpf-view 0|1|2|3（3=正式上屏，缺省）
+    bool  gpfSsao = true;                        // --gpf-ssao 0|1（M2 验收：SSAO 开/关对比）
+    bool  gpfShadow = true;                      // --gpf-shadow 0|1（M4：shadow map 开/关对比；
+                                                 //   --gpf 1 时缺省开，独立开关只为 A/B 验收）
     // M-ASG1：per-object 混渲/灯组 + TOD（全部旗标门控，缺省 = tag asg-m0 旧行为）
     std::string objAttrsFile;                    // --obj-attrs <json>（ECS 逐实例 mode|group）
     std::vector<std::pair<std::uint32_t, std::uint32_t>> primModes;   // --prim-mode idx:mode（glTF）
@@ -645,6 +650,21 @@ Options parseArgs(int argc, char** argv) {
         }
         else if (a == "--shadow-hw") {                                     // M-ASG0：硬件比较 PCF（DX12；Vulkan 回落）
             o.shadowHw = true;
+        }
+        else if (a == "--gpf" && i + 1 < argc) {                           // GPF-RENDER M1：defer 链（1 = 整帧 defer）
+            o.gpf = std::atoi(argv[++i]) != 0;
+        }
+        else if (a == "--gpf-view" && i + 1 < argc) {                      // GPF-RENDER M2/M3：调试呈现源
+            o.gpfView = std::atoi(argv[++i]);                              //   0=albedo 1=accum 2=SSAO 3=正式上屏(postprocess)
+        }
+        else if (a == "--gpf-ssao" && i + 1 < argc) {                      // GPF-RENDER M2：SSAO 开关
+            o.gpfSsao = std::atoi(argv[++i]) != 0;                         //   0 = 强制 SSAO=1
+        }
+        else if (a == "--gpf-shadow" && i + 1 < argc) {                    // GPF-RENDER M4：shadow map 开关
+            o.gpfShadow = std::atoi(argv[++i]) != 0;                       //   0 = 不出影（A/B 基线）
+        }
+        else if (a == "--gpu" && i + 1 < argc) {                           // G9.5：适配器选择
+            _putenv_s("NL_GPU", argv[++i]);                                //   auto/索引/名字子串；缺省独显优先
         }
         else if (a == "--obj-attrs" && i + 1 < argc) {                     // M-ASG1：ECS 逐实例属性表 JSON
             o.objAttrsFile = argv[++i];
@@ -1160,7 +1180,7 @@ int runSelfTest() {
     check(nl::renderer::hudSelfTest(), "HUD POD + projection arithmetic");
     std::string shaderReport;
     check(nl::renderer::shaderArtifactsSelfTest(shaderReport),
-          "Slang single-source -> SPIR-V + DXIL (108 artifacts)");
+          "Slang single-source -> SPIR-V + DXIL (all registered entries)");
     std::cout << "  shaders:" << shaderReport << '\n';
 
     // 空窗口句柄必须安全失败，不能崩、不能假装有设备
@@ -7136,6 +7156,39 @@ int runScene(const Options& o) {
         // M-ASG0：--shadow-hw 走 scene 链 b2 写点（psScene 阴影分支消费；
         // Vulkan 后端 renderer 内部自动回落）。
         fp.shadowHw = o.shadowHw;
+        // GPF-RENDER M1 收尾：defer 开关（--gpf 0|1；缺省 0 = forward 保形）。
+        fp.gpfEnable = o.gpf;
+        // GPF-RENDER M2：ambient 要独立的 view/proj/invViewProj + cameraClip。
+        // proj = viewProj * inverse(view)（不新增 core 接口，单次求逆乘）；
+        // cameraClip 由 perspectiveZO 的 m[10]/m[14] 直接反解（core/src/camera.cpp:29-38）：
+        //   m[10] = far/(near-far) = -depthParamNear，m[14] = near*far/(near-far) = depthParamFar
+        //   → 与上游 r3d_messages.cpp:42-43 的 (f/(f-n), fn/(n-f)) 逐项一致。
+        if (o.gpf) {
+            nl::math::Mat4 viewM{}, vpM{};
+            std::memcpy(viewM.m, camera.view().m, sizeof(float) * 16u);
+            std::memcpy(vpM.m, vp.m, sizeof(float) * 16u);
+            const nl::math::Mat4 projM = nl::math::mulMat4(vpM, nl::math::inverseMat4(viewM));
+            std::memcpy(fp.gpfCameraView, viewM.m, sizeof(fp.gpfCameraView));
+            std::memcpy(fp.gpfCameraProj, projM.m, sizeof(fp.gpfCameraProj));
+            fp.gpfCameraClip[0] = -projM.m[10];
+            fp.gpfCameraClip[1] =  projM.m[14];
+            fp.gpfViewMode = o.gpfView;
+            fp.gpfSsaoEnable = o.gpfSsao ? 1 : 0;
+            // M4：shadow map（--gpf 1 时缺省开；--gpf-shadow 0 做 A/B 基线）
+            fp.gpfShadowEnable = o.gpfShadow;
+            // M3：lighting 的 cameraPosition = 上游 `viewMatrix.GetInverse().GetTranslation()`
+            const nl::math::Mat4 invView = nl::math::inverseMat4(viewM);
+            fp.gpfCameraPosition[0] = invView.m[12];
+            fp.gpfCameraPosition[1] = invView.m[13];
+            fp.gpfCameraPosition[2] = invView.m[14];
+            // M3：上游 r3d_messages.cpp:246 —— fogScale = 0.8 - NormalizedClamp(fov,20,100)*0.6
+            {
+                const float fovDeg = camera.fovYDegrees();
+                float t = (fovDeg - 20.0f) / 80.0f;
+                t = (t < 0.0f) ? 0.0f : ((t > 1.0f) ? 1.0f : t);
+                fp.gpfFogScale = 0.8f - t * 0.6f;
+            }
+        }
         // M-ASG1 §0：城市卡通的 toon/描边参数（shadeToonScene 消费 b1 扩展 +
         // psScene mode 分支；描边壳走 Scene::draw 的 outlineWidth 闸门）。
         // 缺省全 0/空 = 旧行为（bytes 保形）。
@@ -7482,6 +7535,12 @@ void printUsage() {
               << "  viewer.exe --outline-color r,g,b   M-ASG0: outline shell color (default 0.05,0.05,0.05)\n"
               << "  viewer.exe --shadow-hw             M-ASG0: hardware comparison PCF for psScene shadows\n"
               << "                                     (DX12; Vulkan falls back to the manual 3x3 path)\n"
+              << "  viewer.exe --gpf 0|1               GPF-RENDER: GameplayFootball deferred chain\n"
+              << "                                     (GBuffer/ambient/lighting/postprocess; 0 = forward)\n"
+              << "  viewer.exe --gpf-view 0|1|2|3      GPF debug present source: 0=albedo 1=lit accum\n"
+              << "                                     2=SSAO 3=final postprocess (default 3)\n"
+              << "  viewer.exe --gpf-ssao 0|1          GPF: SSAO on/off for A/B (0 = force SSAO=1)\n"
+              << "  viewer.exe --gpf-shadow 0|1        GPF M4: shadow map on/off for A/B (default on with --gpf)\n"
               << "  viewer.exe --obj-attrs <json>      M-ASG1: per-instance shading/light-group attrs\n"
               << "                                     ({\"instances\":[{\"index\":N,\"mode\":M,\"group\":G}...]})\n"
               << "  viewer.exe --prim-mode <i>:<m>     M-ASG1: per-prim shading mode override (repeatable,\n"
