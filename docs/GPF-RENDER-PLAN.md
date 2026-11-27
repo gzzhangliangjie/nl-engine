@@ -418,6 +418,8 @@ kernel 走常量数组同一决定）。语义等价——上游 `map_noise.Samp
 剥掉 normalTexture，用于 bump A/B）、`assets/scenes/gpfplayer{,-nobump}.scene.json`、
 `gpfknee{,-nobump}.scene.json`。`fullbody_nobump.glb` 由 Python 就地改写 JSON chunk
 生成，未进构建脚本（一次性对照用）。
+**2026-11-28 清理**：上列 GLB 与探针 scene.json 已删（实验收尾、场景引用失效）；
+结果记录见 example/gpf-m15/ 截图与本节文字。
 
 **M1.5 → 游戏仓实机同步（2026-11-26）**：M1.5 当初只在引擎仓闭环（资产重出拷进引擎仓
 用例目录），游戏仓 `--match` 一直在用 11-25 01:09 的 4-prim 旧 glb（normalTexture 全
