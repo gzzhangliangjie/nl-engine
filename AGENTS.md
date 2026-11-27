@@ -103,7 +103,7 @@
 1. **先验收再放行**：每阶段节奏是 `目标 → 亲眼可见用例 → 验收判据 → 放行`。用例必须是能亲眼看到 / 截图 / 演示的东西，不能是「我觉得写完了」。
    1b. **收口硬闸（2026-11-09 固化，机械强制）**：里程碑收口前必须跑 `python tools/wt_pool.py close --track <轨道> --milestone <编号> --tag <tag> [--version <example版本>]`——机械校验（tag annotated 且在 MILESTONES 台账、example 交付物齐 + `server.py --check`、`git show --stat` 原文机器生成）**任一失败 exit 1 = 不许宣布收口、不许打 tag 流程视为未完成**；通过后生成的报告（主树根 `.wt_pool_close/`）补齐「待填」格后**原样作为收口回复第一屏**；最后 `release --done`（校验报告无未填格才放行）。中途结束对话（里程碑没做完）仍用不带 `--done` 的 `release`。**例外（2026-11-10 M9.0 实读澄清）**：该闸只对**并行轨道**生效 —— `TRACKS` 未注册主线轨道、`release --done` 强制要求 active claim，`.wt_pool_close/` 全部报告来自 feat/* 轨道；S7 / S8 主线收口从未跑过。**主线（master）收口按既有口径执行**：annotated tag + `MILESTONES.md` 四栏台账 + 全量总闸 + `server.py --check`，不新增 track、不 claim，也不要为凑闸去改注册表。
 2. **必须有「交代」**（渲染版本 / 工具版本各一套）：
-   - **渲染版本** = `example/` 截图基线（基线 PNG + `run.bat` 进 `example/<版本>/`，登记唯一数据源 `example/cases.json`）。
+   - **渲染版本** = `example/` 截图基线（基线 PNG + `run.bat` 进 `example/<版本>/`，登记唯一数据源 `modules/test-framework/cases.json`）。
    - **工具版本** = 展示台网页 `kind:"tool"` 用例（点运行实跑、输出展开；usage / 正向 / 负向三条起步，`expectExit` 约定 0/1/2）+ `docs/s*/...-TOOLS-GUIDE.md` 式归档。工具不产 GPU 截图时，也要有从工具真实输出生成的证据图（cases.json `preview` 静态图，不许手绘示意）。
 3. **每轮迭代必须更新 `example/`**：基线 PNG + `run.bat` 进 `example/<版本>/`；验收 / tag 前跑 `python modules/test-framework/showcase/server.py --check` 退出 0 才放行（以 `renderer/src/renderer.cpp` 的 `kStage` 判定阶段）。**覆盖边界（2026-11-10 M9.0 实读澄清）**：`--check` 只校验 `kStage` 对应的那一张版本卡；若本里程碑按拍板**不 bump `kStage`**（如 M9.0 保持 `S8.2`），新版本卡不在其覆盖范围内 —— 此时新卡齐备必须由 `example/<版本>/run.bat verify` + `regression.py --only <版本>` 双重机械校验，`--check` 只用来证明旧阶段没回归，不得当成新卡已验收的证据。
 4. **回归按需跑，非必要不跑（2026-11-08 用户拍板，覆盖一切「顺手跑全量」的惯性）**：
@@ -117,7 +117,7 @@
 7. **收口必须报「提交版本 + 修改文件清单 + 固化内容」（2026-11-08 拍板；2026-11-09 用户点名扩充 ③）**：每段工作做完，收口回复里必须给出——①**提交版本**：commit 短哈希 + tag 列表（一行一个里程碑，写实不许漏）；②**固化内容**：本轮写进了哪些 canonical 文档 / 台账 / 注册表、各补/改了什么；③**修改文件清单**：按类别列出本次提交改动的**每一个文件**及一句话说明（用 `git show --stat` 核对，不许只报「N 个文件 +N 行」的数量糊弄——M6.0 收口就栽在只报数量没列清单上）。三项缺一即为失职；发现遗漏当场补齐再报。
 8. **交互纪律（2026-11-09 用户拍板固化，起因：动作系统 worktree 清理往返事故）**：①**确认类问题（有没有 / 是不是 / 在哪 / 什么时候）只回答状态，一个句号落地，禁止附带任何工具调用与执行**；②**删除 / 移除 / 恢复类操作（worktree、文件、分支、目录）必须先列影响面清单、等用户明确批准才动手——用户的疑问句一律不当作批准**；③用户说「打住 / 停 / 等」= 冻结一切操作；④命令被用户中断 = 停止，报告执行到哪一步，等指令，禁止自行进入「评估→修复→重建」连环动作；⑤修复自己造成的损坏属于例外（必须做），但修复前报告方案，修复后如实报告做了什么。
 9. **收口前四项自查清单（2026-11-09 用户拍板固化，起因：M6.0 收口漏交代物被连续点名）**：宣布收口 / 打 tag **之前**，逐项过下列清单，**任何一项没完成就不许宣布收口，更不许等用户点名**——用户已经点名过多次，再漏就是明知故犯：
-   - ① **渲染交代物**：`example/<版本>/` 基线 PNG（**肉眼核验过**，不是拍完就完）+ `run.bat`（含 verify 机器断言）+ `example/cases.json` 登记版本卡与用例卡 + `python modules/test-framework/showcase/server.py --check` 退出 0；
+   - ① **渲染交代物**：`example/<版本>/` 基线 PNG（**肉眼核验过**，不是拍完就完）+ `run.bat`（含 verify 机器断言）+ `modules/test-framework/cases.json` 登记版本卡与用例卡 + `python modules/test-framework/showcase/server.py --check` 退出 0；
    - ② **工具交代物**：展示台 tool 卡（usage / 正向 / 负向）+ TOOLS-GUIDE 归档（纯研究轮次无工具产出时可免，但要在收口回复里写明「本轮无工具交代物」）；
    - ③ **`docs/MILESTONES.md` 四栏台账**：动作 / 提交版本 / 完成情况 / 踩坑，写实追加；
    - ④ **固化文档**：新约定 / 铁律写回 `SHADER-CONVENTIONS.md` / `S*-PLAN.md` / `UE-DIFFS.md` / `MEMORY.md` 等对应 canonical 文档。
@@ -251,5 +251,5 @@
 - **双后端纪律（必须同时通过 / 画面一致分档 / 与官方对齐）**：见上方「代码开发与双后端纪律」节。
 - **构建 / 编译 / 运行期踩坑汇总**：见 `docs/DEV-PITFALLS.md`（NMake 必用、Vulkan 静态链接宏、139 段错误、SPIR-V 入口恒 `main`、NMake 时间戳陷阱、`SceneConstants` 160B 等）。
 - **里程碑必须有「交代」**：见上方「里程碑交付纪律」节（渲染版 = `example/` 基线、工具版 = 展示台用例 + 归档；tag 在验收后打、提交前 regression 全绿、四栏台账写实、约定写回 canonical 文档）。
-- **展示台网站（里程碑 review 入口，2026-11-09 固化）**：`modules/test-framework/showcase/start.bat` 或 `python modules/test-framework/showcase/server.py --port 8787` → http://127.0.0.1:8787/；侧栏按里程碑版本回放成功用例，数据源唯一 `example/cases.json`、基线图在 `example/<版本>/`；验收闸是 `--check` 退出 0；起服务前先 `netstat -ano | grep 8787` 查残留进程（详见 `docs/DEV-PITFALLS.md`）。
+- **展示台网站（里程碑 review 入口，2026-11-09 固化）**：`modules/test-framework/showcase/start.bat` 或 `python modules/test-framework/showcase/server.py --port 8787` → http://127.0.0.1:8787/；侧栏按里程碑版本回放成功用例，数据源唯一 `modules/test-framework/cases.json`、基线图在 `example/<版本>/`；验收闸是 `--check` 退出 0；起服务前先 `netstat -ano | grep 8787` 查残留进程（详见 `docs/DEV-PITFALLS.md`）。
 - **用户实测结论 > 任何网页 / 官方文档信息**。

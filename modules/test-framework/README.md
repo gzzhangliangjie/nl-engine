@@ -13,13 +13,14 @@
 | `reshoot_cases.py` | 基线重拍 | `tools/reshoot_cases.py` |
 | `showcase/server.py` | 展示台服务 + `--check` 验收闸 | `tools/showcase/server.py` |
 | `showcase/rebuild.py` | 历史标签快照重建 | `tools/showcase/rebuild.py` |
+| `cases.json` | 用例登记表（唯一数据源，179 版本卡） | `example/cases.json` |
 | `showcase/{app.js,index.html,style.css,start.bat}` | 展示台前端/启动器 | `tools/showcase/` |
 | `check-bat-encoding.py` | bat 编码门禁（UTF-8 无 BOM + CRLF，回归事前检查） | `tools/check-bat-encoding.py` |
 | `gen_ref_cases.py`（M-REF0~2 待落） | 从 assets/thirdparty 生成外部基线用例卡 | — |
 
 ## 路径约定（迁移后）
 
-- 数据源**不变**：`example/cases.json` 唯一登记、基线在 `example/<版本>/`
+- 登记表随迁：`cases.json` 现位于本目录；基线 PNG 仍留 `example/<版本>/`（引擎产物快照，与版本绑定）
   ——框架是代码，数据跟用例产物留原地，server.py `--check` 口径不变。
 - 共享门闸 `tools/tree_gate.py` / `tools/wt_gate.py` **留在 tools/**
   （它们是跨树安全基建，不是测试框架）；本目录脚本经

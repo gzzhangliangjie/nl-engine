@@ -31,7 +31,7 @@ def main() -> int:
     if len(sys.argv) < 2:
         print("usage: reshoot_cases.py <version>/<case> [...]")
         return 2
-    with io.open(ROOT / "example" / "cases.json", encoding="utf-8") as f:
+    with io.open(HERE / "cases.json", encoding="utf-8") as f:
         data = json.load(f)
     failed = 0
     total = 0

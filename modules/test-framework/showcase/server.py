@@ -7,7 +7,7 @@ Zero third-party dependencies (Python standard library only).
     python tools/showcase/server.py --port 8787 --open
     python tools/showcase/server.py --check    # iteration gate, exit 1 if example/ is stale
 
-The case catalog lives in example/cases.json (single source of truth), and the
+The case catalog lives in modules/test-framework/cases.json (single source of truth), and the
 baseline PNGs live next to it in example/<version>/. Every new iteration must
 add its successful cases there; --check compares the kStage declared in
 renderer.cpp against the catalog and exits non-zero when they are out of sync.
@@ -37,7 +37,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 EXAMPLES = ROOT / "example"
 RUNS = ROOT / "build" / "showcase" / "runs"
-CASES_PATH = EXAMPLES / "cases.json"
+CASES_PATH = HERE.parent / "cases.json"
 
 # Cross-tree gate (2026-11-10): refuse when cwd tree != this script's tree.
 # tree_gate stays in tools/ (shared infra); framework moved 2026-11-27.
@@ -51,7 +51,7 @@ with CASES_PATH.open(encoding="utf-8") as f:
 
 
 def declared_shots() -> set[str]:
-    """Only PNGs named in example/cases.json are served (no path traversal).
+    """Only PNGs named in modules/test-framework/cases.json are served (no path traversal).
 
     Includes `preview`: static evidence images for tool milestones (e.g. the
     s2-qem QEM before/after render), which no viewer.exe produces at runtime.
@@ -226,7 +226,7 @@ def stage_sync() -> dict:
     """Gate: every new iteration must land its successful cases in example/.
 
     The current iteration is declared by kStage in renderer.cpp, so a milestone
-    that only changes code (without adding cases to example/cases.json) shows up
+    that only changes code (without adding cases to modules/test-framework/cases.json) shows up
     here as "not yet landed". Run `server.py --check` before tagging a release.
     """
     reasons: list[str] = []
@@ -245,7 +245,7 @@ def stage_sync() -> dict:
     v = VERSIONS.get(version_id) if version_id else None
     if not v:
         reasons.append(
-            f"example/cases.json 缺版本 `{version_id or stage}`：本轮迭代的成功用例还没归位")
+            f"modules/test-framework/cases.json 缺版本 `{version_id or stage}`：本轮迭代的成功用例还没归位")
     visible = [c for c in (v["cases"] if v else []) if c.get("kind") != "manual"]
     if v and not visible:
         reasons.append(f"`{version_id}` 没有可运行 / 可展示的用例")

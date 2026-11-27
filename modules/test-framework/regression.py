@@ -18,7 +18,7 @@ deterministic, but if a suspicious near/FAIL appears under load, re-run with
 
 Reuses the showcase module for every shared semantic (exe resolution, argument
 building, baseline lookup, pixel comparison) so there is exactly one parser of
-example/cases.json in this repo. Historical milestone exes come from the tag
+modules/test-framework/cases.json in this repo. Historical milestone exes come from the tag
 snapshots under build/showcase/<tag>/ (see modules/test-framework/showcase/rebuild.py); the
 current version runs from build/<backend>/viewer.exe.
 

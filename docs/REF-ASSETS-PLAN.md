@@ -52,7 +52,7 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 
 ## 融合式扩展（2026-11-27 用户拍板「不整好几套」+「测试框架独立目录」）
 
-- **不另立 registry**：`example/cases.json` 继续唯一数据源；新卡只加两个字段
+- **不另立 registry**：`modules/test-framework/cases.json` 继续唯一数据源；新卡只加两个字段
   `baselineSource`（外部基线来源 + provenance）与 `validation`
   （`pixel-diff` 自家字节比对 / `qualitative` 外部权威图并排定性）。
 - **regression.py 加 qualitative 分支**：照常双后端拍摄 + verify 基础闸，
@@ -61,7 +61,8 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 - **新卡由 `modules/test-framework/gen_ref_cases.py`（待落）从
   assets/thirdparty 的 VENDOR.md/资产清单机械生成**，不手抄。
 - **测试框架物理独立**（同日拍板）：`tools/{regression,reshoot_cases,showcase}`
-  → `modules/test-framework/`，README 见该目录；cases.json 与 example/
-  产物留原地；共享门闸 tree_gate/wt_gate 留 tools/；hooks basename 匹配
-  零改动；AGENTS.md 活指令已改指新路径；老卡零迁移。
+  → `modules/test-framework/`（同日二拍：cases.json 登记表也随迁该目录，
+  基线 PNG 产物留 `example/<版本>/`）；共享门闸 tree_gate/wt_gate 留
+  tools/；hooks basename 匹配零改动；AGENTS.md 活指令已改指新路径；
+  老卡零迁移（只换登记表位置）。
 - Suzanne 不单独抽象——它本来就是 cases.json 一张卡，与新卡同框架。
