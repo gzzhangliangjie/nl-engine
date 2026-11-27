@@ -16990,200 +16990,314 @@
     }
    ]
   },
- {
-  "id": "ms-m0",
-  "label": "M-MS0",
-  "name": "mesh shader 硬件光栅分支（M-MS0）",
-  "tag": "ms-m0",
-  "date": "2026-11-26",
-  "summary": "M-MS0（渲染轨 P1 三项之首）：visbuf 光栅段加 mesh shader 硬件分支（--mesh-raster，缺省关）。NVRHI MeshletPipeline（DX12 DispatchMesh / VK VK_EXT_mesh_shader）+ Slang mesh stage（DXIL lib_6_6 + SetMeshOutputCounts / SPIR-V SPV_EXT_mesh_shader）；新 visbuf_ms.slang 双入口——msVisRaster 每 group=1 簇每 thread=1 三角，组内 groupshared InterlockedMax 求最大簇内局部顶点号做顶点去重输出（DX12 mesh 输出上限 256，kMeshletMaxVertices=64 保证声明合法），psVisRasterMs 与 psVisRaster 逐字同式。对拍口径：同一 u64 vis buffer 打包（visbuf_common.slangh 唯一权威）+ 同一 atomicMin + 同一场景相机 → 硬件/软件 PNG 逐字节一致（DX12 实测 SHA256 相同、cluster/triangle 两档两机位全 MATCH）。kStage 保持 S8.3、默认旗标关 = 软件路径逐字节保形。",
-  "cases": [
-   {
-    "id": "ms-hw-triangle",
-    "name": "mesh 硬件光栅三角档（--mesh-raster，与软件基线逐字节对拍）",
-    "kind": "pair",
-    "note": "正向证据锚 vis-mesh: hardware mesh raster active (237 groups) 证明 MeshletPipeline 真实 dispatch；u64 vis buffer 数值口径与软件路径完全一致。",
-    "baselines": {
-     "dx12": "example/ms-m0/ms-hw-triangle-dx12.png",
-     "vulkan": "example/ms-m0/ms-hw-triangle-vulkan.png"
+  {
+   "id": "ms-m0",
+   "label": "M-MS0",
+   "name": "mesh shader 硬件光栅分支（M-MS0）",
+   "tag": "ms-m0",
+   "date": "2026-11-26",
+   "summary": "M-MS0（渲染轨 P1 三项之首）：visbuf 光栅段加 mesh shader 硬件分支（--mesh-raster，缺省关）。NVRHI MeshletPipeline（DX12 DispatchMesh / VK VK_EXT_mesh_shader）+ Slang mesh stage（DXIL lib_6_6 + SetMeshOutputCounts / SPIR-V SPV_EXT_mesh_shader）；新 visbuf_ms.slang 双入口——msVisRaster 每 group=1 簇每 thread=1 三角，组内 groupshared InterlockedMax 求最大簇内局部顶点号做顶点去重输出（DX12 mesh 输出上限 256，kMeshletMaxVertices=64 保证声明合法），psVisRasterMs 与 psVisRaster 逐字同式。对拍口径：同一 u64 vis buffer 打包（visbuf_common.slangh 唯一权威）+ 同一 atomicMin + 同一场景相机 → 硬件/软件 PNG 逐字节一致（DX12 实测 SHA256 相同、cluster/triangle 两档两机位全 MATCH）。kStage 保持 S8.3、默认旗标关 = 软件路径逐字节保形。",
+   "cases": [
+    {
+     "id": "ms-hw-triangle",
+     "name": "mesh 硬件光栅三角档（--mesh-raster，与软件基线逐字节对拍）",
+     "kind": "pair",
+     "note": "正向证据锚 vis-mesh: hardware mesh raster active (237 groups) 证明 MeshletPipeline 真实 dispatch；u64 vis buffer 数值口径与软件路径完全一致。",
+     "baselines": {
+      "dx12": "example/ms-m0/ms-hw-triangle-dx12.png",
+      "vulkan": "example/ms-m0/ms-hw-triangle-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "visbuf",
+      "--vis-viz",
+      "triangle",
+      "--mesh-raster",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2"
+     ],
+     "expectLog": "vis-mesh: hardware mesh raster active",
+     "command": "viewer.exe --mode visbuf --vis-viz triangle --mesh-raster --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2",
+     "script": "example/ms-m0/run.bat hw-triangle"
     },
-    "args": [
-     "--mode",
-     "visbuf",
-     "--vis-viz",
-     "triangle",
-     "--mesh-raster",
-     "--screenshot",
-     "{out}",
-     "--frames",
-     "8",
-     "--no-hud",
-     "--size",
-     "960x540",
-     "--yaw",
-     "12",
-     "--pitch",
-     "9",
-     "--dist",
-     "4.2"
-    ],
-    "expectLog": "vis-mesh: hardware mesh raster active",
-    "command": "viewer.exe --mode visbuf --vis-viz triangle --mesh-raster --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2",
-    "script": "example/ms-m0/run.bat hw-triangle"
-   },
-   {
-    "id": "ms-hw-cluster",
-    "name": "mesh 硬件光栅簇档（--mesh-raster）",
-    "kind": "pair",
-    "note": "簇档 hash 输入 = clusterId（与 cull 模式同色），对拍 s7-visbuf cluster 基线逐字节一致。",
-    "baselines": {
-     "dx12": "example/ms-m0/ms-hw-cluster-dx12.png",
-     "vulkan": "example/ms-m0/ms-hw-cluster-vulkan.png"
-    },
-    "args": [
-     "--mode",
-     "visbuf",
-     "--vis-viz",
-     "cluster",
-     "--mesh-raster",
-     "--screenshot",
-     "{out}",
-     "--frames",
-     "8",
-     "--no-hud",
-     "--size",
-     "960x540",
-     "--yaw",
-     "12",
-     "--pitch",
-     "9",
-     "--dist",
-     "4.2"
-    ],
-    "expectLog": "vis-mesh: hardware mesh raster active",
-    "command": "viewer.exe --mode visbuf --vis-viz cluster --mesh-raster --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2",
-    "script": "example/ms-m0/run.bat hw-cluster"
-   }
-  ]
- },
- {
-  "id": "ltc-m0",
-  "label": "M-LTC0",
-  "name": "LTC 矩形面光（M-LTC0）",
-  "tag": "ltc-m0",
-  "date": "2026-11-26",
-  "summary": "M-LTC0（渲染轨 P1 任务 B）：g_lights 扩面光 type=2（--rect-light 测试旗标，缺省关），psScene 走 Heitz 2016 LTC 矩形光解析积分（Frostbite/three.js 向量 form factor 口径：closed-loop Σ cross(v1,v2)·θ/sinθ 有理近似 + LTC_ClippedSphereFormFactor 解析地平线补偿 + 单面光背面剔除；无多边形裁剪）。LUT = 官方 selfshadow ltc.inc tabM/tabMagnitude 全量 4096 表项（tools/ltc_gen.py 生成 renderer/src/ltc_lut_data.hpp，CPU 一次性上传 StructuredBuffer t10，192KB 超 DXBC 常量上限故不走 shader static const）；漫反射 = 单位阵精确 Lambert form factor（能量可被 path tracer 对拍），镜面 = tabM 拟合阵 × tabMagnitude × Schlick F（VENDOR 数据无 tabMagFresn，N·V 五次方近似为已声明口径）。b3 RectLightConstants volatile 恒绑定（4 float4 = 64B，dxc dumpbin 实测），无面光场景写全 0 = 分支死码保形。rect 卡 = 纯矩形面光（无实体灯），point 卡 = 等位点光对照（证明旗标真实改变画面，不只打日志）。",
-  "exe": {
-   "dx12": "build/dx12/viewer.exe",
-   "vulkan": "build/vulkan/viewer.exe"
+    {
+     "id": "ms-hw-cluster",
+     "name": "mesh 硬件光栅簇档（--mesh-raster）",
+     "kind": "pair",
+     "note": "簇档 hash 输入 = clusterId（与 cull 模式同色），对拍 s7-visbuf cluster 基线逐字节一致。",
+     "baselines": {
+      "dx12": "example/ms-m0/ms-hw-cluster-dx12.png",
+      "vulkan": "example/ms-m0/ms-hw-cluster-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "visbuf",
+      "--vis-viz",
+      "cluster",
+      "--mesh-raster",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2"
+     ],
+     "expectLog": "vis-mesh: hardware mesh raster active",
+     "command": "viewer.exe --mode visbuf --vis-viz cluster --mesh-raster --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2",
+     "script": "example/ms-m0/run.bat hw-cluster"
+    }
+   ]
   },
-  "cases": [
-   {
-    "id": "ltc-rect",
-    "name": "矩形面光（--rect-light，LTC 解析积分，无实体灯）",
-    "kind": "pair",
-    "note": "正向证据锚：--rect-light injected（viewer 装载）+ ltc: rect light active（b3 快照）双锚；跨后端 bytes 逐字节一致（verify.py）。缺省面光：原点上方 4m、2x2、朝下、暖白 8 强度。",
-    "baselines": {
-     "dx12": "example/ltc-m0/shot-rect-DX12.png",
-     "vulkan": "example/ltc-m0/shot-rect-VULKAN.png"
-    },
-    "args": [
-     "--scene",
-     "{root}/example/ltc-m0/ltc-rect.scene",
-     "--rect-light",
-     "--no-hud",
-     "--screenshot",
-     "{out}",
-     "--frames",
-     "8",
-     "--size",
-     "960x540",
-     "--yaw",
-     "12",
-     "--pitch",
-     "9",
-     "--dist",
-     "18"
-    ],
-    "expectLog": "ltc: rect light active",
-    "command": "viewer.exe --scene {root}/example/ltc-m0/ltc-rect.scene --rect-light --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --dist 18",
-    "script": "example/ltc-m0/run.bat"
+  {
+   "id": "ltc-m0",
+   "label": "M-LTC0",
+   "name": "LTC 矩形面光（M-LTC0）",
+   "tag": "ltc-m0",
+   "date": "2026-11-26",
+   "summary": "M-LTC0（渲染轨 P1 任务 B）：g_lights 扩面光 type=2（--rect-light 测试旗标，缺省关），psScene 走 Heitz 2016 LTC 矩形光解析积分（Frostbite/three.js 向量 form factor 口径：closed-loop Σ cross(v1,v2)·θ/sinθ 有理近似 + LTC_ClippedSphereFormFactor 解析地平线补偿 + 单面光背面剔除；无多边形裁剪）。LUT = 官方 selfshadow ltc.inc tabM/tabMagnitude 全量 4096 表项（tools/ltc_gen.py 生成 renderer/src/ltc_lut_data.hpp，CPU 一次性上传 StructuredBuffer t10，192KB 超 DXBC 常量上限故不走 shader static const）；漫反射 = 单位阵精确 Lambert form factor（能量可被 path tracer 对拍），镜面 = tabM 拟合阵 × tabMagnitude × Schlick F（VENDOR 数据无 tabMagFresn，N·V 五次方近似为已声明口径）。b3 RectLightConstants volatile 恒绑定（4 float4 = 64B，dxc dumpbin 实测），无面光场景写全 0 = 分支死码保形。rect 卡 = 纯矩形面光（无实体灯），point 卡 = 等位点光对照（证明旗标真实改变画面，不只打日志）。",
+   "exe": {
+    "dx12": "build/dx12/viewer.exe",
+    "vulkan": "build/vulkan/viewer.exe"
    },
-   {
-    "id": "ltc-point",
-    "name": "等位点光对照（同几何同强度，无 --rect-light）",
-    "kind": "pair",
-    "note": "点光径向衰减对照卡：rect != point bytes（verify.py 第 2 判据）证明 --rect-light 真实进入 shading 分支而非仅日志。点光 (0,4,0) intensity 8 range 12 与面光同位同色同强度。",
-    "baselines": {
-     "dx12": "example/ltc-m0/shot-point-DX12.png",
-     "vulkan": "example/ltc-m0/shot-point-VULKAN.png"
+   "cases": [
+    {
+     "id": "ltc-rect",
+     "name": "矩形面光（--rect-light，LTC 解析积分，无实体灯）",
+     "kind": "pair",
+     "note": "正向证据锚：--rect-light injected（viewer 装载）+ ltc: rect light active（b3 快照）双锚；跨后端 bytes 逐字节一致（verify.py）。缺省面光：原点上方 4m、2x2、朝下、暖白 8 强度。",
+     "baselines": {
+      "dx12": "example/ltc-m0/shot-rect-DX12.png",
+      "vulkan": "example/ltc-m0/shot-rect-VULKAN.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ltc-m0/ltc-rect.scene",
+      "--rect-light",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "18"
+     ],
+     "expectLog": "ltc: rect light active",
+     "command": "viewer.exe --scene {root}/example/ltc-m0/ltc-rect.scene --rect-light --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --dist 18",
+     "script": "example/ltc-m0/run.bat"
     },
-    "args": [
-     "--scene",
-     "{root}/example/ltc-m0/ltc-point.scene",
-     "--no-hud",
-     "--screenshot",
-     "{out}",
-     "--frames",
-     "8",
-     "--size",
-     "960x540",
-     "--yaw",
-     "12",
-     "--pitch",
-     "9",
-     "--dist",
-     "18"
-    ],
-    "expectLog": "1 lights (1 point)",
-    "command": "viewer.exe --scene {root}/example/ltc-m0/ltc-point.scene --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --dist 18",
-    "script": "example/ltc-m0/run.bat"
-   }
-  ]
- },
- {
-  "id": "ptr-m0",
-  "label": "M-PTR0",
-  "name": "路径追踪参考实现（M-PTR0）",
-  "tag": "ptr-m0",
-  "date": "2026-11-26",
-  "summary": "M-PTR0（渲染轨 P1 任务 C）：--pathtrace <spp> 路径追踪参考实现（验收标尺，非实时 GI 变更）。direct.slang 新入口 csPathTrace：主射线走 vis buffer 反解（M9.2 参考尺约定：jittered fragPos 插值 + 真实材质 shadePbrLinear NEE），弹射段 TLAS RayQuery 多跳（kPtMaxBounce=4）+ 俄罗斯轮盘赌（第 2 跳起 p=max3(throughput) clamp [0.05,0.95]，sampleJitter PCG 逐后端确定性）+ 每跳 NEE（朝主灯阴影射线）；命中数据降级口径沿用 M10.3（粗代理 TLAS 无命中法线/材质：弹射 albedo = g_refGI.rgb 统一暖灰、hit 直光项 = giAlbedo×(lightCol·I·sh/π+amb)、探针 trace 同款 origin 回退）。渐进累积/呈现/清屏背景与 M9.2 完全同机制（rtTarget_ + RefConstants + psRefPresent ÷samplesDone），管线同 refComputeLayout_ 第三成员（csrefpt），kArtifacts 198→202。",
-  "exe": {
-   "dx12": "build/dx12/viewer.exe",
-   "vulkan": "build/vulkan/viewer.exe"
+    {
+     "id": "ltc-point",
+     "name": "等位点光对照（同几何同强度，无 --rect-light）",
+     "kind": "pair",
+     "note": "点光径向衰减对照卡：rect != point bytes（verify.py 第 2 判据）证明 --rect-light 真实进入 shading 分支而非仅日志。点光 (0,4,0) intensity 8 range 12 与面光同位同色同强度。",
+     "baselines": {
+      "dx12": "example/ltc-m0/shot-point-DX12.png",
+      "vulkan": "example/ltc-m0/shot-point-VULKAN.png"
+     },
+     "args": [
+      "--scene",
+      "{root}/example/ltc-m0/ltc-point.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "18"
+     ],
+     "expectLog": "1 lights (1 point)",
+     "command": "viewer.exe --scene {root}/example/ltc-m0/ltc-point.scene --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --dist 18",
+     "script": "example/ltc-m0/run.bat"
+    }
+   ]
   },
-  "cases": [
-   {
-    "id": "pathtrace-256",
-    "name": "路径追踪 256 spp 收敛图（--pathtrace 256 = 4 帧 × 64 spp/frame）",
-    "kind": "pair",
-    "note": "正向证据锚：--pathtrace: total spp=256（viewer）+ pathtrace: 256 / 256 spp (100%)（drawReference 进度）。跨后端 near 档（s9-reference check-s9shadow near 先例口径；verify.py 1% / max-delta 20 门）。",
-    "baselines": {
-     "dx12": "example/ptr-m0/shot-ptr-DX12.png",
-     "vulkan": "example/ptr-m0/shot-ptr-VULKAN.png"
+  {
+   "id": "ptr-m0",
+   "label": "M-PTR0",
+   "name": "路径追踪参考实现（M-PTR0）",
+   "tag": "ptr-m0",
+   "date": "2026-11-26",
+   "summary": "M-PTR0（渲染轨 P1 任务 C）：--pathtrace <spp> 路径追踪参考实现（验收标尺，非实时 GI 变更）。direct.slang 新入口 csPathTrace：主射线走 vis buffer 反解（M9.2 参考尺约定：jittered fragPos 插值 + 真实材质 shadePbrLinear NEE），弹射段 TLAS RayQuery 多跳（kPtMaxBounce=4）+ 俄罗斯轮盘赌（第 2 跳起 p=max3(throughput) clamp [0.05,0.95]，sampleJitter PCG 逐后端确定性）+ 每跳 NEE（朝主灯阴影射线）；命中数据降级口径沿用 M10.3（粗代理 TLAS 无命中法线/材质：弹射 albedo = g_refGI.rgb 统一暖灰、hit 直光项 = giAlbedo×(lightCol·I·sh/π+amb)、探针 trace 同款 origin 回退）。渐进累积/呈现/清屏背景与 M9.2 完全同机制（rtTarget_ + RefConstants + psRefPresent ÷samplesDone），管线同 refComputeLayout_ 第三成员（csrefpt），kArtifacts 198→202。",
+   "exe": {
+    "dx12": "build/dx12/viewer.exe",
+    "vulkan": "build/vulkan/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "pathtrace-256",
+     "name": "路径追踪 256 spp 收敛图（--pathtrace 256 = 4 帧 × 64 spp/frame）",
+     "kind": "pair",
+     "note": "正向证据锚：--pathtrace: total spp=256（viewer）+ pathtrace: 256 / 256 spp (100%)（drawReference 进度）。跨后端 near 档（s9-reference check-s9shadow near 先例口径；verify.py 1% / max-delta 20 门）。",
+     "baselines": {
+      "dx12": "example/ptr-m0/shot-ptr-DX12.png",
+      "vulkan": "example/ptr-m0/shot-ptr-VULKAN.png"
+     },
+     "args": [
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--pathtrace",
+      "256",
+      "--screenshot",
+      "{out}",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "9"
+     ],
+     "expectLog": "pathtrace: 256 / 256 spp (100%)",
+     "command": "viewer.exe --model Suzanne-materials.nmesh --pathtrace 256 --screenshot <out.png> --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 9",
+     "script": "example/ptr-m0/run.bat"
+    }
+   ]
+  },
+  {
+   "id": "giv-m0",
+   "label": "GI-VOL M-GIV0",
+   "name": "froxel 体积雾底座（fill/integrate/resolve 三 compute；判定 1=A 16px XY+Z64 指数 / 2=A 无时域 / 4=α 串联介质）",
+   "tag": "giv-m0",
+   "date": "2026-11-27",
+   "summary": "GI-VOL 轨道第一步（M-GIV0）：视锥 froxel 网格（16px XY + Z=64 指数分布，UE VolumetricFog 口径）→ csFroxeFill 逐格散射/消光 → csFroxeIntegrate 沿 Z 前向积分（Beer-Lambert 闭式）→ csFroxeResolve 全屏按深度采样 RMW 串接场景色（col·T+S）。判定 4=α：解析高度雾五点接线零改动，froxel 作为第二独立介质串联；主链五个 tonemap 出口接线（sceneMode/visbuf+pulling 混合链/cull indirect/单批/per-prim，互斥 return）。RGBA16F 3D 纹理 ×2（fill+integrate），无时域（判定 2=A，froxel 解析积分无噪点）。CLI：--froxel-density/--froxel-height/--froxel-far/--froxel-phase（density=0 缺省关 = 全链一行不执行 = 基线 bytes 冻结）。三档密度阶梯卡（off/on/dense）验证雾效随密度单调变化 + 双后端 bytes 确定性。Carrot 无体积雾参考（如实记录）；bevy volumetric_fog 为 AABB 逐像素 raymarch 路线，未取。",
+   "acceptance": [
+    "froxe-off（缺省关）双后端基线 bytes：默认链零扰动实证",
+    "froxe-on/dense 双后端基线 bytes：三 compute 链确定性输出",
+    "密度阶梯：on ≠ off 且 dense ≠ on（雾效生效且随密度单调）",
+    "run.bat verify 全绿（重拍 bytes 对拍六基线）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "froxe-off",
+     "name": "缺省关：density=0 全链不执行（冻结面实证）",
+     "kind": "pair",
+     "note": "对照基线：默认链 tonemap 前不插任何 froxel 工作。",
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2"
+     ],
+     "command": "viewer.exe --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2",
+     "baselines": {
+      "dx12": "example/giv-m0/froxe-off-dx12.png",
+      "vulkan": "example/giv-m0/froxe-off-vulkan.png"
+     }
     },
-    "args": [
-     "--model",
-     "Suzanne-materials.nmesh",
-     "--pathtrace",
-     "256",
-     "--screenshot",
-     "{out}",
-     "--no-hud",
-     "--size",
-     "960x540",
-     "--yaw",
-     "12",
-     "--pitch",
-     "9",
-     "--dist",
-     "9"
-    ],
-    "expectLog": "pathtrace: 256 / 256 spp (100%)",
-    "command": "viewer.exe --model Suzanne-materials.nmesh --pathtrace 256 --screenshot <out.png> --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 9",
-    "script": "example/ptr-m0/run.bat"
-   }
-  ]
- }
-]
+    {
+     "id": "froxe-on",
+     "name": "density 0.5：标准体积雾（height 5m far 12m HG g=0.5）",
+     "kind": "pair",
+     "note": "三 compute 全链开：fill→integrate→resolve 串接。",
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--froxel-density",
+      "0.5",
+      "--froxel-height",
+      "5",
+      "--froxel-far",
+      "12",
+      "--froxel-phase",
+      "0.5"
+     ],
+     "command": "viewer.exe --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --froxel-density 0.5 --froxel-height 5 --froxel-far 12 --froxel-phase 0.5",
+     "baselines": {
+      "dx12": "example/giv-m0/froxe-on-dx12.png",
+      "vulkan": "example/giv-m0/froxe-on-vulkan.png"
+     }
+    },
+    {
+     "id": "froxe-dense",
+     "name": "density 2.0：浓雾对照（阶梯单调性）",
+     "kind": "pair",
+     "note": "密度 ×4：透射显著加深 = 积分链正确性证据。",
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--froxel-density",
+      "2.0",
+      "--froxel-height",
+      "5",
+      "--froxel-far",
+      "12",
+      "--froxel-phase",
+      "0.5"
+     ],
+     "command": "viewer.exe --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --froxel-density 2.0 --froxel-height 5 --froxel-far 12 --froxel-phase 0.5",
+     "baselines": {
+      "dx12": "example/giv-m0/froxe-dense-dx12.png",
+      "vulkan": "example/giv-m0/froxe-dense-vulkan.png"
+     }
+    }
+   ]
+  }
+ ]
 }

@@ -800,6 +800,12 @@ set(_ENTRIES_SSR "csSSRDepth|csssrdepth|compute" "csSSRDown|csssrdown|compute"
 # 无 RayQuery → 默认 profile，不入 _SM66 白名单）。
 set(_ENTRIES_GTAO "csGtao|csgtao|compute" "csGtaoDenoise|csgtaodenoise|compute"
                   "csGtaoCompose|csgtaocompose|compute")
+# M-GIV0（gi-vol 轨）：froxel.slang 三 compute 入口——逐格散射注入 / Z 积分 /
+# 全屏 resolve RMW 串接（详见 froxel.slang 文件头；纯纹理读写无 RayQuery →
+# 默认 profile，不入 _SM66 白名单）。
+set(_ENTRIES_FROXEL "csFroxeFill|csfroxefill|compute"
+                    "csFroxeIntegrate|csfroxeintegrate|compute"
+                    "csFroxeResolve|csfroxeresolve|compute")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
     if(_SRC_NAME STREQUAL "model")
@@ -852,6 +858,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_SSR}")
     elseif(_SRC_NAME STREQUAL "gtao")
         set(_ENTRIES "${_ENTRIES_GTAO}")
+    elseif(_SRC_NAME STREQUAL "froxel")
+        set(_ENTRIES "${_ENTRIES_FROXEL}")
     else()
         set(_ENTRIES "${_ENTRIES_DEFAULT}")
     endif()

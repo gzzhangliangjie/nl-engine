@@ -320,6 +320,11 @@ struct Options {
     bool gtao = false;           // M-ASG2：--gtao（nanite deferred 链 GTAO；缺省关零扰动）
     float gtaoRadius = 2.0f;     // M-ASG2：--gtao-radius（AO 世界半径，米；
                                  //  2600m 航拍需 30~100 级，2m 投影 <1px 会 NaN 条纹）
+    // M-GIV0：froxel 体积雾（density 缺省 0 = 整链关 = 基线 bytes 零扰动）
+    float froxeDensity = 0.0f;   // --froxel-density（消光系数 1/m；>0 开启）
+    float froxeHeight  = 60.0f;  // --froxel-height（高度衰减尺度，米）
+    float froxeFar     = 150.0f; // --froxel-far（froxel 远平面，米）
+    float froxePhase   = 0.3f;   // --froxel-phase（HG 相位 g；0=各向同性）
     std::string sceneNanite;     // --scene-nanite <nmesh1,glb1;nmesh2,glb2;...>
                                  //（场景模式显式 nanite pulling 链，gz-drive 三链接线同款；
                                  //  空 = 既有 forward ECS 路径，bytes 保形）
@@ -624,6 +629,35 @@ Options parseArgs(int argc, char** argv) {
             o.gtaoRadius = static_cast<float>(std::atof(argv[++i]));
             if (!(o.gtaoRadius > 0.0f) || !std::isfinite(o.gtaoRadius)) {
                 std::cerr << "invalid --gtao-radius: expect positive number\n";
+                std::exit(1);
+            }
+        }
+        // M-GIV0：froxel 体积雾四旗标（density > 0 开启整链，缺省关零扰动）
+        else if (a == "--froxel-density" && i + 1 < argc) {
+            o.froxeDensity = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxeDensity >= 0.0f) || !std::isfinite(o.froxeDensity)) {
+                std::cerr << "invalid --froxel-density: expect non-negative number\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--froxel-height" && i + 1 < argc) {
+            o.froxeHeight = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxeHeight > 0.0f) || !std::isfinite(o.froxeHeight)) {
+                std::cerr << "invalid --froxel-height: expect positive number\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--froxel-far" && i + 1 < argc) {
+            o.froxeFar = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxeFar > 4.0f) || !std::isfinite(o.froxeFar)) {
+                std::cerr << "invalid --froxel-far: expect number > 4\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--froxel-phase" && i + 1 < argc) {
+            o.froxePhase = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxePhase >= 0.0f && o.froxePhase < 0.99f) || !std::isfinite(o.froxePhase)) {
+                std::cerr << "invalid --froxel-phase: expect [0, 0.99)\n";
                 std::exit(1);
             }
         }
@@ -4649,6 +4683,11 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.shadowHw = o.shadowHw;
         fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
         fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
+        // M-GIV0：froxel 体积雾（缺省 density=0 关零扰动；两处 fp 填充点同步）
+        fp.froxeDensity = o.froxeDensity;
+        fp.froxeHeight = o.froxeHeight;
+        fp.froxeFar = o.froxeFar;
+        fp.froxePhase = o.froxePhase;
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
@@ -7463,6 +7502,11 @@ int runScene(const Options& o) {
         fp.outlineColor[2] = o.outlineColor[2];
         fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
         fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
+        // M-GIV0：froxel 体积雾（缺省 density=0 关零扰动；两处 fp 填充点同步）
+        fp.froxeDensity = o.froxeDensity;
+        fp.froxeHeight = o.froxeHeight;
+        fp.froxeFar = o.froxeFar;
+        fp.froxePhase = o.froxePhase;
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
@@ -7818,6 +7862,12 @@ void printUsage() {
               << "                                     (half-res horizon AO; requires --scene-nanite)\n"
               << "  viewer.exe --gtao-radius <m>       M-ASG2: AO world radius in meters (default 2.0;\n"
               << "                                      aerial views need 30~100)\n"
+              << "  viewer.exe --froxel-density <v>    M-GIV0: froxel volumetric fog extinction (1/m;\n"
+              << "                                      >0 enables the chain, default 0 = off)\n"
+              << "  viewer.exe --froxel-height <m>     M-GIV0: fog height falloff scale (default 60)\n"
+              << "  viewer.exe --froxel-far <m>        M-GIV0: froxel far plane (default 150; > 4)\n"
+              << "  viewer.exe --froxel-phase <g>      M-GIV0: Henyey-Greenstein phase g (default 0.3;\n"
+              << "                                      0 = isotropic)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"

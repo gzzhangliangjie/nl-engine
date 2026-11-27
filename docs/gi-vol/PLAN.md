@@ -15,7 +15,16 @@
 - 纹理：scattering RGBA16F 3D（rgb=inscatter, a=extinction）+ integrated RGBA16F 3D（rgb=累计 inscatter, a=累计透射 T）；无时域
 - 注入：雾密度（heightFog ρ(h)=ρ0·exp(-0.05·max(0,h-fogH)) 同口径）+ ambient + 键方向灯无影均匀注入
 - resolve：`col_out = col_in·T_froxel + S_froxel`，接 hdrSceneColor compose（GTAO/SSR RMW 先例）
-- 旗标 `--froxel-fog [density height]` 默认关 → 缺省零像素漂移
+- 旗标：`--froxel-density <v>`（>0 开启）/ `--froxel-height <m>` / `--froxel-far <m>` / `--froxel-phase <g>`，density 缺省 0 = 整链一行不执行 = 缺省零像素漂移
+
+**落码实况**（2026-11-27）：
+- `renderer/shaders/froxel.slang` 三入口：csFroxeFill（4×4×4，逐格解析注入：σ_e 高度指数衰减 + J=σ_e·(sun·HG(phase g)+ambient)）/ csFroxeIntegrate（4×4×1，Z 前向累加，每格存「到格远端的累计散射+透射率」）/ csFroxeResolve（8×8，反投影→视轴深度→连续切片坐标三次线性采样→RMW 串接）。
+- 资源：3D RGBA16F ×2（fill/int）+ D32 深度拷贝（GTAO 瞬态 CopySource 同款）+ volatile CB 176B；三入口独立 BindingLayout（fill: u0 / integrate: t1+u1 / resolve: t0+t2+u2+s0 复用 Scene::sampler_）。
+- 接线：drawFroxe **五处调用点**（sceneMode 链 13511 / visbuf+pulling 混合链 13752 / cull_ indirect 14064 / 单批 14239 / per-prim 14274，各 tonemap 出口前、互斥 return）；判定 4=α——解析高度雾五点接线零改动。
+  - **链路口径（2026-11-27 用户纠偏）**：deferred 只属于 Nanite 静态城（vis buffer 三段式）；**ECS 本身支持 deferred**——feat/football GPF 链已实证（gpf_gbuffer 用 t5 ECS 实例矩阵写三 RT G-buffer → gpf_lighting → gpf_ambient SSAO），「nanite 走 defer、ECS 走 forward」只是主链接线方针（ASG-M2 终拍板），**不是 ECS 能力边界**。
+  - 覆盖面：主链全部光栅 tonemap 出口（含 visbuf+pulling 混合链内 ECS forward 叠画之后的深度）；**GPF 链未接**（gpfEnable 自管 compose，froxel 不生效——改造路线 A 链内挂 resolve / B SSAO 统一 / C 不动，待拍板）。rt/shadow/reference 三调试链不接。
+- viewer 四旗标 + 两处 fp 填充点 + help 文本；shutdown 清单全量同步（漏项=VK 139 铁律）。
+- kArtifacts：froxel 三入口 × 双后端 +6 条（selftest 计数将变，cases.json expectLog 构建后同步）。
 
 **验收判据**：
 1. 双后端 BUILD OK + selftest（新 kArtifacts 计数同步）+ ctest rc=0

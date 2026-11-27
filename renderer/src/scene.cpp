@@ -9404,6 +9404,264 @@ bool Scene::drawGtao(nvrhi::ICommandList* cmd, const FrameParams& params,
     return true;
 }
 
+// M-GIV0：froxel 体积雾管线懒建（froxel.slang 三 compute 入口；GTAO 先例——
+// 已建判据全组一起建/一起败；尺寸无关不随视口重建）。
+bool Scene::ensureFroxePipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                                 std::string& outError) {
+    if (froxeFillPSO_) return true;
+    auto froxePath = [shaderSuffix](const char* artifact) {
+        return nl::core::paths::shaderDir() + "/froxel." + artifact + "." + shaderSuffix;
+    };
+    auto loadFroxe = [&](const char* artifact, nvrhi::ShaderHandle& out) -> bool {
+        std::vector<std::uint8_t> blob;
+        if (!readFileBytes(froxePath(artifact).c_str(), blob)) {
+            outError = std::string("failed to load froxel shader ") + artifact +
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(nvrhi::ShaderType::Compute).setEntryName("main");
+        out = device->createShader(desc, blob.data(), blob.size());
+        if (!out) outError = std::string("createShader failed for froxel ") + artifact;
+        return out != nullptr;
+    };
+    if (!loadFroxe("csfroxefill", csFroxeFill_) ||
+        !loadFroxe("csfroxeintegrate", csFroxeInt_) ||
+        !loadFroxe("csfroxeresolve", csFroxeResolve_))
+        return false;
+
+    // b0 FroxeConstants（volatile 176B：invViewProj 64 + eye/size/zParams/fog/
+    // light/lightCol/ambient 各 16）。
+    nvrhi::BufferDesc cbDesc;
+    cbDesc.byteSize = 176;
+    cbDesc.isConstantBuffer = true;
+    cbDesc.isVolatile = true;
+    cbDesc.maxVersions = 16;
+    cbDesc.debugName = "FroxeConstants";
+    froxeCB_ = device->createBuffer(cbDesc);
+    if (!froxeCB_) { outError = "createBuffer failed for froxe constants"; return false; }
+
+    // 布局：按入口实际消费列（SSR/GTAO 先例——同文件资源寄存器独占）。
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        froxeFillLayout_ = device->createBindingLayout(d);
+        if (!froxeFillLayout_) { outError = "createBindingLayout failed for froxe fill"; return false; }
+    }
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1));
+        froxeIntLayout_ = device->createBindingLayout(d);
+        if (!froxeIntLayout_) { outError = "createBindingLayout failed for froxe integrate"; return false; }
+    }
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(2))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        froxeResolveLayout_ = device->createBindingLayout(d);
+        if (!froxeResolveLayout_) { outError = "createBindingLayout failed for froxe resolve"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csFroxeFill_).addBindingLayout(froxeFillLayout_);
+        froxeFillPSO_ = device->createComputePipeline(p);
+        if (!froxeFillPSO_) { outError = "createComputePipeline failed for froxe fill"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csFroxeInt_).addBindingLayout(froxeIntLayout_);
+        froxeIntPSO_ = device->createComputePipeline(p);
+        if (!froxeIntPSO_) { outError = "createComputePipeline failed for froxe integrate"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csFroxeResolve_).addBindingLayout(froxeResolveLayout_);
+        froxeResolvePSO_ = device->createComputePipeline(p);
+        if (!froxeResolvePSO_) { outError = "createComputePipeline failed for froxe resolve"; return false; }
+    }
+    return true;
+}
+
+// M-GIV0：froxel 目标懒建（判定 1=A：XY 每格 16px + Z=64；3D RGBA16F ×2，
+// UAV+SRV；深度拷贝 D32——GTAO 同款瞬态 CopySource 口径）。网格随视口尺寸
+// 懒建重建；句柄换新 → 绑定集全部失效重置。
+bool Scene::ensureFroxeTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                               std::string& outError) {
+    const std::uint32_t w = static_cast<std::uint32_t>(viewportW + 0.5f);
+    const std::uint32_t h = static_cast<std::uint32_t>(viewportH + 0.5f);
+    if (w == 0 || h == 0) { outError = "froxe: zero viewport"; return false; }
+    if (froxeFill_ && froxeW_ == w && froxeH_ == h) return true;   // 懒建判据按视口尺寸
+    froxeW_ = w;
+    froxeH_ = h;
+    froxeGW_ = (w + 15u) / 16u;   // 判定 1：XY 每格 16px（UE 对齐）
+    froxeGH_ = (h + 15u) / 16u;
+    // froxeGD_ = 64（判定 1；构造缺省，恒定不随视口变）。
+
+    for (int i = 0; i < 2; ++i) {
+        nvrhi::TextureDesc d;
+        d.width = froxeGW_;
+        d.height = froxeGH_;
+        d.depth = froxeGD_;
+        d.dimension = nvrhi::TextureDimension::Texture3D;
+        d.format = nvrhi::Format::RGBA16_FLOAT;
+        d.isUAV = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = (i == 0) ? "FroxeFill" : "FroxeInt";
+        const nvrhi::TextureHandle t = device->createTexture(d);
+        if (!t) { outError = "createTexture failed for froxe 3d"; return false; }
+        if (i == 0) froxeFill_ = t; else froxeInt_ = t;
+    }
+    {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::D32;
+        d.isRenderTarget = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "FroxeDepth";
+        froxeDepth_ = device->createTexture(d);
+        if (!froxeDepth_) { outError = "createTexture failed for froxe depth"; return false; }
+    }
+    // 纹理句柄已换新：绑定集全部失效重置（set 不可变对象，drawFroxe 懒建重建）。
+    froxeFillSet_ = nullptr;
+    froxeIntSet_ = nullptr;
+    froxeResolveSet_ = nullptr;
+    return true;
+}
+
+// M-GIV0：froxel 体积雾全链（params.froxeDensity > 0 才被调用；GTAO 之后、
+// presentTonemap 之前）。判定 4=α：解析高度雾接线零改动，本链 resolve 只做
+// col_out = col_in × T + S 的 RMW 串接（第二独立介质）。
+bool Scene::drawFroxe(nvrhi::ICommandList* cmd, const FrameParams& params,
+                      const nvrhi::Viewport& viewport, std::string& outError) {
+    const float vpW = viewport.maxX - viewport.minX;
+    const float vpH = viewport.maxY - viewport.minY;
+    if (!ensureFroxeTargets(t0Device_, vpW, vpH, outError) ||
+        !ensureFroxePipelines(t0Device_, shaderSuffix_.c_str(), outError))
+        return false;
+
+    const std::uint32_t w = froxeW_, h = froxeH_;
+    const std::uint32_t gw = froxeGW_, gh = froxeGH_, gd = froxeGD_;
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+
+    // ---- (0) 常量：invViewProj/eye/size/zParams/fog/light/lightCol/ambient。
+    // ⚠️ 不消费 params.view（pulling/ecs 未填，GTAO 2026-11-25 实锤同源教训）；
+    // 轴向/射线全部由 invViewProj 数值推导。
+    nl::math::Mat4 viewProj{}, invViewProj{};
+    std::memcpy(viewProj.m, params.viewProj, sizeof(viewProj.m));
+    invViewProj = nl::math::inverseMat4(viewProj);
+
+    const float nearZ = 1.0f;                    // froxel 近平面 1m（指数 Z 起点）
+    const float farZ = std::max(params.froxeFar, 4.0f);
+    float dc[44] = {};
+    std::memcpy(dc, invViewProj.m, 64);          // g_invViewProj
+    dc[16] = params.eye[0]; dc[17] = params.eye[1]; dc[18] = params.eye[2];
+    dc[20] = static_cast<float>(w);              // g_size.x = fullW
+    dc[21] = static_cast<float>(h);              // g_size.y = fullH
+    dc[22] = static_cast<float>(gw);             // g_size.z = GW
+    dc[23] = static_cast<float>(gh);             // g_size.w = GH
+    dc[24] = nearZ;                              // g_zParams.x = near
+    dc[25] = farZ;                               // g_zParams.y = far
+    dc[26] = std::log(farZ / nearZ);             // g_zParams.z = ln(far/near)
+    dc[27] = static_cast<float>(gd);             // g_zParams.w = GD（切片数）
+    dc[28] = std::max(params.froxeDensity, 0.0f);// g_fog.x = density（1/m）
+    dc[29] = std::max(params.froxeHeight, 0.5f); // g_fog.y = height 衰减尺度
+    dc[30] = 0.0f;                               // g_fog.z = baseY（地面 y=0 口径）
+    dc[31] = params.froxePhase;                  // g_fog.w = HG g
+    dc[32] = params.lightDir[0];                 // g_light.xyz = 指向光源（direct 同款）
+    dc[33] = params.lightDir[1];
+    dc[34] = params.lightDir[2];
+    dc[35] = 2.5f * params.weatherSunIntensity;  // 基准强度 ×2.5（LightConstants 同源）
+    dc[36] = params.weatherSunCol[0];            // g_lightCol.rgb = 灯色
+    dc[37] = params.weatherSunCol[1];
+    dc[38] = params.weatherSunCol[2];
+    dc[39] = 1.0f;                               // g_lightCol.w = 环境系数
+    dc[40] = params.weatherHorizon[0];           // g_ambient.rgb = 环境色（地平线同源）
+    dc[41] = params.weatherHorizon[1];
+    dc[42] = params.weatherHorizon[2];
+    cmd->writeBuffer(froxeCB_, dc, sizeof(dc));
+
+    // 绑定集懒建（纹理句柄换新/视口 resize 即重建；ensureFroxeTargets 已置空）。
+    if (!froxeFillSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, froxeCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, froxeFill_));
+        froxeFillSet_ = t0Device_->createBindingSet(sd, froxeFillLayout_);
+        if (!froxeFillSet_) { outError = "createBindingSet failed for froxe fill"; return false; }
+    }
+    if (!froxeIntSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, froxeCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(1, froxeFill_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(1, froxeInt_));
+        froxeIntSet_ = t0Device_->createBindingSet(sd, froxeIntLayout_);
+        if (!froxeIntSet_) { outError = "createBindingSet failed for froxe integrate"; return false; }
+    }
+    if (!froxeResolveSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, froxeCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(0, froxeDepth_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, froxeInt_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(2, hdrSceneColor_,
+                      nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(0, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_));   // 线性（uvw 恒在界内）
+        froxeResolveSet_ = t0Device_->createBindingSet(sd, froxeResolveLayout_);
+        if (!froxeResolveSet_) { outError = "createBindingSet failed for froxe resolve"; return false; }
+    }
+
+    // ---- (1) 深度瞬态拷贝（GTAO 同款：CopySource 瞬态声明；此刻 = ECS 叠画
+    // 之后 → 已含全场景深度）。
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::CopySource);
+    cmd->setTextureState(froxeDepth_, allSub, nvrhi::ResourceStates::CopyDest);
+    cmd->copyTexture(froxeDepth_, nvrhi::TextureSlice(), t0Depth_, nvrhi::TextureSlice());
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
+    cmd->setTextureState(froxeDepth_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (2) 逐 froxel 散射注入（csFroxeFill，numthreads 4×4×4）。
+    cmd->setTextureState(froxeFill_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(froxeFillPSO_).addBindingSet(froxeFillSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((gw + 3u) / 4u, (gh + 3u) / 4u, (gd + 3u) / 4u);
+    }
+    cmd->setTextureState(froxeFill_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (3) Z 方向积分（csFroxeIntegrate，numthreads 4×4×1）。
+    cmd->setTextureState(froxeInt_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(froxeIntPSO_).addBindingSet(froxeIntSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((gw + 3u) / 4u, (gh + 3u) / 4u, 1u);
+    }
+    cmd->setTextureState(froxeInt_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (4) resolve RMW 串接 hdrSceneColor_（u2 全替换；hdr 留 UAV 态，
+    // presentTonemap 自己转回 SRV——GTAO compose 尾注同款）。
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(froxeResolvePSO_).addBindingSet(froxeResolveSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+    }
+    return true;
+}
+
 void Scene::writeResolveConstants(nvrhi::ICommandList* cmd, const FrameParams& params) {
     // 写 b1 光照常量 + b2 尺寸常量（每帧；原 pulling 分支逐字搬移，两链共享）。
     LightConstants lc{};
@@ -13245,6 +13503,14 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             if (!drawGtao(cmd, params, viewport, gtaoErr))
                 nl::core::log::deviceError("gtao", gtaoErr);
         }
+        // M-GIV0：froxel 体积雾全链（--froxel-density > 0；GTAO 之后、tonemap
+        // 之前；判定 4=α 串联介质 RMW 串接）。关（缺省 density=0）= 一行不执行
+        // = 冻结基线 bytes。
+        if (params.froxeDensity > 0.0f && t0Active) {
+            std::string froxeErr;
+            if (!drawFroxe(cmd, params, viewport, froxeErr))
+                nl::core::log::deviceError("froxe", froxeErr);
+        }
         // T0 T2：HDR 场景色 → swapchain 直通合成（HUD/overlay 在其后叠加）。
         if (t0Active) {
             std::string tmErr;
@@ -13478,6 +13744,13 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         std::string gErr;
                         if (!drawGtao(cmd, params, viewport, gErr))
                             nl::core::log::deviceError("gtao", gErr);
+                    }
+                    // M-GIV0：froxel 体积雾全链（SSR/GTAO 之后、tonemap 之前；
+                    // 判定 4=α 串联介质 RMW 串接）。关（缺省）= 一行不执行。
+                    if (params.froxeDensity > 0.0f) {
+                        std::string frErr;
+                        if (!drawFroxe(cmd, params, viewport, frErr))
+                            nl::core::log::deviceError("froxe", frErr);
                     }
                     // T0 T2：HDR → swapchain 直通合成（reference/shadow 走自己的
                     // 呈现路径，tonemap 只挂在本分支，避免双重呈现）。
@@ -13785,6 +14058,12 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             noteDraw();  // M-TR0 K1: draw-call counter
             cmd->draw(vargs);
         }
+        // M-GIV0：froxel 体积雾（缺省 density=0 一行不执行；tonemap 前串接）。
+        if (params.froxeDensity > 0.0f && t0Active) {
+            std::string frErr;
+            if (!drawFroxe(cmd, params, viewport, frErr))
+                nl::core::log::deviceError("froxe", frErr);
+        }
         // T0 T2：HDR 场景色 → swapchain 直通合成（HUD/overlay 在其后叠加）。
         if (t0Active) {
             std::string tmErr;
@@ -13954,6 +14233,12 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         args.setVertexCount(indexCount_);   // drawIndexed 复用 vertexCount 字段表示索引数
         noteDraw();  // M-TR0 K1: draw-call counter
         cmd->drawIndexed(args);
+        // M-GIV0：froxel 体积雾（缺省 density=0 一行不执行；tonemap 前串接）。
+        if (params.froxeDensity > 0.0f && t0Active) {
+            std::string frErr;
+            if (!drawFroxe(cmd, params, viewport, frErr))
+                nl::core::log::deviceError("froxe", frErr);
+        }
         // T0 T2：HDR 场景色 → swapchain 直通合成（单批兜底路径出口）。
         if (t0Active) {
             std::string tmErr;
@@ -13982,6 +14267,12 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             .setStartIndexLocation(b.startIndex);
         noteDraw();  // M-TR0 K1: draw-call counter
         cmd->drawIndexed(args);
+    }
+    // M-GIV0：froxel 体积雾（缺省 density=0 一行不执行；tonemap 前串接）。
+    if (params.froxeDensity > 0.0f && t0Active) {
+        std::string frErr;
+        if (!drawFroxe(cmd, params, viewport, frErr))
+            nl::core::log::deviceError("froxe", frErr);
     }
     // T0 T2：HDR 场景色 → swapchain 直通合成（per-prim 批次路径出口）。
     if (t0Active) {
@@ -15637,9 +15928,29 @@ void Scene::shutdown() {
     gtaoDenoiseSet_ = nullptr;
     gtaoComposeSet_ = nullptr;
     gtaoCB_ = nullptr;
-    gtaoW_ = 0;
-    gtaoH_ = 0;
+    gtaoW_ = 0;    gtaoH_ = 0;
     gtaoFailed_ = false;
+    // M-GIV0：froxel 资源 shutdown 清单同步（铁律：Scene 新增 GPU 资源必须进
+    // shutdown——漏项 = VK 退出 139 既有实锤）。
+    froxeFill_ = nullptr;
+    froxeInt_ = nullptr;
+    froxeDepth_ = nullptr;
+    csFroxeFill_ = nullptr;
+    csFroxeInt_ = nullptr;
+    csFroxeResolve_ = nullptr;
+    froxeFillLayout_ = nullptr;
+    froxeIntLayout_ = nullptr;
+    froxeResolveLayout_ = nullptr;
+    froxeFillPSO_ = nullptr;
+    froxeIntPSO_ = nullptr;
+    froxeResolvePSO_ = nullptr;
+    froxeFillSet_ = nullptr;
+    froxeIntSet_ = nullptr;
+    froxeResolveSet_ = nullptr;
+    froxeCB_ = nullptr;
+    froxeGW_ = froxeGH_ = 0;    // GD=64 恒定不归零（判定 1，构造缺省保留）
+    froxeW_ = froxeH_ = 0;
+    froxeFailed_ = false;
     for (auto& b : modelBatches_) {
         b.set = nullptr;
         b.lightConstants = nullptr;

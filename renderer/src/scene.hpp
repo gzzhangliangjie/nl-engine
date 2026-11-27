@@ -820,6 +820,13 @@ public:
     // 开时调用（ECS forward 叠画之后、presentTonemap 之前）；关 = 一行不执行。
     bool drawGtao(nvrhi::ICommandList* cmd, const FrameParams& params,
                   const nvrhi::Viewport& viewport, std::string& outError);
+    // drawFroxe（M-GIV0）：froxel 体积雾全链——t0Depth_ 瞬态拷贝 → 逐 froxel
+    // 散射注入（环境+键方向灯均匀场，解析 Beer-Lambert 无噪）→ Z 积分 → 全屏
+    // resolve RMW 串接 hdrSceneColor_（判定 4=α 串联介质：解析高度雾接线零改动，
+    // froxel 作为第二独立介质 col×T+S）。params.froxeDensity > 0 开时调用
+    //（GTAO 之后、presentTonemap 之前）；关（缺省）= 一行不执行 = 冻结基线 bytes。
+    bool drawFroxe(nvrhi::ICommandList* cmd, const FrameParams& params,
+                   const nvrhi::Viewport& viewport, std::string& outError);
   private:
     // 懒建 cache sets（依赖 probeDepth_ / hdrSceneColor_，句柄变了就重建——
     // set 是不可变对象，纹理重建后必须换新 set）。
@@ -840,6 +847,13 @@ public:
     // 懒建 GTAO 管线（三 compute shader/PSO/布局/CB；尺寸无关不随视口重建）。
     bool ensureGtaoPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
                              std::string& outError);
+    // 懒建 froxel 目标（M-GIV0：填充/积分 3D RGBA16F + 深度拷贝，网格随视口
+    // 尺寸懒建重建；判定 1=A XY 16px 格 + Z=64）。
+    bool ensureFroxeTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                            std::string& outError);
+    // 懒建 froxel 管线（三 compute shader/PSO/布局/CB；尺寸无关不随视口重建）。
+    bool ensureFroxePipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                              std::string& outError);
   public:
     // 懒建 probe 资源（D32 自建深度 / velocityFb_ / atlas×2 parity / prevDelta /
     // sets / PSO）。baseRes 变化（ImGui）→ 参数入闸 → 纹理与 set 整组重建。
@@ -2047,6 +2061,19 @@ private:
     nvrhi::BindingSetHandle      gtaoSet_, gtaoDenoiseSet_, gtaoComposeSet_;
     nvrhi::BufferHandle          gtaoCB_;               // volatile 224B（GtaoConstants b0；view 槽位保留不消费）
     bool                         gtaoFailed_ = false;   // 懒建失败只报一次
+
+    // ---- M-GIV0：froxel 体积雾（判定 1=A 网格 / 判定 2=A 无时域）----
+    nvrhi::TextureHandle         froxeFill_;            // 3D RGBA16F：rgb=注入散射 J, a=消光 σ_e
+    nvrhi::TextureHandle         froxeInt_;             // 3D RGBA16F：rgb=累计散射, a=透射率 T
+    nvrhi::TextureHandle         froxeDepth_;           // D32 拷贝（t0Depth_ 瞬态 CopySource）
+    nvrhi::ShaderHandle          csFroxeFill_, csFroxeInt_, csFroxeResolve_;
+    nvrhi::BindingLayoutHandle   froxeFillLayout_, froxeIntLayout_, froxeResolveLayout_;
+    nvrhi::ComputePipelineHandle froxeFillPSO_, froxeIntPSO_, froxeResolvePSO_;
+    nvrhi::BindingSetHandle      froxeFillSet_, froxeIntSet_, froxeResolveSet_;
+    nvrhi::BufferHandle          froxeCB_;              // volatile 176B（FroxeConstants b0）
+    std::uint32_t                froxeGW_ = 0, froxeGH_ = 0, froxeGD_ = 64;
+    std::uint32_t                froxeW_ = 0, froxeH_ = 0;   // 懒建判据（视口尺寸）
+    bool                         froxeFailed_ = false;  // 懒建失败只报一次
 };
 
 } // namespace nl::renderer::detail
