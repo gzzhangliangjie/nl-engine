@@ -11624,6 +11624,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     // ---- 2. meshFile 白名单 + 按文件分组（保持首次出现序，稳定确定）----
     std::vector<std::string> batchFiles;
     std::vector<char> batchSkinned;   // G9.4：文件 + skinned 双键分组
+    // G9.5：第三键 appearanceKey——同一 meshFile 按外观键拆 batch，实现
+    // 「一份 fullbody.glb + 每球员运行时材质副本」（原版每 humanoid 的
+    // GeometryData 复制/SetKit 等价物）。空串 = 旧行为。
+    std::vector<std::string> batchAppearance;
     std::vector<std::vector<std::uint32_t>> batchObjects;
     for (std::uint32_t i = 0; i < objectCount; ++i) {
         if (!nl::scene::validGlbAssetName(objects[i].meshFile)) {
@@ -11634,12 +11638,15 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         }
         const std::string file(objects[i].meshFile);
         const bool objSkinned = objects[i].skinned;
+        const std::string appearance(objects[i].appearanceKey ? objects[i].appearanceKey : "");
         std::size_t b = 0;
         while (b < batchFiles.size() &&
-               (batchFiles[b] != file || (batchSkinned[b] != 0) != objSkinned)) ++b;
+               (batchFiles[b] != file || (batchSkinned[b] != 0) != objSkinned ||
+                batchAppearance[b] != appearance)) ++b;
         if (b == batchFiles.size()) {
             batchFiles.push_back(file);
             batchSkinned.push_back(objSkinned ? 1 : 0);
+            batchAppearance.push_back(appearance);
             batchObjects.emplace_back();
         }
         batchObjects[b].push_back(i);
@@ -11711,6 +11718,27 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                 };
                 pb.texRGBA = { enc(prim.baseColorFactor[0]), enc(prim.baseColorFactor[1]),
                                enc(prim.baseColorFactor[2]), enc(prim.baseColorFactor[3]) };
+            }
+            // G9.5：per-primitive baseColor 覆盖（原版 SetKit / skin0N 运行时换图）。
+            // 同 batch 内所有实例共享 appearanceKey → 取首实例的覆盖路径。
+            if (p < 8) {
+                const std::uint32_t firstObj = batchObjects[b].front();
+                const char* ov = objects[firstObj].primAlbedoOverride[p];
+                if (ov && ov[0]) {
+                    const std::string texPath =
+                        std::string(nl::core::paths::assetDir() + "/") + ov;
+                    int tw = 0, th = 0, tcomp = 0;
+                    stbi_uc* px = stbi_load(texPath.c_str(), &tw, &th, &tcomp, 4);
+                    if (!px || tw <= 0 || th <= 0) {
+                        if (px) stbi_image_free(px);
+                        outError = "primAlbedoOverride load failed: " + texPath;
+                        return false;
+                    }
+                    pb.texWidth = static_cast<std::uint32_t>(tw);
+                    pb.texHeight = static_cast<std::uint32_t>(th);
+                    pb.texRGBA.assign(px, px + static_cast<std::size_t>(tw) * th * 4);
+                    stbi_image_free(px);
+                }
             }
             if (prim.indices.empty()) {
                 outError = batchFiles[b] + std::string(" primitive #") +

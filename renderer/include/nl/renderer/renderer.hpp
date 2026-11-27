@@ -617,6 +617,18 @@ struct SceneObjectDesc {    float world[16];        // 列主序世界矩阵（T
     // 游戏每帧经 updateEcsSkinnedVertices 写蒙皮后顶点（世界坐标），实例矩阵恒
     // identity（vsScene 逐实例 draw 恒读槽 0，引擎保证填 identity）。
     bool skinned = false;
+    // G9.5：外观键——batch 分组键从 (meshFile, skinned) 扩为
+    // (meshFile, skinned, appearanceKey)。原版每个 HumanoidBase 复制一份
+    // GeometryData 再按球员 SetKit / skin0N 换材质（humanoidbase.cpp:116-131、
+    // 1057-1080）；本仓用唯一 appearanceKey 让同一份 fullbody.glb 在运行时
+    // 生成每球员一份 batch/材质（源资产仍只有一份）。
+    // nullptr = 旧行为（按 meshFile 共享 batch）。
+    const char* appearanceKey = nullptr;
+    // G9.5：per-primitive baseColor 覆盖（路径相对 assetDir，如
+    // "../textures/skin02.png"）。nullptr = 用 GLB 内嵌材质。对应上游
+    // SetKit / skin0N 的运行时贴图替换；同 batch 内取首实例的路径。
+    const char* primAlbedoOverride[8] = {nullptr, nullptr, nullptr, nullptr,
+                                         nullptr, nullptr, nullptr, nullptr};
 };
 
 // G9.4：蒙皮顶点更新（单 upload 列表聚合写各 batch 顶点池）。
