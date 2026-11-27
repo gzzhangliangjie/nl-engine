@@ -17256,6 +17256,62 @@
      "command": "bake-bc7 foo.png out.ktx2 --bogus"
     }
    ]
+  },
+  {
+   "id": "particles-editor-m1",
+   "label": "M-TOOL1",
+   "name": "粒子调参面板（编辑器 Particle Tuner + RPC 三件套，tools 轨）",
+   "tag": "particles-editor-m1",
+   "date": "2026-11-27",
+   "summary": "M-TOOL1（tools 轨第二站，拍板方案 A+a：RPC 直调 + 内置面板）：viewer 增 particles.getState/setParams/saveNfx/loadNfx 四 handler（NFX1 JSON ↔ msgpack Value 桥在 viewer 侧，编辑器零 JSON 依赖）；Particles 类增 setParamsNfxJson/paramsNfxJson/saveNfx（loadNfx 拆出 parseNfxJson_ 共用体——面板调参与文件加载同一校验面；序列化与 loadNfx 读取面镜像，可选段仅启用时写出）；editor 增 ParticleTunerPlugin 内置面板（rate/life/spawn/vel/accel/spin/blend/color/size/sizeYRange/fade 全参数 ImGui 控件 + dirty 边沿每帧至多一次 setParams WYSIWYG + Load/Save 落盘 .nfx 原格式，colorCurve/flipbook 经文档透传 round-trip 不丢）。落盘 = NFX1 原格式零新格式。",
+   "acceptance": [
+    "RPC 往返双后端全绿：viewer --editor-bridge + python host 替身（29110，与真实 editor 同拓扑）——getState 回读=源文件逐字段、setParams 即时生效、saveNfx 落盘文件复读等值、负向（缺 render 段）拒绝且参数不受污染",
+    "GPU 证据：调参产物 tuned.nfx（rate 90/120、size 0.9、colorStart 红）双后端 --screenshot 出图（nfx loaded 锚 + deviceErrors=0），目检红色大箭头与调参一致（example/particles-editor-m1/tuned-*.png）",
+    "回归：particles-pt1 10/10 + pt2 4/4 + pt5 4/4 bytes 逐字节同（parseNfxJson_ 重构零漂移）",
+    "编辑器面板：ParticleTunerPlugin 注册进 PluginManager::discover（CameraPlugin 同款模式）；editor.exe 重链过",
+    "交代物：example/particles-editor-m1/（run.bat 四闸 + verify_rpc.py 独立 twin + drive_rpc.py runner 驱动 10 断言 + out/tuned.nfx + 双后端证据 PNG）"
+   ],
+   "preview": "example/particles-editor-m1/tuned-dx12.png",
+   "exe": {
+    "dx12": "{python}",
+    "vulkan": "{python}"
+   },
+   "cases": [
+    {
+     "id": "rpc-roundtrip-dx12",
+     "name": "RPC 往返（DX12 viewer）：getState/setParams/saveNfx/负向 10 断言",
+     "kind": "tool",
+     "note": "drive_rpc.py 自起 viewer --editor-bridge（DX12）并扮演编辑器侧 host：announce → getState 回读 e5_spin.nfx → setParams 改 rate/size → 复读生效 → saveNfx 落盘等值 → 负向拒绝。RPC 层后端无关，VK 同脚本独立卡。",
+     "args": [
+      "{root}/example/particles-editor-m1/drive_rpc.py",
+      "--viewer",
+      "{root}/build/DX12/viewer.exe",
+      "--nfx",
+      "{root}/assets/efx/e5_spin.nfx"
+     ],
+     "cwd": "{root}",
+     "expectExit": 0,
+     "expectLog": "0 failures",
+     "command": "drive_rpc.py --viewer build/DX12/viewer.exe --nfx assets/efx/e5_spin.nfx"
+    },
+    {
+     "id": "rpc-roundtrip-vk",
+     "name": "RPC 往返（VULKAN viewer）：同脚本同断言",
+     "kind": "tool",
+     "note": "同 drive_rpc.py，换 VULKAN viewer——bridge/RPC 层与后端解耦的双后端对账。",
+     "args": [
+      "{root}/example/particles-editor-m1/drive_rpc.py",
+      "--viewer",
+      "{root}/build/VULKAN/viewer.exe",
+      "--nfx",
+      "{root}/assets/efx/e5_spin.nfx"
+     ],
+     "cwd": "{root}",
+     "expectExit": 0,
+     "expectLog": "0 failures",
+     "command": "drive_rpc.py --viewer build/VULKAN/viewer.exe --nfx assets/efx/e5_spin.nfx"
+    }
+   ]
   }
  ]
 }

@@ -14695,18 +14695,34 @@ void Particles::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     cmd->draw(args);
 }
 
-// M-PT1：.nfx v1 加载端。JSON → 模拟参数折算；运行时零 Effekseer 依赖
-// （转换期已把 Effekseer 参数面折进 NFX1 子集，子集外根本到不了这里）。
-// 成功后清空模拟状态重启时间线（spawnSeq 归零 = 确定性流重新出发）。
+// M-PT1：.nfx v1 加载端。M-TOOL1 拆分：文件读取/命名留本函数，JSON→Params
+// 折算进 parseNfxJson_（与编辑器 setParamsNfxJson 共用同一校验面，保证面板
+// 调参与文件加载行为逐字段一致）。运行时零 Effekseer 依赖。
 bool Particles::loadNfx(const char* path, std::string& outError) {
     std::vector<std::uint8_t> buf;
     if (!readFileBytes(path, buf)) {
         outError = std::string("cannot open .nfx: ") + path;
         return false;
     }
+    buf.push_back(0);   // parseNfxJson_ 收 C 文本（nlohmann const char* 重载按 '\0' 截断）
+    if (!parseNfxJson_(reinterpret_cast<const char*>(buf.data()), outError)) return false;
+    nfxName_ = path;
+    const std::size_t slash = nfxName_.find_last_of("/\\");
+    if (slash != std::string::npos) nfxName_ = nfxName_.substr(slash + 1);
+    return true;
+}
+
+// M-TOOL1：编辑器调参入口。JSON 文本 → Params（nfxName_ 保持不变；成功后
+// 模拟状态归零重启，与文件加载同口径）。
+bool Particles::setParamsNfxJson(const char* jsonText, std::string& outError) {
+    return parseNfxJson_(jsonText, outError);
+}
+
+// M-TOOL1：NFX1 JSON 文本 → Params 折算共用体。
+bool Particles::parseNfxJson_(const char* text, std::string& outError) {
     nlohmann::json j;
     try {
-        j = nlohmann::json::parse(buf.data(), buf.data() + buf.size());
+        j = nlohmann::json::parse(text);
     } catch (const std::exception& e) {
         outError = std::string(".nfx json parse failed: ") + e.what();
         return false;
@@ -14904,9 +14920,8 @@ bool Particles::loadNfx(const char* path, std::string& outError) {
 
     params_ = p;
     nfxActive_ = true;
-    nfxName_ = path;
-    const std::size_t slash = nfxName_.find_last_of("/\\");
-    if (slash != std::string::npos) nfxName_ = nfxName_.substr(slash + 1);
+    // nfxName_ 不动：parseNfxJson_ 无路径语义（loadNfx 事后按 path 设，
+    // setParamsNfxJson 保持当前名——编辑器调参不改名）。
 
     // 模拟状态归零重启：粒子时间线从加载帧出发（spawnSeq=0 → pcg 流确定性重启）。
     pool_.clear();
@@ -14915,6 +14930,76 @@ bool Particles::loadNfx(const char* path, std::string& outError) {
     spawnAccum_ = 0.0f;
     spawnSeq_ = 0;
     rateSeq_ = 0;   // M-PT4 E1：rate 采样序列随时间线归零
+    return true;
+}
+
+// M-TOOL1：当前 Params → NFX1 JSON 文本（编辑器 getState/saveNfx 数据源）。
+// 与 loadNfx 读取面镜像：可选段（ang/sizeYRange/colorCurve/flipbook）仅启用
+// 时写出；颜色 0..255 浮点（loadNfx get<float> 全兼容，round-trip 不经 int
+// 截断丢精度）；texture 空 = JSON null（M-PT1 转换器口径）。
+std::string Particles::paramsNfxJson() const {
+    nlohmann::json j;
+    j["magic"]  = "NFX1";
+    j["source"] = "nl editor (M-TOOL1 RPC)";
+    auto& e = j["emitter"];
+    e["rate"]  = {params_.rateMin, params_.rateMin + params_.rateSpan};
+    e["life"]  = {params_.lifeMin, params_.lifeMin + params_.lifeSpan};
+    e["spawnPoint"]   = {params_.spawn[0],  params_.spawn[1],  params_.spawn[2]};
+    e["velocityMin"]  = {params_.velMin[0], params_.velMin[1], params_.velMin[2]};
+    e["velocityMax"]  = {params_.velMax[0], params_.velMax[1], params_.velMax[2]};
+    e["accel"]        = {params_.accel[0],  params_.accel[1],  params_.accel[2]};
+    // loadNfx 侧 ang/angVel 成对出现（有任一必须两者齐），序列化同口径成对。
+    if (params_.angMin != 0.0f || params_.angSpan > 0.0f ||
+        params_.angVelMin != 0.0f || params_.angVelSpan > 0.0f) {
+        e["ang"]    = {params_.angMin,    params_.angMin + params_.angSpan};
+        e["angVel"] = {params_.angVelMin, params_.angVelMin + params_.angVelSpan};
+    }
+    auto& r = j["render"];
+    r["blend"] = params_.additive ? "additive" : "alpha";
+    for (int c = 0; c < 4; ++c) {
+        r["colorStart"].push_back(params_.colorStart[c] * 255.0f);
+        r["colorEnd"].push_back(params_.colorEnd[c] * 255.0f);
+    }
+    r["size"] = {params_.sizeMin,
+                 params_.sizeYRangeEnabled ? params_.sizeMin
+                                           : params_.sizeMin * params_.ratioY};
+    if (params_.sizeYRangeEnabled)
+        r["sizeYRange"] = {params_.sizeYAbsMin, params_.sizeYAbsMin + params_.sizeYAbsSpan};
+    if (params_.colorCurve.enabled) {
+        auto& cc = r["colorCurve"];
+        for (const auto& k : params_.colorCurve.colorKeys)
+            cc["colorKeys"].push_back({k[0], k[1] * 255.0f, k[2] * 255.0f, k[3] * 255.0f});
+        for (const auto& k : params_.colorCurve.alphaKeys)
+            cc["alphaKeys"].push_back({k[0], k[1] * 255.0f});
+    }
+    r["fadeIn"]  = params_.fadeIn;
+    r["fadeOut"] = params_.fadeOut;
+    if (params_.flipbook.enabled) {
+        auto& fb = r["flipbook"];
+        fb["frameLength"] = params_.flipbook.frameLength;
+        fb["countX"] = params_.flipbook.countX;
+        fb["countY"] = params_.flipbook.countY;
+        fb["loop"]   = params_.flipbook.loopType;
+        fb["offset"] = {params_.flipbook.offsetU, params_.flipbook.offsetV};
+        fb["cell"]   = {params_.flipbook.cellW,   params_.flipbook.cellH};
+    }
+    if (textureBasename_.empty()) r["texture"] = nullptr;
+    else                          r["texture"] = textureBasename_;
+    return j.dump(2);
+}
+
+// M-TOOL1：序列化当前参数写盘（编辑器 Save 按钮）。
+bool Particles::saveNfx(const char* path, std::string& outError) const {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        outError = std::string("cannot write .nfx: ") + path;
+        return false;
+    }
+    f << paramsNfxJson();
+    if (!f.good()) {
+        outError = std::string("write failed: ") + path;
+        return false;
+    }
     return true;
 }
 
@@ -14950,6 +15035,21 @@ void Particles::shutdown() {
     spawnAccum_ = 0.0f;
     spawnSeq_   = 0;
     rateSeq_    = 0;   // M-PT4 E1：rate 采样序列同步归零
+}
+
+// M-TOOL1：编辑器 getState 数据源（状态 + NFX1 doc 一体 JSON）。
+// doc 包在 "nfx" 键下（setParams 只回传该子对象），状态键平级。
+std::string Scene::particlesStateJson() const {
+    nlohmann::json j;
+    try {
+        j["nfx"] = nlohmann::json::parse(particles_.paramsNfxJson());
+    } catch (...) {
+        j["nfx"] = nlohmann::json::object();   // 自产文本，理论到不了；兜底空 doc
+    }
+    j["active"] = particles_.nfxActive() ? 1 : 0;
+    j["name"]   = particles_.nfxName();
+    j["alive"]  = static_cast<int>(particles_.aliveCount());
+    return j.dump();
 }
 
 void Scene::drawParticles(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,

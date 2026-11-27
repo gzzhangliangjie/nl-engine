@@ -257,6 +257,17 @@ public:
     const std::string& textureBasename() const { return textureBasename_; }   // M-EFF1.2
     const std::string& nfxName() const { return nfxName_; }
 
+    // ---- M-TOOL1：编辑器调参 RPC 三件套（与 loadNfx 同一 NFX1 解析路径）----
+    // JSON 文本 → Params（不复带文件路径语义；nfxName_ 保持不变）。成功后
+    // 模拟状态归零重启（与 loadNfx 同口径：spawnSeq=0 确定性流重新出发）。
+    bool setParamsNfxJson(const char* jsonText, std::string& outError);
+    // 当前 Params（含 texture basename）→ NFX1 JSON 文本。可选段（ang/sizeYRange/
+    // colorCurve/flipbook）仅启用时写出；颜色按 .nfx 口径 0..255 浮点。round-trip
+    // 保真：getState→setParams→getState 逐字段等值（float 精度内）。
+    std::string paramsNfxJson() const;
+    // 序列化当前参数写盘（编辑器 Save 按钮）。
+    bool saveNfx(const char* path, std::string& outError) const;
+
     // M-PT2：nfx 贴图惰性建（textureDirty_ 门控；读 assets/efx/textures/<basename>
     // → stbi 解码 RGBA → RGBA8_UNORM。失败返回 false，调用方回退软圆盘）。
     // M-EFF1.2 起提升 public：热重载通道（Scene::hotReloadTexture）重跑本函数
@@ -267,6 +278,10 @@ private:
     // CPU 固定步长模拟（喷泉发射器：发射率/初速锥/重力/寿命曲线全部常数，
     // RNG = pcg(序列号) 确定性流——run-to-run 与跨后端逐位一致）。
     void step(float dt);
+
+    // M-TOOL1：NFX1 JSON 文本 → Params 折算 + 状态重启（loadNfx/
+    // setParamsNfxJson 共用体；不含文件读取与 nfxName_ 路径语义）。
+    bool parseNfxJson_(const char* text, std::string& outError);
 
     static constexpr std::uint32_t kMaxParticles = 4096;
 
@@ -948,6 +963,16 @@ public:
     }
     bool particlesNfxActive() const { return particles_.nfxActive(); }
     const std::string& particlesNfxName() const { return particles_.nfxName(); }
+    // M-TOOL1：编辑器调参 RPC 三件套（转发 Particles；见彼处注释）。
+    bool particlesSetParamsJson(const char* jsonText, std::string& outError) {
+        return particles_.setParamsNfxJson(jsonText, outError);
+    }
+    // 状态+文档一体：{"active":..,"name":..,"alive":..,"nfx":{NFX1 doc}}。
+    // setParams 只吃其中 nfx 子对象（纯 NFX1 doc）。实现在 scene.cpp。
+    std::string particlesStateJson() const;
+    bool particlesSaveNfx(const char* path, std::string& outError) const {
+        return particles_.saveNfx(path, outError);
+    }
     // M-TR0：draw call 计数（K1）。只统计 Scene::draw 主路径里提交的图形 draw，
     // 含 initCluster 单批兜底；不含 compute dispatch 与 ImGui UI。
     void noteDraw() { ++drawCalls_; }

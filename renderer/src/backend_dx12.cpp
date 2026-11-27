@@ -431,6 +431,20 @@ public:
     bool loadParticlesNfx(const char* path, std::string& outError) override {
         return scene_.loadParticlesNfx(path, outError);
     }
+
+    // M-TOOL1：编辑器粒子调参 RPC 三件套（转发 scene_；NFX1 JSON 文本口径）。
+    bool particlesSetParamsJson(const char* jsonText, std::string& outError) override {
+        return scene_.particlesSetParamsJson(jsonText, outError);
+    }
+    bool particlesGetStateJson(std::string& outJson, std::string& outError) override {
+        (void)outError;   // 序列化恒成功（params_ 为值语义，无失败路径）
+        outJson = scene_.particlesStateJson();
+        return true;
+    }
+    bool particlesSaveNfx(const char* path, std::string& outError) override {
+        return scene_.particlesSaveNfx(path, outError);
+    }
+
     // M10.3：--compare 参考图加载（转发 scene_.loadCompareImage）。
     bool loadCompareImage(const char* path, std::string& outError) override {
         return scene_.loadCompareImage(path, outError);

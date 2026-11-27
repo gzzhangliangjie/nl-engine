@@ -619,6 +619,33 @@ bool Renderer::loadParticlesNfx(const char* path) {
     return true;
 }
 
+// M-TOOL1：编辑器粒子调参 RPC 三件套（转发 backend；失败原因进 lastError()）。
+bool Renderer::particlesSetParamsJson(const char* jsonText) {
+    if (!impl_->backend) return false;
+    std::string err;
+    if (!impl_->backend->particlesSetParamsJson(jsonText, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
+bool Renderer::particlesGetStateJson(std::string& outJson) const {
+    if (!impl_->backend) return false;
+    std::string err;
+    return impl_->backend->particlesGetStateJson(outJson, err);
+}
+
+bool Renderer::particlesSaveNfx(const char* path) {
+    if (!impl_->backend) return false;
+    std::string err;
+    if (!impl_->backend->particlesSaveNfx(path, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
 // M10.3：--compare 参考图加载端（Q14-2）。转发 backend 的 scene_.loadCompareImage；
 // 失败原因进 lastError()，画面保持全 live。
 bool Renderer::loadCompareImage(const char* path) {
