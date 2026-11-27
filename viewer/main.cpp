@@ -3960,8 +3960,27 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     float camDist = o.distance;
     if (o.mode == nl::core::ViewMode::Skin && !o.distSet) {
         camDist = std::max(camDist, renderer->info().skinRadius * 2.4f);
+    } else if (o.mode == nl::core::ViewMode::Normal && !o.distSet) {
+        // M-REF0 挂账回收：glb assetSphere 自适应取景（Scene::init 填球心/半径，
+        // 后端 create 时拷进 info）。与 runScene/skin 同 2.4 系数；max() 兜底：
+        // 小球资产（Suzanne r≈1.3 → 3.1 < 4.2）维持既有缺省取景。仅 Normal 模式
+        // 生效——cluster/dag/rt 等 .nmesh 模式的 assetSphere 口径未拍板，显式
+        // --dist 用例（现网全部 glb 基线卡）逐位零漂。
+        const float* sph = renderer->info().assetSphere;
+        if (sph[3] > 0.0f) camDist = std::max(camDist, sph[3] * 2.4f);
     }
     camera.setOrbit(o.yawDeg, o.pitchDeg, camDist);
+    // M-REF0 挂账回收：轨道 pivot 落 asset 球心 XZ（模型不在原点时盯原点永远
+    // 取不到景，ToyCar 类资产即此坑）。仅 Normal 无 --dist 无 --pivot 时生效，
+    // 球心在原点附近（|x|,|z| ≤ 1e-4）不触发——缺省行为逐位兼容。
+    if (o.mode == nl::core::ViewMode::Normal && !o.distSet && !o.pivotSet) {
+        const float* sph = renderer->info().assetSphere;
+        if (sph[3] > 0.0f &&
+            (std::fabs(sph[0]) > 1e-4f || std::fabs(sph[2]) > 1e-4f)) {
+            camera.setPivot(sph[0], sph[2]);
+            nl::core::log::infoCh("viewer", "orbit pivot(auto): ", sph[0], ", ", sph[2]);
+        }
+    }
     // M-NG1 跟进：--pivot x,z（nmesh 局部空间）把轨道中心挪到建成区。
     if (o.pivotSet) {
         camera.setPivot(o.pivotX, o.pivotZ);

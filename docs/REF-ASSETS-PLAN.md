@@ -68,15 +68,23 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 - `modules/test-framework/gen_ref_cases.py` 已落：扫 thirdparty 模型 → glb 拷
   assets/models/ → 生成 `ref-m0` 版本卡（qualitative 卡）+ `example/ref-m0/run.bat`，
   幂等可重跑；取景表 CAM 经三轮探针人工核验（960x540, --frames 8, --no-hud）。
-- **v1 入卡 8 模型**：MetalRoughSpheres / AlphaBlendModeTest / MultiUVTest /
-  NormalTangentTest / NormalTangentMirrorTest / SpecularTest /
-  TransmissionRoughnessTest / AnisotropyBarnLamp。
-- **引擎能力挂账 5 模型**（gen 脚本 EXCLUDE 表留原因，能力落地即入卡）：
-  ① 无 base color texture 硬闸（renderer/src/scene.cpp:231 拒绝 init）——
-  GlamVelvetSofa / AttenuationTest / ClearCoatCarPaint / IridescenceSuzanne，
-  需「白模兜底 = baseColorFactor × 1x1 白纹理」能力；② ToyCar 场景自带巨型
-  背景板且车不在原点，轨道相机（围原点）取不到景，需「--model 目标点/
-  包围盒自适应取景」能力。
+- **v2 全量入卡 13 模型**（2026-11-27 挂账回收）：
+  v1 八模型 + GlamVelvetSofa / AttenuationTest / ClearCoatCarPaint /
+  IridescenceSuzanne / ToyCar。
+- **引擎能力落地（2026-11-27，原挂账两项回收）**：
+  ① 白模兜底——`renderer/src/scene.cpp` 拆「无 base color texture 拒 init」
+  硬闸；per-prim 建纹段既有 1×1 白 dummy 路径接管（shader 色 =
+  baseColorFactor × 白纹理，factor 恒被 mesh_io 提取）。
+  ② assetSphere 自适应取景——`Scene::init()`（glb 路径）按烘好变换的顶点
+  bbox 填 `assetSphere_`（球心+半径）；`viewer/main.cpp` runNormal 在
+  Normal 模式且未显式 `--dist` 时 dist = 半径×2.4、pivot 落球心 XZ（球心
+  近原点不触发）。显式参数用例（现网全部历史卡）逐位零漂；cluster/dag/rt
+  等 .nmesh 模式的 assetSphere 口径不动。
+  定性退化（sheen/attenuation/clearcoat/iridescence 扩展未实现，白模呈现）
+  在 gen_ref_cases.py CAM 表 gap 字段记录。
+- **新挂账（探针发现）**：ClearCoatCarPaint 只渲 1/9 球——该 glb 用多节点
+  引用同一 mesh 的实例化布局，`loadGltfScene` 未展开多节点实例（与白模/取景
+  无关，属场景图实例化缺口）。
 - regression qual 档已实现（`validation:"qualitative"` + `refImage` 字段，
   PASS 判定 = exit/expectLog/deviceErrors/PNG 非空，不进字节 diff）。
 

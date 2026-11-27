@@ -25,13 +25,17 @@
   - DamagedHelmet（贴图 CC-BY-NC）按硬闸排除，勿收。
 
 
-## 入卡状态（2026-11-27，M-REF0 v1）
+## 入卡状态（2026-11-27，M-REF0 v2 全量入卡）
 
-- 已入卡 8：MetalRoughSpheres / AlphaBlendModeTest / MultiUVTest /
+- v1 入卡 8：MetalRoughSpheres / AlphaBlendModeTest / MultiUVTest /
   NormalTangentTest / NormalTangentMirrorTest / SpecularTest /
   TransmissionRoughnessTest / AnisotropyBarnLamp（cases.json `ref-m0`）。
-- 挂账 5：GlamVelvetSofa / AttenuationTest / ClearCoatCarPaint /
-  IridescenceSuzanne（引擎无 base color texture 硬闸——白模兜底能力待拍板）、
-  ToyCar（巨型背景板 + 车不在原点，轨道相机取景能力待拍板）。
+- v2 解禁 5（2026-11-27 引擎能力落地，全部 13 模型入卡）：
+  GlamVelvetSofa / AttenuationTest / ClearCoatCarPaint / IridescenceSuzanne
+  （白模兜底：无 base color texture 走 baseColorFactor × 1×1 白纹理，
+  `renderer/src/scene.cpp` 硬闸已拆）+ ToyCar（assetSphere 自适应取景：
+  球心 pivot + 球径 dist，`viewer/main.cpp` runNormal Normal 无 --dist 生效）。
+  定性退化（sheen/attenuation/clearcoat/iridescence 扩展引擎未实现）在
+  CAM 表 gap 字段与卡 note 记录。
   详见 `docs/REF-ASSETS-PLAN.md` M-REF0 节与 `modules/test-framework/gen_ref_cases.py`
-  EXCLUDE 表。
+  CAM 表。

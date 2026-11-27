@@ -37,25 +37,22 @@ RUN_BAT = ROOT / "example" / "ref-m0" / "run.bat"
 
 VERSION_ID = "ref-m0"
 
-# 引擎侧硬闸（renderer/src/scene.cpp:231）：glb 无 base color texture 直接拒绝
-# init。下列模型为无贴图扩展测试资产（KHR sheen/transmission/clearcoat/
-# iridescence 均依赖无贴图 baseColorFactor）——挂账等「白模兜底」能力拍板，
-# 兜底落地后从本表移除即可入卡。
-EXCLUDE_NO_BASECOLOR = {
-    "GlamVelvetSofa", "AttenuationTest", "ClearCoatCarPaint", "IridescenceSuzanne",
-}
-# ToyCar：场景自带巨型背景板（绿/白/红大平面包住轨道原点），车不在原点——
-# 轨道相机（--yaw/--pitch/--dist 围原点）拿不到车。挂账等「--model 目标点/
-# 包围盒自适应取景」能力拍板（r2~r5 探针 dist5/14/25/30/40/100 全被背景板挡）。
-EXCLUDE_FRAMING = {"ToyCar"}
+# 能力已落地（2026-11-27 白模兜底 + assetSphere 自适应取景，见 renderer/src/scene.cpp
+# 与 viewer/main.cpp runNormal）：无贴图模型不再拒 init；dist=None 的卡省略 --dist，
+# viewer 按 glb 包围球自动取景（pivot 落球心 XZ）。历史排除表随能力退役。
+# ToyCar 曾因「场景自带巨型背景板 + 车不在原点」被 EXCLUDE_FRAMING 挂账——
+# 自适应取景（球心 pivot + 球径 dist）落地后解禁，dist=None 交给引擎。
+EXCLUDE: set[str] = set()
 
 # ---- 每模型取景表（人工核验后固化；yaw/pitch 度，dist 引擎轨道相机距离）----
+# dist=None = 不写 --dist，viewer 按 assetSphere 自适应取景（2026-11-27 能力）。
 # note 写「考什么」；gap 写引擎已知不支持的外部特性（定性对照时的预期差异）。
 CAM = {
     "MetalRoughSpheres":          {"yaw": 12, "pitch": 22, "dist": 16.0,
         "tests": "金属度/粗糙度 5x5 参数网格（PBR 基础全谱）"},
-    "ToyCar":                     {"yaw": 28, "pitch": 12, "dist": 14.0,
-        "tests": "clearcoat + 复杂贴图装配（车漆/玻璃/橡胶多材质）"},
+    "ToyCar":                     {"yaw": 28, "pitch": 12, "dist": None,
+        "tests": "clearcoat + 复杂贴图装配（车漆/玻璃/橡胶多材质）",
+        "gap": "场景含巨型背景板，自适应取景对全场景取球，车体占画面比例偏小"},
     "AlphaBlendModeTest":         {"yaw": 0, "pitch": 12, "dist": 6.0,
         "tests": "alpha OPAQUE/MASK/BLEND 三模式排序正确性"},
     "MultiUVTest":                {"yaw": 0, "pitch": 2, "dist": 6.0,
@@ -74,6 +71,18 @@ CAM = {
     "AnisotropyBarnLamp":         {"yaw": 20, "pitch": 5, "dist": 1.2,
         "tests": "KHR_materials_anisotropy 各向异性高光（真实灯具扫描资产）",
         "gap": "anisotropy 扩展引擎未实现"},
+    "GlamVelvetSofa":             {"yaw": 12, "pitch": 9, "dist": None,
+        "tests": "KHR_materials_sheen 织物光泽（无贴图 baseColorFactor 路径）",
+        "gap": "sheen 扩展引擎未实现，退化为 Lambert 底色"},
+    "AttenuationTest":            {"yaw": 12, "pitch": 9, "dist": None,
+        "tests": "KHR_materials_attenuation 距离衰减染色",
+        "gap": "attenuation 扩展引擎未实现，退化为不透明"},
+    "ClearCoatCarPaint":          {"yaw": 12, "pitch": 9, "dist": None,
+        "tests": "KHR_materials_clearcoat 清漆层（无贴图 baseColorFactor 路径）",
+        "gap": "clearcoat 扩展引擎未实现，退化为光滑 PBR"},
+    "IridescenceSuzanne":         {"yaw": 12, "pitch": 9, "dist": None,
+        "tests": "KHR_materials_iridescence 薄膜干涉（无贴图 baseColorFactor 路径）",
+        "gap": "iridescence 扩展引擎未实现，退化为纯色 PBR"},
 }
 LICENSE_RE = re.compile(r"\b(CC0|CC-BY(?:-[A-Z0-9]+)*(?:[- ]4\.0|[- ]3\.0)?)\b", re.I)
 
@@ -105,13 +114,8 @@ def collect() -> list[dict]:
         if not glbs:
             continue  # EnvironmentTest 等多文件 glTF：无 glb，VENDOR.md 已注明
         name = d.name
-        if name in EXCLUDE_NO_BASECOLOR:
-            print(f"[gen] skip {name}: 无 base color texture（引擎白模兜底挂账，见 EXCLUDE_NO_BASECOLOR）",
-                  file=sys.stderr)
-            continue
-        if name in EXCLUDE_FRAMING:
-            print(f"[gen] skip {name}: 场景布局超出轨道相机取景能力（挂账，见 EXCLUDE_FRAMING）",
-                  file=sys.stderr)
+        if name in EXCLUDE:
+            print(f"[gen] skip {name}: 在排除表（见 EXCLUDE）", file=sys.stderr)
             continue
         if name not in CAM:
             print(f"[gen] skip {name}: 不在取景表 CAM（补表后重跑）", file=sys.stderr)
@@ -141,10 +145,10 @@ def case_card(m: dict) -> dict:
     cid = m["name"].lower().replace("_", "-")
     args = ["--screenshot", "{out}", "--frames", "8", "--no-hud",
             "--size", "960x540",
-            "--yaw", str(m["yaw"]), "--pitch", str(m["pitch"]),
-            "--dist", str(m["dist"]),
-            "--cull", "back",
-            "--model", m["glb_src"].name]
+            "--yaw", str(m["yaw"]), "--pitch", str(m["pitch"])]
+    if m["dist"] is not None:
+        args += ["--dist", str(m["dist"])]
+    args += ["--cull", "back", "--model", m["glb_src"].name]
     card = {
         "id": cid,
         "name": f"{m['name']}（{m['tests']}）",

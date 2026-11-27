@@ -227,9 +227,13 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         }
     }
     const nl::core::PrimitiveMesh& prim0 = meshData.meshes[0];
-    if (!prim0.hasBaseColor) {
-        outError = modelFile + std::string(" has no base color texture"); return false;
-    }
+    // 白模兜底（M-REF0 挂账回收）：无 base color texture 不再拒 init。per-prim
+    // 建纹/上传段已对缺贴图 prim 走 1×1 白 dummy（shader 采样值×baseColorFactor，
+    // factor 来自材质声明），行为与 --scene 管线的无贴图路径同语义。
+    bool anyBaseColor = false;
+    for (const auto& p : meshData.meshes) anyBaseColor = anyBaseColor || p.hasBaseColor;
+    if (!anyBaseColor)
+        nl::core::log::debugCh("scene", modelFile, ": no base color texture, white dummy fallback");
     size_t vertexCount = 0;
     std::uint32_t totalIndexCount = 0;
     for (const auto& p : meshData.meshes) {
@@ -262,6 +266,31 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     indexCount_ = totalIndexCount;
     const auto texWidth = prim0.texWidth;
     const auto texHeight = prim0.texHeight;
+
+    // M-REF0 挂账回收：glb assetSphere 自适应取景。顶点已烘节点变换（mesh_io
+    // 场景图遍历），bbox 中心/半径填 assetSphere_ —— viewer Normal 无 --dist 时
+    // 按球半径取景、pivot 落球心 XZ（与 cluster/dag/ECS 路径同字段同口径）。
+    // 恒填（历史 normal 用例全带显式 --dist，不受影响；只有无 --dist 的新资产吃到）。
+    {
+        float mn[3] = { 0, 0, 0 }, mx[3] = { 0, 0, 0 };
+        bool any = false;
+        for (const auto& v : vertices) {
+            if (!any) { mn[0] = mx[0] = v.px; mn[1] = mx[1] = v.py; mn[2] = mx[2] = v.pz; any = true; continue; }
+            mn[0] = std::min(mn[0], v.px); mx[0] = std::max(mx[0], v.px);
+            mn[1] = std::min(mn[1], v.py); mx[1] = std::max(mx[1], v.py);
+            mn[2] = std::min(mn[2], v.pz); mx[2] = std::max(mx[2], v.pz);
+        }
+        if (any) {
+            const float cx = (mn[0] + mx[0]) * 0.5f;
+            const float cy = (mn[1] + mx[1]) * 0.5f;
+            const float cz = (mn[2] + mx[2]) * 0.5f;
+            const float dx = mx[0] - mn[0], dy = mx[1] - mn[1], dz = mx[2] - mn[2];
+            assetSphere_[0] = cx;
+            assetSphere_[1] = cy;
+            assetSphere_[2] = cz;
+            assetSphere_[3] = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
 
     // ---- 3. 建 GPU 资源（debug 名带模型名，RenderDoc / validation 里分得清）----
     const std::string vbName = std::string(modelFile) + "VB";
