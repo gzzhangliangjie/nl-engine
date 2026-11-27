@@ -15,3 +15,12 @@
   「画面对不对肉眼难辨」类的 GI 数值闸。
 - **边界**：我们 tonemap 与参考渲染器不同，对照为定性并排 + 局部指标，
   不逐像素相等。
+
+
+## 入卡状态（2026-11-27，M-REF1）
+
+- 已入卡：`ref-c0/cornell-box`（cases.json），纯数据 ECS 场景
+  `example/ref-c0/cornell.scene` 程序化重建（Cube.glb tint + 12 点光网格近似
+  面光），几何/颜色取自 scene/ 下权威文本；refImage = reference/cornell-box.png。
+- 挂账：rect 面光参数旗标化后换 LTC 单灯；GI 弹射落地后色渗可对照。
+  详见 `docs/REF-ASSETS-PLAN.md` M-REF1 节。

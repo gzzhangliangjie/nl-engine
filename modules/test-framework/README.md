@@ -16,7 +16,8 @@
 | `cases.json` | 用例登记表（唯一数据源，179 版本卡） | `example/cases.json` |
 | `showcase/{app.js,index.html,style.css,start.bat}` | 展示台前端/启动器 | `tools/showcase/` |
 | `check-bat-encoding.py` | bat 编码门禁（UTF-8 无 BOM + CRLF，回归事前检查） | `tools/check-bat-encoding.py` |
-| `gen_ref_cases.py`（M-REF0~2 待落） | 从 assets/thirdparty 生成外部基线用例卡 | — |
+| `gen_ref_cases.py` | Khronos glTF 套件用例卡生成（ref-m0） | — |
+| `gen_cornell_case.py` | Cornell Box 用例卡生成（ref-c0，Cube.glb+场景 JSON 程序化） | — |
 
 ## 路径约定（迁移后）
 

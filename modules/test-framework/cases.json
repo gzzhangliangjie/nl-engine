@@ -17460,6 +17460,57 @@
      "script": "example/ref-m0/run.bat transmissionroughnesstest"
     }
    ]
+  },
+  {
+   "id": "ref-c0",
+   "label": "M-REF1",
+   "name": "外部基线定性对照（Cornell Box，纯数据 ECS 场景）",
+   "tag": "ref-c0",
+   "date": "2026-11-27",
+   "summary": "M-REF1：Cornell Box 接卡。房间 2x2x2 + 左红右绿墙 + 双块 + 顶面光，几何/颜色取自 assets/thirdparty/cornell-box/scene（CC0 权威文本 bbox 提取）；实现为纯数据 ECS 场景（Cube.glb 实体 tint 着色，零引擎改动）+ 12 点光网格近似面光（LightComponent JSON 仅 type 0/1，rect 面光旗标参数硬编码不适用该尺度——rect 参数旗标化挂账）。qualitative 卡：validation=qualitative + refImage 指 bitterli CC0 参考渲染，regression qual 档。",
+   "acceptance": [
+    "Cube.glb 就位 assets/models/（生成器幂等可重建）",
+    "双后端拍摄成功、deviceErrors=0、PNG 非空（regression qual 档全 PASS）",
+    "refImage 文件存在；构造对渲染图人工核验（红绿墙/双块/光斑可见）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "cornell-box",
+     "name": "Cornell Box（GI/软影/色渗定性对照：左红右绿墙 + 顶面光 + 双块）",
+     "kind": "pair",
+     "validation": "qualitative",
+     "baselineSource": "bitterli-resources (CC0)",
+     "license": "CC0",
+     "refImage": "assets/thirdparty/cornell-box/reference/cornell-box.png",
+     "note": "外部权威基线定性对照：bitterli CC0 参考渲染（Tungsten 路径追踪收敛图；zip 内另带同场景多渲染器参考）。引擎侧为直射光点阵近似面光（12 点光网格），无 GI 间接弹射时色渗弱于参考属已知差异；构造/颜色/机位取自 assets/thirdparty/cornell-box/scene 权威文本。不进字节 diff。",
+     "baselines": {},
+     "args": [
+      "--scene",
+      "{root}/example/ref-c0/cornell.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "0",
+      "--pitch",
+      "0",
+      "--dist",
+      "6.9",
+      "--console-exec",
+      "cam.fov 20"
+     ],
+     "command": "viewer.exe --scene {root}/example/ref-c0/cornell.scene --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 0 --pitch 0 --dist 6.9 --console-exec cam.fov 20",
+     "script": "example/ref-c0/run.bat cornell-box"
+    }
+   ]
   }
  ]
 }

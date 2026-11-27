@@ -45,6 +45,24 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 - example 接卡时按惯例：穿插项**不 bump kStage**，新卡由
   `run.bat verify` + `regression.py --only` 双重机械校验。
 
+## M-REF1 落地状态（2026-11-27）
+
+- `modules/test-framework/gen_cornell_case.py` 已落：程序化生成 Cube.glb（单位
+  立方体，无贴图走 scene 管线兜底）+ `example/ref-c0/cornell.scene`（纯数据
+  ECS 场景，零引擎改动）+ run.bat + cases.json 卡，幂等可重跑。
+- 几何/颜色取自 `assets/thirdparty/cornell-box/scene` 权威文本（pbrt-v4 顶点
+  bbox 提取）：房间 2x2x2、左墙红 (0.63,0.065,0.05)、右墙绿 (0.14,0.45,0.091)、
+  短箱 0.75x0.6、高箱 1.2 高、顶面光 0.47x0.38 @ y=1.98；房间整体下移 1 使
+  原点=房间中心（轨道相机 pitch 0 = 参考机位水平视线），`--console-exec
+  "cam.fov 20"` 对齐参考 19.5° 视场。
+- **面光近似**：LightComponent JSON 仅 type 0/1，`--rect-light` 参数硬编码
+  （y=4、2x2 面）不适用 2 米房间 → 12 点光网格（3x4）近似，暖白 17:12:4。
+  **挂账**：rect 面光参数旗标化（--rect-light-pos/half/intensity）后可换真
+  LTC 面光单灯。
+- **已知差异**（卡 note 记录）：引擎直射光链无 GI 弹射，块体正面/角落色渗弱于
+  参考路径追踪图；双后端画面一致。
+- 验证：`--only ref-c0` 双后端 2/2 qual PASS + server --check。
+
 ## M-REF0 落地状态（2026-11-27）
 
 - `modules/test-framework/gen_ref_cases.py` 已落：扫 thirdparty 模型 → glb 拷
