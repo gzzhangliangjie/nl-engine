@@ -923,6 +923,13 @@ public:
     // resize 重建 depth_ 后须重调（内部置空 hdrSceneFb_ 触发整组重建）。
     void setSharedDepth(nvrhi::ITexture* depth);
 
+    // M-TOOL0（2026-11-27）：--compare/--ktx2 贴片链的 device 注入。normal/RG
+    // 缺省模式不走 initRt/initProbe（probeDevice_/rtDevice_ 皆空），compare
+    // 贴片懒建拿不到 device 静默不画 → 后端 init 段统一注入（存 probeDevice_，
+    // 即 drawCompareImage 的 `probeDevice_ ? : rtDevice_` 回退链首位；probe 链
+    // 随后设同值无冲突）。
+    void setCompareDevice(nvrhi::IDevice* dev) { probeDevice_ = dev; }
+
     // M-P3：物理调试线框叠加层绘制入口。后端在 scene_.draw 之后、HUD 之前调用。
     // 仅当 params.debugLines 且数据非空才绘制（缺省零开销）。
     void drawDebugLines(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
@@ -1821,6 +1828,11 @@ private:
     nvrhi::BindingLayoutHandle   compareLayout_;             // t0 SRV + s0 sampler
     nvrhi::BindingSetHandle      compareSet_;
     bool                         compareFailed_ = false;     // 懒建失败只报一次
+    // M-TOOL0 修复（2026-11-27）：device 惰性化后（normal 模式首帧才建），
+    // load 段 createTexture 会撞 device not ready → 纹理创建也懒建：load 只
+    // 存 CPU 侧 desc（格式/尺寸/像素/rowPitch），首帧 drawCompareImage 里建。
+    bool                         compareTexPendingCreate_ = false;
+    nvrhi::Format                compareFormat_ = nvrhi::Format::RGBA8_UNORM;
     bool                         comparePendingUpload_ = false; // 建纹无 cmd list → 帧内
                                                             //  writeTexture+setTextureState
                                                             //  同列表（0x87d 第一坑同款纪律）

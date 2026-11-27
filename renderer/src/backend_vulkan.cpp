@@ -178,6 +178,8 @@ public:
             sceneOk = scene_.init(nvrhiDevice_, "spv", "main", "main", modelFile, outError);
         ;
         if (!sceneOk) return false;
+        // M-TOOL0：compare 贴片链 device 注入（同 backend_dx12 注释）。
+        scene_.setCompareDevice(nvrhiDevice_);
         if (!hud_.init(nvrhiDevice_, "spv", "main", "main", outError)) return false;
         // M-UI0：RmlUi 层（--rmlui-demo 才建 context / 字体 / demo 文档；缺省关 =
         // 零开销零扰动，rmlLoadDocument 走空实现回失败码）。

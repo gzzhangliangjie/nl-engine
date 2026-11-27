@@ -1,0 +1,5 @@
+usage:
+  bake-bc7 <in.png|in.tga> <out.ktx2> [--linear] [--mips N]
+    default: sRGB (vkFormat 146); --linear = BC7_UNORM (145)
+    --mips N: mip count 1..32 (default: full chain)
+  bake-bc7 selftest

@@ -4935,32 +4935,16 @@ bool Scene::loadCompareImage(const char* path, std::string& outError) {
         outError = std::string("compare: stbi_load failed for ") + path;
         return false;
     }
-    nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
-    if (!dev) {
-        stbi_image_free(pixels);
-        outError = "compare: device not ready";
-        return false;
-    }
-    nvrhi::TextureDesc td;
-    td.width  = static_cast<std::uint32_t>(w);
-    td.height = static_cast<std::uint32_t>(h);
-    td.format = nvrhi::Format::RGBA8_UNORM;
-    // 建纹时无 cmd list → initialState=CopyDest，首帧 drawCompareImage 里
-    // writeTexture + setTextureState(SRV) 同列表转换（M-PT2 粒子贴图同款两段式，
-    // 0x87d 第一坑同源纪律：上传与状态转换不跨列表）。
-    td.initialState = nvrhi::ResourceStates::CopyDest;
-    td.keepInitialState = true;
-    td.debugName = "CompareRefImage";
-    compareTex_ = dev->createTexture(td);
-    if (!compareTex_) {
-        stbi_image_free(pixels);
-        outError = "compare: createTexture failed";
-        return false;
-    }
+    // M-TOOL0 修复（2026-11-27）：device 惰性化后（normal 模式首帧才有
+    // probeDevice_/rtDevice_）→ load 段一律不建纹，只存 CPU 侧 desc；纹理
+    // 统一推迟到首帧 drawCompareImage 懒建（与 PSO 懒建同纪律）。任何调用
+    // 时机（init 前后/热重载）语义一致，像素行为不变。
     const std::size_t bytes = static_cast<std::size_t>(w) * h * 4u;
+    compareFormat_ = nvrhi::Format::RGBA8_UNORM;
     comparePixels_.assign(pixels, pixels + bytes);
     stbi_image_free(pixels);
     comparePendingUpload_ = true;
+    compareTexPendingCreate_ = true;
     compareW_ = static_cast<std::uint32_t>(w);
     compareH_ = static_cast<std::uint32_t>(h);
     compareRowPitch_ = static_cast<std::size_t>(w) * 4u;
@@ -4975,25 +4959,15 @@ bool Scene::loadCompareImage(const char* path, std::string& outError) {
 bool Scene::loadKtx2Image(const char* path, std::string& outError) {
     nl::core::ktx2::Image img;
     if (!nl::core::ktx2::loadFile(path, img, outError)) return false;
-    nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
-    if (!dev) { outError = "ktx2: device not ready"; return false; }
-
-    nvrhi::TextureDesc td;
-    td.width  = img.width;
-    td.height = img.height;
-    td.format = img.srgb ? nvrhi::Format::BC7_UNORM_SRGB : nvrhi::Format::BC7_UNORM;
-    // 建纹时无 cmd list → initialState=CopyDest，首帧 drawCompareImage 里
-    // writeTexture + setTextureState(SRV) 同列表转换（compare PNG 同款纪律）。
-    td.initialState = nvrhi::ResourceStates::CopyDest;
-    td.keepInitialState = true;
-    td.debugName = "Ktx2CompareImage";
-    compareTex_ = dev->createTexture(td);
-    if (!compareTex_) { outError = "ktx2: createTexture failed for BC7"; return false; }
+    // M-TOOL0 修复（2026-11-27）：同 loadCompareImage——device 惰性化后 load
+    // 段一律不建纹，只存 CPU 侧 desc；纹理首帧 drawCompareImage 懒建。
+    compareFormat_ = img.srgb ? nvrhi::Format::BC7_UNORM_SRGB : nvrhi::Format::BC7_UNORM;
 
     // 单 level 足够验证端到端；多级 mip 的 case 当前 test card 不用，拒绝在
     // 解析层未做（>1 级仍可载），这里只上传 level 0，后续 M-RG1.x 扩逐级。
-    comparePixels_ = img.levels[0];
+    comparePixels_ = std::move(img.levels[0]);
     comparePendingUpload_ = true;
+    compareTexPendingCreate_ = true;
     compareW_ = img.width;
     compareH_ = img.height;
     compareRowPitch_ = static_cast<std::size_t>((img.width + 3u) / 4u) * 16u;
@@ -5007,6 +4981,28 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
     // probe 链只设 probeDevice_（rtDevice_ 是 rt/shadow/reference 链成员）——
     // 两条链都要能画 compare 贴片。
     nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
+    // M-TOOL0 修复：load 段 deferred 后纹理在此懒建（首帧 device 已就绪）。
+    if (compareTexPendingCreate_ && dev) {
+        nvrhi::TextureDesc td;
+        td.width  = compareW_;
+        td.height = compareH_;
+        td.format = compareFormat_;
+        // 建纹同列表后续 upload：initialState=CopyDest（0x87d 第一坑同款纪律：
+        // 上传与状态转换不跨列表）。
+        td.initialState = nvrhi::ResourceStates::CopyDest;
+        td.keepInitialState = true;
+        td.debugName = "CompareRefImage";
+        compareTex_ = dev->createTexture(td);
+        compareTexPendingCreate_ = false;
+        if (!compareTex_) {
+            nl::core::log::deviceError("compare", "deferred createTexture failed");
+            compareFailed_ = true;
+            comparePixels_.clear();
+            comparePixels_.shrink_to_fit();
+            comparePendingUpload_ = false;
+            return;
+        }
+    }
     if (!compareTex_ || !dev || !framebuffer || compareFailed_) return;
     // 首帧像素上传 + SRV 状态转换（同列表——M-PT2 同款纪律）。
     if (comparePendingUpload_) {

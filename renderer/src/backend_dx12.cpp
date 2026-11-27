@@ -232,6 +232,9 @@ public:
         else
             sceneOk = scene_.init(device_, "dxil", "vsMain", "psMain", modelFile, outError);
         if (!sceneOk) return false;
+        // M-TOOL0：compare 贴片链 device 注入（normal/RG 模式 probeDevice_ 恒空，
+        // --compare/--ktx2 懒建静默不画；probe 链随后设同值无冲突）。
+        scene_.setCompareDevice(device_);
         if (!hud_.init(device_, "dxil", "vsMain", "psMain", outError)) return false;
         // M-UI0：RmlUi 层（--rmlui-demo 才建 context / 字体 / demo 文档；缺省关 =
         // 零开销零扰动，rmlLoadDocument 走空实现回失败码）。
