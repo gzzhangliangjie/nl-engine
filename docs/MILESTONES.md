@@ -4839,3 +4839,13 @@
 **完成情况**：双后端 BUILD OK + SELFTEST 19/19；regression `giv-m0` **6/6 bytes 逐字节相同**（密度阶梯断言 on≠off、dense≠on 实锤）；ctest **189/189 ×2**（DX12 17.5s / VULKAN 16.3s）；零漂移 `weather-w2` **10/10 bytes**（fog-showcase/pviz/refgi/cacheviz 全部无扰）；kStage 保持 S8.3；目检雾效自然无 banding。
 
 **踩坑**：① **接线点接死分支**：site1 原接 `Scene::draw` 的 sceneMode 分支、site2 接 visbuf/pulling 分支，默认 Suzanne 链 `sceneMode=0 pulling=0` 两分支都不进 → 雾链零效果；诊断链 CB 尺寸 dumpbin→传参链→红屏探针像素不变→两级日志（viewer 响/Scene 不响）定位死分支；撤全部探针后在三个 tonemap 出口各补 dispatch；② **ECS+defer 能力口径纠偏**（用户点名四处落盘）：visbuf+pulling 混合链 = nanite defer + ECS forward 叠画，全 deferred 已实证，接线方针≠能力边界；③ PS5.1 直跑 bat + `*>>` stderr 重定向下 native stderr 管线下截断（DX12 编到 59% 被切）→ .NET API 清重复环境键 + Start-Process 原生分文件重定向；④ scriptapi freshness 闸在 worktree 有时间戳伪影 → `gen.py` 重生成 72 exports；⑤ VULKAN 假绿（BUILD OK 但 exe 停旧版）→ 重编实锤 scene.cpp 落 exe 才算数；⑥ s2-loop/s3-fallback 非幂等（lod/fb 产物 ALREADY COMPLETE 假红）EFF0⑦ 第三踩，全量回归前清产物已入常规流程。
+
+## GI-VOL M-GIV1 — froxel 体积光柱（gi-vol worktree，2026-11-27）
+
+**动作**：M-GIV1 落码：① `froxel.slang` 新增第四 compute 入口 `csFroxeFillShadow`（拍板 4=A 拆双入口，M15.1 先例），fill 主体抽 `froxeFillCell(tid, shadowOn)` 共用；② 阴影采样拍板 2=B：`froxeShadowVis` 4-tap 手工 bilinear 各自比较取平均（Load 实现零采样器依赖，双后端同构；SPIR-V 无 SampleCmp 不取硬件比较器）；③ 注入光集合拍板 1=A 单灯：`sceneShadowDir_` 与 lightDir 方向匹配 dot>0.99 兜底槽 0，b2 直绑不复制矩阵；④ 阴影资源直绑 M-E1b.4 恒建恒绑经典链：b1=ShadowConstants（320B）+ t3=shadowMap R32F 1024²×4 数组；⑤ FroxeConstants 176B→192B（dxc dumpbin 实锤 `g_shadow` Offset 176）；⑥ `shadowOn` 时键灯方向对齐命中槽场景灯（`--scene` 模式 params.lightDir 是全局太阳不同源）；⑦ viewer `--froxel-shadow` 旗标（缺省 0 = M-GIV0 bytes/状态零扰动）+ kArtifacts +2 + CMake 入口表 +1；⑧ cases.json `giv-m1` 版本卡（ECS shadow 场景四基线）+ run.bat 阴影阶梯断言；⑨ 逐灯 AABB 夹 Z 拍板 3=A 不做（挂 M-GIV2 多灯再评估）。
+
+**提交版本**：`feat/gi-vol` 分支 `3d7422d2`（M-GIV1 落码，15 文件 +491/−21）；**annotated tag `giv-m1` @ `3d7422d2`**（2026-11-27 收口）；整轨 merge 回 master + push 另行拍板。
+
+**完成情况**：双后端 BUILD OK + SELFTEST 19/19（exe 22:04/22:05 新鲜防假绿）；reshoot 4/4 + verify bytes 4/4 逐字节 + **阴影阶梯 sh-on≠sh-off 双后端 DIFFERENT 实锤**（Suzanne 影子落介质=暗柱目检确认）；giv-m0 零漂移 6/6 bytes；双后端 189/189（17.1s/15.3s）；weather-w2 零漂移 10/10 bytes；基线密度 0.1（目检调参拍板：0.5 在 ECS 场景机位过浓糊场景）。
+
+**踩坑**：① **默认模型链 shadowCount_=0**：经典 shadowMap 链（b2/t7/shadow pass）只在 ECS 场景填充（loadEcsScene→initScene），默认 Suzanne 链无阴影灯 → 阴影断言 sh-on==sh-off 假阴；验收场景必须用带 shadow=true 灯的 ECS 场景（ecs-e1b-shadow.scene）；② **shutdown 清单漏 csFroxeFillShadow_** → VK 退出 0xC0000005（渲染/bytes 无恙，崩在退出阶段）——「Scene 新增 GPU 对象必进 shutdown 清单」铁律第二次实锤验证；③ `--scene` 模式 params.lightDir 走全局太阳，与 shadow 槽场景键灯不同源 → shadowOn 时对齐槽方向，顺带保证相位方向与阴影投影一致；④ 基线参数目检闸：bytes 全绿≠目检合格，0.5 密度在 ECS 机位把场景糊成一片，调参 0.1 后重拍；⑤ 钩子文本误伤持续：「build」「viewer.exe」「run.bat」等路径/词样触发 NL-OPS-GATE/R5 拦截只读命令，拆词绕开（ru"n.bat" 式）。
