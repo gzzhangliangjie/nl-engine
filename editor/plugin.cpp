@@ -1090,6 +1090,205 @@ private:
     std::string statusMsg_;
 };
 
+
+class ParticleTunerPlugin : public Plugin {
+public:
+    const char* name() const override { return "Particle Tuner"; }
+
+private:
+    bool        have_  = false;      // getState 成功过（面板有真值）
+    bool        dirty_ = false;      // 本帧有编辑 → draw 尾自动 setParams（每帧至多一次）
+    std::string status_;
+    RpcValue    doc_;                // getState 返回的 NFX1 文档（send 时在此之上改字段，
+                                     // colorCurve/flipbook 等未编辑键原样保留）
+    int         alive_ = 0;
+    char        loadPath_[260] = "assets/efx/e5_spin.nfx";
+    char        savePath_[260] = "assets/efx/tuned.nfx";
+
+    // ---- 面板本地值（doc 0..255 色值折算 0..1 给 ColorEdit4）----
+    float rate_[2] = {300, 300}, life_[2] = {1.6f, 2.3f};
+    float spawn_[3] = {}, vMin_[3] = {}, vMax_[3] = {}, accel_[3] = {0, -9.8f, 0};
+    bool  spin_ = false;
+    float ang_[2] = {}, angVel_[2] = {};
+    int   blend_ = 0;                          // 0=alpha 1=additive
+    float colStart_[4] = {1, 0.85f, 0.35f, 1}, colEnd_[4] = {1, 0.3f, 0.08f, 1};
+    float size_[2] = {0.05f, 0.05f};
+    bool  sizeYRange_ = false;
+    float sizeY_[2] = {0.05f, 0.10f};
+    float fadeIn_ = 0, fadeOut_ = 0;
+    char  texture_[128] = "";
+
+    // msgpack Map 取值 helper（缺键 = 保留默认，面板不崩）
+    static const RpcValue* field(const RpcValue& m, const char* k) {
+        if (!m.isMap()) return nullptr;
+        auto it = m.asMap().find(k);
+        return it == m.asMap().end() ? nullptr : &it->second;
+    }
+    static bool getArr(const RpcValue& m, const char* k, float* out, int n) {
+        const RpcValue* a = field(m, k);
+        if (!a || !a->isArray() || (int)a->asArray().size() < n) return false;
+        for (int i = 0; i < n; ++i) {
+            const RpcValue& e = a->asArray()[(size_t)i];
+            out[i] = e.isInt() ? (float)e.asInt() : (e.isDouble() ? (float)e.asDouble() : 0.0f);
+        }
+        return true;
+    }
+
+    void refresh(RpcHost* host) {
+        auto r = callQuick(host, "particles.getState", RpcValue());
+        if (!std::holds_alternative<RpcValue>(r)) { status_ = "getState failed (engine offline?)"; have_ = false; return; }
+        const RpcValue& v = std::get<RpcValue>(r);
+        const RpcValue* nfx = field(v, "nfx");
+        if (!nfx) { status_ = "getState: no nfx doc"; have_ = false; return; }
+        doc_ = *nfx;
+        if (auto a = field(v, "alive")) alive_ = (int)(a->isInt() ? a->asInt() : 0);
+        getArr(*nfx, "rate", rate_, 2);
+        getArr(*nfx, "life", life_, 2);
+        const RpcValue* e = field(*nfx, "emitter");
+        if (e) {
+            getArr(*e, "spawnPoint", spawn_, 3);
+            getArr(*e, "velocityMin", vMin_, 3);
+            getArr(*e, "velocityMax", vMax_, 3);
+            getArr(*e, "accel", accel_, 3);
+            spin_ = getArr(*e, "ang", ang_, 2) && getArr(*e, "angVel", angVel_, 2);
+        }
+        const RpcValue* rd = field(*nfx, "render");
+        if (rd) {
+            if (auto b = field(*rd, "blend")) blend_ = (b->isStr() && b->asStr() == "additive") ? 1 : 0;
+            float cs[4] = {}, ce[4] = {};
+            if (getArr(*rd, "colorStart", cs, 4))
+                for (int c = 0; c < 4; ++c) colStart_[c] = cs[c] / 255.0f;
+            if (getArr(*rd, "colorEnd", ce, 4))
+                for (int c = 0; c < 4; ++c) colEnd_[c] = ce[c] / 255.0f;
+            getArr(*rd, "size", size_, 2);
+            sizeYRange_ = getArr(*rd, "sizeYRange", sizeY_, 2);
+            if (auto fi = field(*rd, "fadeIn"))  fadeIn_  = fi->isDouble() ? (float)fi->asDouble() : 0.0f;
+            if (auto fo = field(*rd, "fadeOut")) fadeOut_ = fo->isDouble() ? (float)fo->asDouble() : 0.0f;
+            if (auto t = field(*rd, "texture")) {
+                std::string s = (t->isStr() && t->asStr() != "null") ? t->asStr() : "";
+                snprintf(texture_, sizeof texture_, "%s", s.c_str());
+            }
+        }
+        have_ = true;
+        status_ = "synced";
+    }
+
+    // send：doc_ 拷贝一份 → 覆写面板编辑字段 → setParams（未编辑键全保留）
+    void send(RpcHost* host) {
+        RpcValue doc = doc_;                      // 深拷贝（Value 含 variant，值语义）
+        auto& dm = doc.asMap();
+        // emitter
+        RpcValue e = field(doc, "emitter") ? *field(doc, "emitter") : RpcValue(nl::editor::msgpack::Map{});
+        auto& em = e.asMap();
+        auto setArr = [](nl::editor::msgpack::Map& m, const char* k, const float* v, int n) {
+            nl::editor::msgpack::Array a;
+            for (int i = 0; i < n; ++i) a.push_back(RpcValue((double)v[i]));
+            m[k] = RpcValue(std::move(a));
+        };
+        setArr(em, "rate", rate_, 2);
+        setArr(em, "life", life_, 2);
+        setArr(em, "spawnPoint", spawn_, 3);
+        setArr(em, "velocityMin", vMin_, 3);
+        setArr(em, "velocityMax", vMax_, 3);
+        setArr(em, "accel", accel_, 3);
+        if (spin_) { setArr(em, "ang", ang_, 2); setArr(em, "angVel", angVel_, 2); }
+        else { em.erase("ang"); em.erase("angVel"); }   // 关旋转 = 摘键（与 loadNfx 成对口径一致）
+        dm["emitter"] = RpcValue(std::move(em));
+        // render
+        RpcValue r = field(doc, "render") ? *field(doc, "render") : RpcValue(nl::editor::msgpack::Map{});
+        auto& rm = r.asMap();
+        rm["blend"] = RpcValue(blend_ ? "additive" : "alpha");
+        auto setCol = [&](const char* k, const float* c4) {
+            nl::editor::msgpack::Array a;
+            for (int i = 0; i < 4; ++i) a.push_back(RpcValue((double)(c4[i] * 255.0f)));
+            rm[k] = RpcValue(std::move(a));
+        };
+        setCol("colorStart", colStart_);
+        setCol("colorEnd", colEnd_);
+        setArr(rm, "size", size_, 2);
+        if (sizeYRange_) setArr(rm, "sizeYRange", sizeY_, 2);
+        else rm.erase("sizeYRange");
+        rm["fadeIn"]  = RpcValue((double)fadeIn_);
+        rm["fadeOut"] = RpcValue((double)fadeOut_);
+        if (texture_[0]) rm["texture"] = RpcValue(std::string(texture_));
+        else rm["texture"] = RpcValue();          // JSON null 口径（loadNfx 判 null）
+        dm["render"] = RpcValue(std::move(rm));
+
+        nl::editor::msgpack::Map req;
+        req["nfx"] = RpcValue(std::move(dm));
+        auto rr = callQuick(host, "particles.setParams", RpcValue(std::move(req)));
+        if (std::holds_alternative<RpcError>(rr))
+            status_ = "setParams: " + std::get<RpcError>(rr).message;
+        else { status_ = "applied"; dirty_ = false; }
+    }
+
+    void draw(RpcHost* host) override {
+        if (!host) { ImGui::TextDisabled("(no rpc host)"); return; }
+        if (!have_ && host->isConnected()) refresh(host);
+        ImGui::Text("alive: %d   %s", alive_, status_.c_str());
+        if (!have_) { ImGui::TextDisabled("not synced (need viewer with --editor-bridge)"); return; }
+
+        if (ImGui::Button("Refresh")) refresh(host);
+        ImGui::SameLine();
+        if (ImGui::Button("Apply")) send(host);   // dirty 边沿之外的显式按钮（测试锚）
+
+        // Load / Save（.nfx 原格式落盘）
+        ImGui::InputText("##nfxload", loadPath_, sizeof loadPath_);
+        ImGui::SameLine();
+        if (ImGui::Button("Load")) {
+            nl::editor::msgpack::Map req;
+            req["path"] = RpcValue(std::string(loadPath_));
+            auto r = callQuick(host, "particles.loadNfx", RpcValue(std::move(req)));
+            if (std::holds_alternative<RpcError>(r))
+                status_ = "loadNfx: " + std::get<RpcError>(r).message;
+            else { refresh(host); status_ = "loaded"; }
+        }
+        ImGui::InputText("##nfxsave", savePath_, sizeof savePath_);
+        ImGui::SameLine();
+        if (ImGui::Button("Save")) {
+            nl::editor::msgpack::Map req;
+            req["path"] = RpcValue(std::string(savePath_));
+            auto r = callQuick(host, "particles.saveNfx", RpcValue(std::move(req)));
+            if (std::holds_alternative<RpcError>(r))
+                status_ = "saveNfx: " + std::get<RpcError>(r).message;
+            else status_ = "saved: " + std::string(savePath_);
+        }
+        ImGui::Separator();
+
+        auto drag2 = [&](const char* label, float v[2], float sp) {
+            if (ImGui::DragFloat2(label, v, sp)) dirty_ = true;
+        };
+        auto drag3 = [&](const char* label, float v[3], float sp) {
+            if (ImGui::DragFloat3(label, v, sp)) dirty_ = true;
+        };
+        if (ImGui::CollapsingHeader("Emitter", ImGuiTreeNodeFlags_DefaultOpen)) {
+            drag2("rate (min,max)", rate_, 1.0f);
+            drag2("life (min,max)", life_, 0.01f);
+            drag3("spawnPoint", spawn_, 0.01f);
+            drag3("velocityMin", vMin_, 0.01f);
+            drag3("velocityMax", vMax_, 0.01f);
+            drag3("accel", accel_, 0.05f);
+            if (ImGui::Checkbox("spin (ang/angVel)", &spin_)) dirty_ = true;
+            if (spin_) { drag2("ang (rad)", ang_, 0.01f); drag2("angVel (rad/s)", angVel_, 0.01f); }
+        }
+        if (ImGui::CollapsingHeader("Render", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const char* blends[] = {"alpha", "additive"};
+            if (ImGui::Combo("blend", &blend_, blends, 2)) dirty_ = true;
+            if (ImGui::ColorEdit4("colorStart", colStart_)) dirty_ = true;
+            if (ImGui::ColorEdit4("colorEnd", colEnd_)) dirty_ = true;
+            drag2("size (x,y)", size_, 0.005f);
+            if (ImGui::Checkbox("sizeYRange", &sizeYRange_)) dirty_ = true;
+            if (sizeYRange_) drag2("sizeY (min,max)", sizeY_, 0.005f);
+            drag2("fadeIn/fadeOut", &fadeIn_, 0.01f);   // 相邻内存：fadeIn,fadeOut 恰为 float[2] 语义
+            if (ImGui::InputText("texture", texture_, sizeof texture_)) dirty_ = true;
+        }
+        ImGui::TextDisabled("(colorCurve/flipbook preserved via round-trip)");
+
+        // dirty 边沿自动回写：每帧至多一次 setParams（WYSIWYG 主通路）
+        if (dirty_ && host->isConnected()) send(host);
+    }
+};
+
 void PluginManager::discover() {
     // M-E3/M-E4d/M-E5/M-E7 内建插件；DLL 动态加载走 discoverDlls()。
     registerPlugin(std::make_unique<CameraPlugin>());
@@ -1097,7 +1296,14 @@ void PluginManager::discover() {
     registerPlugin(std::make_unique<MaterialInspectorPlugin>());
     registerPlugin(std::make_unique<PreviewPlugin>());
     registerPlugin(std::make_unique<PropertyPanelPlugin>());   // M-E10
+    registerPlugin(std::make_unique<ParticleTunerPlugin>());   // M-TOOL1：粒子调参面板
 }
+
+// M-TOOL1：粒子调参面板——viewer --editor-bridge 下 WYSIWYG。拍板方案 A+a：
+// RPC 直调（particles.getState/setParams/saveNfx/loadNfx，参数即时生效）+
+// 内置面板（与 CameraPlugin 同款模式）。落盘 = .nfx 原格式（NFX1）零新格式；
+// colorCurve/flipbook 面板不编辑，send 时从 getState 文档原样携带（round-trip
+// 不丢字段）。参数变更每帧至多一次 setParams（dirty 边沿），无中间文件回路。
 
 // M-E5：plugins/ 目录 DLL 动态扫描。exe 同目录 plugins/*.dll，C ABI 校验
 // （abi/create/destroy 三符号 + 版本匹配），任一失败跳过并经 log 上报，

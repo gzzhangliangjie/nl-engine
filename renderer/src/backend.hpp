@@ -106,6 +106,12 @@ public:
     // 成功后模拟走 nfx 参数面（fp.particles 仍由 viewer 控制）。
     virtual bool loadParticlesNfx(const char* path, std::string& outError) = 0;
 
+    // M-TOOL1：编辑器粒子调参 RPC 三件套（转发 scene_.particles*）。get 返回
+    // 状态+doc 一体 JSON（scene_.particlesStateJson：{active,name,alive,nfx}）。
+    virtual bool particlesSetParamsJson(const char* jsonText, std::string& outError) = 0;
+    virtual bool particlesGetStateJson(std::string& outJson, std::string& outError) = 0;
+    virtual bool particlesSaveNfx(const char* path, std::string& outError) = 0;
+
     // M10.3：--compare <png> 参考图加载（转发 scene_.loadCompareImage）。
     virtual bool loadCompareImage(const char* path, std::string& outError) = 0;
 

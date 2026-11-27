@@ -58,7 +58,7 @@ message(STATUS "nl-engine backend: ${NL_BACKEND_UPPER} (no vendor SDK, no networ
 # module 名 = modules/ 下目录名，一对一无映射。
 set(NL_MODULES "ALL" CACHE STRING "modules/<dir> build list: ALL (default) or semicolon list like anim-tools;nav-tools")
 set(NL_ALL_MODULES
-    anim-tools audio-tools cam-tools city-tools citygen football-tools football-viewer football-field gi-tools gl-tools input-tools
+    anim-tools audio-tools bake-bc7 cam-tools city-tools citygen football-tools football-viewer football-field gi-tools gl-tools input-tools
     log-tools material-graph-tools nav-tools net-tools phys-tools sprite-tools
     traffic-tools vfx-tools nanite-scene nl-script nanite-console nanite-tools)
 
@@ -545,6 +545,10 @@ target_link_libraries(nl_core PRIVATE xinput)
 target_link_libraries(nl_core PRIVATE nl_spdlog)
 # NET M-NET0：ENet 只进 net/Net.cpp（PIMPL 纪律：net/Net.hpp 不暴露 enet_ 类型，故 PRIVATE）。
 target_link_libraries(nl_core PRIVATE nl_enet)
+# M-TOOL2：zstd decode-only 单文件库只进 ktx2.cpp（PIMPL 纪律：ktx2.hpp 零第三方
+# 类型，zstd.h 只进 core/src/ktx2.cpp；压缩面符号不存在，误用即链接期报错）。
+add_subdirectory(thirdparty/zstd EXCLUDE_FROM_ALL)
+target_link_libraries(nl_core PRIVATE nl_zstd)
 # M-EFF0：mimalloc 静态库只进 allocator.cpp 单 TU；nl_core 全体 TU 经链接期符号覆盖换堆。
 # ASAN 模式下不链（allocator TU 未编，回退默认堆）。
 if(NOT NL_USE_ASAN)

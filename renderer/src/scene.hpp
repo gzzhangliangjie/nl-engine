@@ -257,6 +257,17 @@ public:
     const std::string& textureBasename() const { return textureBasename_; }   // M-EFF1.2
     const std::string& nfxName() const { return nfxName_; }
 
+    // ---- M-TOOL1：编辑器调参 RPC 三件套（与 loadNfx 同一 NFX1 解析路径）----
+    // JSON 文本 → Params（不复带文件路径语义；nfxName_ 保持不变）。成功后
+    // 模拟状态归零重启（与 loadNfx 同口径：spawnSeq=0 确定性流重新出发）。
+    bool setParamsNfxJson(const char* jsonText, std::string& outError);
+    // 当前 Params（含 texture basename）→ NFX1 JSON 文本。可选段（ang/sizeYRange/
+    // colorCurve/flipbook）仅启用时写出；颜色按 .nfx 口径 0..255 浮点。round-trip
+    // 保真：getState→setParams→getState 逐字段等值（float 精度内）。
+    std::string paramsNfxJson() const;
+    // 序列化当前参数写盘（编辑器 Save 按钮）。
+    bool saveNfx(const char* path, std::string& outError) const;
+
     // M-PT2：nfx 贴图惰性建（textureDirty_ 门控；读 assets/efx/textures/<basename>
     // → stbi 解码 RGBA → RGBA8_UNORM。失败返回 false，调用方回退软圆盘）。
     // M-EFF1.2 起提升 public：热重载通道（Scene::hotReloadTexture）重跑本函数
@@ -267,6 +278,10 @@ private:
     // CPU 固定步长模拟（喷泉发射器：发射率/初速锥/重力/寿命曲线全部常数，
     // RNG = pcg(序列号) 确定性流——run-to-run 与跨后端逐位一致）。
     void step(float dt);
+
+    // M-TOOL1：NFX1 JSON 文本 → Params 折算 + 状态重启（loadNfx/
+    // setParamsNfxJson 共用体；不含文件读取与 nfxName_ 路径语义）。
+    bool parseNfxJson_(const char* text, std::string& outError);
 
     static constexpr std::uint32_t kMaxParticles = 4096;
 
@@ -671,7 +686,10 @@ public:
     //      重建同一条路径，无需专用 rebuild 闭包）。
     //   3. 覆盖后被替换的旧 shader 句柄引用计数由仍在用的 PSO 保活（NVRHI 延迟 GC）。
     //   首批登记 = 有懒建重建路径的链（scene 主链 + visbuf/material resolve）；
-    //   shadow/present 链 PSO 为 init 一次性建（无懒建），待补懒建化后接入。
+    //   M-TOOL2 扩全 shadow/present 链：rt.* 全族 + vsshadow/psshadow +
+    //   godrays.* 全族（blit/tonemap/bloom/ref/mirror/pip/compare/god 各 PSO
+    //   均为 draw 位点懒建；shadow 主 PSO 懒建化见 ensureShadowPipeline）。
+    //   VSM 链（pipelineVsm_ 等）shader 为 init 局部句柄，接账本需先成员化，挂账继续。
     struct HotShaderEntry {
         std::string  file;      // 字节码 stem（不含 .spv/.dxil），如 "model.vsscene"
         nvrhi::ShaderType type = nvrhi::ShaderType::Vertex;
@@ -682,6 +700,10 @@ public:
     };
     void hotShaderRegister(const char* file, nvrhi::ShaderType type, const char* entry,
                            nvrhi::ShaderHandle& slot);
+    // M-TOOL2：shadow 主 PSO 懒建化（initScene 首建 + 热更置空后 draw 位点重建）。
+    bool ensureShadowPipeline(nvrhi::IDevice* device, std::string& outError);
+    // M-TOOL2：shadow/present 链账本登记（幂等；initScene + drawCompareImage 双入口）。
+    void ensureHotLedger();
     void hotPsoLink(const char* file, nvrhi::GraphicsPipelineHandle& pso);
     void hotPsoLinkC(const char* file, nvrhi::ComputePipelineHandle& pso);
     // 热重载入口（viewer 经 Renderer::hotReloadTick -> backend 转发）。fileStem 为
@@ -923,6 +945,13 @@ public:
     // resize 重建 depth_ 后须重调（内部置空 hdrSceneFb_ 触发整组重建）。
     void setSharedDepth(nvrhi::ITexture* depth);
 
+    // M-TOOL0（2026-11-27）：--compare/--ktx2 贴片链的 device 注入。normal/RG
+    // 缺省模式不走 initRt/initProbe（probeDevice_/rtDevice_ 皆空），compare
+    // 贴片懒建拿不到 device 静默不画 → 后端 init 段统一注入（存 probeDevice_，
+    // 即 drawCompareImage 的 `probeDevice_ ? : rtDevice_` 回退链首位；probe 链
+    // 随后设同值无冲突）。
+    void setCompareDevice(nvrhi::IDevice* dev) { probeDevice_ = dev; }
+
     // M-P3：物理调试线框叠加层绘制入口。后端在 scene_.draw 之后、HUD 之前调用。
     // 仅当 params.debugLines 且数据非空才绘制（缺省零开销）。
     void drawDebugLines(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
@@ -941,6 +970,16 @@ public:
     }
     bool particlesNfxActive() const { return particles_.nfxActive(); }
     const std::string& particlesNfxName() const { return particles_.nfxName(); }
+    // M-TOOL1：编辑器调参 RPC 三件套（转发 Particles；见彼处注释）。
+    bool particlesSetParamsJson(const char* jsonText, std::string& outError) {
+        return particles_.setParamsNfxJson(jsonText, outError);
+    }
+    // 状态+文档一体：{"active":..,"name":..,"alive":..,"nfx":{NFX1 doc}}。
+    // setParams 只吃其中 nfx 子对象（纯 NFX1 doc）。实现在 scene.cpp。
+    std::string particlesStateJson() const;
+    bool particlesSaveNfx(const char* path, std::string& outError) const {
+        return particles_.saveNfx(path, outError);
+    }
     // M-TR0：draw call 计数（K1）。只统计 Scene::draw 主路径里提交的图形 draw，
     // 含 initCluster 单批兜底；不含 compute dispatch 与 ImGui UI。
     void noteDraw() { ++drawCalls_; }
@@ -1237,6 +1276,8 @@ private:
     nvrhi::TextureHandle       shadowMap_;               // R32F 1024x1024 arraySize=4（POT，§2.8 精神）
     nvrhi::FramebufferHandle   shadowFb_[kMaxShadowLights];  // 每层一个（无 depth）
     nvrhi::GraphicsPipelineHandle pipelineShadow_;       // cull=None + 无深度测试
+    bool shadowPsoFailed_ = false;   // M-TOOL2：热更懒建重建失败只报一次
+    bool hotLedgerDone_ = false;     // M-TOOL2：ensureHotLedger 幂等闸
     std::uint32_t shadowCount_ = 0;
     float shadowViewProj_[kMaxShadowLights][16];         // CPU 预算，每帧写 b2
     float shadowBias_[kMaxShadowLights] = {};
@@ -1820,7 +1861,20 @@ private:
     nvrhi::GraphicsPipelineHandle comparePSO_;               // 随 framebuffer 信息建
     nvrhi::BindingLayoutHandle   compareLayout_;             // t0 SRV + s0 sampler
     nvrhi::BindingSetHandle      compareSet_;
+    // M-TOOL2：cubemap 参考图（--ktx2 faceCount=6）：每面一张独立 2D 纹理 + 逐面
+    // set，右半屏 3×2 网格呈现。**不用 isCubeMap 纹理**——DX12 TEXTURECUBE SRV
+    // 无逐面选择能力、Vulkan view type 只随 texture dimension（NVRHI 不按子资源
+    // 调 view type），逐面采样必须 2D 纹理；真 TextureCube 采样链（天空盒消费）
+    // 另立项。两数组**必须进 shutdown 清单**（VK 退出 139 铁律）。
+    std::array<nvrhi::TextureHandle, 6>    compareCubeTex_ {};
+    std::array<nvrhi::BindingSetHandle, 6> compareCubeSets_ {};
+    bool                         compareIsCube_ = false;   // ktx2 faceCount=6
     bool                         compareFailed_ = false;     // 懒建失败只报一次
+    // M-TOOL0 修复（2026-11-27）：device 惰性化后（normal 模式首帧才建），
+    // load 段 createTexture 会撞 device not ready → 纹理创建也懒建：load 只
+    // 存 CPU 侧 desc（格式/尺寸/像素/rowPitch），首帧 drawCompareImage 里建。
+    bool                         compareTexPendingCreate_ = false;
+    nvrhi::Format                compareFormat_ = nvrhi::Format::RGBA8_UNORM;
     bool                         comparePendingUpload_ = false; // 建纹无 cmd list → 帧内
                                                             //  writeTexture+setTextureState
                                                             //  同列表（0x87d 第一坑同款纪律）

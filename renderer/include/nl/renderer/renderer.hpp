@@ -865,6 +865,13 @@ public:
     // 零 Effekseer 依赖。失败返回 false（lastError() 带原因），legacy 喷泉不受影响。
     bool loadParticlesNfx(const char* path);
 
+    // M-TOOL1：编辑器粒子调参 RPC 三件套（转发 backend 的 scene_.particles*）。
+    // get 返回状态+doc 一体 JSON（{active,name,alive,nfx}），恒成功；set/save
+    // 失败返回 false（lastError() 带原因），当前模拟参数不受影响（从严校验）。
+    bool particlesSetParamsJson(const char* jsonText);
+    bool particlesGetStateJson(std::string& outJson) const;
+    bool particlesSaveNfx(const char* path);
+
     // M10.3：--compare <png> 参考图加载（Q14-2 拍板：画面左半 live 右半参考图同屏）。
     // stb_image 解码 → NVRHI RGBA8 纹理；加载成功后每帧 renderFrame 在右半屏
     // 贴参考图（present 层 quad，HUD 之下）。失败返回 false（lastError() 带原因），

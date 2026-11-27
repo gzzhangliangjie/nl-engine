@@ -4964,32 +4964,16 @@ bool Scene::loadCompareImage(const char* path, std::string& outError) {
         outError = std::string("compare: stbi_load failed for ") + path;
         return false;
     }
-    nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
-    if (!dev) {
-        stbi_image_free(pixels);
-        outError = "compare: device not ready";
-        return false;
-    }
-    nvrhi::TextureDesc td;
-    td.width  = static_cast<std::uint32_t>(w);
-    td.height = static_cast<std::uint32_t>(h);
-    td.format = nvrhi::Format::RGBA8_UNORM;
-    // 建纹时无 cmd list → initialState=CopyDest，首帧 drawCompareImage 里
-    // writeTexture + setTextureState(SRV) 同列表转换（M-PT2 粒子贴图同款两段式，
-    // 0x87d 第一坑同源纪律：上传与状态转换不跨列表）。
-    td.initialState = nvrhi::ResourceStates::CopyDest;
-    td.keepInitialState = true;
-    td.debugName = "CompareRefImage";
-    compareTex_ = dev->createTexture(td);
-    if (!compareTex_) {
-        stbi_image_free(pixels);
-        outError = "compare: createTexture failed";
-        return false;
-    }
+    // M-TOOL0 修复（2026-11-27）：device 惰性化后（normal 模式首帧才有
+    // probeDevice_/rtDevice_）→ load 段一律不建纹，只存 CPU 侧 desc；纹理
+    // 统一推迟到首帧 drawCompareImage 懒建（与 PSO 懒建同纪律）。任何调用
+    // 时机（init 前后/热重载）语义一致，像素行为不变。
     const std::size_t bytes = static_cast<std::size_t>(w) * h * 4u;
+    compareFormat_ = nvrhi::Format::RGBA8_UNORM;
     comparePixels_.assign(pixels, pixels + bytes);
     stbi_image_free(pixels);
     comparePendingUpload_ = true;
+    compareTexPendingCreate_ = true;
     compareW_ = static_cast<std::uint32_t>(w);
     compareH_ = static_cast<std::uint32_t>(h);
     compareRowPitch_ = static_cast<std::size_t>(w) * 4u;
@@ -4997,37 +4981,31 @@ bool Scene::loadCompareImage(const char* path, std::string& outError) {
     return true;
 }
 
-// M-RG1：--ktx2 <file>。解析 KTX2（vkFormat 145/146 BC7、无超压缩），建
-// BC7_UNORM[_SRGB] 纹理，块字节原样 writeTexture——GPU 硬件解 BC7，运行时
-// 零解码。复用 compare 通道的 shader/PSO/set（采样同一张 SRV），只换纹理
-// 格式与 rowPitch（BC7 = ceil(w/4)*16，不是 w*4）。失败原因进 outError。
+// M-RG1：--ktx2 <file>。解析 KTX2（vkFormat 145/146 BC7；M-TOOL2 扩
+// cubemap faceCount=6 + Zstd 超压缩——zstd 在 parse 内已解压，这里拿到的
+// 恒为 BC7 原始块），建 BC7_UNORM[_SRGB] 纹理，块字节原样 writeTexture——
+// GPU 硬件解 BC7，运行时零解码。2D 复用 compare 通道的 shader/PSO/set
+//（采样同一张 SRV）；cubemap 逐面 set + 右半屏 3×2 网格（见 drawCompareImage）。
+// 只上传 level 0（多级 mip 的逐级上传挂账）。失败原因进 outError。
 bool Scene::loadKtx2Image(const char* path, std::string& outError) {
     nl::core::ktx2::Image img;
     if (!nl::core::ktx2::loadFile(path, img, outError)) return false;
-    nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
-    if (!dev) { outError = "ktx2: device not ready"; return false; }
-
-    nvrhi::TextureDesc td;
-    td.width  = img.width;
-    td.height = img.height;
-    td.format = img.srgb ? nvrhi::Format::BC7_UNORM_SRGB : nvrhi::Format::BC7_UNORM;
-    // 建纹时无 cmd list → initialState=CopyDest，首帧 drawCompareImage 里
-    // writeTexture + setTextureState(SRV) 同列表转换（compare PNG 同款纪律）。
-    td.initialState = nvrhi::ResourceStates::CopyDest;
-    td.keepInitialState = true;
-    td.debugName = "Ktx2CompareImage";
-    compareTex_ = dev->createTexture(td);
-    if (!compareTex_) { outError = "ktx2: createTexture failed for BC7"; return false; }
+    // M-TOOL0 修复（2026-11-27）：同 loadCompareImage——device 惰性化后 load
+    // 段一律不建纹，只存 CPU 侧 desc；纹理首帧 drawCompareImage 懒建。
+    compareFormat_ = img.srgb ? nvrhi::Format::BC7_UNORM_SRGB : nvrhi::Format::BC7_UNORM;
+    compareIsCube_ = (img.faceCount == 6);
 
     // 单 level 足够验证端到端；多级 mip 的 case 当前 test card 不用，拒绝在
     // 解析层未做（>1 级仍可载），这里只上传 level 0，后续 M-RG1.x 扩逐级。
-    comparePixels_ = img.levels[0];
+    comparePixels_ = std::move(img.levels[0]);
     comparePendingUpload_ = true;
+    compareTexPendingCreate_ = true;
     compareW_ = img.width;
     compareH_ = img.height;
     compareRowPitch_ = static_cast<std::size_t>((img.width + 3u) / 4u) * 16u;
     nl::core::log::infoCh("scene", "ktx2: loaded ", path, " (", img.width, "x", img.height,
-                          ", ", img.srgb ? "BC7_SRGB" : "BC7_UNORM", ")");
+                          ", ", img.srgb ? "BC7_SRGB" : "BC7_UNORM",
+                          compareIsCube_ ? ", cubemap 6 faces" : ", 2D", ")");
     return true;
 }
 
@@ -5036,22 +5014,91 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
     // probe 链只设 probeDevice_（rtDevice_ 是 rt/shadow/reference 链成员）——
     // 两条链都要能画 compare 贴片。
     nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
-    if (!compareTex_ || !dev || !framebuffer || compareFailed_) return;
+    // M-TOOL2：normal 模式不走 initScene → 账本在此兜底登记（幂等）。
+    ensureHotLedger();
+    // M-TOOL0 修复：load 段 deferred 后纹理在此懒建（首帧 device 已就绪）。
+    if (compareTexPendingCreate_ && dev) {
+        compareTexPendingCreate_ = false;
+        if (compareIsCube_) {
+            // M-TOOL2：每面一张独立 2D 纹理。不用 isCubeMap——DX12 TEXTURECUBE
+            // SRV 无逐面选择能力、Vulkan view type 只随 texture dimension
+            //（NVRHI 不按子资源调 view type），逐面采样必须 2D 纹理。
+            for (std::uint32_t f = 0; f < 6; ++f) {
+                nvrhi::TextureDesc td;
+                td.width  = compareW_;
+                td.height = compareH_;
+                td.format = compareFormat_;
+                td.initialState = nvrhi::ResourceStates::CopyDest;
+                td.keepInitialState = true;
+                td.debugName = "CompareRefCubeFace";
+                compareCubeTex_[f] = dev->createTexture(td);
+                if (!compareCubeTex_[f]) {
+                    nl::core::log::deviceError("compare", "deferred createTexture failed (cube)");
+                    compareFailed_ = true;
+                    comparePixels_.clear();
+                    comparePixels_.shrink_to_fit();
+                    comparePendingUpload_ = false;
+                    return;
+                }
+            }
+        } else {
+            nvrhi::TextureDesc td;
+            td.width  = compareW_;
+            td.height = compareH_;
+            td.format = compareFormat_;
+            // 建纹同列表后续 upload：initialState=CopyDest（0x87d 第一坑同款纪律：
+            // 上传与状态转换不跨列表）。
+            td.initialState = nvrhi::ResourceStates::CopyDest;
+            td.keepInitialState = true;
+            td.debugName = "CompareRefImage";
+            compareTex_ = dev->createTexture(td);
+            if (!compareTex_) {
+                nl::core::log::deviceError("compare", "deferred createTexture failed");
+                compareFailed_ = true;
+                comparePixels_.clear();
+                comparePixels_.shrink_to_fit();
+                comparePendingUpload_ = false;
+                return;
+            }
+        }
+    }
+    if (!dev || !framebuffer || compareFailed_) return;
+    if (compareIsCube_ ? !compareCubeTex_[0] : !compareTex_) return;
     // 首帧像素上传 + SRV 状态转换（同列表——M-PT2 同款纪律）。
     if (comparePendingUpload_) {
-        cmd->beginTrackingTextureState(compareTex_, nvrhi::AllSubresources,
-                                       nvrhi::ResourceStates::CopyDest);
-        cmd->writeTexture(compareTex_, 0, 0, comparePixels_.data(),
-                          compareRowPitch_ ? compareRowPitch_ : static_cast<std::size_t>(compareW_) * 4u);
-        cmd->setTextureState(compareTex_, nvrhi::AllSubresources,
-                             nvrhi::ResourceStates::ShaderResource);
+        if (compareIsCube_) {
+            // M-TOOL2：level0 数据 6 面顺排（BC7 rowPitch = ceil(w/4)*16，每面
+            // rows = ceil(h/4)），逐面独立纹理上传。
+            const std::size_t rows = (static_cast<std::size_t>(compareH_) + 3u) / 4u;
+            const std::size_t faceBytes = compareRowPitch_ * rows;
+            for (std::uint32_t f = 0; f < 6; ++f) {
+                cmd->beginTrackingTextureState(compareCubeTex_[f], nvrhi::AllSubresources,
+                                               nvrhi::ResourceStates::CopyDest);
+                cmd->writeTexture(compareCubeTex_[f], 0, 0,
+                                  comparePixels_.data() + f * faceBytes,
+                                  compareRowPitch_);
+                cmd->setTextureState(compareCubeTex_[f], nvrhi::AllSubresources,
+                                     nvrhi::ResourceStates::ShaderResource);
+            }
+        } else {
+            cmd->beginTrackingTextureState(compareTex_, nvrhi::AllSubresources,
+                                           nvrhi::ResourceStates::CopyDest);
+            cmd->writeTexture(compareTex_, 0, 0, comparePixels_.data(),
+                              compareRowPitch_ ? compareRowPitch_ : static_cast<std::size_t>(compareW_) * 4u);
+            cmd->setTextureState(compareTex_, nvrhi::AllSubresources,
+                                 nvrhi::ResourceStates::ShaderResource);
+        }
         comparePixels_.clear();
         comparePixels_.shrink_to_fit();
         comparePendingUpload_ = false;
     }
     // 懒建：shader + sampler + layout + set + PSO（一次性）。vsRtPresent_ 复用
     //（probe 链未建时懒加载到同一成员——与 initRtPresent 同一产物 rt.vsrtpresent）。
-    if (!psCompare_ || !compareSet_) {
+    // M-TOOL2：cube 模式 set 面 = 6 个逐面子资源 set；2D 维持单 set。
+    const bool cubeSetsMissing =
+        compareIsCube_ ? (!compareCubeSets_[0] || !compareCubeSets_[5]) : false;
+    if (!psCompare_ || !compareLayout_ || cubeSetsMissing ||
+        (!compareIsCube_ && !compareSet_)) {
         if (!psCompare_) {
             std::vector<std::uint8_t> pb, vb;
             const std::string psPath = nl::core::paths::shaderDir() + "/rt.pscompare." +
@@ -5092,14 +5139,31 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
                 compareFailed_ = true;
                 return;
             }
-            nvrhi::BindingSetDesc csd;
-            csd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, compareTex_))
-               .addItem(nvrhi::BindingSetItem::Sampler(0, compareSampler_));
-            compareSet_ = dev->createBindingSet(csd, compareLayout_);
-            if (!compareSet_) {
-                nl::core::log::deviceError("compare", "createBindingSet failed");
-                compareFailed_ = true;
-                return;
+            if (compareIsCube_) {
+                // M-TOOL2：逐面 set——每面一张独立 2D 纹理（全子资源），采样器共用。
+                // 缺哪面补哪面（热更置空后逐面懒建重建）。
+                for (std::uint32_t f = 0; f < 6; ++f) {
+                    if (compareCubeSets_[f]) continue;
+                    nvrhi::BindingSetDesc csd;
+                    csd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, compareCubeTex_[f]))
+                       .addItem(nvrhi::BindingSetItem::Sampler(0, compareSampler_));
+                    compareCubeSets_[f] = dev->createBindingSet(csd, compareLayout_);
+                    if (!compareCubeSets_[f]) {
+                        nl::core::log::deviceError("compare", "createBindingSet failed (cube face)");
+                        compareFailed_ = true;
+                        return;
+                    }
+                }
+            } else {
+                nvrhi::BindingSetDesc csd;
+                csd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, compareTex_))
+                   .addItem(nvrhi::BindingSetItem::Sampler(0, compareSampler_));
+                compareSet_ = dev->createBindingSet(csd, compareLayout_);
+                if (!compareSet_) {
+                    nl::core::log::deviceError("compare", "createBindingSet failed");
+                    compareFailed_ = true;
+                    return;
+                }
             }
         }
         if (!comparePSO_) {
@@ -5134,6 +5198,33 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
     // viewport/scissor 裁到右半屏：quad 仍是全屏 strip，但只光栅化右半——
     // shader 无 discard、uv 直接 [0,1] 映射参考图全幅（见 rt.slang psCompare）。
     const float halfMinX = (viewport.minX + viewport.maxX) * 0.5f;
+    // M-TOOL2：cubemap = 右半屏 3×2 网格逐面呈现（每面一次 draw，viewport 裁剪；
+    // 单面纵横比随格子拉伸——显示语义，不影响采样正确性）。
+    if (compareIsCube_) {
+        const float halfW = viewport.maxX - halfMinX;
+        const float halfH = viewport.maxY - viewport.minY;
+        const float cw = halfW / 3.0f, ch = halfH / 2.0f;
+        for (std::uint32_t f = 0; f < 6; ++f) {
+            nvrhi::GraphicsState gstate;
+            gstate.setPipeline(comparePSO_)
+                  .setFramebuffer(framebuffer)
+                  .addBindingSet(compareCubeSets_[f]);
+            const std::uint32_t col = f % 3u, row = f / 3u;
+            const nvrhi::Viewport cell(
+                halfMinX + static_cast<float>(col) * cw,
+                halfMinX + static_cast<float>(col + 1u) * cw,
+                viewport.minY + static_cast<float>(row) * ch,
+                viewport.minY + static_cast<float>(row + 1u) * ch,
+                0.0f, 1.0f);
+            gstate.viewport.addViewportAndScissorRect(cell);
+            cmd->setGraphicsState(gstate);
+            nvrhi::DrawArguments vargs;
+            vargs.setVertexCount(4);
+            noteDraw();  // M-TR0 K1: draw-call counter
+            cmd->draw(vargs);
+        }
+        return;
+    }
     const nvrhi::Viewport halfViewport(halfMinX, viewport.maxX,
                                        viewport.minY, viewport.maxY, 0.0f, 1.0f);
     pstate.viewport.addViewportAndScissorRect(halfViewport);
@@ -9545,7 +9636,11 @@ void Scene::hotShaderRegister(const char* file, nvrhi::ShaderType type, const ch
 
 void Scene::hotPsoLink(const char* file, nvrhi::GraphicsPipelineHandle& pso) {
     for (auto& h : hotShaders_) {
-        if (h.file == file) { h.gPsoSlots.push_back(std::addressof(pso)); return; }
+        if (h.file == file) {
+            // 幂等（M-TOOL2）：同一 (file, PSO) 重复 link 只记一次。
+            for (auto* q : h.gPsoSlots) if (q == std::addressof(pso)) return;
+            h.gPsoSlots.push_back(std::addressof(pso)); return;
+        }
     }
     // 顺序错误（link 先于 register）：登记面缺口，热更时该 PSO 不参与重建。
     nl::core::log::warnCh("scene", "hot reload: pso link before register: ", file);
@@ -9553,7 +9648,10 @@ void Scene::hotPsoLink(const char* file, nvrhi::GraphicsPipelineHandle& pso) {
 
 void Scene::hotPsoLinkC(const char* file, nvrhi::ComputePipelineHandle& pso) {
     for (auto& h : hotShaders_) {
-        if (h.file == file) { h.cPsoSlots.push_back(std::addressof(pso)); return; }
+        if (h.file == file) {
+            for (auto* q : h.cPsoSlots) if (q == std::addressof(pso)) return;
+            h.cPsoSlots.push_back(std::addressof(pso)); return;
+        }
     }
     nl::core::log::warnCh("scene", "hot reload: pso link before register: ", file);
 }
@@ -9609,6 +9707,7 @@ bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::stri
     if (!comparePath_.empty() && p == comparePath_) {
         if (loadCompareImage(path, outError)) {
             compareSet_ = nullptr;   // 下一帧 drawCompareImage 懒建段用新纹理重建
+            for (auto& s : compareCubeSets_) s = nullptr;   // M-TOOL2：cube 逐面 set 同步失效
             nl::core::log::infoCh("scene", "hot reload: compare image ", path);
             return true;
         }
@@ -9617,6 +9716,112 @@ bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::stri
     }
     outError = "hot reload: unregistered texture (not watched): " + p;
     return false;
+}
+
+// ---- M-TOOL2：shadow 主 PSO 懒建化 ----
+// 原为 initScene 一次性建（无重建路径，热更置空即永久失效）。抽成方法后：
+// initScene 首建 + draw 位点检测 null 重建（热更置空 → 下一帧自动恢复，
+// 与 blit/tonemap/bloom/god 全族同款懒建纪律）。renderState 逐字保持原样
+// （cull=None + R32F MIN 混合 + 无深度测试，M-E1b.4 口径）。
+bool Scene::ensureShadowPipeline(nvrhi::IDevice* device, std::string& outError) {
+    if (pipelineShadow_) return true;
+    if (!vsShadow_ || !psShadow_ || !shadowInputLayout_ || !shadowBindingLayout_ ||
+        !shadowFb_[0]) { outError = "ensureShadowPipeline: resources not ready"; return false; }
+    nvrhi::GraphicsPipelineDesc shPipeDesc;
+    shPipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+        .setInputLayout(shadowInputLayout_)
+        .setVertexShader(vsShadow_)
+        .setFragmentShader(psShadow_)
+        .addBindingLayout(shadowBindingLayout_);
+    shPipeDesc.renderState.rasterState
+        .setFrontCounterClockwise(true)
+        .setFillMode(nvrhi::RasterFillMode::Solid)
+        .setCullMode(nvrhi::RasterCullMode::None);
+    // 阴影图无 depth attachment——显式关深度/模板（默认状态会启用深度操作，
+    // 与「framebuffer 无深度格式」冲突，DX12 validation 直接拒绝建管线）。
+    shPipeDesc.renderState.depthStencilState
+        .disableDepthTest()
+        .disableDepthWrite()
+        .disableStencil();
+    // M-E1b.4：nearest-depth 用 R32F MIN 混合实现（src/dst One + BlendOp::Min，
+    // 语义 = 深度测试 LessEqual 但顺序无关，免建 depth attachment）。
+    // D3D12 对 float32 RT 强制支持 MIN/MAX blend；Vulkan 规范同一张强制表
+    // （R32_SFLOAT 要求支持 VK_BLEND_OP_MIN/MAX），双后端对称。
+    // 踩坑：无深度测试 + 无混合时 psShadow 无条件写 → 后画的（地面盘覆盖
+    // 整个灯视锥）冲掉先画的物体深度 → 阴影图全是地面深度 → 永远判亮。
+    shPipeDesc.renderState.blendState.setRenderTarget(0,
+        nvrhi::BlendState::RenderTarget()
+            .setBlendEnable(true)
+            .setSrcBlend(nvrhi::BlendFactor::One)
+            .setDestBlend(nvrhi::BlendFactor::One)
+            .setBlendOp(nvrhi::BlendOp::Min)
+            .setSrcBlendAlpha(nvrhi::BlendFactor::One)
+            .setDestBlendAlpha(nvrhi::BlendFactor::One)
+            .setBlendOpAlpha(nvrhi::BlendOp::Min));
+    pipelineShadow_ = device->createGraphicsPipeline(shPipeDesc,
+                                                     shadowFb_[0]->getFramebufferInfo());
+    if (!pipelineShadow_) { outError = "createGraphicsPipeline failed for shadow pass"; return false; }
+    return true;
+}
+
+// ---- M-TOOL2：shadow/present 链热更账本登记（幂等，bool 闸）----
+// normal 模式不走 initScene（验收卡实测：unregistered shader）——登记只依赖
+// 成员槽位地址，任何模式第一次进 draw 前调一次即可。场景模式在 initScene 调，
+// normal 模式由 drawCompareImage 懒建路径兜底。
+void Scene::ensureHotLedger() {
+    if (hotLedgerDone_) return;
+    hotLedgerDone_ = true;
+    auto regPS = [this](const char* stem, nvrhi::ShaderType t, nvrhi::ShaderHandle& slot) {
+        hotShaderRegister(stem, t, "main", slot);
+    };
+    // rt.present 族（文件 rt.<stem>.<suffix>）
+    regPS("rt.vsrtpresent",   nvrhi::ShaderType::Vertex, vsRtPresent_);
+    regPS("rt.psrtpresent",   nvrhi::ShaderType::Pixel,  psRtPresent_);
+    regPS("rt.psblittohdr",   nvrhi::ShaderType::Pixel,  psBlitToHdr_);
+    regPS("rt.pstonemap",     nvrhi::ShaderType::Pixel,  psTonemap_);
+    regPS("rt.psbloomextract",nvrhi::ShaderType::Pixel,  psBloomExtract_);
+    regPS("rt.psbloomblurh",  nvrhi::ShaderType::Pixel,  psBloomBlurH_);
+    regPS("rt.psbloomblurv",  nvrhi::ShaderType::Pixel,  psBloomBlurV_);
+    regPS("rt.psrefpresent",  nvrhi::ShaderType::Pixel,  psRefPresent_);
+    regPS("rt.psmirror",      nvrhi::ShaderType::Pixel,  psMirror_);
+    regPS("rt.pscompare",     nvrhi::ShaderType::Pixel,  psCompare_);
+    // godrays 族（文件 godrays.<stem>.<suffix>）
+    regPS("godrays.psgodraysblack", nvrhi::ShaderType::Pixel,  psGodraysBlack_);
+    regPS("godrays.vsgodraysquad",  nvrhi::ShaderType::Vertex, vsGodraysQuad_);
+    regPS("godrays.psgodraysquad",  nvrhi::ShaderType::Pixel,  psGodraysQuad_);
+    regPS("godrays.vsgodraysfull",  nvrhi::ShaderType::Vertex, vsGodraysFull_);
+    regPS("godrays.psgodraysradial",nvrhi::ShaderType::Pixel,  psGodraysRadial_);
+    // vsshadow/psshadow 在 initScene 登记（shader 创建处）；此处补登记兜底
+    // normal 模式（槽位 null 时热更 = 直接新建 shader，PSO 槽位恒 null 无需失效）。
+    regPS("vsshadow", nvrhi::ShaderType::Vertex, vsShadow_);
+    regPS("psshadow", nvrhi::ShaderType::Pixel,  psShadow_);
+    // PSO link（vsRtPresent_ 被九条全屏 pass 共用；godOccl 双依赖）
+    hotPsoLink("rt.vsrtpresent",    blitPSO_);
+    hotPsoLink("rt.vsrtpresent",    tonemapPSO_);
+    hotPsoLink("rt.vsrtpresent",    bloomExtractPSO_);
+    hotPsoLink("rt.vsrtpresent",    bloomBlurHPSO_);
+    hotPsoLink("rt.vsrtpresent",    bloomBlurVPSO_);
+    hotPsoLink("rt.vsrtpresent",    refPresentPSO_);
+    hotPsoLink("rt.vsrtpresent",    mirrorPresentPSO_);
+    hotPsoLink("rt.vsrtpresent",    pipPresentPSO_);
+    hotPsoLink("rt.vsrtpresent",    comparePSO_);
+    hotPsoLink("rt.psblittohdr",    blitPSO_);
+    hotPsoLink("rt.pstonemap",      tonemapPSO_);
+    hotPsoLink("rt.psbloomextract", bloomExtractPSO_);
+    hotPsoLink("rt.psbloomblurh",   bloomBlurHPSO_);
+    hotPsoLink("rt.psbloomblurv",   bloomBlurVPSO_);
+    hotPsoLink("rt.psrefpresent",   refPresentPSO_);
+    hotPsoLink("rt.psmirror",       mirrorPresentPSO_);
+    hotPsoLink("rt.psmirror",       pipPresentPSO_);
+    hotPsoLink("rt.pscompare",      comparePSO_);
+    hotPsoLink("godrays.psgodraysblack", godOcclPSO_);
+    hotPsoLink("godrays.vsgodraysquad",  godQuadPSO_);
+    hotPsoLink("godrays.psgodraysquad",  godQuadPSO_);
+    hotPsoLink("godrays.vsgodraysfull",  godRadialPSO_);
+    hotPsoLink("godrays.psgodraysradial",godRadialPSO_);
+    hotPsoLink("vsshadow", pipelineShadow_);
+    hotPsoLink("vsshadow", godOcclPSO_);
+    hotPsoLink("psshadow", pipelineShadow_);
 }
 
 // M-MS0：mesh shader 硬件光栅管线懒建（--mesh-raster 首帧触发）。绑定布局与
@@ -12093,6 +12298,7 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         vsShadow_ = device->createShader(shVsDesc, shVsBlob.data(), shVsBlob.size());
         psShadow_ = device->createShader(shPsDesc, shPsBlob.data(), shPsBlob.size());
         if (!vsShadow_ || !psShadow_) { outError = "createShader failed for shadow pass"; return false; }
+        // M-TOOL2：shadow 链入热更账本 → ensureHotLedger()（initScene 末尾统一登记）。
 
         nvrhi::VertexAttributeDesc shAttrs[3] = {
             nvrhi::VertexAttributeDesc().setName("POSITION")
@@ -12117,41 +12323,19 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!shadowBindingLayout_) { outError = "createBindingLayout failed for shadow pass"; return false; }
 
         // shadow 管线：cull=None（abs(NdotL) 双面照亮的几何同样投影）+ 无深度测试。
-        nvrhi::GraphicsPipelineDesc shPipeDesc;
-        shPipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
-            .setInputLayout(shadowInputLayout_)
-            .setVertexShader(vsShadow_)
-            .setFragmentShader(psShadow_)
-            .addBindingLayout(shadowBindingLayout_);
-        shPipeDesc.renderState.rasterState
-            .setFrontCounterClockwise(true)
-            .setFillMode(nvrhi::RasterFillMode::Solid)
-            .setCullMode(nvrhi::RasterCullMode::None);
-        // 阴影图无 depth attachment——显式关深度/模板（默认状态会启用深度操作，
-        // 与「framebuffer 无深度格式」冲突，DX12 validation 直接拒绝建管线）。
-        shPipeDesc.renderState.depthStencilState
-            .disableDepthTest()
-            .disableDepthWrite()
-            .disableStencil();
-        // M-E1b.4：nearest-depth 用 R32F MIN 混合实现（src/dst One + BlendOp::Min，
-        // 语义 = 深度测试 LessEqual 但顺序无关，免建 depth attachment）。
-        // D3D12 对 float32 RT 强制支持 MIN/MAX blend；Vulkan 规范同一张强制表
-        // （R32_SFLOAT 要求支持 VK_BLEND_OP_MIN/MAX），双后端对称。
-        // 踩坑：无深度测试 + 无混合时 psShadow 无条件写 → 后画的（地面盘覆盖
-        // 整个灯视锥）冲掉先画的物体深度 → 阴影图全是地面深度 → 永远判亮。
-        shPipeDesc.renderState.blendState.setRenderTarget(0,
-            nvrhi::BlendState::RenderTarget()
-                .setBlendEnable(true)
-                .setSrcBlend(nvrhi::BlendFactor::One)
-                .setDestBlend(nvrhi::BlendFactor::One)
-                .setBlendOp(nvrhi::BlendOp::Min)
-                .setSrcBlendAlpha(nvrhi::BlendFactor::One)
-                .setDestBlendAlpha(nvrhi::BlendFactor::One)
-                .setBlendOpAlpha(nvrhi::BlendOp::Min));
-        pipelineShadow_ = device->createGraphicsPipeline(shPipeDesc,
-                                                         shadowFb_[0]->getFramebufferInfo());
-        if (!pipelineShadow_) { outError = "createGraphicsPipeline failed for shadow pass"; return false; }
+        // M-TOOL2 懒建化：构建体挪进 ensureShadowPipeline（热更置空后 draw 位点重建）。
+        if (!ensureShadowPipeline(device, outError)) return false;
     }
+
+    // ---- M-TOOL2：present/godrays 链入热更账本（登记只需成员槽位地址，
+    // 不依赖各链 shader 的实际创建时点：rt/god 族在 initRtPresent/懒建段
+    // 才建，probe-only 模式由各自懒建位点兜底使用）。PSO 全为 draw 位点
+    // 懒建（blit 3432 / tonemap 3496 / bloom 3556+ / ref 4891 / mirror 5289 /
+    // pip 5514 / compare 5072 / god 3687+ / shadow ensureShadowPipeline），
+    // 热更置空后下一帧自动重建。
+    // 抽成 ensureHotLedger()：normal 模式不走 initScene（验收卡实测），
+    // compare 懒建路径同调（幂等，bool 闸防重复）。
+    ensureHotLedger();
 
     // ---- 5.5 每 batch 一个 BindingSet（§2.7 单 set 纪律）----
     // 必须在实例/灯缓冲创建之后：t5/t6 绑空句柄会被 NVRHI 校验直接拒绝。
@@ -12981,6 +13165,15 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                                          0, nvrhi::TextureSubresourceSet::AllArraySlices),
             nvrhi::ResourceStates::ShaderResource);
 
+        // M-TOOL2：热更置空 pipelineShadow_ 后此处懒建重建（失败只报一次，
+        // 本帧跳过阴影 pass，与 mirror/pip 失败锁存同款纪律）。
+        if (shadowCount_ > 0 && !pipelineShadow_ && !shadowPsoFailed_) {
+            std::string shErr;
+            if (!ensureShadowPipeline(t0Device_, shErr)) {
+                shadowPsoFailed_ = true;
+                nl::core::log::deviceError("shadow", shErr);
+            }
+        }
         // ---- shadow passes（先于主 pass；clear 在任何 setGraphicsState 之前——
         // 与 visbuf clearBufferUInt 同款 Vulkan render pass 纪律）。
         // 每阴影灯一层 R32F：clear=1.0（最远）→ 渲染深度 → 状态切回 SRV 供 psScene。
@@ -14728,18 +14921,34 @@ void Particles::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     cmd->draw(args);
 }
 
-// M-PT1：.nfx v1 加载端。JSON → 模拟参数折算；运行时零 Effekseer 依赖
-// （转换期已把 Effekseer 参数面折进 NFX1 子集，子集外根本到不了这里）。
-// 成功后清空模拟状态重启时间线（spawnSeq 归零 = 确定性流重新出发）。
+// M-PT1：.nfx v1 加载端。M-TOOL1 拆分：文件读取/命名留本函数，JSON→Params
+// 折算进 parseNfxJson_（与编辑器 setParamsNfxJson 共用同一校验面，保证面板
+// 调参与文件加载行为逐字段一致）。运行时零 Effekseer 依赖。
 bool Particles::loadNfx(const char* path, std::string& outError) {
     std::vector<std::uint8_t> buf;
     if (!readFileBytes(path, buf)) {
         outError = std::string("cannot open .nfx: ") + path;
         return false;
     }
+    buf.push_back(0);   // parseNfxJson_ 收 C 文本（nlohmann const char* 重载按 '\0' 截断）
+    if (!parseNfxJson_(reinterpret_cast<const char*>(buf.data()), outError)) return false;
+    nfxName_ = path;
+    const std::size_t slash = nfxName_.find_last_of("/\\");
+    if (slash != std::string::npos) nfxName_ = nfxName_.substr(slash + 1);
+    return true;
+}
+
+// M-TOOL1：编辑器调参入口。JSON 文本 → Params（nfxName_ 保持不变；成功后
+// 模拟状态归零重启，与文件加载同口径）。
+bool Particles::setParamsNfxJson(const char* jsonText, std::string& outError) {
+    return parseNfxJson_(jsonText, outError);
+}
+
+// M-TOOL1：NFX1 JSON 文本 → Params 折算共用体。
+bool Particles::parseNfxJson_(const char* text, std::string& outError) {
     nlohmann::json j;
     try {
-        j = nlohmann::json::parse(buf.data(), buf.data() + buf.size());
+        j = nlohmann::json::parse(text);
     } catch (const std::exception& e) {
         outError = std::string(".nfx json parse failed: ") + e.what();
         return false;
@@ -14937,9 +15146,8 @@ bool Particles::loadNfx(const char* path, std::string& outError) {
 
     params_ = p;
     nfxActive_ = true;
-    nfxName_ = path;
-    const std::size_t slash = nfxName_.find_last_of("/\\");
-    if (slash != std::string::npos) nfxName_ = nfxName_.substr(slash + 1);
+    // nfxName_ 不动：parseNfxJson_ 无路径语义（loadNfx 事后按 path 设，
+    // setParamsNfxJson 保持当前名——编辑器调参不改名）。
 
     // 模拟状态归零重启：粒子时间线从加载帧出发（spawnSeq=0 → pcg 流确定性重启）。
     pool_.clear();
@@ -14948,6 +15156,76 @@ bool Particles::loadNfx(const char* path, std::string& outError) {
     spawnAccum_ = 0.0f;
     spawnSeq_ = 0;
     rateSeq_ = 0;   // M-PT4 E1：rate 采样序列随时间线归零
+    return true;
+}
+
+// M-TOOL1：当前 Params → NFX1 JSON 文本（编辑器 getState/saveNfx 数据源）。
+// 与 loadNfx 读取面镜像：可选段（ang/sizeYRange/colorCurve/flipbook）仅启用
+// 时写出；颜色 0..255 浮点（loadNfx get<float> 全兼容，round-trip 不经 int
+// 截断丢精度）；texture 空 = JSON null（M-PT1 转换器口径）。
+std::string Particles::paramsNfxJson() const {
+    nlohmann::json j;
+    j["magic"]  = "NFX1";
+    j["source"] = "nl editor (M-TOOL1 RPC)";
+    auto& e = j["emitter"];
+    e["rate"]  = {params_.rateMin, params_.rateMin + params_.rateSpan};
+    e["life"]  = {params_.lifeMin, params_.lifeMin + params_.lifeSpan};
+    e["spawnPoint"]   = {params_.spawn[0],  params_.spawn[1],  params_.spawn[2]};
+    e["velocityMin"]  = {params_.velMin[0], params_.velMin[1], params_.velMin[2]};
+    e["velocityMax"]  = {params_.velMax[0], params_.velMax[1], params_.velMax[2]};
+    e["accel"]        = {params_.accel[0],  params_.accel[1],  params_.accel[2]};
+    // loadNfx 侧 ang/angVel 成对出现（有任一必须两者齐），序列化同口径成对。
+    if (params_.angMin != 0.0f || params_.angSpan > 0.0f ||
+        params_.angVelMin != 0.0f || params_.angVelSpan > 0.0f) {
+        e["ang"]    = {params_.angMin,    params_.angMin + params_.angSpan};
+        e["angVel"] = {params_.angVelMin, params_.angVelMin + params_.angVelSpan};
+    }
+    auto& r = j["render"];
+    r["blend"] = params_.additive ? "additive" : "alpha";
+    for (int c = 0; c < 4; ++c) {
+        r["colorStart"].push_back(params_.colorStart[c] * 255.0f);
+        r["colorEnd"].push_back(params_.colorEnd[c] * 255.0f);
+    }
+    r["size"] = {params_.sizeMin,
+                 params_.sizeYRangeEnabled ? params_.sizeMin
+                                           : params_.sizeMin * params_.ratioY};
+    if (params_.sizeYRangeEnabled)
+        r["sizeYRange"] = {params_.sizeYAbsMin, params_.sizeYAbsMin + params_.sizeYAbsSpan};
+    if (params_.colorCurve.enabled) {
+        auto& cc = r["colorCurve"];
+        for (const auto& k : params_.colorCurve.colorKeys)
+            cc["colorKeys"].push_back({k[0], k[1] * 255.0f, k[2] * 255.0f, k[3] * 255.0f});
+        for (const auto& k : params_.colorCurve.alphaKeys)
+            cc["alphaKeys"].push_back({k[0], k[1] * 255.0f});
+    }
+    r["fadeIn"]  = params_.fadeIn;
+    r["fadeOut"] = params_.fadeOut;
+    if (params_.flipbook.enabled) {
+        auto& fb = r["flipbook"];
+        fb["frameLength"] = params_.flipbook.frameLength;
+        fb["countX"] = params_.flipbook.countX;
+        fb["countY"] = params_.flipbook.countY;
+        fb["loop"]   = params_.flipbook.loopType;
+        fb["offset"] = {params_.flipbook.offsetU, params_.flipbook.offsetV};
+        fb["cell"]   = {params_.flipbook.cellW,   params_.flipbook.cellH};
+    }
+    if (textureBasename_.empty()) r["texture"] = nullptr;
+    else                          r["texture"] = textureBasename_;
+    return j.dump(2);
+}
+
+// M-TOOL1：序列化当前参数写盘（编辑器 Save 按钮）。
+bool Particles::saveNfx(const char* path, std::string& outError) const {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        outError = std::string("cannot write .nfx: ") + path;
+        return false;
+    }
+    f << paramsNfxJson();
+    if (!f.good()) {
+        outError = std::string("write failed: ") + path;
+        return false;
+    }
     return true;
 }
 
@@ -14983,6 +15261,21 @@ void Particles::shutdown() {
     spawnAccum_ = 0.0f;
     spawnSeq_   = 0;
     rateSeq_    = 0;   // M-PT4 E1：rate 采样序列同步归零
+}
+
+// M-TOOL1：编辑器 getState 数据源（状态 + NFX1 doc 一体 JSON）。
+// doc 包在 "nfx" 键下（setParams 只回传该子对象），状态键平级。
+std::string Scene::particlesStateJson() const {
+    nlohmann::json j;
+    try {
+        j["nfx"] = nlohmann::json::parse(particles_.paramsNfxJson());
+    } catch (...) {
+        j["nfx"] = nlohmann::json::object();   // 自产文本，理论到不了；兜底空 doc
+    }
+    j["active"] = particles_.nfxActive() ? 1 : 0;
+    j["name"]   = particles_.nfxName();
+    j["alive"]  = static_cast<int>(particles_.aliveCount());
+    return j.dump();
 }
 
 void Scene::drawParticles(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
@@ -15178,6 +15471,9 @@ void Scene::shutdown() {
     comparePSO_ = nullptr;
     compareLayout_ = nullptr;
     compareSet_ = nullptr;
+    for (auto& s : compareCubeSets_) s = nullptr;   // M-TOOL2：cube 逐面 set（shutdown 清单纪律）
+    for (auto& t : compareCubeTex_) t = nullptr;    // M-TOOL2：cube 逐面纹理（同上）
+    compareIsCube_ = false;
     psRefPresent_ = nullptr;
     refPSO_ = nullptr;
     refPresentPSO_ = nullptr;

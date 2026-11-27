@@ -3,6 +3,7 @@
 #define NOMINMAX           // min/max 宏会撕碎本文件既有 std::max 调用（2469 等处）
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "json.hpp"                // M-TOOL1：NFX1 doc ↔ msgpack Value 桥（nl_core PUBLIC tinygltf 链）
 #include "nl/core/assert.hpp"
 #include "nl/core/camera.hpp"
 #include "nl/core/console.hpp"
@@ -3021,6 +3022,127 @@ struct EditorEmbed {
             return nl::editor::RpcValue(std::move(m));
         });
     }
+
+    // ---- M-TOOL1：粒子调参 RPC（编辑器 Particle Tuner 面板通路）。----
+    // normal/scene 两模式都 bind（只依赖 editRenderer，不依赖 World）；在
+    // renderer 创建后由调用方显式 bindParticles(renderer.get())。
+    // NFX1 JSON（nlohmann）↔ msgpack Value 递归桥：RPC 载荷结构化，编辑器
+    // 直接吃 Value 无需 JSON 库；序列化/校验单一真源在 Particles::paramsNfxJson
+    // /setParamsNfxJson（编辑器与文件加载同一校验面）。
+    void bindParticles(nl::renderer::Renderer* renderer) {
+        editRenderer = renderer;
+        if (!renderer) return;
+        auto j2v = [](const nlohmann::json& j, auto&& self) -> nl::editor::RpcValue {
+            if (j.is_null()) return nl::editor::RpcValue();
+            if (j.is_boolean()) return nl::editor::RpcValue(j.get<bool>());
+            if (j.is_number_integer()) return nl::editor::RpcValue((std::int64_t)j.get<std::int64_t>());
+            if (j.is_number()) return nl::editor::RpcValue(j.get<double>());
+            if (j.is_string()) return nl::editor::RpcValue(j.get<std::string>());
+            if (j.is_array()) {
+                nl::editor::msgpack::Array a;
+                for (const auto& el : j) a.push_back(self(el, self));
+                return nl::editor::RpcValue(std::move(a));
+            }
+            nl::editor::msgpack::Map m;
+            for (auto it = j.begin(); it != j.end(); ++it) m[it.key()] = self(it.value(), self);
+            return nl::editor::RpcValue(std::move(m));
+        };
+        auto v2j = [](const nl::editor::RpcValue& v, auto&& self) -> nlohmann::json {
+            if (v.isNil()) return nullptr;
+            if (v.isBool()) return v.asBool();
+            if (v.isInt()) return v.asInt();
+            if (v.isDouble()) return v.asDouble();
+            if (v.isStr()) return v.asStr();
+            if (v.isArray()) {
+                nlohmann::json j = nlohmann::json::array();
+                for (const auto& el : v.asArray()) j.push_back(self(el, self));
+                return j;
+            }
+            nlohmann::json j = nlohmann::json::object();
+            for (const auto& kv : v.asMap()) j[kv.first] = self(kv.second, self);
+            return j;
+        };
+
+        // getState → {active, name, alive, nfx:{NFX1 doc}}
+        bridge.registerHandler("particles.getState",
+                               [this, j2v](const nl::editor::RpcValue&) -> nl::editor::RpcResult {
+            if (!editRenderer)
+                return nl::editor::RpcError{100, "particles.getState: no renderer"};
+            std::string json;
+            if (!editRenderer->particlesGetStateJson(json))
+                return nl::editor::RpcError{102, "particles.getState: serialize failed"};
+            nl::editor::msgpack::Map m;
+            try {
+                const nlohmann::json j = nlohmann::json::parse(json);
+                m["active"] = j.value("active", (std::int64_t)0);
+                m["name"]   = j.value("name", "");
+                m["alive"]  = j.value("alive", (std::int64_t)0);
+                if (j.contains("nfx")) m["nfx"] = j2v(j["nfx"], j2v);
+            } catch (const std::exception& e) {
+                return nl::editor::RpcError{102, std::string("particles.getState: ") + e.what()};
+            }
+            return nl::editor::RpcValue(std::move(m));
+        });
+
+        // setParams {nfx: NFX1 doc} → 即时生效（模拟状态归零重启，同 loadNfx 口径）
+        bridge.registerHandler("particles.setParams",
+                               [this, v2j](const nl::editor::RpcValue& p) -> nl::editor::RpcResult {
+            if (!editRenderer)
+                return nl::editor::RpcError{100, "particles.setParams: no renderer"};
+            if (!p.isMap())
+                return nl::editor::RpcError{101, "particles.setParams: params must be a map"};
+            auto it = p.asMap().find("nfx");
+            if (it == p.asMap().end() || !it->second.isMap())
+                return nl::editor::RpcError{101, "particles.setParams: missing map field 'nfx' (NFX1 doc)"};
+            try {
+                const std::string text = v2j(it->second, v2j).dump();
+                if (!editRenderer->particlesSetParamsJson(text.c_str()))
+                    return nl::editor::RpcError{102, editRenderer->lastError()};
+            } catch (const std::exception& e) {
+                return nl::editor::RpcError{102, std::string("particles.setParams: ") + e.what()};
+            }
+            nl::editor::msgpack::Map m;
+            m["ok"] = std::int64_t(1);
+            return nl::editor::RpcValue(std::move(m));
+        });
+
+        // saveNfx {path} → 当前参数序列化写盘
+        bridge.registerHandler("particles.saveNfx",
+                               [this](const nl::editor::RpcValue& p) -> nl::editor::RpcResult {
+            if (!editRenderer)
+                return nl::editor::RpcError{100, "particles.saveNfx: no renderer"};
+            if (!p.isMap())
+                return nl::editor::RpcError{101, "particles.saveNfx: params must be a map"};
+            auto it = p.asMap().find("path");
+            if (it == p.asMap().end() || !it->second.isStr() || it->second.asStr().empty())
+                return nl::editor::RpcError{101, "particles.saveNfx: missing string field 'path'"};
+            if (!editRenderer->particlesSaveNfx(it->second.asStr().c_str()))
+                return nl::editor::RpcError{102, "particles.saveNfx: " + editRenderer->lastError()};
+            nl::editor::msgpack::Map m;
+            m["ok"] = std::int64_t(1);
+            m["path"] = it->second.asStr();
+            return nl::editor::RpcValue(std::move(m));
+        });
+
+        // loadNfx {path} → 加载 .nfx（编辑器 Load 按钮；同 --nfx 旗标语义）
+        bridge.registerHandler("particles.loadNfx",
+                               [this](const nl::editor::RpcValue& p) -> nl::editor::RpcResult {
+            if (!editRenderer)
+                return nl::editor::RpcError{100, "particles.loadNfx: no renderer"};
+            if (!p.isMap())
+                return nl::editor::RpcError{101, "particles.loadNfx: params must be a map"};
+            auto it = p.asMap().find("path");
+            if (it == p.asMap().end() || !it->second.isStr() || it->second.asStr().empty())
+                return nl::editor::RpcError{101, "particles.loadNfx: missing string field 'path'"};
+            // 注意：loadParticlesNfx 走 Renderer::loadParticlesNfx（lastError 通道）。
+            if (!editRenderer->loadParticlesNfx(it->second.asStr().c_str()))
+                return nl::editor::RpcError{102, "particles.loadNfx: " + editRenderer->lastError()};
+            nl::editor::msgpack::Map m;
+            m["ok"] = std::int64_t(1);
+            m["path"] = it->second.asStr();
+            return nl::editor::RpcValue(std::move(m));
+        });
+    }
 };
 
 // ---- P8 M-SC10：属性面板同步（runScene/runNormal 共用；prop_panel.hpp 口径）----
@@ -4211,6 +4333,8 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     edEmbed.bindCamera(&camera);   // M-E3：相机 RPC handler（normal 模式）
     edEmbed.bindScene(nullptr);           // M-E4d：model 模式（无实例表，getState 返回 mode=model）
     edEmbed.bindMaterials(o.modelFile.c_str());   // M-E5：材质查询（model 模式 .nmesh NSUB 表）
+    // M-TOOL1：粒子调参 RPC（编辑器 Particle Tuner 面板；renderer 已建，late-bind editRenderer）
+    edEmbed.bindParticles(renderer.get());
     // M-D3: drive CVars + gates. Registered BEFORE --console-exec so
     // "vehicle.throttleScale 0.5" / "vehicle.debug true" work at startup.
     bool driveHudOn = o.driveHud;
@@ -6695,6 +6819,7 @@ int runScene(const Options& o) {
     // M-E9/M-E10：场景编辑通道（编辑 RPC + 泛化描述表；灯缓冲/ambient/renderer
     // 指针供 setProp 灯同步与集合重建联动）。
     edEmbed.bindSceneEdit(&world, &lights, &lightIds, &ambient, o.preview, renderer.get());
+    edEmbed.bindParticles(renderer.get());   // M-TOOL1：粒子调参 RPC（与 scene edit 同 renderer）
 
     // M-E8：sceneChanged 指纹——每渲染帧对 World 全集算 FNV1a（id/name/parent/
     // Model 参数/Light 参数），变化才 notify editor.sceneChanged（编辑器置 dirty
