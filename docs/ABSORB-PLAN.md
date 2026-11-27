@@ -138,7 +138,7 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 | 有帧图 | `engine/engine/render/RenderGraph.{cpp,h}` |
 | 有 C++ 热重载 | `jet-live`；`engine/engine/Engine.cpp:104~193`（`optJetLive` / `useCppHotReloading`） |
 | 无 D3D12 | `engine/core/cmake_modules/runtime` 全仓 grep 无 DX12 痕迹；渲染走 `engine/engine/vulkan/VulkanDriver` |
-| 纹理/内容管线厚 | thirdparty：`KTX-Software`、`bc7enc_rdo`、`assimp`、`OpenEXR`、`MikkTSpace`、`harfbuzz`。**批注（2026-11-27）**：bc7enc_rdo 已立项转 `tools` 轨 **M-TOOL0**（BC7 离线烘焙 CLI，vendor MIT 走选型闸通例；产出端补 M-RG1 只读消费端）；MikkTSpace 现状确认挂 **M-TOOL2**；assimp 维持 §5 触发才做 |
+| 纹理/内容管线厚 | thirdparty：`KTX-Software`、`bc7enc_rdo`、`assimp`、`OpenEXR`、`MikkTSpace`、`harfbuzz`。**批注（2026-11-27）**：bc7enc_rdo 已立项转 `tools` 轨 **M-TOOL0**（BC7 离线烘焙 CLI，vendor MIT 走选型闸通例；产出端补 M-RG1 只读消费端）；**MikkTSpace 现状确认已清偿（M-TOOL2，2026-11-27 用户拍板不做）**：tinygltf 路线无切线属性，`model.slang:666` 用 ddx/ddy 就地构 TBN（对拍 Filament/bevy 同款支持，已随 PBR 主线收口），切线属性属增强非缺口，meshoptimizer 已 vendor（`meshopt_generateTangents` 备用），要做另立项；assimp 维持 §5 触发才做 |
 | 音频厚 | `openal-soft`（HRTF + EFX） |
 | 测试为单测 | `tests/core`（15 项）、`tests/engine`；**无像素基线** |
 | 编辑器成熟 | `editor/src`：panels / commands / ecs / layers / particle_editor / Inspector。**批注（2026-11-27）**：particle_editor 面板已立项转 `tools` 轨 **M-TOOL1**（本仓 editor 内 ImGui 粒子调参面板，读写 M-PT0~PT5 粒子描述表；落盘格式/面板形态先拍板） |

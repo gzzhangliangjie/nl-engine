@@ -17312,6 +17312,109 @@
      "command": "drive_rpc.py --viewer build/VULKAN/viewer.exe --nfx assets/efx/e5_spin.nfx"
     }
    ]
+  },
+  {
+   "id": "tool2-m0",
+   "label": "M-TOOL2",
+   "name": "挂账清偿（tools 轨）：EFF1 shadow/present 链热更账本 + KTX2 cubemap/Zstd + MikkTSpace 销账",
+   "tag": "tools-m2",
+   "date": "2026-11-27",
+   "summary": "M-TOOL2（tools 轨第三站，小件打包，拍板：①方案 A cubemap+Zstd 一起补、③MikkTSpace 不做）。① thirdparty/zstd decode-only 单文件 v1.4.9（BSD，basis_universal 捆绑快照，VENDOR.md 溯源）；ktx2 解析扩 faceCount=6 + scheme=2（parse 内解压，产出恒 BC7 原始块，渲染零解码不变）；viewer --ktx2 cubemap 右半屏 3×2 逐面网格（每面独立 2D 纹理+set——DX12 TEXTURECUBE SRV 无逐面选择/Vulkan view type 随 dimension，真 TextureCube 采样链另立项）；实弹资产 bevy Ryfjallet_cubemap_bc7.ktx2（512²×6 面，Humus CC 依据 bevy 资产先例）。② M-EFF1 挂账：shadow/present 链入热更账本——pipelineShadow_ 懒建化（ensureShadowPipeline，热更置空后 draw 位点重建）+ rt.* 全族 10 stem + godrays.* 5 stem + vsshadow/psshadow 共 17 stem 登记、22 处 PSO link（hotPsoLink 幂等化）；E2E = mtime 跳变（内容恒等）→『rt.pstonemap -> 1 PSO invalidated』『rt.vsrtpresent -> 9 PSO invalidated』；VSM 链 shader 为 init 局部句柄继续挂账。③ MikkTSpace 现状实锤（tinygltf 无切线属性，model.slang ddx/ddy 构 TBN 既成路线）+ 拍板不做销账（ABSORB-PLAN 批注）。",
+   "acceptance": [
+    "selftest 19/19：ktx2 cube+zstd 闭环（合成 zstd raw-block 帧解压回读 6 面逐字节）+ 4 负向（faceCount=3 / 非 zstd 帧 / rawLength 谎报 / 坏 identifier）",
+    "viewer --ktx2 实弹：Ryfjallet cubemap（512²×6 面 scheme=2）双后端 GPU 解码出图（cubemap 6 faces 锚 + deviceErrors=0）；2D 旧卡 bc7_test_sc.ktx2 零回归",
+    "热更账本 E2E：运行中 mtime 跳变 → rt.pstonemap 1 PSO + rt.vsrtpresent 9 PSO 失效重建，无 reload failed / 无 createGraphicsPipeline failed",
+    "渲染面零漂移：--hot-reload 默认关 + compare/cube 全懒建，回归 --only 双卡 bytes 一致（收口时跑）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "selftest",
+     "name": "selftest：ktx2 cube+zstd 闭环 + 负向",
+     "kind": "tool",
+     "note": "合成 4x4 cubemap KTX2（6 面 × 1 block + 手工 zstd raw-block 帧：magic/FHD 0x20/FCS 0x60/块头/96B 字面量）parse 回读逐字节；faceCount=3、非 zstd 帧、rawLength 谎报、坏 identifier 四负向显式拒绝。断言 19 条不变（ktx2 单条内扩）。DX12 跑（VULKAN 同 binary 逻辑，套件按后端各跑一张 viewer 自检卡时已覆盖）。",
+     "args": [
+      "--selftest"
+     ],
+     "expectExit": 0,
+     "expectLog": "SELFTEST PASS (19/19)",
+     "command": "viewer.exe --selftest"
+    },
+    {
+     "id": "ktx2-2d",
+     "name": "2D ktx2 零回归（scheme=0 单面）",
+     "kind": "pair",
+     "note": "M-RG1 行为零漂移：bc7_test_sc.ktx2（scheme=0、faceCount=1）双后端 --ktx2 出图；ktx2: loaded 锚 + 2D 无 cubemap 字样。",
+     "baselines": {
+      "dx12": "example/tool2-m0/ktx2-2d-dx12.png",
+      "vulkan": "example/tool2-m0/ktx2-2d-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--ktx2",
+      "{root}/assets/textures/bc7_test_sc.ktx2"
+     ],
+     "expectExit": 0,
+     "expectLog": "ktx2: loaded",
+     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/textures/bc7_test_sc.ktx2"
+    },
+    {
+     "id": "ktx2-cube",
+     "name": "cubemap + Zstd 实弹（512²×6 面 scheme=2，右半屏 3×2 逐面网格）",
+     "kind": "pair",
+     "note": "Ryfjallet_cubemap_bc7.ktx2（bevy 资产，Humus）：zstd 在 parse 内解压 → 6 面独立 2D 纹理逐面上传 → 右半屏 3×2 网格呈现。锚：ktx2: loaded ... cubemap 6 faces。",
+     "baselines": {
+      "dx12": "example/tool2-m0/ktx2-cube-dx12.png",
+      "vulkan": "example/tool2-m0/ktx2-cube-vulkan.png"
+     },
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--ktx2",
+      "{root}/assets/textures/Ryfjallet_cubemap_bc7.ktx2"
+     ],
+     "expectExit": 0,
+     "expectLog": "cubemap 6 faces",
+     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/textures/Ryfjallet_cubemap_bc7.ktx2"
+    },
+    {
+     "id": "hot-ledger",
+     "name": "热更账本 E2E（DX12）：pstonemap 1 PSO + vsrtpresent 9 PSO",
+     "kind": "tool",
+     "note": "drive_hot.py 自起 viewer --hot-reload，运行中 os.utime 跳变 rt.pstonemap.dxil / rt.vsrtpresent.dxil（内容恒等 = 增量编译同字节产出的确定性替身），断言账本 dispatch（1/9 PSO invalidated）+ 零 reload failed + 零 createGraphicsPipeline failed。",
+     "exe": {
+      "dx12": "{python}",
+      "vulkan": "{python}"
+     },
+     "args": [
+      "{root}/example/tool2-m0/drive_hot.py",
+      "--viewer",
+      "{root}/build/DX12/viewer.exe",
+      "--artifact",
+      "{root}/build/DX12/shaders/rt.pstonemap.dxil",
+      "--artifact-vs",
+      "{root}/build/DX12/shaders/rt.vsrtpresent.dxil"
+     ],
+     "cwd": "{root}",
+     "expectExit": 0,
+     "expectLog": "0 failures",
+     "command": "drive_hot.py --viewer build/DX12/viewer.exe --artifact build/DX12/shaders/rt.pstonemap.dxil --artifact-vs build/DX12/shaders/rt.vsrtpresent.dxil"
+    }
+   ]
   }
  ]
 }

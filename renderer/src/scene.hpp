@@ -686,7 +686,10 @@ public:
     //      重建同一条路径，无需专用 rebuild 闭包）。
     //   3. 覆盖后被替换的旧 shader 句柄引用计数由仍在用的 PSO 保活（NVRHI 延迟 GC）。
     //   首批登记 = 有懒建重建路径的链（scene 主链 + visbuf/material resolve）；
-    //   shadow/present 链 PSO 为 init 一次性建（无懒建），待补懒建化后接入。
+    //   M-TOOL2 扩全 shadow/present 链：rt.* 全族 + vsshadow/psshadow +
+    //   godrays.* 全族（blit/tonemap/bloom/ref/mirror/pip/compare/god 各 PSO
+    //   均为 draw 位点懒建；shadow 主 PSO 懒建化见 ensureShadowPipeline）。
+    //   VSM 链（pipelineVsm_ 等）shader 为 init 局部句柄，接账本需先成员化，挂账继续。
     struct HotShaderEntry {
         std::string  file;      // 字节码 stem（不含 .spv/.dxil），如 "model.vsscene"
         nvrhi::ShaderType type = nvrhi::ShaderType::Vertex;
@@ -697,6 +700,10 @@ public:
     };
     void hotShaderRegister(const char* file, nvrhi::ShaderType type, const char* entry,
                            nvrhi::ShaderHandle& slot);
+    // M-TOOL2：shadow 主 PSO 懒建化（initScene 首建 + 热更置空后 draw 位点重建）。
+    bool ensureShadowPipeline(nvrhi::IDevice* device, std::string& outError);
+    // M-TOOL2：shadow/present 链账本登记（幂等；initScene + drawCompareImage 双入口）。
+    void ensureHotLedger();
     void hotPsoLink(const char* file, nvrhi::GraphicsPipelineHandle& pso);
     void hotPsoLinkC(const char* file, nvrhi::ComputePipelineHandle& pso);
     // 热重载入口（viewer 经 Renderer::hotReloadTick -> backend 转发）。fileStem 为
@@ -1269,6 +1276,8 @@ private:
     nvrhi::TextureHandle       shadowMap_;               // R32F 1024x1024 arraySize=4（POT，§2.8 精神）
     nvrhi::FramebufferHandle   shadowFb_[kMaxShadowLights];  // 每层一个（无 depth）
     nvrhi::GraphicsPipelineHandle pipelineShadow_;       // cull=None + 无深度测试
+    bool shadowPsoFailed_ = false;   // M-TOOL2：热更懒建重建失败只报一次
+    bool hotLedgerDone_ = false;     // M-TOOL2：ensureHotLedger 幂等闸
     std::uint32_t shadowCount_ = 0;
     float shadowViewProj_[kMaxShadowLights][16];         // CPU 预算，每帧写 b2
     float shadowBias_[kMaxShadowLights] = {};
@@ -1852,6 +1861,14 @@ private:
     nvrhi::GraphicsPipelineHandle comparePSO_;               // 随 framebuffer 信息建
     nvrhi::BindingLayoutHandle   compareLayout_;             // t0 SRV + s0 sampler
     nvrhi::BindingSetHandle      compareSet_;
+    // M-TOOL2：cubemap 参考图（--ktx2 faceCount=6）：每面一张独立 2D 纹理 + 逐面
+    // set，右半屏 3×2 网格呈现。**不用 isCubeMap 纹理**——DX12 TEXTURECUBE SRV
+    // 无逐面选择能力、Vulkan view type 只随 texture dimension（NVRHI 不按子资源
+    // 调 view type），逐面采样必须 2D 纹理；真 TextureCube 采样链（天空盒消费）
+    // 另立项。两数组**必须进 shutdown 清单**（VK 退出 139 铁律）。
+    std::array<nvrhi::TextureHandle, 6>    compareCubeTex_ {};
+    std::array<nvrhi::BindingSetHandle, 6> compareCubeSets_ {};
+    bool                         compareIsCube_ = false;   // ktx2 faceCount=6
     bool                         compareFailed_ = false;     // 懒建失败只报一次
     // M-TOOL0 修复（2026-11-27）：device 惰性化后（normal 模式首帧才建），
     // load 段 createTexture 会撞 device not ready → 纹理创建也懒建：load 只
