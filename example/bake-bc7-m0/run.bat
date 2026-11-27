@@ -48,7 +48,7 @@ if errorlevel 1 (type "%D%viewer-dx12.log" & echo [ERROR] DX12 viewer FAILED & e
 if errorlevel 1 (type "%D%viewer-vulkan.log" & echo [ERROR] VULKAN viewer FAILED & exit /b 1)
 
 echo === 5. independent verify ===
-rem "%D%" ç»“å°¾åæ–œæ +å¼•å·ä¼šè¢« python å½“ \" è½¬ä¹‰ â†’ è¿½åŠ ç‚¹å·é˜²è½¬ä¹‰ï¼ˆåŒç›®å½•è¯­ä¹‰ä¸å˜ï¼‰
+rem "%D%" ½áÎ²·´Ğ±¸Ü+ÒıºÅ»á±» python µ± \" ×ªÒå ¡ú ×·¼ÓµãºÅ·À×ªÒå£¨Í¬Ä¿Â¼ÓïÒå²»±ä£©
 python "%D%verify.py" --root "%ROOT%" --dir "%D%." || exit /b 1
 
 echo === BAKE-BC7-M0 ACCEPTANCE: ALL GREEN ===
