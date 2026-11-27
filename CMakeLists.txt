@@ -805,7 +805,8 @@ set(_ENTRIES_GTAO "csGtao|csgtao|compute" "csGtaoDenoise|csgtaodenoise|compute"
 # 默认 profile，不入 _SM66 白名单）。
 set(_ENTRIES_FROXEL "csFroxeFill|csfroxefill|compute"
                     "csFroxeIntegrate|csfroxeintegrate|compute"
-                    "csFroxeResolve|csfroxeresolve|compute")
+                    "csFroxeResolve|csfroxeresolve|compute"
+                    "csFroxeFillShadow|csfroxefillshadow|compute")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
     if(_SRC_NAME STREQUAL "model")

@@ -325,6 +325,7 @@ struct Options {
     float froxeHeight  = 60.0f;  // --froxel-height（高度衰减尺度，米）
     float froxeFar     = 150.0f; // --froxel-far（froxel 远平面，米）
     float froxePhase   = 0.3f;   // --froxel-phase（HG 相位 g；0=各向同性）
+    float froxeShadow  = 0.0f;   // --froxel-shadow（M-GIV1 键灯阴影注入 0/1；缺省 0）
     std::string sceneNanite;     // --scene-nanite <nmesh1,glb1;nmesh2,glb2;...>
                                  //（场景模式显式 nanite pulling 链，gz-drive 三链接线同款；
                                  //  空 = 既有 forward ECS 路径，bytes 保形）
@@ -658,6 +659,14 @@ Options parseArgs(int argc, char** argv) {
             o.froxePhase = static_cast<float>(std::atof(argv[++i]));
             if (!(o.froxePhase >= 0.0f && o.froxePhase < 0.99f) || !std::isfinite(o.froxePhase)) {
                 std::cerr << "invalid --froxel-phase: expect [0, 0.99)\n";
+                std::exit(1);
+            }
+        }
+        // M-GIV1：键方向灯阴影注入（缺省 0 = M-GIV0 零扰动）
+        else if (a == "--froxel-shadow" && i + 1 < argc) {
+            o.froxeShadow = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxeShadow == 0.0f || o.froxeShadow == 1.0f)) {
+                std::cerr << "invalid --froxel-shadow: expect 0 or 1\n";
                 std::exit(1);
             }
         }
@@ -4688,6 +4697,7 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.froxeHeight = o.froxeHeight;
         fp.froxeFar = o.froxeFar;
         fp.froxePhase = o.froxePhase;
+        fp.froxeShadow = o.froxeShadow;   // M-GIV1：键灯阴影注入（缺省 0）
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
@@ -7507,6 +7517,7 @@ int runScene(const Options& o) {
         fp.froxeHeight = o.froxeHeight;
         fp.froxeFar = o.froxeFar;
         fp.froxePhase = o.froxePhase;
+        fp.froxeShadow = o.froxeShadow;   // M-GIV1：键灯阴影注入（缺省 0）
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
@@ -7868,6 +7879,8 @@ void printUsage() {
               << "  viewer.exe --froxel-far <m>        M-GIV0: froxel far plane (default 150; > 4)\n"
               << "  viewer.exe --froxel-phase <g>      M-GIV0: Henyey-Greenstein phase g (default 0.3;\n"
               << "                                      0 = isotropic)\n"
+              << "  viewer.exe --froxel-shadow <0|1>   M-GIV1: key-light shadowed injection via classic\n"
+              << "                                      shadow map (default 0 = uniform field)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"

@@ -17298,6 +17298,97 @@
      }
     }
    ]
+  },
+  {
+   "id": "giv-m1",
+   "label": "GI-VOL M-GIV1",
+   "name": "froxel 体积光柱（键方向灯阴影注入 csFroxeFillShadow；判定 1=A 单灯 / 2=B 4-tap / 3=A 无 AABB / 4=A 拆双入口）",
+   "tag": "giv-m1",
+   "date": "2026-11-27",
+   "summary": "GI-VOL 轨道第二步（M-GIV1）：体积光柱 = froxel 免费副产品。新增第四 compute 入口 csFroxeFillShadow（判定 4=A 拆双入口，M15.1 先例）：键方向灯直射项乘 shadow visibility（判定 1=A 单灯——sceneShadowDir_ 与 lightDir 方向匹配 dot>0.99 兜底槽 0；环境项不受阴影）。阴影采样判定 2=B：4 tap 手工 bilinear 各自比较取平均（Load 实现零采样器依赖，双后端同构；SPIR-V 无 SampleCmp 不取硬件比较器）。判定 3=A：不做逐灯 AABB 夹 Z（单灯口径零收益，挂 M-GIV2 多灯再评估）。阴影资源直绑 M-E1b.4 恒建恒绑经典链：b1=ShadowConstantsCB（320B，Scene::draw 无条件写）+ t3=shadowMap_ R32F 1024x1024x4 数组，VSM 页池链不取。FroxeConstants 176B→192B（+g_shadow 开关/槽位；旧入口 slang 消除该字段，blob 内 cbuffer 仍 176B）。CLI：--froxel-shadow（缺省 0 = 走原 csFroxeFill = M-GIV0 bytes/状态零扰动）。VK 退出 0xC0000005 实锤修因：shutdown 清单漏 csFroxeFillShadow_ 句柄（铁律再验）。物理口径：影锥外/深度出界=照亮，固定 bias（b2 y 分量），无 jitter 同输入同 bytes。NL1 屏幕空间 godrays 保留共存（场景参数自选，不删旧链）。验收场景 = ecs-e1b-shadow.scene（默认模型链 shadowCount_=0 无阴影灯，经典 shadowMap 链只在 ECS 场景填充——默认链 froxe-sh-off/on 相同的坑已实测修正）；shadowOn 时 froxel 键灯方向对齐命中槽场景灯方向（--scene 模式 params.lightDir 是全局太阳，不同源）。",
+   "acceptance": [
+    "froxe-sh-off（旗标关）双后端基线 bytes：与 M-GIV0 froxe-on 同参同输出（拆双入口零扰动实证）",
+    "froxe-sh-on 双后端基线 bytes：阴影注入链确定性输出",
+    "阴影阶梯：sh-on ≠ sh-off（Suzanne 影子落在介质=暗柱）",
+    "run.bat verify 全绿（重拍 bytes 对拍四基线）",
+    "保形：giv-m0 六基线 bytes 逐字节 + weather-w2 零漂移"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "froxe-sh-off",
+     "name": "旗标关：--froxel-shadow 0（M-GIV0 均匀场口径，ECS shadow 场景）",
+     "kind": "pair",
+     "note": "对照基线：拆双入口后走原 csFroxeFill PSO；场景 = ecs-e1b-shadow（key-light shadow=true），相机照 ecs-e1b 卡 yaw12 pitch9。",
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--froxel-density",
+      "0.1",
+      "--froxel-height",
+      "5",
+      "--froxel-far",
+      "12",
+      "--froxel-phase",
+      "0.5"
+     ],
+     "command": "viewer.exe --scene {root}/example/ecs-e1b/ecs-e1b-shadow.scene --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --froxel-density 0.1 --froxel-height 5 --froxel-far 12 --froxel-phase 0.5",
+     "baselines": {
+      "dx12": "example/giv-m1/froxe-sh-off-dx12.png",
+      "vulkan": "example/giv-m1/froxe-sh-off-vulkan.png"
+     }
+    },
+    {
+     "id": "froxe-sh-on",
+     "name": "旗标开：键灯阴影注入（4-tap 手工 bilinear，ECS shadow 场景）",
+     "kind": "pair",
+     "note": "直射项乘 shadow visibility：key-light 影子落进介质=暗柱；shadowOn 时 froxel 键灯方向对齐命中槽场景灯（-sceneShadowDir_），相位方向与阴影投影一致。",
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--froxel-density",
+      "0.1",
+      "--froxel-height",
+      "5",
+      "--froxel-far",
+      "12",
+      "--froxel-phase",
+      "0.5",
+      "--froxel-shadow",
+      "1"
+     ],
+     "command": "viewer.exe --scene {root}/example/ecs-e1b/ecs-e1b-shadow.scene --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --froxel-density 0.1 --froxel-height 5 --froxel-far 12 --froxel-phase 0.5 --froxel-shadow 1",
+     "baselines": {
+      "dx12": "example/giv-m1/froxe-sh-on-dx12.png",
+      "vulkan": "example/giv-m1/froxe-sh-on-vulkan.png"
+     }
+    }
+   ]
   }
  ]
 }

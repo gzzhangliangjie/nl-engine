@@ -2062,15 +2062,21 @@ private:
     nvrhi::BufferHandle          gtaoCB_;               // volatile 224B（GtaoConstants b0；view 槽位保留不消费）
     bool                         gtaoFailed_ = false;   // 懒建失败只报一次
 
-    // ---- M-GIV0：froxel 体积雾（判定 1=A 网格 / 判定 2=A 无时域）----
+    // ---- M-GIV0：froxel 体积雾（判定 1=A 网格 / 判定 2=A 无时域）
+    //      M-GIV1：+csFroxeFillShadow 阴影注入（判定 1=A 单灯 / 2=B 4-tap /
+    //      4=A 拆双入口；GIV1-OPTIONS.md §5）----
     nvrhi::TextureHandle         froxeFill_;            // 3D RGBA16F：rgb=注入散射 J, a=消光 σ_e
     nvrhi::TextureHandle         froxeInt_;             // 3D RGBA16F：rgb=累计散射, a=透射率 T
     nvrhi::TextureHandle         froxeDepth_;           // D32 拷贝（t0Depth_ 瞬态 CopySource）
     nvrhi::ShaderHandle          csFroxeFill_, csFroxeInt_, csFroxeResolve_;
+    nvrhi::ShaderHandle          csFroxeFillShadow_;    // M-GIV1：阴影注入 fill
     nvrhi::BindingLayoutHandle   froxeFillLayout_, froxeIntLayout_, froxeResolveLayout_;
+    nvrhi::BindingLayoutHandle   froxeFillShadowLayout_;// M-GIV1：b0+b1+t3+u0
     nvrhi::ComputePipelineHandle froxeFillPSO_, froxeIntPSO_, froxeResolvePSO_;
+    nvrhi::ComputePipelineHandle froxeFillShadowPSO_;   // M-GIV1
     nvrhi::BindingSetHandle      froxeFillSet_, froxeIntSet_, froxeResolveSet_;
-    nvrhi::BufferHandle          froxeCB_;              // volatile 176B（FroxeConstants b0）
+    nvrhi::BindingSetHandle      froxeFillShadowSet_;   // M-GIV1：懒建随目标重建
+    nvrhi::BufferHandle          froxeCB_;              // volatile 192B（FroxeConstants b0；176B 旧口径 + g_shadow 16B）
     std::uint32_t                froxeGW_ = 0, froxeGH_ = 0, froxeGD_ = 64;
     std::uint32_t                froxeW_ = 0, froxeH_ = 0;   // 懒建判据（视口尺寸）
     bool                         froxeFailed_ = false;  // 懒建失败只报一次

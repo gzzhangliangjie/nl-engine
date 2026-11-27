@@ -97,9 +97,11 @@ static const Artifact kArtifacts[] = {
     {"gtao.csgtaodenoise", true}, {"gtao.csgtaodenoise", false},
     {"gtao.csgtaocompose", true}, {"gtao.csgtaocompose", false},
     // M-GIV0：froxel.slang 三 compute 入口（散射注入/Z 积分/resolve）× 双目标 = 6。
+    // M-GIV1：+csFroxeFillShadow（阴影注入 fill）× 双目标 = 2。
     {"froxel.csfroxefill", true}, {"froxel.csfroxefill", false},
     {"froxel.csfroxeintegrate", true}, {"froxel.csfroxeintegrate", false},
     {"froxel.csfroxeresolve", true}, {"froxel.csfroxeresolve", false},
+    {"froxel.csfroxefillshadow", true}, {"froxel.csfroxefillshadow", false},
     // M8.1：tlas_probe.slang 单 compute 入口（RayQuery 探针）× 双目标 = 2。
     {"tlas_probe.cs", true}, {"tlas_probe.cs", false},
     // M8.2：rt.slang 三入口（RayQuery 每像素射线 compute + 呈现 vs/ps）× 双目标 = 6。

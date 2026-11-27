@@ -9427,13 +9427,15 @@ bool Scene::ensureFroxePipelines(nvrhi::IDevice* device, const char* shaderSuffi
     };
     if (!loadFroxe("csfroxefill", csFroxeFill_) ||
         !loadFroxe("csfroxeintegrate", csFroxeInt_) ||
-        !loadFroxe("csfroxeresolve", csFroxeResolve_))
+        !loadFroxe("csfroxeresolve", csFroxeResolve_) ||
+        !loadFroxe("csfroxefillshadow", csFroxeFillShadow_))
         return false;
 
-    // b0 FroxeConstants（volatile 176B：invViewProj 64 + eye/size/zParams/fog/
-    // light/lightCol/ambient 各 16）。
+    // b0 FroxeConstants（volatile 192B：invViewProj 64 + eye/size/zParams/fog/
+    // light/lightCol/ambient 各 16 + M-GIV1 g_shadow 16）。旧入口 blob 不引用
+    // g_shadow → slang 消除后 cbuffer 仍 176B，192B 缓冲区共用无害。
     nvrhi::BufferDesc cbDesc;
-    cbDesc.byteSize = 176;
+    cbDesc.byteSize = 192;
     cbDesc.isConstantBuffer = true;
     cbDesc.isVolatile = true;
     cbDesc.maxVersions = 16;
@@ -9475,6 +9477,22 @@ bool Scene::ensureFroxePipelines(nvrhi::IDevice* device, const char* shaderSuffi
         p.setComputeShader(csFroxeFill_).addBindingLayout(froxeFillLayout_);
         froxeFillPSO_ = device->createComputePipeline(p);
         if (!froxeFillPSO_) { outError = "createComputePipeline failed for froxe fill"; return false; }
+    }
+    // M-GIV1：阴影注入 fill（判定 4=A 独立 PSO+布局；b1=shadowConstants_ 直绑
+    // psScene 同款 320B CB，t3=shadowMap_ R32F 数组；u0 同原 fill）。
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        froxeFillShadowLayout_ = device->createBindingLayout(d);
+        if (!froxeFillShadowLayout_) { outError = "createBindingLayout failed for froxe fill shadow"; return false; }
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csFroxeFillShadow_).addBindingLayout(froxeFillShadowLayout_);
+        froxeFillShadowPSO_ = device->createComputePipeline(p);
+        if (!froxeFillShadowPSO_) { outError = "createComputePipeline failed for froxe fill shadow"; return false; }
     }
     {
         nvrhi::ComputePipelineDesc p;
@@ -9536,6 +9554,7 @@ bool Scene::ensureFroxeTargets(nvrhi::IDevice* device, float viewportW, float vi
     froxeFillSet_ = nullptr;
     froxeIntSet_ = nullptr;
     froxeResolveSet_ = nullptr;
+    froxeFillShadowSet_ = nullptr;   // M-GIV1
     return true;
 }
 
@@ -9564,7 +9583,7 @@ bool Scene::drawFroxe(nvrhi::ICommandList* cmd, const FrameParams& params,
 
     const float nearZ = 1.0f;                    // froxel 近平面 1m（指数 Z 起点）
     const float farZ = std::max(params.froxeFar, 4.0f);
-    float dc[44] = {};
+    float dc[48] = {};   // M-GIV1：176B→192B（+g_shadow 16B，dxc dumpbin 待验）
     std::memcpy(dc, invViewProj.m, 64);          // g_invViewProj
     dc[16] = params.eye[0]; dc[17] = params.eye[1]; dc[18] = params.eye[2];
     dc[20] = static_cast<float>(w);              // g_size.x = fullW
@@ -9590,6 +9609,41 @@ bool Scene::drawFroxe(nvrhi::ICommandList* cmd, const FrameParams& params,
     dc[40] = params.weatherHorizon[0];           // g_ambient.rgb = 环境色（地平线同源）
     dc[41] = params.weatherHorizon[1];
     dc[42] = params.weatherHorizon[2];
+
+    // ---- M-GIV1 判定 1=A：键方向灯 shadow 槽匹配。params.lightDir=指向光源；
+    // sceneShadowDir_[s]=光照传播方向（init 时 = lights[i].dir = -lightDir 同源）
+    // → dot(sceneShadowDir_[s], -lightDir)>0.99 选中，兜底槽 0。dc[44..47] =
+    // g_shadow（x=开关 y=槽位）。b2/t7 同帧有效：Scene::draw 无条件写 b2（enabled=0
+    // 也写零版），shadow pass 先于主 pass → 本时点数据新鲜。
+    float shadowOn = 0.0f;
+    float shadowSlot = 0.0f;
+    if (params.froxeShadow > 0.5f && shadowCount_ > 0) {
+        const float lx = -params.lightDir[0];
+        const float ly = -params.lightDir[1];
+        const float lz = -params.lightDir[2];
+        const float lLen = std::sqrt(lx * lx + ly * ly + lz * lz);
+        if (lLen > 1.0e-5f) {
+            const float invL = 1.0f / lLen;
+            for (std::uint32_t s = 0; s < shadowCount_ && s < kMaxShadowLights; ++s) {
+                const float d = sceneShadowDir_[s][0] * lx * invL
+                              + sceneShadowDir_[s][1] * ly * invL
+                              + sceneShadowDir_[s][2] * lz * invL;
+                if (d > 0.99f) { shadowSlot = static_cast<float>(s); break; }
+            }
+            shadowOn = 1.0f;   // 未命中也兜底槽 0（GIV1-OPTIONS §5 判定 1=A）
+        }
+    }
+    dc[44] = shadowOn;
+    dc[45] = shadowSlot;
+    // M-GIV1：shadowOn 时键灯方向对齐到命中槽的场景灯（-传播方向 = 指向光源）。
+    // --scene 模式 params.lightDir 是全局太阳，与 shadow 槽的场景键灯不同源——
+    // 相位方向必须与阴影投影方向一致，否则光柱负空间与相位各向异性错位。
+    if (dc[44] > 0.5f) {
+        const std::uint32_t s = static_cast<std::uint32_t>(dc[45]);
+        dc[32] = -sceneShadowDir_[s][0];
+        dc[33] = -sceneShadowDir_[s][1];
+        dc[34] = -sceneShadowDir_[s][2];
+    }
     cmd->writeBuffer(froxeCB_, dc, sizeof(dc));
 
     // 绑定集懒建（纹理句柄换新/视口 resize 即重建；ensureFroxeTargets 已置空）。
@@ -9630,9 +9684,26 @@ bool Scene::drawFroxe(nvrhi::ICommandList* cmd, const FrameParams& params,
     cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
     cmd->setTextureState(froxeDepth_, allSub, nvrhi::ResourceStates::ShaderResource);
 
-    // ---- (2) 逐 froxel 散射注入（csFroxeFill，numthreads 4×4×4）。
+    // ---- (2) 逐 froxel 散射注入（判定 4=A：--froxel-shadow 选 fill PSO——
+    // 关 = 原 csFroxeFill（M-GIV0 口径，零状态扰动）；开 = csFroxeFillShadow
+    // （b1 直绑 shadowConstants_，t3 采 shadowMap_；shadowMap_ 于 shadow pass
+    // 末态已是 SRV，同命令列表内直接消费）。判定 3=A：不做逐灯 AABB 夹 Z。
     cmd->setTextureState(froxeFill_, allSub, nvrhi::ResourceStates::UnorderedAccess);
-    {
+    if (dc[44] > 0.5f) {
+        if (!froxeFillShadowSet_) {
+            nvrhi::BindingSetDesc sd;
+            sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, froxeCB_))
+              .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, shadowConstants_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(3, shadowMap_))
+              .addItem(nvrhi::BindingSetItem::Texture_UAV(0, froxeFill_));
+            froxeFillShadowSet_ = t0Device_->createBindingSet(sd, froxeFillShadowLayout_);
+            if (!froxeFillShadowSet_) { outError = "createBindingSet failed for froxe fill shadow"; return false; }
+        }
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(froxeFillShadowPSO_).addBindingSet(froxeFillShadowSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((gw + 3u) / 4u, (gh + 3u) / 4u, (gd + 3u) / 4u);
+    } else {
         nvrhi::ComputeState cstate;
         cstate.setPipeline(froxeFillPSO_).addBindingSet(froxeFillSet_);
         cmd->setComputeState(cstate);
@@ -15938,15 +16009,19 @@ void Scene::shutdown() {
     csFroxeFill_ = nullptr;
     csFroxeInt_ = nullptr;
     csFroxeResolve_ = nullptr;
+    csFroxeFillShadow_ = nullptr;       // M-GIV1（漏项 = VK 退出 0xC0000005，本轮实锤）
     froxeFillLayout_ = nullptr;
     froxeIntLayout_ = nullptr;
     froxeResolveLayout_ = nullptr;
+    froxeFillShadowLayout_ = nullptr;   // M-GIV1
     froxeFillPSO_ = nullptr;
     froxeIntPSO_ = nullptr;
     froxeResolvePSO_ = nullptr;
+    froxeFillShadowPSO_ = nullptr;      // M-GIV1
     froxeFillSet_ = nullptr;
     froxeIntSet_ = nullptr;
     froxeResolveSet_ = nullptr;
+    froxeFillShadowSet_ = nullptr;      // M-GIV1
     froxeCB_ = nullptr;
     froxeGW_ = froxeGH_ = 0;    // GD=64 恒定不归零（判定 1，构造缺省保留）
     froxeW_ = froxeH_ = 0;
