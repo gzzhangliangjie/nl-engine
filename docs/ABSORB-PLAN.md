@@ -52,6 +52,8 @@
 | 7 | **mesh shader 硬件光栅分支** | bevy `visibility_buffer_hardware_raster.wesl` | nanite 性能第二增长点；有软件光栅基线可逐卡对拍 | 3~5d |
 | 8 | **Solari 世界缓存 + DLSS RR 降噪** | bevy `bevy_solari/src/realtime/`（`world_cache_*` / `resolve_dlss_rr_textures`） | GI 质量与稳定性：解决探针漏光/闪烁；我们无参考实现对拍 | 5~8d |
 
+> **批注（2026-11-27）**：序 8 **已立项转 `gi-vol` 轨**（worktree `nl-engine-gi-vol`，分支 `feat/gi-vol`）——用户任务书三合一：M-GIV0 froxel 体积雾底座 → M-GIV1 体积光柱 → M-GIV2 Solari 世界缓存 + 降噪（本序），风险最大放最后；降噪改自研 spatiotemporal（DLSS RR 是 NVIDIA 黑盒不可 vendor，bevy 的 resolve 只是配合方），定量验收用 M-PTR0 path tracer（render-p1 轨 @ `77eeb76c`）对拍。
+
 ---
 
 ## 4. P2 · 工程效率（痛点驱动，非阻塞）
@@ -72,7 +74,7 @@
 |---|---|---|
 | assimp 全格式导入 | Carrot | 美术给 FBX/OBJ 而非 glTF |
 | decal / LTC 面光源 / OIT | bevy `bevy_pbr/src/{decal,ltc}` + `core_pipeline/oit` | 具体画面需求（车漆反光、贴花、透明排序） |
-| volumetric fog | bevy `bevy_pbr/src/volumetric_fog` | 天气轨要体积光 |
+| volumetric fog | bevy `bevy_pbr/src/volumetric_fog` | 天气轨要体积光。**已立项转 `gi-vol` 轨 M-GIV0（2026-11-27）**：froxel 体积雾底座先行，体积光柱（M-GIV1）为 froxel 副产品 |
 | 超分（DLSS / FSR） | bevy `core_pipeline/upscaling` | 4K 帧率不足 |
 | **path tracer 参考实现** | bevy `bevy_solari/src/pathtracer` | **建议提前**：它是 GI 的验收工具，让「看着像」变「可验证」 |
 | googletest | Carrot `tests/` | 单测规模再涨 |

@@ -490,6 +490,22 @@ TRACKS = {
                 "code until approved. One wt, sequential, single no-ff merge at "
                 "the end. kStage not bumped, renderer shader behavior frozen.",
     },
+    "gi-vol": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-gi-vol",
+        "branch": "feat/gi-vol", "state": "active",
+        "note": "GI/volumetric track (user task brief 2026-11-27, three-in-a-row, "
+                "one wt one track): M-GIV0 froxel volumetric fog base (ABSORB P3 "
+                "volumetric fog pulled forward, UE VolumetricFog shape + bevy "
+                "volumetric_fog simplified route; analytical height fog stays, "
+                "resolve-time blend), M-GIV1 volumetric light shafts (froxel light "
+                "injection with shadow map, free byproduct; NL1 screen-space "
+                "godrays kept), M-GIV2 Solari world cache + denoiser (ABSORB P1 "
+                "item 8; bevy_solari world_cache_{query,update,compact} route; "
+                "multi-bounce world cache; spatiotemporal denoiser; quantitative "
+                "acceptance via M-PTR0 path tracer). Riskiest last. "
+                "Architecture decisions (froxel res/format/bindings, denoiser "
+                "structure/history pipeline) require user sign-off before coding.",
+    },
 }
 
 LOCK_NAME = ".wt_pool_busy.json"
