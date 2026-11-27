@@ -334,7 +334,7 @@ public:
                                   const std::uint32_t* primIndices,
                                   const float* const* posNrm, std::uint32_t count,
                                   std::string& outError) override {
-        return scene_.updateSkinnedVertices(device_, objectIndices, primIndices, posNrm, count, outError);
+        return scene_.updateSkinnedVertices(nvrhiDevice_, objectIndices, primIndices, posNrm, count, outError);
     }
     bool updateEcsObjects(const SceneObjectDesc* objects, std::uint32_t objectCount,
                           std::string& outError) override {

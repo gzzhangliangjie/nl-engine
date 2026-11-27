@@ -83,6 +83,47 @@ struct FrameParams {
     //（CPU 投影进 CB），缺省关 = applyGodRays 整体跳过 + 复合权重 0 保 bytes。
     bool  godraysEnable      = false;
     float godraysWeight      = 0.4f;                   // 复合权重（tonemap 端）
+    // GPF-RENDER M1：GPF deferred 链总闸（docs/GPF-RENDER-PLAN.md）。缺省关 =
+    // Scene::drawGpfGBuffer 整体不执行、GBuffer RT 零绑定零状态变化 → 既有链
+    // bytes 保形（bloom/godrays/mirror 旗标缺省关先例同口径）。
+    bool  gpfEnable          = false;
+    // GPF-RENDER M2：ambient pass（SSAO）的相机输入。上游 ambient.frag 静态声明
+    // viewMatrix/projectionMatrix/inverseProjectionViewMatrix/cameraClip 四个 uniform，
+    // 引擎侧 mvp 是合成矩阵不可分解 → 由调用方（viewer / 游戏仓）分别下发。
+    // 缺省全 0：gpfEnable 关时不消费；开而漏填 = 画面全黑（可立即发现，无静默错）。
+    float gpfCameraView[16]  = {};   // world→view（右手系 look -Z，列主序）
+    float gpfCameraProj[16]  = {};   // view→clip（perspectiveZO，NDC z∈[0,1]）
+    // 上游 r3d_messages.cpp:42-43：cameraClip = (f/(f-n), fn/(n-f))
+    float gpfCameraClip[2]   = {};   // x=depthParamNear y=depthParamFar
+    // 调试呈现选择：3=正式（postprocess 上屏，M3 起缺省）；0=GBuffer albedo
+    // 1=已打光 accum 2=SSAO 灰度（后三者是 M2 遗留的中间 RT 直拷通道，M3 起 1 含直光）
+    int   gpfViewMode        = 3;
+    // M2 验收用：SSAO 开/关对比（上游是 shader 里注释掉 `SSAO = 1;`，本仓做成运行时
+    // 开关）。缺省 1 = 开；0 = 强制 SSAO=1（accum 只剩去饱和环境项）。仅 gpfEnable 下有效。
+    int   gpfSsaoEnable      = 1;
+    // GPF-RENDER M3：lighting pass 的太阳参数。口径照上游 match.cpp:504 /
+    // generic.object —— 方向光用「超大位置」表达：
+    //   gpfSunPosition = 太阳单位方向 * 10000（**不是**归一化方向；shader 里走
+    //     normalize(lightPosition - worldPosition)，靠 1e4 距离把方向近似成常量）
+    //   gpfSunRadius   = 1000000（falloff=(1-d/1e6)^2 ≈ 1）
+    //   gpfSunColor    = noon/dusk 插值后的颜色（上游乘以 brightness 后下发）
+    // 缺省 = 上游 SetRandomSunParams 的 sane default (-1.2,0.4,1.0) 归一化
+    // (-0.744,0.248,0.620) 后经 Z-up→Y-up 转换 (x,y,z)→(x,z,-y) 再 *1e4，
+    // 颜色取 noon 档 (0.9,0.8,1.0)*1.4 —— viewer 不填也能出正确直光。
+    // M5 游戏仓接线时按同一换算下发比赛自己的太阳（match.cpp:496-523 的随机化流程）。
+    float gpfSunPosition[3]  = {-7442.1f, 6201.7f, -2480.7f};
+    float gpfSunColor[3]     = {1.26f, 1.12f, 1.40f};
+    float gpfSunRadius       = 1000000.0f;
+    // 上游 cameraPosition = viewMatrix.GetInverse().GetTranslation()（眼睛世界坐标）
+    float gpfCameraPosition[3] = {};
+    // 上游 r3d_messages.cpp:246：fogScale = 0.8 - NormalizedClamp(fov, 20, 100) * 0.6
+    float gpfFogScale        = 0.8f;
+    // GPF-RENDER M4：shadow map 开关（上游 per-light `SetShadow(true)`：比赛主光
+    // 开阴影、菜单/测试灯关）。缺省 false = 深度 pass 整体不执行、lighting 的
+    // has_shadow 恒 0 → 与 M3 逐像素一致（A/B 基线 + bytes 保形）。阴影相机
+    // （正交盒 ±75、near -150、far 150、跟随相机 2D 位置 + 70 高度）由引擎内部
+    // 按 gpfSunPosition / gpfCameraPosition 推导，不新增下发面（上游同一份数据）。
+    bool  gpfShadowEnable    = false;
     // M-NL0：bloom post-chain 辉光（docs/nl/NL-PLAN.md）。缺省关 → psTonemap
     // 复合 +bloom*0 IEEE 恒等 → 历史用例 bytes 保形（M-WEA0 旗标缺省关先例）。
     bool  bloomEnable    = false;

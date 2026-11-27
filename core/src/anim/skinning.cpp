@@ -43,10 +43,16 @@ Vec3 mat4TransformDir(const Mat4& m, const Vec3& d) {
 }
 
 Mat4 mat4FromTR(const Vec3& t, const Quat& r) {
-    // 单位四元数旋转矩阵（右手系，xyzw）。
-    const float xx = r.x * r.x, yy = r.y * r.y, zz = r.z * r.z;
-    const float xy = r.x * r.y, xz = r.x * r.z, yz = r.y * r.z;
-    const float wx = r.w * r.x, wy = r.w * r.y, wz = r.w * r.z;
+    // 单位四元数旋转矩阵（右手系，xyzw）。归一化防御：动画插值/外推
+    //（gpf GetSlerped bias>1 外推分支）可能产出非单位四元数——不归一化时
+    // 本公式退化为各向异性缩放（det≠1），蒙皮几何被拉扯扭曲
+    //（2026-11-26 黑短裤根因：sprint 帧 30 超界外推 → 全骨 det 0.07~2.7）。
+    const float qlen = std::sqrt(r.x*r.x + r.y*r.y + r.z*r.z + r.w*r.w);
+    const float inv = qlen > 1e-8f ? 1.0f / qlen : 0.0f;
+    const float x = r.x * inv, y = r.y * inv, z = r.z * inv, w = r.w * inv;
+    const float xx = x * x, yy = y * y, zz = z * z;
+    const float xy = x * y, xz = x * z, yz = y * z;
+    const float wx = w * x, wy = w * y, wz = w * z;
     Mat4 m = mat4Identity();
     m.m[0] = 1 - 2 * (yy + zz); m.m[4] = 2 * (xy - wz);     m.m[8]  = 2 * (xz + wy);
     m.m[1] = 2 * (xy + wz);     m.m[5] = 1 - 2 * (xx + zz); m.m[9]  = 2 * (yz - wx);

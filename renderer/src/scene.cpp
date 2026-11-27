@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 #include <sstream>
 #include <fstream>
 #include <vector>
@@ -170,7 +171,11 @@ bool Scene::ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError)
     if (!toonRampTex_) { outError = "createTexture failed for toon ramp LUT"; return false; }
     nvrhi::CommandListHandle up = device->createCommandList();
     up->open();
-    up->writeTexture(toonRampTex_, 0, 0, px.data(), px.size());
+    // rowPitch（第 5 参）是**行字节数**不是总字节数：只有 height==1 时两者相等。
+    // 显式写 w*4 而不是 px.size()，把「本 LUT 恒为 1 行」这条不变量钉在调用点上
+    //（历史上 GPF noise 的 4×4 纹理就是传了 px.size() 当 rowPitch，行 1..3 越过
+    //  staging 缓冲读未初始化堆 → SSAO 逐次不同。见 §8 M3 勘误）。
+    up->writeTexture(toonRampTex_, 0, 0, px.data(), static_cast<std::size_t>(w) * 4u);
     up->close();
     device->executeCommandList(up);
     toonRampWidth_ = w;
@@ -3552,6 +3557,896 @@ bool Scene::applyGodRays(nvrhi::ICommandList* cmd, std::string& outError) {
     return true;
 }
 
+// M4 b0 镜像：与 gpf_shadow.slang 逐字段对齐（单矩阵 64B）。定义放在 drawGpfShadow
+// 之前——该函数在本文件里位于 M1/M2/M3 的常量结构体区之前（编译顺序依赖）。
+struct GpfShadowConstants {
+    float mvp[16];   // shadowViewProj（proj * view，不含 toTexCoords）
+};
+static_assert(sizeof(GpfShadowConstants) == 64,
+              "GpfShadowConstants must be 64B to match gpf_shadow.slang b0");
+
+// ============================================================================
+// GPF-RENDER M4：shadow map 深度 pass（gpf_shadow.slang）
+// 调用点：Scene::draw 的 gpfDefer 分支**最前面**（GBuffer 之前）——上游帧序里
+// RenderShadowMaps 同样先于 simple pass（graphics_task.cpp:146-151）。
+//
+// 上游语义逐条（graphics_light.cpp:156-244 / r3d_messages.cpp:292-350）：
+//   · 2048² 深度图（上游 DepthComponent16 → 本仓 D32，§6.3 同版取舍）
+//   · 正交盒 ±75，near = -150（负），far = 150（graphics_light.cpp:228-230）
+//   · 光相机位置 = normalize(lightPosition) + camera.position 的 2D 分量 + 70 高度
+//     朝向 = lightPosition（`Quaternion rot = lightPosition`，quaternion.cpp:117 的
+//     转换把 +Z 对齐该向量 ⇒ forward = -lightDir = 光传播方向）
+//   · **Cull Front**（r3d_messages.cpp:325 `SetCullingMode(e_CullingMode_Front)`）：
+//     只把背面写进阴影图，正面不参与——这是上游的「自阴影 acne 抑制」手段，与
+//     bias -0.0002 配套；换成 Cull Back 会立刻在球员正面出条纹
+//   · 深度 Less + 测试/写入开；无颜色目标
+//   · 每 2 帧重绘（graphics_task.cpp:196-197）：图与矩阵**同步**隔帧更新——上游
+//     GetShadowMap 返回同一 ShadowMap 结构，非重绘帧连矩阵一起沿用
+//
+// 状态纪律（probeDepth_ 同款）：创建态 SRV + keepInitialState →
+//   beginTracking(SRV) → clearDepth → DepthWrite(draw) → SRV（lighting 采样）。
+//   Vulkan 要求 clear 在任何 setGraphicsState 之前（既有 shadow pass 注释同口径）。
+// ============================================================================
+// 前置声明：shadowLookAt/shadowOrtho/shadowMul 定义在本文件 ~10540 行（ECS 链），
+// GPF 阴影（M5.1）复用同一套 D3D 口径工具。
+static void shadowLookAt(const float eye[3], const float center[3], const float up[3],
+                         float out[16]);
+static void shadowOrtho(float l, float r, float b, float t, float n, float f, float out[16]);
+static void shadowMul(const float* a, const float* b, float out[16]);
+
+void Scene::drawGpfShadow(nvrhi::ICommandList* cmd, const FrameParams& params,
+                          std::string& outError) {
+    if (!gpfShadowMap_ || !gpfShadowFb_ || !gpfShadowCB_ || !vsGpfShadow_ ||
+        !psGpfShadow_ || !gpfShadowInputLayout_ || !shadowBindingLayout_) {
+        outError = "drawGpfShadow: resources not ready";
+        return;
+    }
+    // ---- GPF-RENDER M5：相机视锥剔除 ----
+    // 上游 graphics_task.cpp:273-292 只把「相机可见几何」灌进 shadow 队列；本仓若
+    // 遍历全部 batch，屋顶/灯架（y≈19~39，覆盖整场）会写进深度图，其投影把覆盖区
+    // 内的地面整片判为遮挡（实测：阴影开关差异 44% 像素、画面下半部全暗，边界恰为
+    // shadow 盒投影边）。等价做法 = 用比赛相机 VP 的 6 个世界平面测 batch 世界 AABB
+    // （p-vertex 保守测试）。蒙皮 batch（球员）不剔除：其 AABB 随位置变化且数量小。
+    float frustumPlanes[6][4];
+    bool frustumReady = false;
+    if (params.gpfCameraProj[0] != 0.0f && params.gpfCameraView[0] != 0.0f) {
+        const float* V = params.gpfCameraView;
+        const float* P = params.gpfCameraProj;
+        float vp[16];
+        for (int c = 0; c < 4; ++c)
+            for (int r2 = 0; r2 < 4; ++r2) {
+                float acc = 0.0f;
+                for (int k = 0; k < 4; ++k) acc += P[k * 4 + r2] * V[c * 4 + k];
+                vp[c * 4 + r2] = acc;
+            }
+        // 列主序 m[col*4+row] → 行 i = (m[0*4+i], m[1*4+i], m[2*4+i], m[3*4+i])
+        const float r0[4] = {vp[0], vp[4], vp[8],  vp[12]};
+        const float r1[4] = {vp[1], vp[5], vp[9],  vp[13]};
+        const float r2v[4] = {vp[2], vp[6], vp[10], vp[14]};
+        const float r3[4] = {vp[3], vp[7], vp[11], vp[15]};
+        for (int k = 0; k < 4; ++k) {
+            frustumPlanes[0][k] = r3[k] + r0[k];    // left
+            frustumPlanes[1][k] = r3[k] - r0[k];    // right
+            frustumPlanes[2][k] = r3[k] + r1[k];    // bottom
+            frustumPlanes[3][k] = r3[k] - r1[k];    // top
+            frustumPlanes[4][k] = r2v[k];           // near（perspectiveZO：z ≥ 0）
+            frustumPlanes[5][k] = r3[k] - r2v[k];   // far
+        }
+        frustumReady = true;
+    }
+    const auto aabbOutside = [&](const float mn[3], const float mx[3]) {
+        for (int p = 0; p < 6; ++p) {
+            const float* pl = frustumPlanes[p];
+            const float x = pl[0] >= 0.0f ? mx[0] : mn[0];
+            const float y = pl[1] >= 0.0f ? mx[1] : mn[1];
+            const float z = pl[2] >= 0.0f ? mx[2] : mn[2];
+            if (pl[0] * x + pl[1] * y + pl[2] * z + pl[3] < 0.0f) return true;
+        }
+        return false;
+    };
+
+    // 上游 shadowSkipFrameCounter：0 = 本帧重绘并置 1；1 = 跳过并归 0（周期 2 帧）。
+    if (gpfShadowSkipFrame_ != 0) { gpfShadowSkipFrame_ = 0; return; }
+    gpfShadowSkipFrame_ = 1;
+
+    // ---- 光相机 + 世界→阴影矩阵（重绘帧才算、才写 CB）----
+    const float* sun = params.gpfSunPosition;
+    const float sunLen = std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+    if (sunLen < 1e-6f) {
+        outError = "drawGpfShadow: zero-length sun position";
+        return;
+    }
+    const float dx = sun[0] / sunLen, dy = sun[1] / sunLen, dz = sun[2] / sunLen;
+
+    // 上游位置 = 单位光方向 + camera.position.Get2D() + (0,0,70)（Z-up）。
+    // 引擎 Y-up：2D 平面 = (x, 0, z)，高度轴 = y ⇒ (dx + camX, dy + 70, dz + camZ)。
+    //
+    // GPF-RENDER M5 改定：盒心 xz 取「相机位置」与「视线与地面交点」的中点。
+    float camX = params.gpfCameraPosition[0];
+    float camZ = params.gpfCameraPosition[2];
+    {
+        const float* V = params.gpfCameraView;
+        const float fwdX = -V[2], fwdY = -V[6], fwdZ = -V[10];
+        const float camY = params.gpfCameraPosition[1];
+        if (fwdY < -0.05f && camY > 1.0f) {
+            const float tHit = camY / -fwdY;
+            const float gx = camX + fwdX * tHit;
+            const float gz = camZ + fwdZ * tHit;
+            camX = (camX + gx) * 0.5f;
+            camZ = (camZ + gz) * 0.5f;
+        }
+    }
+    // GPF-RENDER M5.1（2026-11-26）：阴影矩阵改用 ECS 链同款 shadowLookAt/
+    // shadowOrtho/shadowMul（D3D 口径 z∈[0,1]）。旧手拼版把旋转基向量填成列
+    // （= view→world 的转置），平移却是 world→view 口径，合成后 u/v 对世界 y 的
+    // 系数非零且随方位漂移——影子方向/长度不跟 sunPos 走的根因（NL_GPF_DBG 实测
+    // texVP row0 的 y 系数 -0.00593 ≠ 0，而 xaxis 的 y 分量按构造恒 0）。
+    // eye 仍用上游公式：单位光方向 + 相机 xz + 70（Y-up 对应上游 Z-up (0,0,70)）；
+    // view 沿光传播方向（-sunDir，朝地面），up 取世界 Y，太阳近竖直时退化到 Z。
+    const float eye[3] = { dx + camX, dy + 70.0f, dz + camZ };
+    const float center[3] = { eye[0] - dx, eye[1] - dy, eye[2] - dz };
+    float up[3] = { 0.0f, 1.0f, 0.0f };
+    if (std::abs(dy) > 0.999f) { up[1] = 0.0f; up[2] = 1.0f; }
+    float view[16], ortho[16], shadowVP[16];
+    shadowLookAt(eye, center, up, view);
+    // 上游 GL ortho(±75, ±75, -150, 150)（graphics_light.cpp:218-230）；D3D 口径
+    // z_view = n → 0，near/far 取 ±150 保持上游深度跨度（地面点 z_view≈70）。
+    const float shHalf = 75.0f;   // 上游 graphics_light.cpp:218-230（±75）
+    // 1:1 上游：ortho z = ±150（graphics_light.cpp:218-230；负 near 是上游刻意留的
+    // 余量）。此前 ±150 出现「越界片元被判遮挡」的假阴影线，根因是 M5 自创的盒心
+    // 偏移（已回退），不是深度范围本身。
+    const float shFar = 150.0f;
+    shadowOrtho(-shHalf, shHalf, -shHalf, shHalf, -shFar, shFar, ortho);
+    shadowMul(ortho, view, shadowVP);
+    // toTexCoords：上游 scale(0.5)+translate(0.5)（GL 三轴 *0.5+0.5）；D3D 的 NDC z
+    // 已 ∈[0,1] 故 z 不动，y 翻转（NDC 向上、纹理 v 向下）。列主序。
+    const float toTex[16] = { 0.5f, 0.0f, 0.0f, 0.0f,
+                              0.0f, -0.5f, 0.0f, 0.0f,
+                              0.0f, 0.0f, 1.0f, 0.0f,
+                              0.5f, 0.5f, 0.0f, 1.0f };
+    float shadowTexVP[16];
+    shadowMul(toTex, shadowVP, shadowTexVP);
+    std::memcpy(gpfShadowMatrix_[0], shadowVP, sizeof(shadowVP));
+    std::memcpy(gpfShadowMatrix_[1], shadowTexVP, sizeof(shadowTexVP));
+
+    {
+        GpfShadowConstants cb{};
+        std::memcpy(cb.mvp, gpfShadowMatrix_[0], sizeof(cb.mvp));
+        cmd->writeBuffer(gpfShadowCB_, &cb, sizeof(cb));
+    }
+
+    if (!pipelineGpfShadow_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+             .setInputLayout(gpfShadowInputLayout_)
+             .setVertexShader(vsGpfShadow_)
+             .setFragmentShader(psGpfShadow_)
+             .addBindingLayout(shadowBindingLayout_);
+        // 上游 SetCullingMode(Front)：只写背面（见函数头）→ 剔除正面。
+        // 斜率缩放深度偏移（2026-11-27）：零厚度面（广告板/标贴）在光视角下被
+        // 边缘化 → 只在 shadow map 落 1px 深度线，投影到地面即贯穿全场的细直
+        // 假阴影（实测：逐批跳过全部 caster 均无变化，因线来自边缘化光栅而非
+        // 某个物体）。slope-scaled bias 是该伪影的标准对策。
+        pDesc.renderState.rasterState
+            .setFrontCounterClockwise(true)
+            .setFillMode(nvrhi::RasterFillMode::Solid)
+            .setCullMode(nvrhi::RasterCullMode::Front);
+        pDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
+        pipelineGpfShadow_ = t0Device_->createGraphicsPipeline(
+            pDesc, gpfShadowFb_->getFramebufferInfo());
+        if (!pipelineGpfShadow_) {
+            outError = "createGraphicsPipeline failed for gpf shadow";
+            return;
+        }
+    }
+
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    cmd->beginTrackingTextureState(gpfShadowMap_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->clearDepthStencilTexture(gpfShadowMap_, allSub, true, 1.0f, false, 0);
+    cmd->setTextureState(gpfShadowMap_, allSub, nvrhi::ResourceStates::DepthWrite);
+
+    const nvrhi::Viewport shadowViewport(2048.0f, 2048.0f);
+    for (const SceneMeshBatch& b : sceneBatches_) {
+        // 上游只把可见几何灌进 shadow 队列；球网（alphaBlend）在引擎 G8 口径下
+        // 不进阴影（网眼深度图 = 实心板，比不投影更失真）。
+        if (b.alphaBlend) continue;
+        if (!b.gpfShadowSet) continue;
+        // 上游 graphics_task.cpp:273-292：只把「相机可见几何」灌进 shadow 队列。
+        if (frustumReady && !b.skinned && b.hasWorldAabb &&
+            aabbOutside(b.worldAabbMin, b.worldAabbMax)) continue;
+        if (!b.skinned) {
+            nvrhi::GraphicsState state;
+            state.setPipeline(pipelineGpfShadow_)
+                 .setFramebuffer(gpfShadowFb_)
+                 .addBindingSet(b.gpfShadowSet)
+                 .addVertexBuffer(nvrhi::VertexBufferBinding()
+                     .setBuffer(b.vb).setSlot(0).setOffset(0))
+                 .setIndexBuffer(nvrhi::IndexBufferBinding()
+                     .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+            state.viewport.addViewportAndScissorRect(shadowViewport);
+            cmd->setGraphicsState(state);
+            nvrhi::DrawArguments args;
+            args.setVertexCount(b.indexCount)
+                .setInstanceCount(b.instanceCount);
+            noteDraw();
+            cmd->drawIndexed(args);
+        } else {
+            // 蒙皮 batch：顶点池逐实例 offset（与 drawGpfGBuffer 同口径）。
+            for (std::uint32_t inst = 0; inst < b.instanceCount; ++inst) {
+                nvrhi::GraphicsState sstate;
+                sstate.setPipeline(pipelineGpfShadow_)
+                      .setFramebuffer(gpfShadowFb_)
+                      .addBindingSet(b.gpfShadowSet)
+                      .addVertexBuffer(nvrhi::VertexBufferBinding()
+                          .setBuffer(b.vbPool).setSlot(0)
+                          .setOffset(static_cast<std::uint64_t>(inst) * b.skinVertexCount *
+                                     sizeof(SceneVertex)))
+                      .setIndexBuffer(nvrhi::IndexBufferBinding()
+                          .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+                sstate.viewport.addViewportAndScissorRect(shadowViewport);
+                cmd->setGraphicsState(sstate);
+                nvrhi::DrawArguments sargs;
+                sargs.setVertexCount(b.indexCount)
+                     .setInstanceCount(1);
+                noteDraw();
+                cmd->drawIndexed(sargs);
+            }
+        }
+    }
+
+    // 收尾：回 SRV（lighting 采样；非重绘帧保持同一末态，lighting 的同态声明是 no-op）。
+    cmd->setTextureState(gpfShadowMap_, allSub, nvrhi::ResourceStates::ShaderResource);
+}
+
+// ============================================================================
+// GPF-RENDER M1：GPF GBuffer pass（gpf_gbuffer.slang vs/ps，simple.frag 逐字）。
+// 调用点：Scene::draw sceneMode_ 分支，defer 分支唯一几何入口（forward 颜色 pass
+// 被整体跳过），同一 cmd list（§2.8 禁第二列表）；仅 defer 分支调用。
+//   3 color RT（RGBA16F：albedo+spec / normal+shininess / aux+illumination）
+//   + **共享 t0Depth_**。b0 = constants_（g_mvp，主 pass 语义未覆写状态直接复用）。
+// 状态纪律（§2.15/§2.19，创建态 SRV + keepInitialState 对齐帧首声明）：
+//   color: beginTracking(SRV) → RenderTarget(clear + draw) → SRV（收尾，M2 消费）
+//   depth: 不动状态——t0Depth_ 是 backend depth_ 的 keepInitialState=DepthWrite
+//          永驻句柄，后端每帧 recordFrame 已清 1.0；forward 主 pass 同款不清不登记
+//          （重复 beginTracking 会与后端永驻登记冲突，见 beginHdrSceneTarget 注释）。
+// PSO 懒建按 gpfFb_ 格式（RGBA16F + D32，bloom/godrays 同款惰性点）。
+// 球网（alphaAlbedo batch）：M1 收尾起不再跳过——上游 simple pass 对网面就是
+// `if (base.a < 0.12) discard`（simple.frag:27，ps 内已逐字转录），cutout 由
+// GBuffer 天然承载，defer 下不需要 forward 透明补画段。
+// ============================================================================
+void Scene::drawGpfGBuffer(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                           std::string& outError) {
+    if (!gpfFb_ || !gpfAlbedo_ || !gpfNormal_ || !gpfAux_ || !t0Depth_ ||
+        !vsGpfGBuffer_ || !psGpfGBuffer_ || !gpfBindingLayout_ || !sceneInputLayout_) {
+        outError = "drawGpfGBuffer: resources not ready";
+        return;
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    if (!pipelineGpfGBuffer_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+             .setInputLayout(sceneInputLayout_)   // 与 vsScene 同签名（POSITION/NORMAL/TEXCOORD）
+             .setVertexShader(vsGpfGBuffer_)
+             .setFragmentShader(psGpfGBuffer_)
+             .addBindingLayout(gpfBindingLayout_);
+        // 主 pass opaque 管线同款：CCW 正面 + CullBack + 深度测试/写入开 + blend 关
+        //（NVRHI 缺省 blend targets 不使能，pipelineSceneBack_ 同口径）。
+        pDesc.renderState.rasterState
+            .setFrontCounterClockwise(true)
+            .setFillMode(nvrhi::RasterFillMode::Solid)
+            .setCullMode(nvrhi::RasterCullMode::Back);
+        pDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
+        pipelineGpfGBuffer_ = t0Device_->createGraphicsPipeline(pDesc, gpfFb_->getFramebufferInfo());
+        if (!pipelineGpfGBuffer_) {
+            outError = "createGraphicsPipeline failed for gpf gbuffer";
+            return;
+        }
+    }
+    cmd->beginTrackingTextureState(gpfAlbedo_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->beginTrackingTextureState(gpfNormal_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->beginTrackingTextureState(gpfAux_, allSub, nvrhi::ResourceStates::ShaderResource);
+    // 上游清屏黑（r3d_messages.cpp 帧结构）→ 三 RT clear 0。深度不清：t0Depth_ 由
+    // backend 每帧 recordFrame 先行清 1.0（forward 主 pass 同款契约，见函数头）。
+    cmd->clearTextureFloat(gpfAlbedo_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+    cmd->clearTextureFloat(gpfNormal_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+    cmd->clearTextureFloat(gpfAux_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+    cmd->setTextureState(gpfAlbedo_, allSub, nvrhi::ResourceStates::RenderTarget);
+    cmd->setTextureState(gpfNormal_, allSub, nvrhi::ResourceStates::RenderTarget);
+    cmd->setTextureState(gpfAux_, allSub, nvrhi::ResourceStates::RenderTarget);
+
+    // 重画 sceneBatches_（主 pass 同款 set/VB/IB/viewport 模式，只换 fb + set + PSO）。
+    // b0 = constants_（主 pass 写入 params.mvp 后未被覆写——defer 分支在 mirror/pip
+    // 之前调用，Scene::draw 顺序契约）。
+    for (const SceneMeshBatch& b : sceneBatches_) {
+        if (!b.skinned) {
+            nvrhi::GraphicsState state;
+            state.setPipeline(pipelineGpfGBuffer_)
+                 .setFramebuffer(gpfFb_)
+                 .addBindingSet(b.gpfSet)
+                 .addVertexBuffer(nvrhi::VertexBufferBinding()
+                     .setBuffer(b.vb).setSlot(0).setOffset(0))
+                 .setIndexBuffer(nvrhi::IndexBufferBinding()
+                     .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+            state.viewport.addViewportAndScissorRect(viewport);
+            cmd->setGraphicsState(state);
+            nvrhi::DrawArguments args;
+            args.setVertexCount(b.indexCount)
+                .setInstanceCount(b.instanceCount);
+            noteDraw();
+            cmd->drawIndexed(args);
+        } else {
+            // G9.4：蒙皮 batch 逐实例（主 pass 同款顶点池 offset）。
+            for (std::uint32_t inst = 0; inst < b.instanceCount; ++inst) {
+                nvrhi::GraphicsState sstate;
+                sstate.setPipeline(pipelineGpfGBuffer_)
+                     .setFramebuffer(gpfFb_)
+                     .addBindingSet(b.gpfSet)
+                     .addVertexBuffer(nvrhi::VertexBufferBinding()
+                         .setBuffer(b.vbPool).setSlot(0)
+                         .setOffset(static_cast<std::uint64_t>(inst) * b.skinVertexCount *
+                                    sizeof(SceneVertex)))
+                     .setIndexBuffer(nvrhi::IndexBufferBinding()
+                         .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+                sstate.viewport.addViewportAndScissorRect(viewport);
+                cmd->setGraphicsState(sstate);
+                nvrhi::DrawArguments sargs;
+                sargs.setVertexCount(b.indexCount)
+                     .setInstanceCount(1);
+                noteDraw();
+                cmd->drawIndexed(sargs);
+            }
+        }
+    }
+    // 收尾：三 RT 回 SRV（M2 ambient/lighting SRV 消费 + 下帧声明对齐）。深度不动：
+    // t0Depth_ 保持 DepthWrite 永驻态（后端下帧声明对齐；M2 采样时再显式转 SRV）。
+    cmd->setTextureState(gpfAlbedo_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(gpfNormal_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(gpfAux_, allSub, nvrhi::ResourceStates::ShaderResource);
+}
+
+// M1 收尾：defer 态调试呈现——gpfAlbedo_ 全屏直拷进 hdrSceneColor_（blitPSO_
+// 与 blitRtToHdr 共用，t0 换成 albedo），随后由调用方走 presentTonemap 上屏。
+// 存在理由：M1 阶段还没有 ambient/lighting/postprocess，若什么都不上屏画面就是
+// 一片 clearColor；本函数让 GBuffer 产物肉眼可验（albedo.rgb = 上游 stdout0.rgb）。
+// ⚠️ 调试视图无 gamma（psBlitToHdr 是直拷、psTonemap 假定 gamma 已烤进源），
+// 观感偏暗属预期；M2/M3 的 ambient→lighting→postprocess 上屏后调用点即被替换。
+void Scene::presentGpfAlbedo(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                             std::string& outError) {
+    if (!gpfAlbedo_ || !hdrSceneColor_ || !hdrColorFb_ || !blitLayout_ ||
+        !vsRtPresent_ || !psBlitToHdr_) {
+        outError = "presentGpfAlbedo: resources not ready";
+        return;
+    }
+    if (!gpfAlbedoBlitSet_) {
+        nvrhi::BindingSetDesc bd;
+        bd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, gpfAlbedo_));
+        gpfAlbedoBlitSet_ = t0Device_->createBindingSet(bd, blitLayout_);
+        if (!gpfAlbedoBlitSet_) {
+            outError = "createBindingSet failed for gpf albedo blit";
+            return;
+        }
+    }
+    if (!blitPSO_) {
+        // 与 blitRtToHdr 同款：hdrColorFb_ 无 depth attachment，显式关深度/模板
+        //（NVRHI 默认 depthTestEnable=true，与无深度格式的 fb 冲突会被拒建）。
+        const nvrhi::FramebufferInfo info = hdrColorFb_->getFramebufferInfo();
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsRtPresent_)
+             .setFragmentShader(psBlitToHdr_)
+             .addBindingLayout(blitLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        blitPSO_ = t0Device_->createGraphicsPipeline(pDesc, info);
+        if (!blitPSO_) {
+            outError = "createGraphicsPipeline failed for gpf albedo blit";
+            return;
+        }
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    // hdrSceneColor_ 此刻已是 RenderTarget（beginHdrSceneTarget 已切并清屏），
+    // 这里只是再确认一次终态（同态 setTextureState 为零开销 no-op）。
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::RenderTarget);
+    nvrhi::GraphicsState pstate;
+    pstate.setPipeline(blitPSO_).setFramebuffer(hdrColorFb_).addBindingSet(gpfAlbedoBlitSet_);
+    pstate.viewport.addViewportAndScissorRect(viewport);
+    cmd->setGraphicsState(pstate);
+    nvrhi::DrawArguments vargs; vargs.setVertexCount(4);   // triangle-strip 覆盖四边形
+    noteDraw();
+    cmd->draw(vargs);
+}
+
+// ============================================================================
+// GPF-RENDER M2：ambient pass（gpf_ambient.slang / 上游 ambient.frag + ambient.vert）
+// 帧结构位置：GBuffer 之后、lighting 之前（r3d_messages.cpp:173-187）。
+// 输入 = GBuffer 三 RT + 共享 t0Depth_ + noise.png + 32 核 kernel；输出 = accum
+//（环境色×SSAO，M3 lighting 的加法起点）+ modifier（edge, SSAO，M3 postprocess 消费）。
+// 旗标门控：仅 gpfDefer 分支调用（gpfEnable 关 = 整块不进，既有链 bytes 保形）。
+// ============================================================================
+
+// b0 镜像：与 gpf_ambient.slang 的 cbuffer 逐字段对齐（3 矩阵 + context + cameraClip
+// + SSAO kernel = 224 + 512 = 736B）。逐字段赋值（§2.5 禁整块 memcpy 的形状）。
+struct GpfAmbientConstants {
+    float view[16];
+    float proj[16];
+    float invViewProj[16];
+    float context[4];        // (width, height, contextX, contextY)
+    // (depthParamNear, depthParamFar, ssaoEnable, 0)。第三分量是引擎侧调试开关
+    // （上游无对应 uniform——上游才是在 shader 里注释掉一行 `SSAO = 1;` 来关），
+    // M2 验收要求「SSAO 开/关对比」故必须可运行时切换；放这里不增 CB 尺寸。
+    float cameraClip[4];
+    float ssaoKernel[32 * 4]; // 上游 uniform vec3 SSAO_kernel[32]（w=0 占位）
+    // 上游 map_noise 的 4×4 内容（16×float4，w=0 占位）。走常量数组而非贴图：原贴图
+    // 上传时把字节数当 rowPitch 传（`writeTexture(tex,0,0,px,px.size())`，4×4 时
+    // rowPitch 应为 16 而实传 64）→ 行 1..3 越过 staging 缓冲读未初始化堆，采样结果
+    // 逐次不同（2026-11-25 勘误：真因是 rowPitch 而非 initialState/keepInitialState
+    // ——同款 state 写法的 toonRamp LUT 已实测字节保真）。
+    float noiseVecs[16 * 4];
+};
+static_assert(sizeof(GpfAmbientConstants) == 992,
+              "GpfAmbientConstants must be 992B to match gpf_ambient.slang b0");
+
+// M3 b0 镜像：与 gpf_lighting.slang 逐字段对齐（2 矩阵 128 + context 16 + cameraPosition
+// 16 + lightPosition 16 + lightColor 16 + params 16 + shadowMatrix 64 = 272B）。
+// 逐字段赋值（禁整块 memcpy）。
+struct GpfLightingConstants {
+    float proj[16];
+    float invViewProj[16];
+    float context[4];          // (width, height, contextX, contextY)
+    float cameraPosition[4];   // xyz = 眼睛世界坐标
+    float lightPosition[4];    // xyz = 太阳单位方向 * 10000（见 FrameParams 注释）
+    float lightColor[4];       // rgb
+    float params[4];           // x=lightRadius y=hasShadow（M4 起由帧参数置位）
+    float shadowMatrix[16];    // M4：toTexCoords * lightProj * lightView（hasShadow=0 时不被读）
+};
+static_assert(sizeof(GpfLightingConstants) == 272,
+              "GpfLightingConstants must be 272B to match gpf_lighting.slang b0");
+
+// M4 b0 镜像：与 gpf_shadow.slang 逐字段对齐（单矩阵 64B）。
+// M3 b0 镜像：与 gpf_postprocess.slang 逐字段对齐（context 16 + params 16 = 32B）。
+struct GpfPostprocessConstants {
+    float context[4];   // (width, height, contextX, contextY)
+    float params[4];    // x=cameraClip.y（线性化分子） y=cameraClip.x（分母偏置） z=fogScale
+};
+static_assert(sizeof(GpfPostprocessConstants) == 32,
+              "GpfPostprocessConstants must be 32B to match gpf_postprocess.slang b0");
+
+// 上游 GeneratePoissonKernel（opengl_renderer3d.cpp:1843，usePrecalculatedSet=false 分支）
+// 逐行复刻：每轮先在整个半球壳上重撒 32 个候选（球面均匀分布投影 → fabs(t) 取半球），
+// 再挑「离已选样本最远」的一个（偶数铺满壳面），32 个选完后随机化长度 0.14..1
+// 并 *0.75 + z*0.25（上游注释：法线附近信息量更大）。
+// RNG 口径：上游 = boost::mt19937 + boost::uniform_real<float>，种子 std::time(0)
+//（每进程不同 → 上游自身两次启动的 kernel 也不一样）。此处固定种子换取跨运行逐位
+// 可复现（验收截图可比），uniform_01 展开式与 boost 同式：eng()/(max-min+1)=eng()/2^32。
+static void generateGpfSsaoKernel(float* kernel, unsigned int kernelSize) {
+    std::mt19937 eng(20261125u);
+    const auto rnd = [&eng](float lo, float hi) {
+        const float u = static_cast<float>(eng()) / 4294967296.0f;
+        return lo + (hi - lo) * u;
+    };
+    constexpr float kPiF = 3.14159265358979323846f;
+    constexpr unsigned int kCandidates = 32;
+
+    float samples[32][3] = {};
+    float candidates[32][3] = {};
+    const unsigned int n = (kernelSize < 32u) ? kernelSize : 32u;
+
+    for (unsigned int i = 0; i < n; ++i) {
+        // 1) 半球壳上撒候选（pouet.net/topic.php?which=9613 的球面均匀分布法：
+        //    单位圆柱上均匀取点再投影到球面，fabs 取上半球）。
+        for (unsigned int c = 0; c < kCandidates; ++c) {
+            const float s = rnd(0.0f, 2.0f * kPiF);
+            const float t = rnd(-1.0f, 1.0f);
+            const float m = std::sqrt(1.0f - t * t);
+            candidates[c][0] = std::sin(s) * m;
+            candidates[c][1] = std::cos(s) * m;
+            candidates[c][2] = std::fabs(t);
+        }
+        // 2) 取离已有样本最远的候选（样本为空时距离恒 1 → 等价随机取一个）。
+        int furthestId = 0;
+        float furthestDist = 0.0f;
+        for (unsigned int c = 0; c < kCandidates; ++c) {
+            float distToClosest = 1.0f;
+            for (unsigned int x = 0; x < i; ++x) {
+                const float dx = candidates[c][0] - samples[x][0];
+                const float dy = candidates[c][1] - samples[x][1];
+                const float dz = candidates[c][2] - samples[x][2];
+                const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d < distToClosest) distToClosest = d;
+            }
+            if (distToClosest > furthestDist) {
+                furthestDist = distToClosest;
+                furthestId = static_cast<int>(c);
+            }
+        }
+        samples[i][0] = candidates[furthestId][0];
+        samples[i][1] = candidates[furthestId][1];
+        samples[i][2] = candidates[furthestId][2];
+    }
+    for (unsigned int i = 0; i < n; ++i) {
+        // 3) 随机化长度填满体积 + 向法线方向收拢。
+        const float len = std::sqrt(samples[i][0] * samples[i][0] +
+                                    samples[i][1] * samples[i][1] +
+                                    samples[i][2] * samples[i][2]);
+        const float inv = (len > 1e-6f) ? (1.0f / len) : 0.0f;   // 上游 GetNormalized(0)：零向量→(0,0,0)
+        const float r = rnd(0.14f, 1.0f);
+        const float nx = samples[i][0] * inv * r;
+        const float ny = samples[i][1] * inv * r;
+        const float nz = samples[i][2] * inv * r;
+        samples[i][0] = nx * 0.75f + 0.0f * 0.25f;
+        samples[i][1] = ny * 0.75f + 0.0f * 0.25f;
+        samples[i][2] = nz * 0.75f + 1.0f * 0.25f;
+        kernel[i * 3 + 0] = samples[i][0];
+        kernel[i * 3 + 1] = samples[i][1];
+        kernel[i * 3 + 2] = samples[i][2];
+    }
+}
+
+// drawGpfAmbient：全屏 quad 跑 ambient.frag。调用契约同 drawGpfGBuffer（同一 cmd
+// list、GBuffer 之后）。深度共享 t0Depth_：采样前 DepthWrite→ShaderResource、
+// 画完恢复 DepthWrite（runCityGi 的 copyTexture 瞬态转换同口径——keepInitialState
+// 资源帧内可临时转，只要帧末回到声明的永驻态）。
+void Scene::drawGpfAmbient(nvrhi::ICommandList* cmd, const FrameParams& params,
+                           const nvrhi::Viewport& viewport, std::string& outError) {
+    if (!gpfAccumFb_ || !gpfAccum_ || !gpfModifier_ || !gpfAlbedo_ || !gpfNormal_ ||
+        !gpfAux_ || !t0Depth_ ||
+        !gpfAmbientCB_ || !vsGpfQuad_ || !psGpfAmbient_ || !gpfAmbientLayout_ ||
+        !gpfAmbientSampler_) {
+        outError = "drawGpfAmbient: resources not ready";
+        return;
+    }
+    // set 懒建：依赖两张尺寸相关 RT（resize 时 ensureRtTargets 置空重建）。
+    if (!gpfAmbientSet_) {
+        nvrhi::BindingSetDesc bd;
+        bd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gpfAmbientCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(0, gpfAlbedo_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(1, gpfNormal_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, t0Depth_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(3, gpfAux_))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, gpfAmbientSampler_));
+        gpfAmbientSet_ = t0Device_->createBindingSet(bd, gpfAmbientLayout_);
+        if (!gpfAmbientSet_) {
+            outError = "createBindingSet failed for gpf ambient";
+            return;
+        }
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+
+    // ---- b0：每帧写一版（volatile CB，maxVersions=16）----
+    {
+        GpfAmbientConstants cb{};
+        std::memcpy(cb.view, params.gpfCameraView, sizeof(cb.view));
+        std::memcpy(cb.proj, params.gpfCameraProj, sizeof(cb.proj));
+        nl::math::Mat4 viewM{}, projM{};
+        std::memcpy(viewM.m, params.gpfCameraView, sizeof(float) * 16u);
+        std::memcpy(projM.m, params.gpfCameraProj, sizeof(float) * 16u);
+        const nl::math::Mat4 invVP = nl::math::inverseMat4(nl::math::mulMat4(projM, viewM));
+        std::memcpy(cb.invViewProj, invVP.m, sizeof(cb.invViewProj));
+        cb.context[0] = viewport.maxX - viewport.minX;
+        cb.context[1] = viewport.maxY - viewport.minY;
+        cb.context[2] = 0.0f;   // 上游 contextX/Y 恒 0（全 view 尺寸，r3d_messages.cpp:178）
+        cb.context[3] = 0.0f;
+        cb.cameraClip[0] = params.gpfCameraClip[0];
+        cb.cameraClip[1] = params.gpfCameraClip[1];
+        cb.cameraClip[2] = params.gpfSsaoEnable ? 1.0f : 0.0f;   // 调试开关（见结构体注释）
+        cb.cameraClip[3] = 0.0f;
+        // SSAO kernel 走 b0（整进程不变，每帧随 CB 重发；32×float4 = 512B）。
+        std::memcpy(cb.ssaoKernel, gpfKernelData_, sizeof(cb.ssaoKernel));
+        std::memcpy(cb.noiseVecs, gpfNoiseData_, sizeof(cb.noiseVecs));
+        cmd->writeBuffer(gpfAmbientCB_, &cb, sizeof(cb));
+    }
+
+    if (!pipelineGpfAmbient_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)   // 4 顶点无顶点缓冲
+             .setVertexShader(vsGpfQuad_)
+             .setFragmentShader(psGpfAmbient_)
+             .addBindingLayout(gpfAmbientLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        pipelineGpfAmbient_ = t0Device_->createGraphicsPipeline(pDesc, gpfAccumFb_->getFramebufferInfo());
+        if (!pipelineGpfAmbient_) {
+            outError = "createGraphicsPipeline failed for gpf ambient";
+            return;
+        }
+    }
+
+    // GBuffer 三 RT 在 drawGpfGBuffer 收尾已是 ShaderResource（同态再声明为 no-op）。
+    cmd->setTextureState(gpfAlbedo_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(gpfNormal_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(gpfAux_, allSub, nvrhi::ResourceStates::ShaderResource);
+    // 输出双 RT：全屏覆盖，不需要 clear（上游同样只注释了 clear）；
+    // 但 modifier 的 b/a 由 ps 显式写 0（见 slang 末尾注释）。
+    cmd->setTextureState(gpfAccum_, allSub, nvrhi::ResourceStates::RenderTarget);
+    cmd->setTextureState(gpfModifier_, allSub, nvrhi::ResourceStates::RenderTarget);
+    // 深度：永驻 DepthWrite → 采样期 ShaderResource（帧末归还）。
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    nvrhi::GraphicsState state;
+    state.setPipeline(pipelineGpfAmbient_)
+         .setFramebuffer(gpfAccumFb_)
+         .addBindingSet(gpfAmbientSet_);
+    state.viewport.addViewportAndScissorRect(viewport);
+    cmd->setGraphicsState(state);
+    nvrhi::DrawArguments args;
+    args.setVertexCount(4);   // triangle-strip 覆盖全屏（vsGpfQuad 按 vid 生成角点）
+    noteDraw();
+    cmd->draw(args);
+
+    // 收尾状态：accum/modifier → SRV（M3 消费）；深度归还 DepthWrite 永驻态。
+    cmd->setTextureState(gpfAccum_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(gpfModifier_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
+}
+
+// presentGpfAmbient：M2 调试呈现。按 gpfViewMode_ 选源：
+//   0 = gpfAlbedo_（沿用 M1 行为，方便 A/B 对照）
+//   1 = gpfAccum_（环境色 × SSAO）
+//   2 = gpfModifier_（r=edge, g=SSAO —— 灰度图就是 SSAO）
+// 与 presentGpfAlbedo 共用 blitLayout_/blitPSO_/vsRtPresent_；源换了就重建 set。
+// M3 的 lighting→postprocess 上屏后本函数废弃。
+void Scene::presentGpfAmbient(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                              std::string& outError) {
+    nvrhi::TextureHandle src;
+    switch (gpfViewMode_) {
+        case 0:  src = gpfAlbedo_;   break;
+        case 2:  src = gpfModifier_; break;
+        default: src = gpfAccum_;    break;
+    }
+    if (!src || !hdrSceneColor_ || !hdrColorFb_ || !blitLayout_ ||
+        !vsRtPresent_ || !psBlitToHdr_) {
+        outError = "presentGpfAmbient: resources not ready";
+        return;
+    }
+    if (!gpfAmbientBlitSet_ || gpfAmbientBlitSrc_.Get() != src.Get()) {
+        nvrhi::BindingSetDesc bd;
+        bd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, src));
+        gpfAmbientBlitSet_ = t0Device_->createBindingSet(bd, blitLayout_);
+        gpfAmbientBlitSrc_ = src;
+        if (!gpfAmbientBlitSet_) {
+            outError = "createBindingSet failed for gpf ambient blit";
+            return;
+        }
+    }
+    if (!blitPSO_) {
+        const nvrhi::FramebufferInfo info = hdrColorFb_->getFramebufferInfo();
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsRtPresent_)
+             .setFragmentShader(psBlitToHdr_)
+             .addBindingLayout(blitLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        blitPSO_ = t0Device_->createGraphicsPipeline(pDesc, info);
+        if (!blitPSO_) {
+            outError = "createGraphicsPipeline failed for gpf ambient blit";
+            return;
+        }
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::RenderTarget);
+    nvrhi::GraphicsState pstate;
+    pstate.setPipeline(blitPSO_).setFramebuffer(hdrColorFb_).addBindingSet(gpfAmbientBlitSet_);
+    pstate.viewport.addViewportAndScissorRect(viewport);
+    cmd->setGraphicsState(pstate);
+    nvrhi::DrawArguments vargs; vargs.setVertexCount(4);
+    noteDraw();
+    cmd->draw(vargs);
+}
+
+// drawGpfLighting：全屏 quad 跑 lighting.frag。调用契约同 drawGpfAmbient（同一 cmd
+// list、ambient 之后）。**blend 必须 One,One 累加**——ambient 已把环境项写进 accum，
+// 每个灯的光照是加法叠加（上游 r3d_messages.cpp:196-197 SetBlendingFunction(One,One)）。
+// 输出走 gpfAccumFb_ 的 Color0 单目标（modifier 由 ambient 独占，本 pass 不写）。
+void Scene::drawGpfLighting(nvrhi::ICommandList* cmd, const FrameParams& params,
+                            const nvrhi::Viewport& viewport, std::string& outError) {
+    if (!gpfLightingFb_ || !gpfAccum_ || !gpfAlbedo_ || !gpfNormal_ || !t0Depth_ ||
+        !gpfLightingCB_ || !vsGpfQuad_ || !psGpfLighting_ || !gpfLightingLayout_ ||
+        !gpfAmbientSampler_ || !gpfShadowMap_ || !gpfShadowSampler_) {
+        outError = "drawGpfLighting: resources not ready";
+        return;
+    }
+    if (!gpfLightingSet_) {
+        nvrhi::BindingSetDesc bd;
+        bd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gpfLightingCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(0, gpfAlbedo_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(1, gpfNormal_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, t0Depth_))
+          // M4：t3 = shadow map（hasShadow=0 时 shader 不采样）；s1 = **Clamp** 采样器
+          // （上游 shadow map repeat=false → GL_CLAMP_TO_EDGE，与 GBuffer 的 Wrap 不同）。
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(3, gpfShadowMap_))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, gpfAmbientSampler_))
+          .addItem(nvrhi::BindingSetItem::Sampler(1, gpfShadowSampler_));
+        gpfLightingSet_ = t0Device_->createBindingSet(bd, gpfLightingLayout_);
+        if (!gpfLightingSet_) {
+            outError = "createBindingSet failed for gpf lighting";
+            return;
+        }
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+
+    // ---- b0：每帧写一版（volatile CB，maxVersions=16）----
+    {
+        GpfLightingConstants cb{};
+        std::memcpy(cb.proj, params.gpfCameraProj, sizeof(cb.proj));
+        nl::math::Mat4 viewM{}, projM{};
+        std::memcpy(viewM.m, params.gpfCameraView, sizeof(float) * 16u);
+        std::memcpy(projM.m, params.gpfCameraProj, sizeof(float) * 16u);
+        const nl::math::Mat4 invVP = nl::math::inverseMat4(nl::math::mulMat4(projM, viewM));
+        std::memcpy(cb.invViewProj, invVP.m, sizeof(cb.invViewProj));
+        cb.context[0] = viewport.maxX - viewport.minX;
+        cb.context[1] = viewport.maxY - viewport.minY;
+        cb.context[2] = 0.0f;   // 上游 contextX/Y 恒 0（全 view 尺寸）
+        cb.context[3] = 0.0f;
+        cb.cameraPosition[0] = params.gpfCameraPosition[0];
+        cb.cameraPosition[1] = params.gpfCameraPosition[1];
+        cb.cameraPosition[2] = params.gpfCameraPosition[2];
+        cb.cameraPosition[3] = 1.0f;
+        cb.lightPosition[0] = params.gpfSunPosition[0];
+        cb.lightPosition[1] = params.gpfSunPosition[1];
+        cb.lightPosition[2] = params.gpfSunPosition[2];
+        cb.lightPosition[3] = 1.0f;
+        cb.lightColor[0] = params.gpfSunColor[0];
+        cb.lightColor[1] = params.gpfSunColor[1];
+        cb.lightColor[2] = params.gpfSunColor[2];
+        cb.lightColor[3] = 0.0f;
+        cb.params[0] = params.gpfSunRadius;
+        // M4：hasShadow——只有「开关开 + 阴影图已生成过（矩阵非全 0）」才算有阴影。
+        // 首帧即画阴影图（skipFrame 初值 0），故非重绘帧矩阵也一定是上一帧的真值。
+        const bool hasShadow = gpfShadowEnable_ && gpfShadowMatrix_[1][15] != 0.0f;
+        cb.params[1] = hasShadow ? 1.0f : 0.0f;
+        cb.params[2] = 0.0f;
+        cb.params[3] = 0.0f;
+        // M4：阴影矩阵（toTexCoords * lightProj * lightView，隔帧更新但与图同步）。
+        std::memcpy(cb.shadowMatrix, gpfShadowMatrix_[1], sizeof(cb.shadowMatrix));
+        cmd->writeBuffer(gpfLightingCB_, &cb, sizeof(cb));
+    }
+
+    if (!pipelineGpfLighting_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsGpfQuad_)
+             .setFragmentShader(psGpfLighting_)
+             .addBindingLayout(gpfLightingLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        // 上游 SetBlendingFunction(One, One)：源直接加到 accum 上。
+        auto& rt = pDesc.renderState.blendState.targets[0];
+        rt.enableBlend()
+          .setSrcBlend(nvrhi::BlendFactor::One)
+          .setDestBlend(nvrhi::BlendFactor::One)
+          .setBlendOp(nvrhi::BlendOp::Add)
+          .setSrcBlendAlpha(nvrhi::BlendFactor::One)
+          .setDestBlendAlpha(nvrhi::BlendFactor::One)
+          .setBlendOpAlpha(nvrhi::BlendOp::Add);
+        pipelineGpfLighting_ = t0Device_->createGraphicsPipeline(pDesc, gpfLightingFb_->getFramebufferInfo());
+        if (!pipelineGpfLighting_) {
+            outError = "createGraphicsPipeline failed for gpf lighting";
+            return;
+        }
+    }
+
+    // GBuffer 三 RT 在 ambient 收尾已是 ShaderResource（同态再声明为 no-op）。
+    cmd->setTextureState(gpfAlbedo_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(gpfNormal_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::ShaderResource);
+    // accum 既读（blend dst，硬件处理）又写 → RenderTarget。
+    cmd->setTextureState(gpfAccum_, allSub, nvrhi::ResourceStates::RenderTarget);
+
+    nvrhi::GraphicsState state;
+    state.setPipeline(pipelineGpfLighting_)
+         .setFramebuffer(gpfLightingFb_)
+         .addBindingSet(gpfLightingSet_);
+    state.viewport.addViewportAndScissorRect(viewport);
+    cmd->setGraphicsState(state);
+    nvrhi::DrawArguments args;
+    args.setVertexCount(4);
+    noteDraw();
+    cmd->draw(args);
+
+    // 收尾：accum → SRV（postprocess 消费）；深度归还 DepthWrite 永驻态。
+    cmd->setTextureState(gpfAccum_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
+}
+
+// drawGpfPostprocess：全屏 quad 跑 postprocess.frag，写 hdrSceneColor_（= 引擎既有
+// 约定的「gamma 已烤进 scene color」producer 位），随后照常走 presentTonemap 直拷到
+// swapchain。**不绕过 presentTonemap**（计划 §5.1 原写「直写 swapchain」，实测该
+// tonemap 是无 gamma 直拷，绕过只多一条旁路钩子 + HUD 顺序重排，像素收益为零）。
+void Scene::drawGpfPostprocess(nvrhi::ICommandList* cmd, const FrameParams& params,
+                               const nvrhi::Viewport& viewport, std::string& outError) {
+    if (!hdrSceneColor_ || !hdrColorFb_ || !gpfAccum_ || !gpfModifier_ || !t0Depth_ ||
+        !gpfPostCB_ || !vsGpfQuad_ || !psGpfPostprocess_ || !gpfPostLayout_ ||
+        !gpfAmbientSampler_) {
+        outError = "drawGpfPostprocess: resources not ready";
+        return;
+    }
+    if (!gpfPostSet_) {
+        nvrhi::BindingSetDesc bd;
+        bd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gpfPostCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(0, gpfAccum_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(1, gpfModifier_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, t0Depth_))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, gpfAmbientSampler_));
+        gpfPostSet_ = t0Device_->createBindingSet(bd, gpfPostLayout_);
+        if (!gpfPostSet_) {
+            outError = "createBindingSet failed for gpf postprocess";
+            return;
+        }
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+
+    {
+        GpfPostprocessConstants cb{};
+        cb.context[0] = viewport.maxX - viewport.minX;
+        cb.context[1] = viewport.maxY - viewport.minY;
+        cb.context[2] = 0.0f;
+        cb.context[3] = 0.0f;
+        cb.params[0] = params.gpfCameraClip[1];   // 上游 cameraClip.y（线性化分子）
+        cb.params[1] = params.gpfCameraClip[0];   // 上游 cameraClip.x（分母偏置）
+        cb.params[2] = params.gpfFogScale;
+        cb.params[3] = 0.0f;
+        cmd->writeBuffer(gpfPostCB_, &cb, sizeof(cb));
+    }
+
+    if (!pipelineGpfPost_) {
+        nvrhi::GraphicsPipelineDesc pDesc;
+        pDesc.setPrimType(nvrhi::PrimitiveType::TriangleStrip)
+             .setVertexShader(vsGpfQuad_)
+             .setFragmentShader(psGpfPostprocess_)
+             .addBindingLayout(gpfPostLayout_);
+        pDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+        pDesc.renderState.depthStencilState
+            .disableDepthTest()
+            .disableDepthWrite()
+            .disableStencil();
+        pipelineGpfPost_ = t0Device_->createGraphicsPipeline(pDesc, hdrColorFb_->getFramebufferInfo());
+        if (!pipelineGpfPost_) {
+            outError = "createGraphicsPipeline failed for gpf postprocess";
+            return;
+        }
+    }
+
+    cmd->setTextureState(gpfAccum_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(gpfModifier_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::RenderTarget);
+
+    nvrhi::GraphicsState state;
+    state.setPipeline(pipelineGpfPost_)
+         .setFramebuffer(hdrColorFb_)
+         .addBindingSet(gpfPostSet_);
+    state.viewport.addViewportAndScissorRect(viewport);
+    cmd->setGraphicsState(state);
+    nvrhi::DrawArguments args;
+    args.setVertexCount(4);
+    noteDraw();
+    cmd->draw(args);
+
+    // 收尾：hdr → SRV（presentTonemap 读；同态再声明为 no-op）；深度归还永驻态。
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
+}
+
 // T0 T2：场景主 pass 渲到 hdrSceneColor_ 前的清屏段——颜色 = params.clearColor
 //（与后端 swapchain 清屏同源，renderer.cpp 已核实）。深度不清：t0Depth_ 是 backend
 // depth_ 的共享句柄（keepInitialState=DepthWrite 永驻态，后端每帧 recordFrame 先行
@@ -3760,6 +4655,9 @@ void Scene::setSharedDepth(nvrhi::ITexture* depth) {
     if (t0Depth_.Get() == depth) return;
     t0Depth_ = depth;
     hdrSceneFb_ = nullptr;   // 强制 ensureRtTargets 重建（闸条件含 hdrSceneFb_）
+    // M1 收尾：gpfFb_ 的 depth attachment 就是 t0Depth_——深度换句柄后必须整组
+    // 重建，否则下一帧 description 引用旧纹理（Vulkan 退出/重建 UAF 一族）。
+    gpfFb_ = nullptr;
 }
 
 bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
@@ -3952,6 +4850,96 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         godAccumFb_ = device->createFramebuffer(ga);
         if (!godMaskFb_ || !godAccumFb_) { outError = "createFramebuffer failed for godrays"; return false; }
     }
+
+    // GPF-RENDER M1：GPF GBuffer 三 RT（RGBA16F 全分辨率，上游 simple pass 口径：
+    // albedo[w=spec] / normal[w=shininess] / aux[w=self_illum]，r3d_messages.cpp:15-289
+    // 帧结构转录）+ **共享 t0Depth_**。M1 收尾定稿 §5.1：不自建深度，因为
+    // SSAO / 阴影 / 雾 / mirror 必须读同一份深度；defer 态 forward 不写深度，
+    // 由 GBuffer pass 独占写入，语义与 forward 时完全一致（引擎无 Depth16 的
+    // 非 1:1 点随之收敛为「D32 共用一个」）。
+    // 无条件建（bloom/godrays 同款「旗标关也要资源在位」）：
+    // 旗标关 = 纹理闲置零绑定零状态变化，既有链 bytes 保形。创建态 SRV +
+    // keepInitialState（hdrSceneColor_ / probeDepth_ 同款：与帧首 beginTracking
+    // 声明的上帧末态对齐，否则首帧 DX12 ECL 布局错位）。
+    {
+        nvrhi::TextureDesc gd;
+        gd.width = w; gd.height = h;
+        gd.format = nvrhi::Format::RGBA16_FLOAT;
+        gd.isRenderTarget = true;
+        gd.initialState = nvrhi::ResourceStates::ShaderResource;
+        gd.keepInitialState = true;
+        gd.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        gd.debugName = "GpfGBufferAlbedo";
+        gpfAlbedo_ = device->createTexture(gd);
+        gd.debugName = "GpfGBufferNormal";
+        gpfNormal_ = device->createTexture(gd);
+        gd.debugName = "GpfGBufferAux";
+        gpfAux_ = device->createTexture(gd);
+        if (!gpfAlbedo_ || !gpfNormal_ || !gpfAux_) {
+            outError = "createTexture failed for gpf gbuffer";
+            return false;
+        }
+        // 纹理换代 → 调试呈现的绑定集必须重建（否则引用旧 albedo，UAF 一族）。
+        gpfAlbedoBlitSet_ = nullptr;
+        // 深度 = backend 注入的共享 t0Depth_（keepInitialState=DepthWrite，后端
+        // recordFrame 每帧先清 1.0）。本 fb 只是「换个 color 组合 + 同一份深度」。
+        if (!t0Depth_) { outError = "gpf gbuffer: shared scene depth not set"; return false; }
+        nvrhi::FramebufferDesc gfb;
+        gfb.addColorAttachment(gpfAlbedo_);
+        gfb.addColorAttachment(gpfNormal_);
+        gfb.addColorAttachment(gpfAux_);
+        gfb.setDepthAttachment(t0Depth_);
+        gpfFb_ = device->createFramebuffer(gfb);
+        if (!gpfFb_) { outError = "createFramebuffer failed for gpf gbuffer"; return false; }
+    }
+
+    // GPF-RENDER M2：ambient 双 RT（上游 accumBuffer：Color0=accum / Color1=modifier，
+    // 两张 RGBA16F 同 view 尺寸，opengl_renderer3d.cpp:613-625）。
+    // 随视口尺寸重建；noise 贴图与 SSAO kernel 与尺寸无关，只在首次创建。
+    {
+        nvrhi::TextureDesc ad;
+        ad.width = w; ad.height = h;
+        ad.format = nvrhi::Format::RGBA16_FLOAT;
+        ad.isRenderTarget = true;
+        ad.initialState = nvrhi::ResourceStates::ShaderResource;
+        ad.keepInitialState = true;
+        ad.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        ad.debugName = "GpfAmbientAccum";
+        gpfAccum_ = device->createTexture(ad);
+        ad.debugName = "GpfAmbientModifier";
+        gpfModifier_ = device->createTexture(ad);
+        if (!gpfAccum_ || !gpfModifier_) {
+            outError = "createTexture failed for gpf ambient targets";
+            return false;
+        }
+        nvrhi::FramebufferDesc afb;
+        afb.addColorAttachment(gpfAccum_);
+        afb.addColorAttachment(gpfModifier_);
+        gpfAccumFb_ = device->createFramebuffer(afb);
+        if (!gpfAccumFb_) { outError = "createFramebuffer failed for gpf ambient"; return false; }
+        // M3：lighting 专用 1-color fb（只挂 accum）——PS 只输出 SV_Target0，复用
+        // gpfAccumFb_ 会让未输出的 modifier 落进「未定义写入」。
+        {
+            nvrhi::FramebufferDesc lfb;
+            lfb.addColorAttachment(gpfAccum_);
+            gpfLightingFb_ = device->createFramebuffer(lfb);
+            if (!gpfLightingFb_) { outError = "createFramebuffer failed for gpf lighting"; return false; }
+        }
+        // 纹理换代 → 调试呈现绑定集必须重建（引用旧纹理 = UAF 一族，M1 同款）。
+        gpfAmbientBlitSet_ = nullptr;
+        gpfAmbientBlitSrc_ = nullptr;
+        // ambient 的 set 绑了 accum/modifier 两张尺寸相关 RT（+ 共享深度）→ 一并失效。
+        gpfAmbientSet_ = nullptr;
+        // M3：lighting set（albedo/normal/depth/accum）与 post set（accum/modifier/depth）
+        // 同理都是尺寸相关 RT 的绑定集，纹理换代后必须重建；PSO 绑的是 Framebuffer
+        // 格式（不是句柄），格式不变可续用。
+        gpfLightingSet_ = nullptr;
+        gpfPostSet_ = nullptr;
+    }
+
+    // GPF-RENDER M2：noise 贴图与 SSAO kernel 与视口尺寸无关，在 initScene 建
+    //（见 initScene 的 M2 段）——ensureRtTargets 可能在帧内被调用（drawReference），
+    // 此处只做尺寸相关的 RT 创建，禁任何命令列表操作（§2.8 帧内禁第二列表）。
 
     // T0：raster 主路径不经 initRtPresent（那是 rt/shadow 的 init）——blit/tonemap
     // 的 shader 与 layout 在此懒建（rt/shadow 已建时 null 守卫跳过；SPIR-V 恒 main、
@@ -10683,6 +11671,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         float occlStrength = 1.0f;
         float metallicFactor = 1.0f;         // glTF spec 缺省（mesh_io 已解析）
         float roughnessFactor = 1.0f;
+        // M1.5：GPF 材质三元组（glTF material.extras，mesh_io 已解析）
+        bool  hasGpfMaterial = false;
+        float gpfShininess = 0.0f;
+        float gpfSpecularAmount = 0.0f;
+        float gpfSelfIllumination = 0.0f;
         bool alphaBlend = false;             // glTF alphaMode=="BLEND"（球网）
     };
     std::vector<PreparedBatch> prepared;
@@ -10741,6 +11734,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             pb.occlStrength = prim.occlStrength;
             pb.metallicFactor = prim.metallicFactor;
             pb.roughnessFactor = prim.roughnessFactor;
+            // M1.5：GPF 材质三元组（glTF material.extras）
+            pb.hasGpfMaterial = prim.hasGpfMaterial;
+            pb.gpfShininess = prim.gpfShininess;
+            pb.gpfSpecularAmount = prim.gpfSpecularAmount;
+            pb.gpfSelfIllumination = prim.gpfSelfIllumination;
             for (int k = 0; k < 3; ++k) pb.emissiveFactor[k] = prim.emissiveFactor[k];
             pb.matFlags = (pb.hasMR ? 1u : 0u) | (pb.hasNormalTex ? 2u : 0u) |
                           (pb.hasOcclTex ? 4u : 0u) | (pb.hasEmissiveTex ? 8u : 0u);
@@ -10922,6 +11920,43 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!batch.vb || !batch.ib) { outError = "createBuffer failed for ecs scene VB/IB"; return false; }
         batch.indexCount = static_cast<std::uint32_t>(pb.indices.size());
 
+        // GPF-RENDER M5：世界 AABB（顶点真实 min/max 经每个实例世界矩阵的 8 角点变换后
+        // 合并）。用途 = shadow pass 的相机视锥剔除 + 悬空罩体门限（上游只把相机可见
+        // 几何灌进 shadow 队列，见 graphics_task.cpp:273-292）。
+        // 注意：不能用 pb.sphere 的「中心 ± 半径」——环形棚顶的包围球半径 ~135m，会把
+        // AABB 撑到 y<0，门限与剔除全部失效（实测）。
+        {
+            float lmn[3] = {1e30f, 1e30f, 1e30f};
+            float lmx[3] = {-1e30f, -1e30f, -1e30f};
+            for (const SceneVertex& sv : pb.vertices) {
+                lmn[0] = std::min(lmn[0], sv.px); lmx[0] = std::max(lmx[0], sv.px);
+                lmn[1] = std::min(lmn[1], sv.py); lmx[1] = std::max(lmx[1], sv.py);
+                lmn[2] = std::min(lmn[2], sv.pz); lmx[2] = std::max(lmx[2], sv.pz);
+            }
+            float mn[3] = {1e30f, 1e30f, 1e30f};
+            float mx[3] = {-1e30f, -1e30f, -1e30f};
+            for (std::uint32_t objIdx : sceneBatchObjects_[b]) {
+                if (objIdx >= objectCount) continue;
+                const float* w = objects[objIdx].world;
+                for (int c = 0; c < 8; ++c) {
+                    const float lx = (c & 1) ? lmx[0] : lmn[0];
+                    const float ly = (c & 2) ? lmx[1] : lmn[1];
+                    const float lz = (c & 4) ? lmx[2] : lmn[2];
+                    const float wx = w[0] * lx + w[4] * ly + w[8] * lz + w[12];
+                    const float wy = w[1] * lx + w[5] * ly + w[9] * lz + w[13];
+                    const float wz = w[2] * lx + w[6] * ly + w[10] * lz + w[14];
+                    mn[0] = std::min(mn[0], wx); mx[0] = std::max(mx[0], wx);
+                    mn[1] = std::min(mn[1], wy); mx[1] = std::max(mx[1], wy);
+                    mn[2] = std::min(mn[2], wz); mx[2] = std::max(mx[2], wz);
+                }
+            }
+            if (mn[0] <= mx[0]) {
+                std::memcpy(batch.worldAabbMin, mn, sizeof(mn));
+                std::memcpy(batch.worldAabbMax, mx, sizeof(mx));
+                batch.hasWorldAabb = true;
+            }
+        }
+
         // G9.4：蒙皮 batch 顶点池——instanceCount × vertexCount 动态 VB（初始
         // 内容 = bind 顶点逐实例复制；每帧 updateSkinnedVertices 整写）。
         batch.skinned = batchSkinnedFlags[b] != 0;
@@ -10946,6 +11981,20 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             }
         }
 
+        // 诊断（2026-11-26，NL_DUMP_POOL）：蒙皮池 init UV dump——验证池内 UV 与
+        // glb TEXCOORD_0 是否一致（黑短裤排查）。
+        if (batch.skinned && std::getenv("NL_DUMP_POOL")) {
+            static std::FILE* dumpF = std::fopen("C:/Users/zlj10/AppData/Local/Temp/shadowprobe/pool_dump.txt", "w");
+            if (dumpF) {
+                std::fprintf(dumpF, "batch %zu verts %u\n", b, batch.skinVertexCount);
+                for (std::uint32_t v = 0; v < batch.skinVertexCount; ++v) {
+                    const float* f = batch.skinPoolCPU_.data() + static_cast<std::size_t>(v) * 8u;
+                    std::fprintf(dumpF, "%.6f %.6f\n", f[6], f[7]);
+                }
+                std::fflush(dumpF);
+            }
+        }
+
         nvrhi::TextureDesc texDesc;
         texDesc.format = nvrhi::Format::RGBA8_UNORM;
         texDesc.initialState = nvrhi::ResourceStates::ShaderResource;
@@ -10957,6 +12006,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         batch.occlStrength = pb.occlStrength;
         batch.metallicFactor = pb.metallicFactor;
         batch.roughnessFactor = pb.roughnessFactor;
+        // M1.5：GPF 材质三元组（glTF material.extras）
+        batch.hasGpfMaterial = pb.hasGpfMaterial;
+        batch.gpfShininess = pb.gpfShininess;
+        batch.gpfSpecularAmount = pb.gpfSpecularAmount;
+        batch.gpfSelfIllumination = pb.gpfSelfIllumination;
         batch.alphaBlend = pb.alphaBlend;
         for (int k = 0; k < 3; ++k) batch.emissiveFactor[k] = pb.emissiveFactor[k];
 
@@ -11007,7 +12061,8 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     }
 
     // ---- 5. 每 batch 实例缓冲 + 全场灯缓冲（StructuredBuffer<float4>）----
-    // 实例：每实例 7 个 float4（M-E1b.3 由 5 扩到 7）—— [0..3] 列主序世界矩阵 4 列，
+    // 实例：每实例 8 个 float4（M-E1b.3 由 5 扩到 7；M1.5 扩到 8 加材质三元组）——
+    // [0..3] 列主序世界矩阵 4 列，
     // [4]=(tint.rgb,0)、[5]=(roughness, metallic, 0, 0)。
     // 灯：1+lightCount*3 个 float4 —— [0]=(lightCount, ambient, 1/ΣI, pointCount)，每灯
     // {dir.xyz, intensity}、{color.rgb, type}、{position.xyz, InvRadius}。
@@ -11022,11 +12077,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         SceneMeshBatch& batch = sceneBatches_[b];
         batch.instanceCount = static_cast<std::uint32_t>(sceneBatchObjects_[b].size());
         std::vector<float>& data = batchInstanceData[b];
-        data.assign(static_cast<std::size_t>(batch.instanceCount) * 7u * 4u, 0.0f);
+        data.assign(static_cast<std::size_t>(batch.instanceCount) * 8u * 4u, 0.0f);
         std::uint32_t slot = 0;
         for (std::uint32_t i : sceneBatchObjects_[b]) {
             const float* w = objects[i].world;   // 列主序 m[col*4+row]
-            float* dst = data.data() + static_cast<std::size_t>(slot) * 7 * 4;
+            float* dst = data.data() + static_cast<std::size_t>(slot) * 8 * 4;
             for (int c = 0; c < 4; ++c)
                 for (int r = 0; r < 4; ++r)
                     dst[c * 4 + r] = w[c * 4 + r];
@@ -11045,6 +12100,14 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             dst[25] = batch.emissiveFactor[1];
             dst[26] = batch.emissiveFactor[2];
             dst[27] = batch.occlStrength;
+            // M1.5：[7] = GPF 材质三元组（上游 Material 的 shininess /
+            // specular_amount / self_illumination）。batch 级同值；x 取出时
+            // 用 hasGpfMaterial 判定是否可信（y<0 表示"无 extras"，shader
+            // 侧据此回退到 PBR 近似）。
+            dst[28] = batch.gpfShininess;
+            dst[29] = batch.gpfSpecularAmount;
+            dst[30] = batch.gpfSelfIllumination;
+            dst[31] = batch.hasGpfMaterial ? 1.0f : 0.0f;
             ++slot;
         }
         nvrhi::BufferDesc instDesc;
@@ -11378,6 +12441,280 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             outError = "createBindingLayout failed for ecs outline"; return false;
         }
     }
+
+    // ---- GPF-RENDER M1：GBuffer pass shader/layout（gpf_gbuffer.slang）----
+    // simple.frag/vert 逐字转录（文件头注释见 slang）。layout 与 shader 静态引用
+    // 严格对齐（M15.0 漏槽铁律）：b0（g_mvp，复用 constants_ 同资源）+ t0 albedo /
+    // t1 specular(MR 近似) / t2 normal / t4 illumination(emissive 近似) + t5 实例 +
+    // s0 采样。旗标 gpfEnable 关 = 仅资源闲置，渲染路径零扰动（bytes 保形）。
+    {
+        const auto gpfPath = [shaderSuffix](const char* artifact) {
+            return nl::core::paths::shaderDir() + "/gpf_gbuffer." + artifact + "." + shaderSuffix;
+        };
+        std::vector<std::uint8_t> gpfVsBlob, gpfPsBlob;
+        if (!readFileBytes(gpfPath("vsgpfgbuffer").c_str(), gpfVsBlob) ||
+            !readFileBytes(gpfPath("psgpfgbuffer").c_str(), gpfPsBlob)) {
+            outError = std::string("failed to load gpf_gbuffer shaders (") + shaderSuffix +
+                       ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc gpfVsDesc;
+        gpfVsDesc.setShaderType(nvrhi::ShaderType::Vertex).setEntryName("main");
+        nvrhi::ShaderDesc gpfPsDesc;
+        gpfPsDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        vsGpfGBuffer_ = device->createShader(gpfVsDesc, gpfVsBlob.data(), gpfVsBlob.size());
+        psGpfGBuffer_ = device->createShader(gpfPsDesc, gpfPsBlob.data(), gpfPsBlob.size());
+        if (!vsGpfGBuffer_ || !psGpfGBuffer_) {
+            outError = "createShader failed for gpf_gbuffer shaders"; return false;
+        }
+        nvrhi::BindingLayoutDesc gpfLDesc;
+        gpfLDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(4))
+            .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(5))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        gpfBindingLayout_ = device->createBindingLayout(gpfLDesc);
+        if (!gpfBindingLayout_) {
+            outError = "createBindingLayout failed for gpf gbuffer"; return false;
+        }
+    }
+
+    // ---- GPF-RENDER M2：ambient pass shader/layout/CB（gpf_ambient.slang）----
+    // 与 shader 静态引用严格对齐（M15.0 漏槽铁律）：b0 GpfAmbientConstants（volatile
+    // 736B = 3 矩阵 192 + context 16 + cameraClip 16 + **SSAO 32 核常量数组 512**）
+    // + t0 albedo / t1 normal / t2 depth（共享 t0Depth_）/ t3 aux / t4 noise
+    // + s0 采样器。核走 b0 而非 StructuredBuffer：与上游 `uniform vec3 SSAO_kernel[32]`
+    // 同形态，且免掉 buffer 的初始态/跨列表状态跟踪（M2 实测走 buffer 会撞
+    // "Unknown prior state" + Device Removed）。旗标关 = 仅资源闲置，渲染路径零扰动。
+    {
+        const auto ambPath = [shaderSuffix](const char* artifact) {
+            return nl::core::paths::shaderDir() + "/gpf_ambient." + artifact + "." + shaderSuffix;
+        };
+        std::vector<std::uint8_t> vsBlob, psBlob;
+        if (!readFileBytes(ambPath("vsgpfquad").c_str(), vsBlob) ||
+            !readFileBytes(ambPath("psgpfambient").c_str(), psBlob)) {
+            outError = std::string("failed to load gpf_ambient shaders (") + shaderSuffix +
+                       ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc vsDesc;
+        vsDesc.setShaderType(nvrhi::ShaderType::Vertex).setEntryName("main");
+        nvrhi::ShaderDesc psDesc;
+        psDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        vsGpfQuad_ = device->createShader(vsDesc, vsBlob.data(), vsBlob.size());
+        psGpfAmbient_ = device->createShader(psDesc, psBlob.data(), psBlob.size());
+        if (!vsGpfQuad_ || !psGpfAmbient_) {
+            outError = "createShader failed for gpf_ambient"; return false;
+        }
+        nvrhi::BindingLayoutDesc ambLDesc;
+        ambLDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        gpfAmbientLayout_ = device->createBindingLayout(ambLDesc);
+        if (!gpfAmbientLayout_) {
+            outError = "createBindingLayout failed for gpf ambient"; return false;
+        }
+        nvrhi::BufferDesc ambCbDesc;
+        ambCbDesc.byteSize = sizeof(GpfAmbientConstants);
+        ambCbDesc.isConstantBuffer = true;
+        ambCbDesc.isVolatile = true;
+        ambCbDesc.maxVersions = 16;
+        ambCbDesc.debugName = "GpfAmbientConstants";
+        gpfAmbientCB_ = device->createBuffer(ambCbDesc);
+        if (!gpfAmbientCB_) { outError = "createBuffer failed for gpf ambient CB"; return false; }
+        // 上游 noise.png 采样态 = GL_REPEAT + GL_NEAREST（无 mipmap）：
+        // CreateTexture 传 repeat=true/filter=false（opengl_renderer3d.cpp:512）。
+        nvrhi::SamplerDesc ambSampler;
+        ambSampler.setAllFilters(false).setAllAddressModes(nvrhi::SamplerAddressMode::Wrap);
+        gpfAmbientSampler_ = device->createSampler(ambSampler);
+        if (!gpfAmbientSampler_) { outError = "createSampler failed for gpf ambient"; return false; }
+
+        // noise 数据（上游 media/shaders/noise.png = 4×4 RGB8；CreateTexture 传
+        // alpha=false / repeat=true / mipmaps=false / filter=false → GL_REPEAT +
+        // GL_NEAREST，opengl_renderer3d.cpp:512 与 1499-1560）。
+        // **不建贴图**：上游 shader 的 `map_noise.Sample(texCoord*float2(w/4,h/4))` 在
+        // Point+Wrap 下恒等于「按像素取 (px%4, py%4)」，故 CPU 解码成 16 个向量随 b0
+        // 下发即语义等价。原贴图路径实测拿到未初始化显存（两次启动 SSAO 结果不一致，
+        // 而同一张 modifier 的 edge/depth 通道逐像素一致 → 变量只在 noise 采样）。
+        {
+            const std::string noisePath = nl::core::paths::assetDir() + "/../gpf/noise.png";
+            std::vector<std::uint8_t> buf;
+            if (!readFileBytes(noisePath.c_str(), buf)) {
+                outError = "gpf noise texture not found: " + noisePath;
+                return false;
+            }
+            int nw = 0, nh = 0, nc = 0;
+            stbi_uc* px = stbi_load_from_memory(buf.data(), static_cast<int>(buf.size()),
+                                                &nw, &nh, &nc, 4);
+            if (!px || nw != 4 || nh != 4) {
+                if (px) stbi_image_free(px);
+                outError = "gpf noise texture must be 4x4: " + noisePath;
+                return false;
+            }
+            for (int y = 0; y < 4; ++y) {
+                for (int x = 0; x < 4; ++x) {
+                    const stbi_uc* p = px + (static_cast<std::size_t>(y) * 4u + x) * 4u;
+                    float* dst = &gpfNoiseData_[(static_cast<std::size_t>(y) * 4u + x) * 4u];
+                    dst[0] = static_cast<float>(p[0]) / 255.0f;
+                    dst[1] = static_cast<float>(p[1]) / 255.0f;
+                    dst[2] = static_cast<float>(p[2]) / 255.0f;
+                    dst[3] = 0.0f;   // 占位（shader 只读 .xyz）
+                }
+            }
+            stbi_image_free(px);
+        }
+
+        // SSAO kernel：上游同样只在 LoadShader 后生成一次（整个进程不变）→ 缓存在
+        // CPU 侧成员里，draw 时随 b0 重发（走常量数组，免 buffer 初始态/跨列表跟踪）。
+        {
+            float kernel[32 * 3] = {};
+            generateGpfSsaoKernel(kernel, 32u);
+            for (std::uint32_t i = 0; i < 32u; ++i) {
+                gpfKernelData_[i * 4 + 0] = kernel[i * 3 + 0];
+                gpfKernelData_[i * 4 + 1] = kernel[i * 3 + 1];
+                gpfKernelData_[i * 4 + 2] = kernel[i * 3 + 2];
+                gpfKernelData_[i * 4 + 3] = 0.0f;   // 占位（shader 只读 .xyz）
+            }
+        }
+    }
+
+    // ---- GPF-RENDER M3：lighting + postprocess shader/layout/CB ----
+    // 两个 pass 的 vs 复用 M2 的 vsGpfQuad_（同一份全屏 triangle-strip，跨文件复用同一
+    // shader 对象，故各自只有 ps 入口）。布局同形：b0 volatile + t0..t2 + s0（M15.0
+    // 漏槽铁律：与 shader 静态引用严格对齐）。采样器复用 gpfAmbientSampler_（Point + Wrap）。
+    {
+        const auto loadGpfPs = [&](const char* file, const char* artifact) -> nvrhi::ShaderHandle {
+            std::vector<std::uint8_t> blob;
+            const std::string path = nl::core::paths::shaderDir() + "/" + file + "." +
+                                     artifact + "." + shaderSuffix;
+            if (!readFileBytes(path.c_str(), blob)) return nullptr;
+            nvrhi::ShaderDesc d;
+            d.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+            return device->createShader(d, blob.data(), blob.size());
+        };
+        psGpfLighting_    = loadGpfPs("gpf_lighting", "psgpflighting");
+        psGpfPostprocess_ = loadGpfPs("gpf_postprocess", "psgpfpostprocess");
+        if (!psGpfLighting_ || !psGpfPostprocess_) {
+            outError = std::string("failed to load gpf_lighting/gpf_postprocess shaders (") +
+                       shaderSuffix + ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::BindingLayoutDesc m3LDesc;
+        m3LDesc.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0));
+        // M4：lighting 多 t3（shadow map）+ s1（阴影采样器）——postprocess 不消费
+        // 阴影，故两者不再同形，各自建 layout（M3 期「同形复用」到此为止）。
+        nvrhi::BindingLayoutDesc lightLDesc = m3LDesc;
+        lightLDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
+                   .addItem(nvrhi::BindingLayoutItem::Sampler(1));
+        gpfLightingLayout_ = device->createBindingLayout(lightLDesc);
+        gpfPostLayout_     = device->createBindingLayout(m3LDesc);
+        if (!gpfLightingLayout_ || !gpfPostLayout_) {
+            outError = "createBindingLayout failed for gpf lighting/postprocess"; return false;
+        }
+        nvrhi::BufferDesc m3CbDesc;
+        m3CbDesc.isConstantBuffer = true;
+        m3CbDesc.isVolatile = true;
+        m3CbDesc.maxVersions = 16;
+        m3CbDesc.byteSize = sizeof(GpfLightingConstants);
+        m3CbDesc.debugName = "GpfLightingConstants";
+        gpfLightingCB_ = device->createBuffer(m3CbDesc);
+        m3CbDesc.byteSize = sizeof(GpfPostprocessConstants);
+        m3CbDesc.debugName = "GpfPostprocessConstants";
+        gpfPostCB_ = device->createBuffer(m3CbDesc);
+        if (!gpfLightingCB_ || !gpfPostCB_) {
+            outError = "createBuffer failed for gpf lighting/postprocess CB"; return false;
+        }
+    }
+
+    // ---- GPF-RENDER M4：shadow map pass（gpf_shadow.slang）----
+    // 2048² D32 + 深度-only framebuffer + b0 单矩阵 CB。尺寸与视口无关 → 只在这里
+    // 建一次（ensureRtTargets 不重建）。layout 复用既有 shadowBindingLayout_
+    //（b0 Volatile + t5 实例，与引擎 shadow pass 同形）——batch set 在下方批循环建。
+    {
+        const auto shPath = [shaderSuffix](const char* artifact) {
+            return nl::core::paths::shaderDir() + "/gpf_shadow." + artifact + "." + shaderSuffix;
+        };
+        std::vector<std::uint8_t> vsBlob, psBlob;
+        if (!readFileBytes(shPath("vsgpfshadow").c_str(), vsBlob) ||
+            !readFileBytes(shPath("psgpfshadow").c_str(), psBlob)) {
+            outError = std::string("failed to load gpf_shadow shaders (") + shaderSuffix +
+                       ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc vsDesc;
+        vsDesc.setShaderType(nvrhi::ShaderType::Vertex).setEntryName("main");
+        nvrhi::ShaderDesc psDesc;
+        psDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        vsGpfShadow_ = device->createShader(vsDesc, vsBlob.data(), vsBlob.size());
+        psGpfShadow_ = device->createShader(psDesc, psBlob.data(), psBlob.size());
+        if (!vsGpfShadow_ || !psGpfShadow_) {
+            outError = "createShader failed for gpf_shadow"; return false;
+        }
+        // 深度 pass 只吃 POSITION：独立 input layout（不与 sceneInputLayout_ 混用，
+        // 避免「PS 不消费的 NORMAL/TEXCOORD」在 VK 顶点输入校验里产生歧义）。
+        nvrhi::VertexAttributeDesc posAttr = nvrhi::VertexAttributeDesc()
+            .setName("POSITION").setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(0)
+            .setBufferIndex(0).setElementStride(sizeof(SceneVertex));
+        gpfShadowInputLayout_ = device->createInputLayout(&posAttr, 1, vsGpfShadow_);
+        if (!gpfShadowInputLayout_) {
+            outError = "createInputLayout failed for gpf_shadow"; return false;
+        }
+        nvrhi::BufferDesc shCbDesc;
+        shCbDesc.isConstantBuffer = true;
+        shCbDesc.isVolatile = true;
+        shCbDesc.maxVersions = 16;
+        shCbDesc.byteSize = sizeof(GpfShadowConstants);
+        shCbDesc.debugName = "GpfShadowConstants";
+        gpfShadowCB_ = device->createBuffer(shCbDesc);
+        if (!gpfShadowCB_) {
+            outError = "createBuffer failed for gpf shadow CB"; return false;
+        }
+        // 阴影采样器：Point + Clamp（上游 shadow map 的 CreateTexture 传 repeat=false
+        // → GL_CLAMP_TO_EDGE，opengl_renderer3d.cpp:1521-1522）。**不能**复用
+        // gpfAmbientSampler_ 的 Wrap：光视锥外的地面 UV 越界后 wrap 到对侧 texel，
+        // 会把「对侧球员深度」当成遮挡 → widecam 画面边缘整片假阴影。
+        {
+            nvrhi::SamplerDesc shSampler;
+            shSampler.setAllFilters(false).setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);
+            gpfShadowSampler_ = device->createSampler(shSampler);
+            if (!gpfShadowSampler_) { outError = "createSampler failed for gpf shadow"; return false; }
+        }
+        // 创建态 SRV + keepInitialState（probeDepth_ 同款）：与帧首 beginTracking
+        // 声明的「上帧末态 SRV」对齐，否则首帧 DX12 ECL 校验 fail。
+        nvrhi::TextureDesc sd;
+        sd.width = 2048; sd.height = 2048;
+        sd.format = nvrhi::Format::D32;
+        sd.isRenderTarget = true;
+        // 2026-11-27 调查注：shadow map 恒为清除值（探针 255）→ 全场无投影；
+        // 疑似深度写入未生效（本版 nvrhi 无 isDepthStencil，深度由 D32+RT 推断），
+        // 与 godrays/mirror 的 D32 建法比对中；片元 ref>1 处会被判遮挡形成假阴影线。
+        sd.initialState = nvrhi::ResourceStates::ShaderResource;
+        sd.keepInitialState = true;
+        sd.setClearValue(nvrhi::Color(1.0f));
+        sd.debugName = "GpfShadowMap";
+        gpfShadowMap_ = device->createTexture(sd);
+        if (!gpfShadowMap_) {
+            outError = "createTexture failed for gpf shadow map"; return false;
+        }
+        nvrhi::FramebufferDesc sfb;
+        sfb.setDepthAttachment(gpfShadowMap_);   // 无 color attachment（深度-only）
+        gpfShadowFb_ = device->createFramebuffer(sfb);
+        if (!gpfShadowFb_) {
+            outError = "createFramebuffer failed for gpf shadow"; return false;
+        }
+    }
     for (std::size_t b = 0; b < sceneBatches_.size(); ++b) {
         SceneMeshBatch& batch = sceneBatches_[b];
         nvrhi::BindingSetDesc setDesc;
@@ -11421,6 +12758,27 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                  .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, batch.instances));
         batch.shadowSet = device->createBindingSet(shSetDesc, shadowBindingLayout_);
         if (!batch.shadowSet) { outError = "createBindingSet failed for shadow pass batch"; return false; }
+
+        // GPF-RENDER M1：GBuffer pass set——b0 复用 constants_（g_mvp）+ t0/t1/t2/t4
+        // 贴图 + t5 本 batch 实例 + s0 本 batch 采样器（gpfBindingLayout_ 槽位一一对应）。
+        nvrhi::BindingSetDesc gpfSetDesc;
+        gpfSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
+                  .addItem(nvrhi::BindingSetItem::Texture_SRV(0, batch.tex))
+                  .addItem(nvrhi::BindingSetItem::Texture_SRV(1, batch.texMR))
+                  .addItem(nvrhi::BindingSetItem::Texture_SRV(2, batch.texNormal))
+                  .addItem(nvrhi::BindingSetItem::Texture_SRV(4, batch.texEmissive))
+                  .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, batch.instances))
+                  .addItem(nvrhi::BindingSetItem::Sampler(0, batch.sampler));
+        batch.gpfSet = device->createBindingSet(gpfSetDesc, gpfBindingLayout_);
+        if (!batch.gpfSet) { outError = "createBindingSet failed for gpf gbuffer batch"; return false; }
+
+        // GPF-RENDER M4：shadow pass set——b0 换成 GpfShadowConstants、t5 同 batch
+        // 实例；layout 与引擎既有 shadow pass 共用（b0/t5 同形，零新 layout）。
+        nvrhi::BindingSetDesc gpfShSetDesc;
+        gpfShSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gpfShadowCB_))
+                    .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, batch.instances));
+        batch.gpfShadowSet = device->createBindingSet(gpfShSetDesc, shadowBindingLayout_);
+        if (!batch.gpfShadowSet) { outError = "createBindingSet failed for gpf shadow batch"; return false; }
     }
 
     // ---- 6. 一次性上传：staging → 每 batch VB/IB/贴图 + 实例/灯缓冲 ----
@@ -11715,11 +13073,11 @@ bool Scene::updateObjects(nvrhi::IDevice* device,
     for (std::size_t b = 0; b < sceneBatches_.size(); ++b) {
         SceneMeshBatch& batch = sceneBatches_[b];
         const std::vector<std::uint32_t>& slotMap = sceneBatchObjects_[b];
-        std::vector<float> data(static_cast<std::size_t>(slotMap.size()) * 7u * 4u, 0.0f);
+        std::vector<float> data(static_cast<std::size_t>(slotMap.size()) * 8u * 4u, 0.0f);
         std::uint32_t slot = 0;
         for (std::uint32_t i : slotMap) {
             const float* w = objects[i].world;   // 列主序 m[col*4+row]
-            float* dst = data.data() + static_cast<std::size_t>(slot) * 7 * 4;
+            float* dst = data.data() + static_cast<std::size_t>(slot) * 8 * 4;
             if (batch.skinned) {   // G9.4：蒙皮实例矩阵恒 identity（世界变换在蒙皮输出里；
                                    // 逐实例 draw SV_InstanceID=0 恒读槽 0，见 draw 段注释）
                 const float ident[16] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f,
@@ -11739,6 +13097,10 @@ bool Scene::updateObjects(nvrhi::IDevice* device,
                 dst[25] = batch.emissiveFactor[1];
                 dst[26] = batch.emissiveFactor[2];
                 dst[27] = batch.occlStrength;
+                dst[28] = batch.gpfShininess;          // M1.5：[7] GPF 材质三元组
+                dst[29] = batch.gpfSpecularAmount;
+                dst[30] = batch.gpfSelfIllumination;
+                dst[31] = batch.hasGpfMaterial ? 1.0f : 0.0f;
                 ++slot;
                 continue;
             }
@@ -11760,6 +13122,10 @@ bool Scene::updateObjects(nvrhi::IDevice* device,
             dst[25] = batch.emissiveFactor[1];
             dst[26] = batch.emissiveFactor[2];
             dst[27] = batch.occlStrength;
+            dst[28] = batch.gpfShininess;          // M1.5：[7] GPF 材质三元组
+            dst[29] = batch.gpfSpecularAmount;
+            dst[30] = batch.gpfSelfIllumination;
+            dst[31] = batch.hasGpfMaterial ? 1.0f : 0.0f;
             ++slot;
         }
         // beginTrackingBufferState 参数 = **当前**状态（NVRHI 语义：informs the
@@ -11987,6 +13353,14 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     godraysEnable_ = params.godraysEnable;
     godraysWeight_ = params.godraysWeight;
     godLightVisible_ = false;
+    // GPF-RENDER M1：gpfEnable 帧参数成员化（bloomEnable_ 同款模式）。缺省关 =
+    // drawGpfGBuffer 不被调用，既有链 bytes 保形。
+    gpfEnable_ = params.gpfEnable;
+    // GPF-RENDER M4：shadow 开关成员化（仅 gpfEnable 时有意义；缺省关 = 深度 pass
+    // 不执行，lighting 的 hasShadow 恒 0 → 与 M3 逐像素一致）。
+    gpfShadowEnable_ = params.gpfShadowEnable;
+    // GPF-RENDER M2：调试呈现源选择（0=albedo 1=accum 2=SSAO；M3 上屏后废弃）。
+    gpfViewMode_ = params.gpfViewMode;
     // M-TR0 K1: reset happens in backend recordFrame (frame start).
     // M-PERF1：--pass-timing 单向锁存（开了不关；query 由 pollPassTimers 懒建，
     // 晚一帧可接受）。开关关 = 一行都不执行 = 渲染路径零变化（Q-P5 零基线扰动）。
@@ -12366,11 +13740,28 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             writeResolveConstants(cmd, params);
         }
 
+        // ---- M1 收尾：forward / defer 二选一（定稿 §5）----
+        // 唯一开关 = params.gpfEnable；缺省 false = forward（既有链逐字节保形）。
+        // 边界①：nanite 静态城（visbuf_ && pulling_）直接着色进 hdrSceneColor_、
+        // 不进 GBuffer → 与 defer 互斥；同时成立时回落 forward 并只报一次。
+        // 边界②：不做 per-object 混合——一帧只有一条路径。
+        const bool gpfDefer = gpfEnable_ && t0Active && !(visbuf_ && pulling_);
+        if (gpfEnable_ && t0Active && visbuf_ && pulling_) {
+            static bool gpfNaniteFallbackLogged = false;
+            if (!gpfNaniteFallbackLogged) {
+                gpfNaniteFallbackLogged = true;
+                nl::core::log::warnCh("gpf", "defer disabled: nanite static city feeds scene color "
+                                             "directly, falling back to forward");
+            }
+        }
+
         // M-ASG1 §0：ECS 描边壳 pass——先画壳写深度（CullMode::Front 背面外扩），
         // 正常面后画盖掉内侧只露轮廓（绘制顺序契约同 glTF draw 12679 段）。
         // outlineWidth>0 闸门（缺省 0 = 整块不进，逐字节保形）；nanite 混合模式
         // 下壳在静态城之后、动态实体之前画（深度测试自然遮挡）。
-        if (params.outlineWidth > 0.0f && pipelineOutlineScene_) {
+        // defer 态跳过：壳写的是共享 t0Depth_（会污染 GBuffer 反解），颜色目标
+        // 也不是它假定的那张。
+        if (params.outlineWidth > 0.0f && pipelineOutlineScene_ && !gpfDefer) {
             const float outlineColor[4] = { params.outlineColor[0], params.outlineColor[1],
                                             params.outlineColor[2], 1.0f };
             cmd->writeBuffer(outlineColorCB_, outlineColor, sizeof(outlineColor));
@@ -12394,80 +13785,136 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             }
         }
 
-        // G8 足球：opaque batch 先画（写深度），alpha BLEND batch（球网）追加在
-        // 后——blend 管线深度只测不写，网面前后互透不排序直接叠加；无 blend
-        // batch 时第二段循环零体（历史用例 bytes 保形）。
-        for (int pass = 0; pass < 2; ++pass) {
-            for (const SceneMeshBatch& b : sceneBatches_) {
-                if (pass == 0 ? b.alphaBlend : !b.alphaBlend) continue;
-                if (b.skinned) continue;   // G9.4：蒙皮 batch 走下方逐实例段（世界变换在蒙皮输出）
-                nvrhi::GraphicsState state;
-                state.setPipeline(pass == 1 ? pipelineSceneBlend_ : pipeline)
-                     .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
-                     .addBindingSet(b.set)
-                     .addVertexBuffer(nvrhi::VertexBufferBinding()
-                         .setBuffer(b.vb).setSlot(0).setOffset(0))
-                     .setIndexBuffer(nvrhi::IndexBufferBinding()
-                         .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
-                state.viewport.addViewportAndScissorRect(viewport);
-                cmd->setGraphicsState(state);
-                nvrhi::DrawArguments args;
-                args.setVertexCount(b.indexCount)          // drawIndexed 复用 vertexCount 表示索引数
-                    .setInstanceCount(b.instanceCount);
-                noteDraw();  // M-TR0 K1: draw-call counter
-                cmd->drawIndexed(args);
+        if (gpfDefer) {
+            // ---- defer：GBuffer 是唯一几何入口（forward 颜色 pass 整体跳过）----
+            std::string gpfErr;
+            // ---- M4：shadow map 深度 pass（先于 GBuffer；上游 RenderShadowMaps
+            // 同样在 simple pass 之前）。缺省关 → 整块不进。
+            if (gpfShadowEnable_) {
+                std::string gpfShErr;
+                drawGpfShadow(cmd, params, gpfShErr);
+                if (!gpfShErr.empty()) nl::core::log::deviceError("gpf-shadow", gpfShErr);
             }
-        }
-        // G9.4：蒙皮 batch 逐实例段——顶点池 per-instance VB offset（蒙皮输出已含
-        // 世界变换）；SV_InstanceID 恒 0 → 实例槽 0 = identity 矩阵（updateObjects
-        // 对 skinned batch 强制，见上）。
-        for (const SceneMeshBatch& b : sceneBatches_) {
-            if (!b.skinned || b.alphaBlend) continue;
-            for (std::uint32_t inst = 0; inst < b.instanceCount; ++inst) {
-                nvrhi::GraphicsState sstate;
-                sstate.setPipeline(pipeline)
-                     .setFramebuffer(sceneFb)
-                     .addBindingSet(b.set)
-                     .addVertexBuffer(nvrhi::VertexBufferBinding()
-                         .setBuffer(b.vbPool).setSlot(0)
-                         .setOffset(static_cast<std::uint64_t>(inst) * b.skinVertexCount *
-                                    sizeof(SceneVertex)))
-                     .setIndexBuffer(nvrhi::IndexBufferBinding()
-                         .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
-                sstate.viewport.addViewportAndScissorRect(viewport);
-                cmd->setGraphicsState(sstate);
-                nvrhi::DrawArguments sargs;
-                sargs.setVertexCount(b.indexCount)
-                     .setInstanceCount(1);
-                noteDraw();
-                cmd->drawIndexed(sargs);
+            drawGpfGBuffer(cmd, viewport, gpfErr);
+            if (!gpfErr.empty()) nl::core::log::deviceError("gpf-gbuffer", gpfErr);
+            // ---- M2：ambient（SSAO 32 核 + 9 点 edge）→ accum/modifier ----
+            std::string gpfAmbErr;
+            drawGpfAmbient(cmd, params, viewport, gpfAmbErr);
+            if (!gpfAmbErr.empty()) nl::core::log::deviceError("gpf-ambient", gpfAmbErr);
+            // ---- M3：lighting（单太阳，One,One 累加进 accum）----
+            std::string gpfLightErr;
+            drawGpfLighting(cmd, params, viewport, gpfLightErr);
+            if (!gpfLightErr.empty()) nl::core::log::deviceError("gpf-lighting", gpfLightErr);
+            // 呈现二选一：
+            //   正式（gpfViewMode_ 缺省 3）= postprocess → hdrSceneColor_ → presentTonemap
+            //   调试（--gpf-view 0|1|2）= 直拷中间 RT（M2 遗留通道；M3 后 1 是「已打光的
+            //     accum」，不再是纯 ambient，M2 验收图已归档）
+            if (gpfViewMode_ >= 0 && gpfViewMode_ <= 2) {
+                std::string gpfPresErr;
+                presentGpfAmbient(cmd, viewport, gpfPresErr);
+                if (!gpfPresErr.empty()) nl::core::log::deviceError("gpf-present", gpfPresErr);
+            } else {
+                std::string gpfPostErr;
+                drawGpfPostprocess(cmd, params, viewport, gpfPostErr);
+                if (!gpfPostErr.empty()) nl::core::log::deviceError("gpf-postprocess", gpfPostErr);
+            }
+        } else {
+            // G8 足球：opaque batch 先画（写深度），alpha BLEND batch（球网）追加在
+            // 后——blend 管线深度只测不写，网面前后互透不排序直接叠加；无 blend
+            // batch 时第二段循环零体（历史用例 bytes 保形）。
+            for (int pass = 0; pass < 2; ++pass) {
+                for (const SceneMeshBatch& b : sceneBatches_) {
+                    if (pass == 0 ? b.alphaBlend : !b.alphaBlend) continue;
+                    if (b.skinned) continue;   // G9.4：蒙皮 batch 走下方逐实例段（世界变换在蒙皮输出）
+                    nvrhi::GraphicsState state;
+                    state.setPipeline(pass == 1 ? pipelineSceneBlend_ : pipeline)
+                         .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
+                         .addBindingSet(b.set)
+                         .addVertexBuffer(nvrhi::VertexBufferBinding()
+                             .setBuffer(b.vb).setSlot(0).setOffset(0))
+                         .setIndexBuffer(nvrhi::IndexBufferBinding()
+                             .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+                    state.viewport.addViewportAndScissorRect(viewport);
+                    cmd->setGraphicsState(state);
+                    nvrhi::DrawArguments args;
+                    args.setVertexCount(b.indexCount)          // drawIndexed 复用 vertexCount 表示索引数
+                        .setInstanceCount(b.instanceCount);
+                    noteDraw();  // M-TR0 K1: draw-call counter
+                    cmd->drawIndexed(args);
+                }
+            }
+            // G9.4：蒙皮 batch 逐实例段——顶点池 per-instance VB offset（蒙皮输出已含
+            // 世界变换）；SV_InstanceID 恒 0 → 实例槽 0 = identity 矩阵（updateObjects
+            // 对 skinned batch 强制，见上）。
+            for (const SceneMeshBatch& b : sceneBatches_) {
+                if (!b.skinned || b.alphaBlend) continue;
+                for (std::uint32_t inst = 0; inst < b.instanceCount; ++inst) {
+                    nvrhi::GraphicsState sstate;
+                    sstate.setPipeline(pipeline)
+                         .setFramebuffer(sceneFb)
+                         .addBindingSet(b.set)
+                         .addVertexBuffer(nvrhi::VertexBufferBinding()
+                             .setBuffer(b.vbPool).setSlot(0)
+                             .setOffset(static_cast<std::uint64_t>(inst) * b.skinVertexCount *
+                                        sizeof(SceneVertex)))
+                         .setIndexBuffer(nvrhi::IndexBufferBinding()
+                             .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+                    sstate.viewport.addViewportAndScissorRect(viewport);
+                    cmd->setGraphicsState(sstate);
+                    nvrhi::DrawArguments sargs;
+                    sargs.setVertexCount(b.indexCount)
+                         .setInstanceCount(1);
+                    noteDraw();
+                    cmd->drawIndexed(sargs);
+                }
             }
         }
         instanceTrackSRV_ = true;   // 本列表末态 = SRV（所有绑定 require 已插 barrier）
         objAttrsTrackSRV_ = true;   // M-ASG1 §1：objAttrs_ 末态同步 SRV（下帧声明用）
-        // M-RT0：后视镜二次绘制——主 pass 已用 constants_ 画完，这里以 mirrorMvp
-        // 覆写同一 CB 把 sceneBatches_ 再画一遍到半分辨率 mirrorFb_（旗标关 = 整块
-        // 不进，逐字节保形）。present 阶段由 backend 调 presentMirror 贴角落。
-        // ---- M-CITY-LIT：城市探针 GI 四连（place→trace→gather→compose），
-        // compose RMW hdrSceneColor_，presentTonemap 前完成。
-        if (params.cityGi && cityGiActive_) {
-            std::string giErr;
-            if (!runCityGi(cmd, params, viewport, giErr))
-                nl::core::log::deviceError("city-gi", giErr);
-        }
-        if (params.mirrorEnable) {
-            std::string mirrorErr;
-            drawMirror(cmd, params, viewport.maxX - viewport.minX,
-                       viewport.maxY - viewport.minY, mirrorErr);
-            if (!mirrorErr.empty()) nl::core::log::deviceError("mirror", mirrorErr);
-        }
-        // M-GAME2：固定机位画中画二次绘制（mirror 之后覆写同一 constants_，
-        // 本帧不再画 mirror/主 pass；tonemap 前完成，present 阶段贴右上角）。
-        if (params.pipEnable) {
-            std::string pipErr;
-            drawPip(cmd, params, viewport.maxX - viewport.minX,
-                    viewport.maxY - viewport.minY, pipErr);
-            if (!pipErr.empty()) nl::core::log::deviceError("pip", pipErr);
+        // ---- 边界③：defer 态下游消费者显式跳过 ----
+        // cityGi / mirror / pip 都建立在 forward 的 scene color 与着色结果上：
+        // defer 下它们要么读一张不在预期的目标，要么二次覆写 constants_ 污染
+        // GBuffer 的 b0。全部跳过并各报一次（不静默）。
+        if (gpfDefer) {
+            static bool gpfSkipCityGiLogged = false, gpfSkipMirrorLogged = false,
+                        gpfSkipPipLogged = false;
+            if (params.cityGi && cityGiActive_ && !gpfSkipCityGiLogged) {
+                gpfSkipCityGiLogged = true;
+                nl::core::log::warnCh("gpf", "city-gi skipped in defer mode");
+            }
+            if (params.mirrorEnable && !gpfSkipMirrorLogged) {
+                gpfSkipMirrorLogged = true;
+                nl::core::log::warnCh("gpf", "mirror skipped in defer mode");
+            }
+            if (params.pipEnable && !gpfSkipPipLogged) {
+                gpfSkipPipLogged = true;
+                nl::core::log::warnCh("gpf", "pip skipped in defer mode");
+            }
+        } else {
+            // M-RT0：后视镜二次绘制——主 pass 已用 constants_ 画完，这里以 mirrorMvp
+            // 覆写同一 CB 把 sceneBatches_ 再画一遍到半分辨率 mirrorFb_（旗标关 = 整块
+            // 不进，逐字节保形）。present 阶段由 backend 调 presentMirror 贴角落。
+            // ---- M-CITY-LIT：城市探针 GI 四连（place→trace→gather→compose），
+            // compose RMW hdrSceneColor_，presentTonemap 前完成。
+            if (params.cityGi && cityGiActive_) {
+                std::string giErr;
+                if (!runCityGi(cmd, params, viewport, giErr))
+                    nl::core::log::deviceError("city-gi", giErr);
+            }
+            if (params.mirrorEnable) {
+                std::string mirrorErr;
+                drawMirror(cmd, params, viewport.maxX - viewport.minX,
+                           viewport.maxY - viewport.minY, mirrorErr);
+                if (!mirrorErr.empty()) nl::core::log::deviceError("mirror", mirrorErr);
+            }
+            // M-GAME2：固定机位画中画二次绘制（mirror 之后覆写同一 constants_，
+            // 本帧不再画 mirror/主 pass；tonemap 前完成，present 阶段贴右上角）。
+            if (params.pipEnable) {
+                std::string pipErr;
+                drawPip(cmd, params, viewport.maxX - viewport.minX,
+                        viewport.maxY - viewport.minY, pipErr);
+                if (!pipErr.empty()) nl::core::log::deviceError("pip", pipErr);
+            }
         }
         // T0 T2：HDR 场景色 → swapchain 直通合成（HUD/overlay 在其后叠加）。
         if (t0Active) {
@@ -14147,6 +15594,49 @@ void Scene::shutdownEcsScene() {
     outlineSceneBindingLayout_ = nullptr;
     vsOutlineScene_ = nullptr;
     psOutlineScene_ = nullptr;
+    // GPF-RENDER M1：gpfSet 随 sceneBatches_.clear() 释放；shader/layout 在此清。
+    vsGpfGBuffer_ = nullptr;
+    psGpfGBuffer_ = nullptr;
+    gpfBindingLayout_ = nullptr;
+    // GPF-RENDER M2：ambient 资源（set/pipeline 绑的 RT 必须同批置空，S15 UAF 纪律）。
+    vsGpfQuad_ = nullptr;
+    psGpfAmbient_ = nullptr;
+    gpfAmbientLayout_ = nullptr;
+    pipelineGpfAmbient_ = nullptr;
+    gpfAmbientSet_ = nullptr;
+    gpfAmbientSampler_ = nullptr;
+    gpfAmbientCB_ = nullptr;
+    gpfAmbientBlitSet_ = nullptr;
+    gpfAmbientBlitSrc_ = nullptr;
+    gpfAccumFb_ = nullptr;
+    gpfLightingFb_ = nullptr;
+    gpfAccum_ = nullptr;
+    gpfModifier_ = nullptr;
+    // GPF-RENDER M3：lighting/postprocess 资源（pipeline 绑 gpfAccumFb_/hdrColorFb_，
+    // 必须与它们同批置空——Vulkan 退出 139 纪律）。
+    psGpfLighting_ = nullptr;
+    psGpfPostprocess_ = nullptr;
+    gpfLightingLayout_ = nullptr;
+    gpfPostLayout_ = nullptr;
+    pipelineGpfLighting_ = nullptr;
+    pipelineGpfPost_ = nullptr;
+    gpfLightingSet_ = nullptr;
+    gpfPostSet_ = nullptr;
+    gpfLightingCB_ = nullptr;
+    gpfPostCB_ = nullptr;
+    // GPF-RENDER M4：shadow 资源（gpfShadowFb_ 绑 gpfShadowMap_、pipeline 绑 fb，
+    // 同批置空——Vulkan 退出 139 纪律）。batch.gpfShadowSet 随 sceneBatches_.clear()
+    // 释放；gpfShadowInputLayout_ 按 vsGpfShadow_ 建，先于 shader 置空。
+    pipelineGpfShadow_ = nullptr;
+    gpfShadowInputLayout_ = nullptr;
+    gpfShadowFb_ = nullptr;
+    gpfShadowMap_ = nullptr;
+    gpfShadowCB_ = nullptr;
+    gpfShadowSampler_ = nullptr;
+    vsGpfShadow_ = nullptr;
+    psGpfShadow_ = nullptr;
+    gpfShadowSkipFrame_ = 0;
+    std::memset(gpfShadowMatrix_, 0, sizeof(gpfShadowMatrix_));
     // M-ASG1 §1：逐实例属性表 + 逐 prim 覆盖表（GPU 对象随 device 存活期清）。
     objAttrs_ = nullptr;
     primShadingModes_.clear();
@@ -14233,6 +15723,16 @@ void Scene::shutdown() {
     history1_ = nullptr;
     t0Depth_ = nullptr;
     hdrSceneFb_ = nullptr;
+    // GPF-RENDER M1：GBuffer RT（device 存活期释放，UAF 纪律同上）。
+    // 深度不在此列：gpfFb_ 的 depth 就是 t0Depth_（上一行已释放），不自建。
+    pipelineGpfGBuffer_ = nullptr;
+    gpfFb_ = nullptr;
+    gpfAlbedoBlitSet_ = nullptr;
+    gpfAlbedo_ = nullptr;
+    gpfNormal_ = nullptr;
+    gpfAux_ = nullptr;
+    gpfW_ = 0;
+    gpfH_ = 0;
     t0W_ = 0;
     t0H_ = 0;
     t0Parity_ = 0;

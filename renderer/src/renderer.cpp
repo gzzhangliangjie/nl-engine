@@ -210,6 +210,24 @@ static const Artifact kArtifacts[] = {
     // sprite 帧数据（pass 不 draw），但产物照常编译并纳入 selftest（M8.1 口径）。
     {"sprite2d.vs", true}, {"sprite2d.vs", false},
     {"sprite2d.ps", true}, {"sprite2d.ps", false},
+    // GPF-RENDER M1：gpf_gbuffer.slang 双入口（GPF deferred GBuffer pass，
+    // simple.frag/vert 转录；A 类旗标缺省关，产物照常登记——M8.1 口径）×2 = 4。
+    {"gpf_gbuffer.vsgpfgbuffer", true}, {"gpf_gbuffer.vsgpfgbuffer", false},
+    {"gpf_gbuffer.psgpfgbuffer", true}, {"gpf_gbuffer.psgpfgbuffer", false},
+    // GPF-RENDER M2：gpf_ambient.slang 双入口（ambient pass：SSAO + edge，
+    // ambient.frag/vert 转录）×2 = 4。
+    {"gpf_ambient.vsgpfquad", true}, {"gpf_ambient.vsgpfquad", false},
+    {"gpf_ambient.psgpfambient", true}, {"gpf_ambient.psgpfambient", false},
+    // GPF-RENDER M3：gpf_lighting.slang 单入口（lighting pass：伪散射 + 高光，
+    // 上游 lighting.frag 逐字；vs 复用 gpf_ambient 的 vsGpfQuad）。
+    {"gpf_lighting.psgpflighting", true}, {"gpf_lighting.psgpflighting", false},
+    // GPF-RENDER M3：gpf_postprocess.slang 单入口（edge blur / SSAO blur / 雾 /
+    // 天空 / 调色 / gamma，上游 postprocess.frag 逐字；vs 同上复用）。
+    {"gpf_postprocess.psgpfpostprocess", true}, {"gpf_postprocess.psgpfpostprocess", false},
+    // GPF-RENDER M4：gpf_shadow.slang 双入口（shadow map 深度 pass：光相机正交盒 +
+    // 隔帧重绘，上游 graphics_light.cpp 转录；纯深度无颜色输出）×2 = 4。
+    {"gpf_shadow.vsgpfshadow", true}, {"gpf_shadow.vsgpfshadow", false},
+    {"gpf_shadow.psgpfshadow", true}, {"gpf_shadow.psgpfshadow", false},
 };
     constexpr int kArtifactCount =
         static_cast<int>(sizeof(kArtifacts) / sizeof(kArtifacts[0]));

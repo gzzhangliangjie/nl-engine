@@ -660,6 +660,42 @@ public:
     // 缺省关 = 整块不进，历史路径逐字节不变。
     void drawMirror(nvrhi::ICommandList* cmd, const FrameParams& params,
                     float viewportW, float viewportH, std::string& outError);
+    // ---- GPF-RENDER M1：GPF GBuffer pass（gpf_gbuffer.slang vs/ps）----
+    // drawGpfGBuffer：defer 态的唯一几何入口（替代 forward 颜色 pass），同一 cmd
+    // list 内把 sceneBatches_ 画进 gpfAlbedo_/gpfNormal_/gpfAux_ + **共享 t0Depth_**
+    //（simple.frag 三 RT 语义）。仅 defer 分支调用；缺省关 = 整块不进（bytes 保形）。
+    void drawGpfGBuffer(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                        std::string& outError);
+    // M1 收尾：defer 态调试呈现——gpfAlbedo_ 直拷进 hdrSceneColor_ 再走 tonemap。
+    // M2/M3 的 ambient→lighting→postprocess 上屏后本函数即废弃（不是终态）。
+    void presentGpfAlbedo(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                          std::string& outError);
+    // ---- GPF-RENDER M2：ambient pass（gpf_ambient.slang，SSAO 32 核 + 9 点 edge）----
+    // drawGpfAmbient：全屏 quad 读 GBuffer 三 RT + t0Depth_ + noise，写 gpfAccum_
+    // （环境色×SSAO）与 gpfModifier_（edge, SSAO）双 RT（ambient.frag 逐字转录）。
+    // 仅在 gpfDefer 分支内、drawGpfGBuffer 之后调用。
+    void drawGpfAmbient(nvrhi::ICommandList* cmd, const FrameParams& params,
+                        const nvrhi::Viewport& viewport, std::string& outError);
+    // presentGpfAmbient：M2 调试呈现——按 gpfViewMode_ 选 accum（环境色×SSAO）或
+    // modifier.g（SSAO 灰度）直拷 hdrSceneColor_ 再走 tonemap。M3 lighting/postprocess
+    // 上屏后本函数废弃（与 presentGpfAlbedo 同性质）。
+    void presentGpfAmbient(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                           std::string& outError);
+    // M3：lighting pass——全屏 quad 读 albedo/normal/depth，单太阳伪散射 + 高光，
+    // blend One,One 累加进 gpfAccum_（lighting.frag 逐字转录）。ambient 之后调用。
+    void drawGpfLighting(nvrhi::ICommandList* cmd, const FrameParams& params,
+                         const nvrhi::Viewport& viewport, std::string& outError);
+    // M3：postprocess pass——edge blur + SSAO 4×4 blur + 距离雾 + 天空填充 + 调色 +
+    // gamma，写 hdrSceneColor_（postprocess.frag 逐字；gamma 为平台等价换算见 slang 头）。
+    void drawGpfPostprocess(nvrhi::ICommandList* cmd, const FrameParams& params,
+                            const nvrhi::Viewport& viewport, std::string& outError);
+    // ---- GPF-RENDER M4：shadow map 深度 pass（gpf_shadow.slang）----
+    // 2048² D32 正交阴影（±75 / near -150 / far 150，跟随相机 2D 位置 + 70 高度，
+    // 朝向 = 光传播方向），**每 2 帧重绘一次**（上游 shadowSkipFrameCounter）。
+    // 在 defer 分支最前面调用（GBuffer 之前——上游 RenderShadowMaps 同样先于
+    // simple pass）；lighting 采样。缺省关 = 整块不进（bytes 保形）。
+    void drawGpfShadow(nvrhi::ICommandList* cmd, const FrameParams& params,
+                       std::string& outError);
     // presentMirror：presentTonemap 之后、HUD 之前，把 mirrorTex_ blit 到右下角
     // viewport（quad，rt.psmirror）。mirrorTexSRV_ 跨列表跟踪 RenderTarget↔SRV。
     void presentMirror(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
@@ -1084,7 +1120,7 @@ private:
     // 子范围的 minStorageBufferOffsetAlignment 约束（批次起点按 80B 递增）。
     struct SceneMeshBatch {
         nvrhi::BufferHandle vb, ib;
-        nvrhi::BufferHandle instances;   // 本 batch 的 StructuredBuffer<float4>，7/实例
+        nvrhi::BufferHandle instances;   // 本 batch 的 StructuredBuffer<float4>，8/实例
         nvrhi::TextureHandle tex;        // t0 baseColor（RGBA8_UNORM，单 mip）
         // P9 V2 全 PBR：t1 metallicRoughness / t2 normal / t3 occlusion / t4
         // emissive。无对应贴图的 primitive 绑共享中性兜底纹理（见
@@ -1094,12 +1130,28 @@ private:
         nvrhi::BindingSetHandle set;
         nvrhi::BindingSetHandle shadowSet;   // M-E1b.4：shadow pass 用（b0=lightViewProj + t5 实例）
         nvrhi::BindingSetHandle outlineSet;  // M-ASG1 §0：描边壳用（b0+b1 描边色+t5 实例）
+        nvrhi::BindingSetHandle gpfSet;      // GPF-RENDER M1：GBuffer pass 用（b0+t0/t1/t2/t4+t5+s0）
+        // GPF-RENDER M4：shadow pass 用（b0=GpfShadowConstants + t5 本 batch 实例）。
+        // 与引擎既有 shadowSet 共用 shadowBindingLayout_（b0/t5 同形），只换 b0 资源。
+        nvrhi::BindingSetHandle gpfShadowSet;
         std::uint32_t indexCount = 0;
         std::uint32_t instanceCount = 0;
+        // GPF-RENDER M5：世界 AABB（initScene 时按每个实例的世界矩阵合并 pb.sphere
+        // 得到；只用于 shadow pass 的相机视锥剔除）。移动物件不逐帧更新——过期只
+        // 会多画（保守），不会漏画。
+        float worldAabbMin[3] = {0.f, 0.f, 0.f};
+        float worldAabbMax[3] = {0.f, 0.f, 0.f};
+        bool  hasWorldAabb = false;
         // P9 V2：batch 级材质量（全部实例共享同一 GLB primitive 材质）。
         // updateObjects 重打包实例 [5].z/.w 与 [6] 时从这里取。
         std::uint32_t matFlags = 0;          // hasMR=1 | hasNormal=2 | hasOccl=4 | hasEmissive=8
         float normalScale = 1.0f;            // glTF normalTexture.scale
+        // M1.5：GPF 材质三元组（glTF material.extras；hasGpfMaterial=false 时
+        // 三元组无意义，gpf_gbuffer 回退到 PBR 近似）。全实例同值 → 进实例 [7]。
+        bool  hasGpfMaterial = false;
+        float gpfShininess = 0.0f;
+        float gpfSpecularAmount = 0.0f;
+        float gpfSelfIllumination = 0.0f;
         float emissiveFactor[3] = {0.f, 0.f, 0.f};
         float occlStrength = 1.0f;           // glTF occlusionTexture.strength
         // P9 V2：GLB 标量因子（hasMR=0 且实例未显式覆盖时进实例 [5].xy）。
@@ -1164,6 +1216,77 @@ private:
     nvrhi::ShaderHandle        vsOutlineScene_, psOutlineScene_;
     nvrhi::BindingLayoutHandle outlineSceneBindingLayout_;
     nvrhi::GraphicsPipelineHandle pipelineOutlineScene_;
+    // ---- GPF-RENDER M1：GPF deferred 链 GBuffer pass（gpf_gbuffer.slang）----
+    // simple.frag 逐字转录（albedo/spec、normal/shininess、aux/illumination 三
+    // RGBA16F RT + 共享 t0Depth_）。旗标 gpfEnable 关 = drawGpfGBuffer 整体不执行
+    // + RT 恒清零闲置（不进任何既有消费端），渲染路径 bytes 保形（bloom/godrays
+    // 旗标先例同口径）。
+    // 声明顺序：fb → color RT → pipeline（按声明逆序析构，S15 UAF 纪律）。
+    nvrhi::ShaderHandle        vsGpfGBuffer_, psGpfGBuffer_;
+    nvrhi::BindingLayoutHandle gpfBindingLayout_;    // b0 + t0/t1/t2/t4 + t5 + s0
+    nvrhi::GraphicsPipelineHandle pipelineGpfGBuffer_;   // drawGpfGBuffer 内按 fb 格式懒建
+    nvrhi::FramebufferHandle   gpfFb_;               // 3 color + t0Depth_（共享后端 depth_）
+    nvrhi::TextureHandle       gpfAlbedo_, gpfNormal_, gpfAux_;   // RGBA16F 全分辨率
+    nvrhi::BindingSetHandle    gpfAlbedoBlitSet_;    // M1 调试呈现（blitLayout_ + gpfAlbedo_）
+    std::uint32_t gpfW_ = 0, gpfH_ = 0;
+    bool gpfEnable_ = false;   // 帧参数成员化（Scene::draw 开头拷贝，bloomEnable_ 先例）
+    // ---- GPF-RENDER M2：ambient pass（gpf_ambient.slang）----
+    // 双 RT：accum = 环境色×SSAO（M3 lighting 的加法起点）、modifier = (edge, SSAO)
+    // （postprocess 消费）。b0 = GpfAmbientConstants（volatile，每帧写；含 SSAO 32 核与
+    // 4×4 noise 两张常量数组，init 期生成一次，上游同款）。
+    nvrhi::ShaderHandle        vsGpfQuad_, psGpfAmbient_;
+    nvrhi::BindingLayoutHandle gpfAmbientLayout_;        // b0 + t0..t3 + s0
+    nvrhi::GraphicsPipelineHandle pipelineGpfAmbient_;   // 按 gpfAccumFb_ 格式懒建
+    nvrhi::BufferHandle        gpfAmbientCB_;            // volatile 992B
+    nvrhi::FramebufferHandle   gpfAccumFb_;              // 2 color（accum + modifier）
+    // lighting 单独一张 1-color 的 fb（只挂 accum）。复用 gpfAccumFb_ 会让 PS 未输出的
+    // SV_Target1（modifier）落到「未定义写入」——D3D 只保证 PS 输出的 RT 有定义值，
+    // 而 postprocess 紧接着要读 modifier 的 edge/SSAO，不能赌驱动行为。
+    nvrhi::FramebufferHandle   gpfLightingFb_;
+    nvrhi::TextureHandle       gpfAccum_, gpfModifier_;  // RGBA16F 全分辨率
+    float gpfNoiseData_[16 * 4] = {};                     // 4×4 noise（上游 noise.png 解码，随 b0 下发）
+    float gpfKernelData_[32 * 4] = {};                    // SSAO 32 核（xyz, w=0），init 生成一次
+    nvrhi::BindingSetHandle    gpfAmbientSet_;
+    nvrhi::SamplerHandle       gpfAmbientSampler_;       // Wrap + Point（上游 GL_REPEAT/NEAREST）
+    nvrhi::BindingSetHandle    gpfAmbientBlitSet_;       // M2 调试呈现（按 gpfViewMode_ 重建）
+    nvrhi::TextureHandle       gpfAmbientBlitSrc_;       // 上次 blit 源（换代即重建 set）
+    int gpfViewMode_ = 3;      // 3=正式上屏（postprocess）0=albedo 1=accum 2=ssao（--gpf-view）
+    // ---- GPF-RENDER M3：lighting + postprocess ----
+    nvrhi::ShaderHandle        psGpfLighting_, psGpfPostprocess_;   // vs 复用 vsGpfQuad_
+    nvrhi::BindingLayoutHandle gpfLightingLayout_;      // b0 + t0..t2 + s0
+    nvrhi::BindingLayoutHandle gpfPostLayout_;          // b0 + t0..t2 + s0
+    nvrhi::GraphicsPipelineHandle pipelineGpfLighting_; // 按 gpfAccumFb_ 格式懒建（One,One）
+    nvrhi::GraphicsPipelineHandle pipelineGpfPost_;     // 按 hdrColorFb_ 格式懒建
+    nvrhi::BufferHandle        gpfLightingCB_;          // volatile 208B
+    nvrhi::BufferHandle        gpfPostCB_;              // volatile 32B
+    nvrhi::BindingSetHandle    gpfLightingSet_;
+    nvrhi::BindingSetHandle    gpfPostSet_;
+    // lighting/postprocess 复用 gpfAmbientSampler_（Point + Wrap，与上游 GBuffer 纹理
+    // 采样设置同口径；postprocess 的 4×4 SSAO blur 必须 Point 才与上游「逐 texel 取整」一致）。
+    // ---- GPF-RENDER M4：shadow map（gpf_shadow.slang + 2048² D32）----
+    // 尺寸固定 2048²（与视口无关）→ initScene 建一次，视口换代不重建。
+    // 创建态 SRV + keepInitialState（probeDepth_ 同款：与帧首 beginTracking 声明的
+    // 上帧末态对齐，否则首帧 DX12 ECL 校验 fail）。
+    // 声明顺序：fb → texture → CB → set（按声明逆序析构，S15 UAF 纪律）。
+    nvrhi::ShaderHandle         vsGpfShadow_, psGpfShadow_;
+    nvrhi::InputLayoutHandle    gpfShadowInputLayout_;   // 仅 POSITION（深度 pass 只吃位置）
+    nvrhi::GraphicsPipelineHandle pipelineGpfShadow_;    // 按 gpfShadowFb_ 格式懒建（depth-only）
+    nvrhi::FramebufferHandle    gpfShadowFb_;            // 无 color attachment，只挂 gpfShadowMap_
+    nvrhi::TextureHandle        gpfShadowMap_;           // D32 2048²，正交光相机深度
+    nvrhi::BufferHandle         gpfShadowCB_;            // volatile 64B（g_mvp = shadowViewProj）
+    // M4-fix（2026-11-26）：阴影采样器 = Point + **Clamp**。上游 shadow map 走
+    // CreateTexture(..., alpha=false, repeat=**false**, ...)（graphics_light.cpp:166）
+    // ⇒ GL_CLAMP_TO_EDGE；早前复用 gpfAmbientSampler_（Wrap）导致 UV 越界回卷到
+    // 对侧 texel，画面边缘出现整片虚假阴影（widecam 右缘暗带，关阴影即消失）。
+    nvrhi::SamplerHandle        gpfShadowSampler_;
+    // 重绘帧算出的两份矩阵（**与图同步隔帧更新**——上游 GetShadowMap 返回同一
+    // ShadowMap 结构，非重绘帧连矩阵一起沿用，相机移动时阴影滞后一帧与上游一致）：
+    //   [0] = proj * view（喂 vs 的 b0）
+    //   [1] = toTexCoords * proj * view（喂 lighting 的 g_shadowMatrix）
+    float gpfShadowMatrix_[2][16] = {};
+    // 上游 shadowSkipFrameCounter：0 = 本帧重绘并置 1，1 = 跳过并置 0（周期 2 帧）。
+    int   gpfShadowSkipFrame_ = 0;
+    bool  gpfShadowEnable_ = false;   // 帧参数成员化（Scene::draw 开头拷贝）
     // ---- M-E1b.4：方向灯 2D 阴影（最多 4 盏；R32F Texture2DArray 整数 Load 采样）----
     static constexpr std::uint32_t kMaxShadowLights = 4;
     nvrhi::ShaderHandle        vsShadow_, psShadow_;

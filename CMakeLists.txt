@@ -50,7 +50,7 @@ message(STATUS "nl-engine backend: ${NL_BACKEND_UPPER} (no vendor SDK, no networ
 # module 名 = modules/ 下目录名，一对一无映射。
 set(NL_MODULES "ALL" CACHE STRING "modules/<dir> build list: ALL (default) or semicolon list like anim-tools;nav-tools")
 set(NL_ALL_MODULES
-    anim-tools audio-tools cam-tools city-tools citygen football-tools football-viewer football-field gi-tools gl-tools input-tools
+    anim-tools audio-tools cam-tools city-tools citygen football-tools gi-tools gl-tools input-tools
     log-tools material-graph-tools nav-tools net-tools phys-tools sprite-tools
     traffic-tools vfx-tools nanite-scene nl-script nanite-console nanite-tools)
 
@@ -314,7 +314,7 @@ endif()
 # 静态库语义：CRASHRPT_STATIC → 公开头裸声明（VENDOR.md 修改项；上游只有 DLL
 # dllexport/dllimport 两种模式）。ATL 头（CComPtr）来自 vcvars 的 VCToolsInstallDir；
 # 消费方 exe 另链 atls.lib/rpcrt4/dbghelp（crashrpt 的实现依赖）。
-# 消费者：modules/football-viewer（--field 崩溃报告）与 nl-football（游戏 exe）。
+# 消费者：nl-football（游戏 exe，见其 packaging.json）。引擎仓不含玩法壳。
 set(_CRASHRPT_SRC ${THIRDPARTY}/crashrpt3/src/crashrpt)
 add_library(nl_crashrpt STATIC
     ${_CRASHRPT_SRC}/crashrpt.cpp
@@ -688,6 +688,22 @@ set(_ENTRIES_GODRAYS "psGodraysBlack|psgodraysblack|fragment" "vsGodraysQuad|vsg
 # M-NL2-C：sky_bg.slang 双入口——scene 链天穹背景全屏 pass（--sky-bg 进
 # --mode scene；独立文件 = psScene 冻结 blob 零扰动，M15.1 拆双入口同款理由）。
 set(_ENTRIES_SKY_BG "vsSkyBg|vsskybg|vertex" "psSkyBg|psskybg|fragment")
+# GPF-RENDER M1：gpf_gbuffer.slang 双入口——GPF deferred 链 GBuffer pass
+#（simple.frag/vert 逐字转录；旗标 gpfEnable 门控，缺省关 = 既有链 bytes 保形；
+# 独立文件 = psScene 冻结 blob 零扰动，sky_bg 先例同款理由）。
+set(_ENTRIES_GPF_GBUFFER "vsGpfGBuffer|vsgpfgbuffer|vertex" "psGpfGBuffer|psgpfgbuffer|fragment")
+# GPF-RENDER M2：gpf_ambient.slang 双入口——ambient pass（SSAO 32 核 + 9 点 edge，
+# ambient.frag/vert 逐字转录；同受 gpfEnable 门控，缺省关 = bytes 保形）。
+set(_ENTRIES_GPF_AMBIENT "vsGpfQuad|vsgpfquad|vertex" "psGpfAmbient|psgpfambient|fragment")
+# GPF-RENDER M3：gpf_lighting.slang 单入口（vs 复用 gpf_ambient 的 vsGpfQuad——同一份
+# 全屏 strip，跨文件复用同一 shader 对象，故不重复登记顶点入口）；lighting.frag 逐字转录。
+set(_ENTRIES_GPF_LIGHTING "psGpfLighting|psgpflighting|fragment")
+# GPF-RENDER M3：gpf_postprocess.slang 单入口（同上复用 vsGpfQuad）；postprocess.frag
+# 逐字转录（edge blur / SSAO 4×4 blur / 距离雾 / 天空填充 / 调色 / gamma）。
+set(_ENTRIES_GPF_POSTPROCESS "psGpfPostprocess|psgpfpostprocess|fragment")
+# GPF-RENDER M4：gpf_shadow.slang 双入口——shadow map 深度 pass（graphics_light.cpp
+# 的光相机/正交盒 + graphics_task.cpp 的隔帧重绘；纯深度，ps 无颜色输出）。
+set(_ENTRIES_GPF_SHADOW "vsGpfShadow|vsgpfshadow|vertex" "psGpfShadow|psgpfshadow|fragment")
 # M10.0（S10）：velocity.slang 双入口——独立 velocity prepass（Q10-1 拍板 UE 口径：
 # 单独一条小 pass 重画几何写 velocity_，不碰 T2 场景 PSO）。
 set(_ENTRIES_VELOCITY "vsVelocity|vsvelocity|vertex" "psVelocity|psvelocity|fragment")
@@ -754,6 +770,16 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_GODRAYS}")
     elseif(_SRC_NAME STREQUAL "sky_bg")
         set(_ENTRIES "${_ENTRIES_SKY_BG}")
+    elseif(_SRC_NAME STREQUAL "gpf_gbuffer")
+        set(_ENTRIES "${_ENTRIES_GPF_GBUFFER}")
+    elseif(_SRC_NAME STREQUAL "gpf_ambient")
+        set(_ENTRIES "${_ENTRIES_GPF_AMBIENT}")
+    elseif(_SRC_NAME STREQUAL "gpf_lighting")
+        set(_ENTRIES "${_ENTRIES_GPF_LIGHTING}")
+    elseif(_SRC_NAME STREQUAL "gpf_postprocess")
+        set(_ENTRIES "${_ENTRIES_GPF_POSTPROCESS}")
+    elseif(_SRC_NAME STREQUAL "gpf_shadow")
+        set(_ENTRIES "${_ENTRIES_GPF_SHADOW}")
     elseif(_SRC_NAME STREQUAL "direct")
         set(_ENTRIES "${_ENTRIES_DIRECT}")
     elseif(_SRC_NAME STREQUAL "velocity")

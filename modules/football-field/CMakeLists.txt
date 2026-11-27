@@ -1,7 +1,0 @@
-add_executable(football-field main.cpp ball.cpp anim_gpf.cpp skeleton.cpp player.cpp)
-target_include_directories(football-field PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(football-field PRIVATE nl_core nl_renderer nl_profiler glfw nl_miniaudio)
-if(MSVC)
-    target_compile_options(football-field PRIVATE /W4 /permissive- /utf-8 /bigobj)
-    target_compile_definitions(football-field PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()

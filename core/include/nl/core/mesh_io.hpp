@@ -62,6 +62,18 @@ struct PrimitiveMesh {
     // 逐字节保形）。渲染侧按此把 batch 分入 alpha blend 管线（深度只测不写、
     // 后画）。
     bool alphaBlend = false;
+    // M1.5：GPF 材质三元组 = 上游 `Material{shininess, specular_amount,
+    // self_illumination}`（src/types/material.hpp），来源是 glTF 顶层
+    // `material.extras`（{shininess, specularAmount, selfIllumination, bump}）——
+    // 由 ase2glb/build_fullbody_glb 在烘焙期写入，引擎侧零公开 API。
+    // 语义口径见 docs/GPF-RENDER-PLAN.md §5 M1.5：值 = ASE MATERIAL_SHINE /
+    // MATERIAL_SHINESTRENGTH / MATERIAL_SELFILLUM 原值，再叠上游 humanoidbase
+    // 的运行时覆盖（skin 家族 0.2/0.002、kit 0.01/0.01）。
+    // hasGpfMaterial = extras 里确实带了这些键（否则渲染侧沿用 PBR 近似）。
+    bool  hasGpfMaterial = false;
+    float gpfShininess = 0.0f;
+    float gpfSpecularAmount = 0.0f;
+    float gpfSelfIllumination = 0.0f;
 };
 
 // 整个文件：遍历默认场景的所有 node × mesh × primitive，展平成子网格数组。

@@ -21,7 +21,9 @@
 #include <dxgi1_5.h>
 #include <wrl/client.h>
 
+#include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -45,6 +47,65 @@ std::string narrow(const wchar_t* wide) {
     char buf[256] = {};
     WideCharToMultiByte(CP_UTF8, 0, wide, -1, buf, sizeof(buf) - 1, nullptr, nullptr);
     return buf;
+}
+
+// G9.5（2026-11-25）：适配器选择——缺省独显优先。
+//
+// 背景（thirdparty/nvrhi/VENDOR.md R1）：本机双显卡时 EnumAdapters1(0) 会落到 Intel
+// 核显，而 Intel 驱动 32.0.101.6790 在 nvrhi::d3d12::createDevice() 内部 AV 崩溃
+// （0xC0000005，与业务代码无关；同一份库在 RTX 4060 上正常）。不靠改 vendored 源码
+// 规避，而是按"高性能优先"选适配器，与 Windows 图形首选项同口径。
+//
+// 规则：跳过 DXGI_ADAPTER_FLAG_SOFTWARE（WARP / Basic Render Driver），
+//       按 DedicatedVideoMemory 取最大（独显 4GB > 核显 2GB）。
+// 覆盖：环境变量 NL_GPU = auto（缺省）| 适配器索引（"0"/"1"）| 名字子串（不区分大小写）。
+//       各 exe 的 --gpu 参数转发到此。
+struct AdapterPick {
+    ComPtr<IDXGIAdapter1> adapter;
+    std::string name;
+    UINT index = 0;
+};
+
+std::string toLowerAscii(std::string s) {
+    for (char& c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+AdapterPick pickAdapter(IDXGIFactory4* factory) {
+    AdapterPick pick;
+    const char* env = std::getenv("NL_GPU");
+    const std::string want = toLowerAscii((env && *env) ? env : "auto");
+
+    ComPtr<IDXGIAdapter1> best;
+    SIZE_T bestVram = 0;
+    for (UINT i = 0;; ++i) {
+        ComPtr<IDXGIAdapter1> candidate;
+        if (factory->EnumAdapters1(i, &candidate) == DXGI_ERROR_NOT_FOUND) break;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(candidate->GetDesc1(&desc))) continue;
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;   // 软件适配器不参与
+        const std::string name = narrow(desc.Description);
+
+        if (want != "auto") {
+            const bool byIndex = (want == std::to_string(i));
+            const bool byName = toLowerAscii(name).find(want) != std::string::npos;
+            if (byIndex || byName) {
+                pick.adapter = candidate;
+                pick.name = name;
+                pick.index = i;
+                return pick;
+            }
+        }
+        if (desc.DedicatedVideoMemory > bestVram) {
+            bestVram = desc.DedicatedVideoMemory;
+            best = candidate;
+            pick.name = name;
+            pick.index = i;
+        }
+    }
+    pick.adapter = best;
+    return pick;
 }
 
 // NVRHI 的消息回调接进 core 日志：错误信息独立计数，验收要求为 0。
@@ -110,13 +171,22 @@ public:
         HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_));
         if (FAILED(hr)) { outError = hrMessage("CreateDXGIFactory2", hr); return false; }
 
-        ComPtr<IDXGIAdapter1> adapter;
-        if (SUCCEEDED(factory_->EnumAdapters1(0, &adapter))) {
-            DXGI_ADAPTER_DESC1 desc{};
-            if (SUCCEEDED(adapter->GetDesc1(&desc))) info_.adapterName = narrow(desc.Description);
-        }
+        // G9.5：独显优先（NL_GPU 可覆盖），规则与背景见上方 pickAdapter 注释。
+        const AdapterPick pick = pickAdapter(factory_.Get());
+        ComPtr<IDXGIAdapter1> adapter = pick.adapter;
+        info_.adapterName = pick.name;
+        if (!pick.name.empty())
+            nl::core::log::infoCh("renderer", "DX12 adapter #", pick.index, ": ", pick.name);
         hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12_));
-        if (FAILED(hr)) { outError = hrMessage("D3D12CreateDevice", hr); return false; }
+        if (FAILED(hr)) {
+            // 选定适配器建不出 FL12_0 device（老独显 / 指定了不支持的索引）→ 回落系统默认。
+            nl::core::log::warnCh("renderer", "DX12: adapter '", pick.name,
+                                  "' rejected for FL12_0; falling back to system default");
+            adapter.Reset();
+            hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12_));
+            if (FAILED(hr)) { outError = hrMessage("D3D12CreateDevice", hr); return false; }
+            info_.adapterName = "system default";
+        }
 
         if (info_.debugLayerActive) {
             device12_->QueryInterface(IID_PPV_ARGS(&infoQueue_));

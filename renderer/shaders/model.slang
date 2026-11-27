@@ -117,10 +117,14 @@ Texture2D<float4> g_toonRamp     : register(t5);
 // （实例世界矩阵 + 实例 tint 走实例缓冲、灯数据走缓冲不走 cbuffer；多灯 =
 // 方向灯数组，每灯 direction+color+intensity；M-E1b.2 增补点光源 type/position/range）。
 // 资源布局（既有入口一个字符不动，本段为文件尾独立新增）：
-//   t5 = g_instanceData：每实例 7 个 float4（M-E1b.3 由 5 扩到 7）：
+//   t5 = g_instanceData：每实例 8 个 float4（M-E1b.3 由 5 扩到 7；M1.5 扩到 8）：
 //        [0..3] = 世界矩阵列主序 4 列（TransformComponent::getWorldMatrix()），
 //        [4]    = (tint.rgb, 0)（ModelComponent::tint），
 //        [5]    = (roughness, metallic, 0, 0)（M-E1b.3 逐实例 PBR 材质，缺省 1/0）
+//        [6]    = (emissive.rgb, occlStrength)（P9 V2），
+//        [7]    = (shininess, spec_amount, self_illumination, hasGpfMaterial)
+//                 （M1.5 GPF 材质三元组，来自 glTF material.extras；w=0 表示
+//                  资产没带 extras，GPF 侧回退到 PBR 近似）
 //   t6 = g_lights：[0] = (lightCount, ambient, 1/ΣI(方向灯), pointCount)，
 //        之后每灯 3 个 float4（M-E1b.2 从 2 个扩展）：
 //        {dir.xyz, intensity}、{color.rgb, type}、{position.xyz, InvRadius}
@@ -574,7 +578,7 @@ struct VSOutputScene
 VSOutputScene vsScene(VSInputScene input, uint instanceId : SV_InstanceID)
 {
     VSOutputScene output;
-    const uint base = instanceId * 7u;   // M-E1b.3：t5 扩到 7 个 float4
+    const uint base = instanceId * 8u;   // M1.5：t5 = 8 个 float4（原 7 + [7] 材质三元组）
     // [0..3] 是列主序的 4 列；HLSL 的 float4x4 构造参数按行填充，transpose 一次
     // 还原成「列 = c0..c3」的数学矩阵（mul(world, v) 即标准列向量变换）。
     const float4x4 world = transpose(float4x4(
@@ -608,7 +612,7 @@ struct VSOutputShadow
 VSOutputShadow vsShadow(VSInputScene input, uint instanceId : SV_InstanceID)
 {
     VSOutputShadow output;
-    const uint base = instanceId * 7u;
+    const uint base = instanceId * 8u;
     // 与 vsScene 相同的列主序世界矩阵还原（transpose 一次）。
     const float4x4 world = transpose(float4x4(
         g_instanceData[base + 0u],
@@ -1094,7 +1098,7 @@ float4 psOutline(VSOutlineOutput input) : SV_Target
 VSOutlineOutput vsOutlineScene(VSInputScene input, uint instanceId : SV_InstanceID)
 {
     VSOutlineOutput output;
-    const uint base = instanceId * 7u;
+    const uint base = instanceId * 8u;
     const float4x4 world = transpose(float4x4(
         g_instanceData[base + 0u],
         g_instanceData[base + 1u],

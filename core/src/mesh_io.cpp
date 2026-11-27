@@ -334,6 +334,38 @@ bool extractEmissive(const Model& model, int materialIndex,
     return true;
 }
 
+// ---- M1.5：GPF 材质三元组（glTF material.extras）----
+// 上游 Material{shininess, specular_amount, self_illumination}（types/material.hpp）
+// 没有 glTF 标准位，走 extras 烘焙。键名由资产侧脚本写入（build_fullbody_glb.py）：
+//   {"shininess": 0.2, "specularAmount": 0.002, "selfIllumination": 0.0, "bump": 1}
+// `bump` 不单独存字段——它恒等于「材质带 normalTexture」，此处只做一致性校验，
+// 渲染侧一律读 hasNormalTex（唯一真相）。缺 extras / 缺键 ⇒ hasGpfMaterial=false，
+// 渲染侧回退到 PBR 近似（旧资产零行为变化）。
+bool extractGpfMaterial(const Model& model, int materialIndex,
+                        PrimitiveMesh& prim, std::string& /*outError*/) {
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    const tinygltf::Value& ex = model.materials[materialIndex].extras;
+    if (!ex.IsObject()) return true;
+    const auto readKey = [&ex](const char* key, float& out) -> bool {
+        if (!ex.Has(key)) return false;
+        const tinygltf::Value& v = ex.Get(key);
+        if (!v.IsNumber()) return false;
+        out = static_cast<float>(v.GetNumberAsDouble());
+        return true;
+    };
+    // 三个键任一存在即视为 GPF 材质（缺的保持 0，与上游 default-constructed
+    // Material 的零初值同口径）；一个都没有就当普通 PBR 资产。
+    const bool any = ex.Has("shininess") || ex.Has("specularAmount") ||
+                     ex.Has("selfIllumination");
+    if (!any) return true;
+    readKey("shininess", prim.gpfShininess);
+    readKey("specularAmount", prim.gpfSpecularAmount);
+    readKey("selfIllumination", prim.gpfSelfIllumination);
+    prim.hasGpfMaterial = true;
+    return true;
+}
+
 // ---- 场景图遍历：把世界变换烘进每个 primitive 的顶点 ----
 
 bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
@@ -403,6 +435,7 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
             if (!extractNormal(model, primGltf.material, prim, outError)) return false;
             if (!extractOcclusion(model, primGltf.material, prim, outError)) return false;
             if (!extractEmissive(model, primGltf.material, prim, outError)) return false;
+            if (!extractGpfMaterial(model, primGltf.material, prim, outError)) return false;
             out.meshes.push_back(std::move(prim));
         }
     }
