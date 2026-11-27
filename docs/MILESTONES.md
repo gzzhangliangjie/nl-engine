@@ -4829,3 +4829,13 @@
 **完成情况**：双后端 BUILD OK + selftest 19/19；`example/ptr-m0` 验收卡全绿（256 spp 收敛图 5 秒/后端；四锚 `total spp=256` / `256 / 256 spp (100%)` / `screenshot written` / `deviceErrors=0`；跨后端 diff 0.000% max-delta 2；目检三猴头柔光无噪点）；四条回归全绿（pbr-direct 10/10 + mirror-scene 2/2 + ltc-m0 4/4 + ptr-m0 2/2）；`server.py --check` rc=0；merge `77eeb76c` `--no-ff` 回主干。
 
 **踩坑**：① run.bat 内 findstr 断言段挂死（DX12 viewer 秒退后卡检查环节 2h02m 实锤）→ 断言全迁 verify.py，findstr 弃用；② `--pathtrace` 的 reference 模式覆写写在 parseArgs 被 main 的 modeText 重解析洗掉 → 改覆写 modeText（权限校验在 parseArgs 时序敏感）；③ 变基解冲突漏看 head -12 范围外第三处冲突块（scene.cpp 9503，EFF1 热更实现段 × M-MS0 ensureVisMeshRaster）→ `git add` 不拦残留标记被静默提交，构建才暴露；教训=**解冲突后必须全仓 grep 冲突标记再 add**；④ cases.json 18 处 selftest 锚 EFF1 合入未同步（18/18→19/19），本轨只修 pbr-direct 卡，其余 15 张旧版本卡欠账挂 master（下次全量回归会红，等拍板）。
+
+## GI-VOL M-GIV0 — froxel 体积雾底座（gi-vol worktree，2026-11-27）
+
+**动作**：gi-vol 轨注册（M-GIV0 froxel 体积雾 + M-GIV1 体积光柱 + M-GIV2 Solari 世界缓存+降噪）。M-GIV0 落码：① `renderer/shaders/froxel.slang` 三 compute 入口（csFroxeFill/csFroxeIntegrate/csFroxeResolve），网格 16px XY + Z=64 指数（拍板 A，UE 对齐）；② 格式 RGBA16F 3D×2 无时域无历史无 jitter（拍板 B）；③ 编排固定三 compute 直调不接 RenderGraph（拍板 C）；④ 融合 α 串联介质、解析高度雾接线零改动（拍板 D）；⑤ `scene.cpp` drawFroxe/ensureFroxeTargets/ensureFroxePipelines + FroxeConstants 176B CB（dxc dumpbin 实测）；⑥ `renderer.hpp` FrameParams 尾部 froxeDensity/Height/Far/Phase；⑦ viewer `--froxel-density/height/far/phase` 四旗标（density=0 缺省关）；⑧ **五接线点覆盖全部光栅链**（默认链三 tonemap 出口互斥 return + visbuf/pulling 混合链两处）；⑨ cases.json `giv-m0` 版本卡 + `example/giv-m0` 六基线（off/on/dense × 双后端）+ run.bat 密度阶梯断言；⑩ ECS+defer 口径纠偏落盘 PLAN.md（混合链=nanite defer + ECS forward 叠画；全 deferred 已由 football GPF 链实证，废「ECS 永远 forward」旧口径）。
+
+**提交版本**：`feat/gi-vol` 分支 `9d322d49`（M-GIV0 落码，16 文件 +1009/−195）；**annotated tag `giv-m0` @ `9d322d49`**（2026-11-27 收口）；整轨 merge 回 master + push 另行拍板。
+
+**完成情况**：双后端 BUILD OK + SELFTEST 19/19；regression `giv-m0` **6/6 bytes 逐字节相同**（密度阶梯断言 on≠off、dense≠on 实锤）；ctest **189/189 ×2**（DX12 17.5s / VULKAN 16.3s）；零漂移 `weather-w2` **10/10 bytes**（fog-showcase/pviz/refgi/cacheviz 全部无扰）；kStage 保持 S8.3；目检雾效自然无 banding。
+
+**踩坑**：① **接线点接死分支**：site1 原接 `Scene::draw` 的 sceneMode 分支、site2 接 visbuf/pulling 分支，默认 Suzanne 链 `sceneMode=0 pulling=0` 两分支都不进 → 雾链零效果；诊断链 CB 尺寸 dumpbin→传参链→红屏探针像素不变→两级日志（viewer 响/Scene 不响）定位死分支；撤全部探针后在三个 tonemap 出口各补 dispatch；② **ECS+defer 能力口径纠偏**（用户点名四处落盘）：visbuf+pulling 混合链 = nanite defer + ECS forward 叠画，全 deferred 已实证，接线方针≠能力边界；③ PS5.1 直跑 bat + `*>>` stderr 重定向下 native stderr 管线下截断（DX12 编到 59% 被切）→ .NET API 清重复环境键 + Start-Process 原生分文件重定向；④ scriptapi freshness 闸在 worktree 有时间戳伪影 → `gen.py` 重生成 72 exports；⑤ VULKAN 假绿（BUILD OK 但 exe 停旧版）→ 重编实锤 scene.cpp 落 exe 才算数；⑥ s2-loop/s3-fallback 非幂等（lod/fb 产物 ALREADY COMPLETE 假红）EFF0⑦ 第三踩，全量回归前清产物已入常规流程。
