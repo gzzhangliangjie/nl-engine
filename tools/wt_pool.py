@@ -507,8 +507,7 @@ TRACKS = {
                 "structure/history pipeline) require user sign-off before coding.",
     },
     "tools": {
-        "wt": "E:/UE_STUDY_2026/nl-engine-tools",
-        "branch": "feat/tools", "state": "active",
+        "wt": "", "branch": "feat/tools", "state": "closed",
         "note": "Tool/debt track (user task brief 2026-11-27): M-TOOL0 BC7 "
                 "offline bake tool (vendor bc7enc_rdo MIT per Carrot thirdparty "
                 "precedent; CLI: PNG/TGA in -> mips -> BC7_SRGB -> .ktx2 "
@@ -519,7 +518,9 @@ TRACKS = {
                 "supercompression+cubemap, M-EFF1 shadow/present hot-reload "
                 "ledger, MikkTSpace tangent status check). Not scheduled "
                 "(trigger-only): HRTF/reverb, assimp, googletest, editor "
-                "Dock/undo.",
+                "Dock/undo. CLOSED 2026-11-27 (user approved): merged to "
+                "master 4d1ca854, track tag 'tools' @ fd8af921, wt removed, "
+                "branch deleted.",
     },
 }
 
