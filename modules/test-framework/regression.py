@@ -331,6 +331,22 @@ def regression_case(version: dict, case: dict, backend: str, out_png: Path) -> d
         rec["detail"] = f"{label}（exit {code}，{case.get('expectLog', 'ok')}）"
         return rec
 
+    # M-REF0（2026-11-27 用户拍板融合口径）：validation:"qualitative" 用例 =
+    # 外部权威基线（Khronos 官方截图 / Cornell CC0 参考渲染），只做定性对照，
+    # 不进字节 diff——外部基线的 IBL 环境/相机位/色调映射与引擎不同，逐像素
+    # 相等既不可达也不该作为闸。闸内仍保证：exit 预期、expectLog、
+    # deviceErrors=0、PNG 落盘非空。产物 PNG 留 runs 目录，refImage 记录外部
+    # 基线路径供并排对照（showcase/报告均可跳）。
+    if case.get("validation") == "qualitative" and out is not None:
+        if not out.is_file() or out.stat().st_size == 0:
+            rec["verdict"], rec["detail"] = "FAIL", "定性用例 PNG 未生成或为空"
+        else:
+            rec["verdict"] = "qual"
+            rec["md5"] = show.md5(out)
+            rec["refImage"] = case.get("refImage")
+            rec["detail"] = (f"定性对照通过（外部基线：{case.get('refImage', '未登记')}）")
+        return rec
+
     # M-NL2-C 拍板 A：vk + --sky-bg 卡启用宽容档（NV GLCache 双态 ±1 稀疏差）。
     tol_px = SKY_TOL_MAX_PIXELS if (backend == "vulkan" and "--sky-bg" in case.get("args", [])) else NEAR_MAX_PIXELS
     verdict, detail = judge_image(out, show.baseline_for(case, backend), tol_px)
@@ -447,7 +463,7 @@ def main() -> int:
 
     def reusable(v: dict, c: dict, b: str) -> dict | None:
         r = prev.get((v["id"], c["id"], b))
-        if not r or r.get("verdict") not in ("bytes", "near"):
+        if not r or r.get("verdict") not in ("bytes", "near", "qual"):
             return None
         exe = show.exe_for(v, b, c)
         if not exe.is_file() or r.get("exe") != str(exe):
@@ -495,7 +511,7 @@ def main() -> int:
                     stale.unlink()
             rec = regression_case(v, c, b, out)
             recs.append(rec)
-            mark = "PASS" if rec["verdict"] in ("bytes", "near") else "FAIL"
+            mark = "PASS" if rec["verdict"] in ("bytes", "near", "qual") else "FAIL"
             extra = f" ({rec['ms']} ms)" if "ms" in rec else ""
             with print_lock:
                 print(f"[{mark}] {v['id']}/{c['id']} {b:<6} {rec['verdict']:<5} "
@@ -565,10 +581,10 @@ def main() -> int:
                                               RUNS_DIR / f"{v['id']}-{c['id']}-vulkan.png")
                     cross[-1]["pixel"] = cmp
 
-    passed = [r for r in records if r["verdict"] in ("bytes", "near")]
-    failed = [r for r in records if r["verdict"] not in ("bytes", "near")]
+    passed = [r for r in records if r["verdict"] in ("bytes", "near", "qual")]
+    failed = [r for r in records if r["verdict"] not in ("bytes", "near", "qual")]
     tiers = {t: sum(1 for r in records if r["verdict"] == t)
-             for t in ("bytes", "near", "FAIL")}
+             for t in ("bytes", "near", "qual", "FAIL")}
     ok = not failed
 
     # ---- markdown report ----
@@ -579,9 +595,10 @@ def main() -> int:
         + (f"（--resume：沿用上次通过 {n_reused} 条）" if n_reused else ""),
         f"- 结果：**{'ALL GREEN' if ok else 'FAILED'}** — "
         f"{len(passed)}/{len(records)} 通过"
-        f"（bytes {tiers['bytes']} / near {tiers['near']} / FAIL {tiers['FAIL']}）",
+        f"（bytes {tiers['bytes']} / near {tiers['near']} / qual {tiers['qual']} / FAIL {tiers['FAIL']}）",
         f"- 判据：PNG 与基线 MD5 相同 = `bytes`；像素差 ≤1/255 且 ≤2 像素 = `near`"
-        f"（GPU 取整噪声档）；selftest 校验日志；deviceErrors=0。", "",
+        f"（GPU 取整噪声档）；`qual` = qualitative 用例（外部权威基线定性对照，"
+        f"不进字节 diff）；selftest 校验日志；deviceErrors=0。", "",
     ]
     if failed:
         lines += ["## 失败明细", ""]
@@ -609,7 +626,7 @@ def main() -> int:
         ensure_ascii=False, indent=1), encoding="utf-8")
 
     print(f"\n[regression] {len(passed)}/{len(records)} 通过"
-          f"（bytes {tiers['bytes']} / near {tiers['near']} / FAIL {tiers['FAIL']}）"
+          f"（bytes {tiers['bytes']} / near {tiers['near']} / qual {tiers['qual']} / FAIL {tiers['FAIL']}）"
           f" — {'ALL GREEN' if ok else 'FAILED'}，用时 {int(time.time() - t_all)} s")
     print(f"[regression] 报告：{args.report}")
     return 0 if ok else 1

@@ -45,6 +45,23 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 - example 接卡时按惯例：穿插项**不 bump kStage**，新卡由
   `run.bat verify` + `regression.py --only` 双重机械校验。
 
+## M-REF0 落地状态（2026-11-27）
+
+- `modules/test-framework/gen_ref_cases.py` 已落：扫 thirdparty 模型 → glb 拷
+  assets/models/ → 生成 `ref-m0` 版本卡（qualitative 卡）+ `example/ref-m0/run.bat`，
+  幂等可重跑；取景表 CAM 经三轮探针人工核验（960x540, --frames 8, --no-hud）。
+- **v1 入卡 8 模型**：MetalRoughSpheres / AlphaBlendModeTest / MultiUVTest /
+  NormalTangentTest / NormalTangentMirrorTest / SpecularTest /
+  TransmissionRoughnessTest / AnisotropyBarnLamp。
+- **引擎能力挂账 5 模型**（gen 脚本 EXCLUDE 表留原因，能力落地即入卡）：
+  ① 无 base color texture 硬闸（renderer/src/scene.cpp:231 拒绝 init）——
+  GlamVelvetSofa / AttenuationTest / ClearCoatCarPaint / IridescenceSuzanne，
+  需「白模兜底 = baseColorFactor × 1x1 白纹理」能力；② ToyCar 场景自带巨型
+  背景板且车不在原点，轨道相机（围原点）取不到景，需「--model 目标点/
+  包围盒自适应取景」能力。
+- regression qual 档已实现（`validation:"qualitative"` + `refImage` 字段，
+  PASS 判定 = exit/expectLog/deviceErrors/PNG 非空，不进字节 diff）。
+
 ## 收口口径
 
 每层收口 = 资产入库 + VENDOR.md + example 版本卡（基线=外部图，标注来源）

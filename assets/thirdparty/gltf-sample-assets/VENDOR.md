@@ -23,3 +23,15 @@
     对应 HDR 环境（glTF-Sample-Viewer 仓库）+ 相机位对齐，定性并排
     对照，不逐像素相等。
   - DamagedHelmet（贴图 CC-BY-NC）按硬闸排除，勿收。
+
+
+## 入卡状态（2026-11-27，M-REF0 v1）
+
+- 已入卡 8：MetalRoughSpheres / AlphaBlendModeTest / MultiUVTest /
+  NormalTangentTest / NormalTangentMirrorTest / SpecularTest /
+  TransmissionRoughnessTest / AnisotropyBarnLamp（cases.json `ref-m0`）。
+- 挂账 5：GlamVelvetSofa / AttenuationTest / ClearCoatCarPaint /
+  IridescenceSuzanne（引擎无 base color texture 硬闸——白模兜底能力待拍板）、
+  ToyCar（巨型背景板 + 车不在原点，轨道相机取景能力待拍板）。
+  详见 `docs/REF-ASSETS-PLAN.md` M-REF0 节与 `modules/test-framework/gen_ref_cases.py`
+  EXCLUDE 表。
