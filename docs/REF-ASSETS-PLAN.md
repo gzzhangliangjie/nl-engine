@@ -1,0 +1,67 @@
+# REF-ASSETS-PLAN.md — 外部权威基线测试资产（M-REF0~REF2）
+
+> 2026-11-27 用户拍板「都接吧 做成module或者third_party」。三层外部用例，
+> 基线全部来自**外部权威来源**（Khronos 官方 / CC0 参考渲染 / NVIDIA 官方渲染图），
+> 不再用「自己照自己」的基线。位置沿用既有惯例 `assets/thirdparty/<套件>/`。
+
+## 背景（对照三处来源）
+
+- **Carrot**（实读 `tests/engine/TestFramework.h`）：仅 googletest 逻辑单测，
+  渲染正确性零自动化，靠 samples/testbed 人眼。
+- **bevy**（实读 `bevy_dev_tools/src/ci_testing/` + `.github/workflows/example-run.yml`）：
+  无头 CiTestingConfig（JSON 驱动第 N 帧截图/退出）→ CI 抓图 → 外部服务
+  Pixel Eagle 对照 main 分支历史截图。基线 = 自家历史，无外部权威图。
+- **本项目现状**：`example/` 179 张版本卡 + `regression.py`（≈本地版 Pixel Eagle）
+  + selftest 日志断言。缺的正是外部权威基线层，本轨补齐。
+
+## 三层（接入成本从低到高）
+
+| 层 | 里程碑 | 内容 | 基线来源 | 许可 |
+|---|---|---|---|---|
+| Cornell Box | M-REF1 | 5 盒 + 面光，引擎程序化建模；GI/串色/AO/软影数值闸 | CC0 参考渲染（benedikt-bitterli.me，已核 CC0） | CC0 |
+| Khronos glTF 材质套件 | M-REF0 | 14 个正确性专项 glb（metal/rough、法线、透明、UV、specular、clearcoat、sheen、虹彩、透射、各向异性、IBL） | 每模型官方 `screenshot/screenshot.png`（Khronos sample viewer 渲染） | 只收 CC0/CC-BY，脚本自动滤 NonCommercial |
+| Bistro（NVIDIA ORCA） | M-REF2 | 大规模 GI 压力，定性对照 | NVIDIA 官方渲染图（cloudfront：Bistro_Exterior_*.png 等） | CC-BY（ORCA 声明） |
+
+## 目录约定
+
+```
+assets/thirdparty/cornell-box/           # M-REF1：场景 zip + 参考渲染图 + VENDOR.md
+assets/thirdparty/gltf-sample-assets/    # M-REF0：Models/<名>/{glb, screenshot/, README.md} + VENDOR.md
+assets/thirdparty/bistro/                # M-REF2：待下载
+tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许可自动过滤）
+```
+
+## 关键坑/边界
+
+- 直连 github 不可用，raw 走 `gh-proxy.com`；各模型 glb 目录结构不一
+  （glTF-Binary / 多文件 glTF），脚本从 README 动态解析路径，不硬编码。
+- Khronos 基线图用 sample viewer 的 IBL 环境 + 自家 tonemap，我们引擎
+  tonemap 不同 → 对照是**定性并排 + 局部指标**，不逐像素相等。
+  后续接卡时需下载对应 HDR 环境（glTF-Sample-Viewer 仓库）+ 相机位对齐。
+- 个别模型（如 DamagedHelmet 贴图）CC-BY-NC，硬闸排除，脚本自动滤。
+- Cornell 基线参考图 `reference/cornell-box.png` 与场景 zip 同源（CC0）。
+- **M-REF2 挂账**：NVIDIA ORCA 页面无模型 zip 直链（下载是 JS 小部件），
+  需要浏览器实抓或后续探直链；官方渲染基线图直链已探明（cloudfront）。
+- example 接卡时按惯例：穿插项**不 bump kStage**，新卡由
+  `run.bat verify` + `regression.py --only` 双重机械校验。
+
+## 收口口径
+
+每层收口 = 资产入库 + VENDOR.md + example 版本卡（基线=外部图，标注来源）
++ `regression.py --only` 过闸 + MILESTONES 台账四栏。
+
+## 融合式扩展（2026-11-27 用户拍板「不整好几套」+「测试框架独立目录」）
+
+- **不另立 registry**：`example/cases.json` 继续唯一数据源；新卡只加两个字段
+  `baselineSource`（外部基线来源 + provenance）与 `validation`
+  （`pixel-diff` 自家字节比对 / `qualitative` 外部权威图并排定性）。
+- **regression.py 加 qualitative 分支**：照常双后端拍摄 + verify 基础闸，
+  跳过字节比对，产出「我们的图 + 外部基线图」并排对照。`--only`、
+  后端字典、并行口径全复用。
+- **新卡由 `modules/test-framework/gen_ref_cases.py`（待落）从
+  assets/thirdparty 的 VENDOR.md/资产清单机械生成**，不手抄。
+- **测试框架物理独立**（同日拍板）：`tools/{regression,reshoot_cases,showcase}`
+  → `modules/test-framework/`，README 见该目录；cases.json 与 example/
+  产物留原地；共享门闸 tree_gate/wt_gate 留 tools/；hooks basename 匹配
+  零改动；AGENTS.md 活指令已改指新路径；老卡零迁移。
+- Suzanne 不单独抽象——它本来就是 cases.json 一张卡，与新卡同框架。

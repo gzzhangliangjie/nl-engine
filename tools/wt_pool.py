@@ -811,7 +811,8 @@ def cmd_close(args):
                           % args.version)
         else:
             rck = subprocess.run(
-                [sys.executable, os.path.join(os.getcwd(), "tools", "showcase",
+                [sys.executable, os.path.join(os.getcwd(), "modules",
+                                              "test-framework", "showcase",
                                               "server.py"), "--check"],
                 capture_output=True, text=True)
             if rck.returncode != 0:

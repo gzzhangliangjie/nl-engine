@@ -6,9 +6,9 @@ script checks out each milestone tag into build/showcase/<tag>/, restores the
 gitignored Slang toolchain via an NTFS junction, then builds both backends with
 that tag's own build script. Existing exes are kept unless --force is given.
 
-    python tools/showcase/rebuild.py                 # missing exes only
-    python tools/showcase/rebuild.py --tags s0-triangle --force
-    python tools/showcase/rebuild.py --backend dx12
+    python modules/test-framework/showcase/rebuild.py                 # missing exes only
+    python modules/test-framework/showcase/rebuild.py --tags s0-triangle --force
+    python modules/test-framework/showcase/rebuild.py --backend dx12
 
 Prerequisites: MSVC 14.38 + Windows SDK 10.0.26100 + the portable CMake at
 E:/UE_STUDY_2026/.build-tools/ (all encoded in scripts/build-m0.2.bat), and
@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = HERE.parents[2]
 WORK = ROOT / "build" / "showcase"
 BACKENDS = {"dx12": "DX12", "vulkan": "VULKAN"}
 

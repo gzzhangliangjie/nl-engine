@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """nl-engine M0.9 full regression gate (one command, all example cases, both backends).
 
-    python tools/regression.py                    # run everything, exit 0 only if all green
-    python tools/regression.py --only m0.5/nohud  # filter by version[/case] id
-    python tools/regression.py --backend dx12     # limit to one backend
-    python tools/regression.py --jobs 4           # parallel across cases (default 4; 1 = serial)
-    python tools/regression.py --report PATH.md   # where the markdown report goes
-    python tools/regression.py --resume           # reuse last report's passes, rerun FAIL/missing
+    python modules/test-framework/regression.py                    # run everything, exit 0 only if all green
+    python modules/test-framework/regression.py --only m0.5/nohud  # filter by version[/case] id
+    python modules/test-framework/regression.py --backend dx12     # limit to one backend
+    python modules/test-framework/regression.py --jobs 4           # parallel across cases (default 4; 1 = serial)
+    python modules/test-framework/regression.py --report PATH.md   # where the markdown report goes
+    python modules/test-framework/regression.py --resume           # reuse last report's passes, rerun FAIL/missing
 
 Usage discipline (2026-11-08): --only is the everyday loop ("current stage
 only"); the full run is the commit/tag gate. Cases run in parallel across
@@ -19,7 +19,7 @@ deterministic, but if a suspicious near/FAIL appears under load, re-run with
 Reuses the showcase module for every shared semantic (exe resolution, argument
 building, baseline lookup, pixel comparison) so there is exactly one parser of
 example/cases.json in this repo. Historical milestone exes come from the tag
-snapshots under build/showcase/<tag>/ (see tools/showcase/rebuild.py); the
+snapshots under build/showcase/<tag>/ (see modules/test-framework/showcase/rebuild.py); the
 current version runs from build/<backend>/viewer.exe.
 
 exe freshness gate (2026-11-08): before any run that touches current-tree
@@ -51,20 +51,21 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent          # tools/
-ROOT = HERE.parent                              # repo root
+HERE = Path(__file__).resolve().parent          # modules/test-framework/
+ROOT = HERE.parent.parent                       # repo root
 sys.path.insert(0, str(HERE / "showcase"))      # reuse the showcase module
 
 # Cross-tree gate (2026-11-10): refuse when cwd tree != this script's tree.
 # Kills the "wt session ran the MAIN tree's regression / rewrote MAIN-tree
-# baselines" contamination class. See tools/tree_gate.py.
-sys.path.insert(0, str(HERE))
+# baselines" contamination class. tree_gate/wt_gate stay in tools/ (shared
+# infra, not test-framework); 2026-11-27 framework moved out of tools/.
+sys.path.insert(0, str(ROOT / "tools"))
 import tree_gate as _tree_gate  # noqa: E402
 _tree_gate.gate(__file__)
 
 # Active-claim gate (2026-11-14): regression writes report.md/report.json and
 # run artifacts, so it is NOT a read-only tool — the 2026-11-13 cwd-drift
-# incident ran `python tools/regression.py` with the MAIN repo cwd (background
+# incident ran `python modules/test-framework/regression.py` with the MAIN repo cwd (background
 # task inherited it, relative path resolved to the main tree's copy, and both
 # tree_gate checks agreed on the wrong tree). check-cmd requires cwd to be a
 # registered ACTIVE worktree; deliberate mainline runs set NL_CMD_MAINREPO=1.
@@ -246,7 +247,7 @@ def regression_case(version: dict, case: dict, backend: str, out_png: Path) -> d
     if not exe.is_file():
         rec["verdict"] = "FAIL"
         rec["detail"] = (f"exe 缺失：{exe.relative_to(ROOT).as_posix()}"
-                         f"（补建：python tools/showcase/rebuild.py --tags {version['tag']}）")
+                         f"（补建：python modules/test-framework/showcase/rebuild.py --tags {version['tag']}）")
         return rec
 
     kind = case.get("kind")

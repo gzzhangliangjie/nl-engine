@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """按 case 精确重拍基线（比 reshoot_ng1.py 的整版本覆写更安全）。
 
-用法: python tools/reshoot_cases.py <version>/<case> [<version>/<case>...]
+用法: python modules/test-framework/reshoot_cases.py <version>/<case> [<version>/<case>...]
 只重拍点名的 case × 双后端，语义与 reshoot_ng1.py/regression 完全一致
 （exe_for/build_argv/validated_params/baseline_for 同源）。重拍后必须跑
 regression --only <version> 逐卡复验 bytes。
@@ -17,12 +17,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+HERE = Path(__file__).resolve().parent          # modules/test-framework/
+ROOT = HERE.parent.parent                       # repo root
 sys.path.insert(0, str(HERE / "showcase"))
 import server as show  # noqa: E402
 
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "tools"))         # tree_gate stays in tools/
 import tree_gate as _tree_gate  # noqa: E402
 _tree_gate.gate(__file__)
 

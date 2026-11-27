@@ -34,14 +34,15 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = HERE.parents[2]
 EXAMPLES = ROOT / "example"
 RUNS = ROOT / "build" / "showcase" / "runs"
 CASES_PATH = EXAMPLES / "cases.json"
 
 # Cross-tree gate (2026-11-10): refuse when cwd tree != this script's tree.
-# See tools/tree_gate.py. Must run before any file access.
-sys.path.insert(0, str(HERE.parent))            # tools/
+# tree_gate stays in tools/ (shared infra); framework moved 2026-11-27.
+# Must run before any file access.
+sys.path.insert(0, str(ROOT / "tools"))
 import tree_gate as _tree_gate  # noqa: E402
 _tree_gate.gate(__file__)
 
