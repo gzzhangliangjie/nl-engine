@@ -17892,6 +17892,56 @@
      "command": "drive_hot.py --viewer build/DX12/viewer.exe --artifact build/DX12/shaders/rt.pstonemap.dxil --artifact-vs build/DX12/shaders/rt.vsrtpresent.dxil"
     }
    ]
+  },
+  {
+   "id": "ref-b0",
+   "label": "M-REF2",
+   "name": "外部基线定性对照（NVIDIA ORCA Bistro）",
+   "tag": "ref-b0",
+   "date": "2026-11-27",
+   "summary": "M-REF2：接入 Amazon Lumberyard Bistro（NVIDIA ORCA，CC-BY 4.0）。白模口径：casual-effects 权威 OBJ（McGuire CGA 同源，zip 直链 curl 可取）经 obj2glb.py --merge-materials 转单材质白模 glb（Exterior 2.84M tris / Interior 1.02M tris，与 ORCA 标称对账吻合）。官方渲染图 = 外部基线，对照域 = 几何构图/规模（材质/光照不入域，白模口径明示）。glb 不入库（129MB/37MB，见 VENDOR.md 资产口径）。",
+   "acceptance": [
+    "双模型 glb 就位 assets/models/（tri 数与 ORCA 标称对账 ±1%）",
+    "双后端拍摄成功、deviceErrors=0、PNG 非空（regression qual 档全 PASS）",
+    "每卡 refImage 指向 NVIDIA 官方渲染图且文件存在",
+    "取景经人工核验（探针图 + 官方图构图对照）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "bistroexterior",
+     "name": "BistroExterior（大规模街景 GI 压力（2.84M tris，ORCA 标称 2,832,120 对账吻合））",
+     "kind": "pair",
+     "validation": "qualitative",
+     "baselineSource": "nvidia-orca-bistro",
+     "license": "CC-BY 4.0",
+     "refImage": "assets/thirdparty/bistro/reference/Bistro_Exterior_1.png",
+     "note": "外部权威基线定性对照：NVIDIA ORCA 官方渲染图（Falcor）。本卡为白模口径（casual-effects OBJ 无贴图，单材质白 Kd），对照域 = 几何构图/建筑密度/规模；材质与光照不入对照域。无 --dist：assetSphere 自适应取景（球心 pivot + 球径 dist）。不进字节 diff（regression qual 档）。",
+     "baselines": {},
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "60",
+      "--pitch",
+      "18",
+      "--cull",
+      "back",
+      "--model",
+      "BistroExterior.glb"
+     ],
+     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 60 --pitch 18 --cull back --model BistroExterior.glb",
+     "script": "example/ref-b0/run.bat bistroexterior"
+    }
+   ]
   }
  ]
 }

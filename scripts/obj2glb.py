@@ -347,6 +347,11 @@ def main(argv=None):
                     help="directory containing map_Kd textures (default: obj dir)")
     ap.add_argument("--no-flip-v", action="store_true",
                     help="keep OBJ V as-is instead of flipping to glTF convention")
+    ap.add_argument("--merge-materials", action="store_true",
+                    help="merge ALL usemtl groups into one white-material "
+                         "primitive (untextured white-model ingest, M-REF2 "
+                         "Bistro: 66/2381 组远超 kMaxVisMaterials，白模口径 "
+                         "单材质即可；绕开 MAX_MATERIALS 硬闸)")
     args = ap.parse_args(argv)
 
     if not args.obj.exists():
@@ -356,6 +361,14 @@ def main(argv=None):
     mtl_path = args.obj.parent / (args.obj.stem + ".mtl")
 
     verts, normals, uvs, groups, mtllib = parse_obj(args.obj)
+    if args.merge_materials:
+        # M-REF2：白模口径——全部 usemtl 组并成一个 primitive/材质（白 Kd），
+        # 贴图解析整段跳过（casual-effects Bistro OBJ 无任何 map 引用）。
+        merged = {"name": "merged", "faces": []}
+        for g in groups:
+            merged["faces"].extend(g["faces"])
+        groups = [merged]
+        mtllib = None
     if len(groups) > MAX_MATERIALS:
         print("ERROR: %d usemtl groups > kMaxVisMaterials(%d): %s"
               % (len(groups), MAX_MATERIALS,

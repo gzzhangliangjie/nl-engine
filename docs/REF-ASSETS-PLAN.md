@@ -40,8 +40,24 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
   后续接卡时需下载对应 HDR 环境（glTF-Sample-Viewer 仓库）+ 相机位对齐。
 - 个别模型（如 DamagedHelmet 贴图）CC-BY-NC，硬闸排除，脚本自动滤。
 - Cornell 基线参考图 `reference/cornell-box.png` 与场景 zip 同源（CC0）。
-- **M-REF2 挂账**：NVIDIA ORCA 页面无模型 zip 直链（下载是 JS 小部件），
-  需要浏览器实抓或后续探直链；官方渲染基线图直链已探明（cloudfront）。
+## M-REF2 落地状态（2026-11-27）
+
+- `modules/test-framework/gen_bistro_case.py` 已落：`ref-b0` 版本卡（1 用例
+  bistro-exterior，qualitative）+ `example/ref-b0/run.bat`，幂等可重跑。
+- **白模口径拍板**：ORCA FBX 全量（1.4GB + 633 DDS）走 JS 小部件无直链不追；
+  casual-effects 权威 zip（McGuire CGA 同源，Arm 第三方声明核实）curl 直链可取
+  （限速 ~15KB/s/连接 → 并行分片下载器 `--speed-limit`+断点续传解决），
+  实测为**无贴图 OBJ** → `obj2glb.py --merge-materials`（新旗标：全部 usemtl
+  组并单 primitive，绕 kMaxVisMaterials=4）→ 单材质白模 glb。tri 对账：
+  Exterior 2,837,209（ORCA 标称 2,832,120，<0.2% 扇三角化差）。
+- 官方基线图 4 张入库 reference/（Exterior_1/2 + Interior_1/2，cloudfront；
+  Night 直链失效已弃）。
+- 取景：assetSphere 自适应取景实战成功（无 --dist，pivot 落球心 XZ=
+  街区中心，960x540 整街区鸟瞰构图人工核验）。
+- 验证：`--only ref-b0` 双后端 2/2 qual PASS + server --check。
+- **挂账 2 项**：① BistroInterior 不入卡——bbox y∈[38.9,441.8]，
+  OrbitCamera pivot Y 恒 0，室内视角需 pivot-Y 能力；glb 留本地压力资产。
+  ② ORCA 全材质版（1.4GB FBX+DDS）不入对照域（白模口径下材质本就不进域）。
 - example 接卡时按惯例：穿插项**不 bump kStage**，新卡由
   `run.bat verify` + `regression.py --only` 双重机械校验。
 
