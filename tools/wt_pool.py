@@ -506,6 +506,21 @@ TRACKS = {
                 "Architecture decisions (froxel res/format/bindings, denoiser "
                 "structure/history pipeline) require user sign-off before coding.",
     },
+    "tools": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-tools",
+        "branch": "feat/tools", "state": "active",
+        "note": "Tool/debt track (user task brief 2026-11-27): M-TOOL0 BC7 "
+                "offline bake tool (vendor bc7enc_rdo MIT per Carrot thirdparty "
+                "precedent; CLI: PNG/TGA in -> mips -> BC7_SRGB -> .ktx2 "
+                "scheme=0, complements M-RG1 read-only consumer core/src/"
+                "ktx2.cpp), M-TOOL1 particle editor panel (ImGui, reads/writes "
+                "existing particle descriptor tables; on-disk format/panel "
+                "shape require user sign-off), M-TOOL2 debt paydown (KTX2 "
+                "supercompression+cubemap, M-EFF1 shadow/present hot-reload "
+                "ledger, MikkTSpace tangent status check). Not scheduled "
+                "(trigger-only): HRTF/reverb, assimp, googletest, editor "
+                "Dock/undo.",
+    },
 }
 
 LOCK_NAME = ".wt_pool_busy.json"

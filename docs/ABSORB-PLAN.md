@@ -138,10 +138,10 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 | 有帧图 | `engine/engine/render/RenderGraph.{cpp,h}` |
 | 有 C++ 热重载 | `jet-live`；`engine/engine/Engine.cpp:104~193`（`optJetLive` / `useCppHotReloading`） |
 | 无 D3D12 | `engine/core/cmake_modules/runtime` 全仓 grep 无 DX12 痕迹；渲染走 `engine/engine/vulkan/VulkanDriver` |
-| 纹理/内容管线厚 | thirdparty：`KTX-Software`、`bc7enc_rdo`、`assimp`、`OpenEXR`、`MikkTSpace`、`harfbuzz` |
+| 纹理/内容管线厚 | thirdparty：`KTX-Software`、`bc7enc_rdo`、`assimp`、`OpenEXR`、`MikkTSpace`、`harfbuzz`。**批注（2026-11-27）**：bc7enc_rdo 已立项转 `tools` 轨 **M-TOOL0**（BC7 离线烘焙 CLI，vendor MIT 走选型闸通例；产出端补 M-RG1 只读消费端）；MikkTSpace 现状确认挂 **M-TOOL2**；assimp 维持 §5 触发才做 |
 | 音频厚 | `openal-soft`（HRTF + EFX） |
 | 测试为单测 | `tests/core`（15 项）、`tests/engine`；**无像素基线** |
-| 编辑器成熟 | `editor/src`：panels / commands / ecs / layers / particle_editor / Inspector |
+| 编辑器成熟 | `editor/src`：panels / commands / ecs / layers / particle_editor / Inspector。**批注（2026-11-27）**：particle_editor 面板已立项转 `tools` 轨 **M-TOOL1**（本仓 editor 内 ImGui 粒子调参面板，读写 M-PT0~PT5 粒子描述表；落盘格式/面板形态先拍板） |
 | 文件对话框现成 | `thirdparty/nativefiledialog-extended`（git `6db343ad341ba2d7166f1a71b5b182a380e5bc08`，2025-06-06；zlib） |
 
 ### bevy（`0.20.0-dev`，65 crates）
@@ -177,6 +177,7 @@ VR / OpenXR、Metal / WebGPU / WASM、Rust 重写、ECS 重写、lightmap、Mono
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-27 | **tools 轨立项**（用户任务书，worktree `nl-engine-tools`，分支 `feat/tools`）：M-TOOL0 = bc7enc_rdo 离线烘焙 CLI（本表 §9 bc7enc_rdo 行批注，产出端补 M-RG1 消费端）；M-TOOL1 = 粒子编辑器面板（§9 editor/particle_editor 行批注，落盘格式先拍板）；M-TOOL2 = 挂账清偿（KTX2 超压缩+cubemap——§2 序 4「拒绝留后续」的后续、M-EFF1 shadow/present 热重载账本、MikkTSpace 现状确认）。不排：HRTF/混响、assimp、googletest、编辑器 Dock/undo。 |
 | 2026-11-26 | 起草。用户拍板「Carrot/bevy 优点吸收」，本稿为优先级台账；P0 三项参数与 P1 首项待拍板。 |
 | 2026-11-26 | **勘误（用户当场指出）**：初版误判「编辑器没有自动属性面板」——`PropertyPanelPlugin`（`editor/plugin.cpp:909`）M-E10 **DONE 2026-11-14**，描述表驱动、新增字段零改面板。已删 P2「反射驱动 Inspector」、将 bevy_reflect 列入排除项（与 M-SC10 拍板冲突）、收敛建议第 5 项改为 path tracer。 |
 | 2026-11-26 | **M-ABS0/M-ABS1 收口**：`thirdparty/nativefiledialog-extended/` v1.4.1（Windows 子集 + VENDOR.md）；`nl/core/file_dialog.hpp` + `gamepad.hpp`（公开头零第三方类型）；viewer 控制台 `dialog.open/save/folder`、`pad.rumble/stop`。DX12 构建 rc=0（SELFTEST 16/16）、ctest 189/189、`--console-exec` 实机验证命令注册与执行。链接坑：Win8+ SDK 导入库是 `xinput.lib`（非旧 `xinput1_4.lib`）。 |
