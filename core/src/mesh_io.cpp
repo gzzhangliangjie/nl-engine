@@ -300,10 +300,41 @@ bool extractNormal(const Model& model, int materialIndex,
         return true;
     const auto& nt = model.materials[materialIndex].normalTexture;
     prim.normalScale = static_cast<float>(nt.scale == 0.0 ? 1.0 : nt.scale);
+    // M-EXT0：KHR_texture_transform（normal 贴图 UV 缩放；scale 可为标量或 vec2，
+    // 样本 ClearCoatCarPaint 用 [3,3] 平铺）。offset/rotation 样本未用，不解析。
+    auto tit = nt.extensions.find("KHR_texture_transform");
+    if (tit != nt.extensions.end() && tit->second.Has("scale")) {
+        const auto& sv = tit->second.Get("scale");
+        if (sv.IsNumber()) {
+            prim.normalUVScale = static_cast<float>(sv.GetNumberAsDouble());
+        } else if (sv.IsArray() && sv.ArrayLen() > 0 && sv.Get(0).IsNumber()) {
+            prim.normalUVScale = static_cast<float>(sv.Get(0).GetNumberAsDouble());
+        }
+    }
     if (!extractTextureRGBA(model, nt, prim.normalRGBA,
                             prim.normalWidth, prim.normalHeight, outError))
         return false;
     prim.hasNormalTex = !prim.normalRGBA.empty();
+    return true;
+}
+
+// M-EXT0：KHR_materials_clearcoat 车漆清漆层因子提取（spec 缺省 0/0 = 无清漆层；
+// 样本 ClearCoatCarPaint = 1/0，车漆光泽的唯一来源）。
+bool extractClearcoat(const Model& model, int materialIndex,
+                      PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_clearcoat");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("clearcoatFactor") && v.Get("clearcoatFactor").IsNumber())
+        prim.clearcoatFactor =
+            static_cast<float>(v.Get("clearcoatFactor").GetNumberAsDouble());
+    if (v.Has("clearcoatRoughnessFactor") &&
+        v.Get("clearcoatRoughnessFactor").IsNumber())
+        prim.ccRoughnessFactor =
+            static_cast<float>(v.Get("clearcoatRoughnessFactor").GetNumberAsDouble());
     return true;
 }
 
@@ -401,6 +432,7 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
             if (!extractBaseColor(model, primGltf.material, prim, outError)) return false;
             if (!extractMetallicRoughness(model, primGltf.material, prim, outError)) return false;
             if (!extractNormal(model, primGltf.material, prim, outError)) return false;
+            if (!extractClearcoat(model, primGltf.material, prim, outError)) return false;
             if (!extractOcclusion(model, primGltf.material, prim, outError)) return false;
             if (!extractEmissive(model, primGltf.material, prim, outError)) return false;
             out.meshes.push_back(std::move(prim));

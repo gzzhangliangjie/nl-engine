@@ -38,6 +38,9 @@ public:
     // 轨道中心挪到 nmesh 局部空间的建成区（如珠江新城），pulling-city
     // 机位才有内容可拍。pivot 是场景属性不是视角属性：reset() 不重置。
     void setPivot(float x, float z);
+    // 2026-11-28 效果对齐：轨道 pivot 的 Y 分量（球类 glb 资产贴地放置后球心
+    // y≈0.49，lookAt 恒 y=0 导致球在画面里偏上出画）。缺省 0 逐位兼容。
+    void setPivotY(float y) { pivotY_ = y; }
 
     Matrix4 viewProjection() const;
     Matrix4 view() const;                  // M6.1：world→view（hiz 遍历 Mara&Morgan
@@ -65,6 +68,7 @@ private:
     float fovY_     = kFovY;          // 缺省 = 历史 kFovY（M-C2 起可运行时改，setFovYDegrees clamp 20°..120°）
     float pivotX_   = 0.0f;           // M-NG1 跟进：轨道 pivot（XZ 平面；缺省 0 逐位兼容）
     float pivotZ_   = 0.0f;
+    float pivotY_   = 0.0f;           // 效果对齐：pivot Y（缺省 0 逐位兼容）
     mutable float nearZ_ = kNear;     // M-DEPTH0：viewProjection() 刷新（门控内恒 kNear）；const 视图函数内更新缓存
 
     static constexpr float kFovY      = 0.785398163f;  // 45°（fovY_ 缺省值；M-C2 起仅作初值）

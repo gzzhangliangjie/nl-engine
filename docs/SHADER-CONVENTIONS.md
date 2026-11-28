@@ -254,7 +254,7 @@ build/<backend>/viewer.exe --screenshot inner.png --dist 0.6 --cull none
 | 槽 | 资源 | 说明 |
 |---|---|---|
 | b0 | SceneConstants 160B | mvp/model/lightDir/options（§2.15，禁整块 memcpy） |
-| b1 | LightConstants 80B | 光色 / 相机 / pbr-naive 开关 |
+| b1 | LightConstants 80B | 光色 / 相机 / pbr-naive 开关（model.slang 侧 b1 已扩至 128B：toonP/toonP2/envP 尾部追加——M-IBL0；本表声明 80B 前缀合法） |
 | b2 | MatResolveConstants 16B | (width, height, 0, 0) |
 | t0 | vis buffer SRV (u64) | 与 raster 的 u0 是同一块 buffer 的两个视图 |
 | t1..t3 | vertexPool / localIndices / clusterMeta | M4 vertex pulling 同源 |

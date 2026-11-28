@@ -62,6 +62,11 @@ cbuffer LightConstants : register(b1)
                              // M-ASG0：yzw = 暗部偏色 RGB（--toon-tint；白 = 恒等）
     float4   g_toonP2;       // M-ASG0 追加：x = 偏色强度 0..1（0 = 恒等保形），y = ramp LUT 启用（>0.5 = 采样 t5 LUT），
                              // z = ramp LUT 宽度（整数），w 预留
+    float4   g_envP;         // M-IBL0 追加：x = IBL 环境启用（>0.5 开），y = 环境强度，
+                             // z = 曝光（M-IBL1），w 预留。112→128B（toon 先例同款尾部扩槽）
+    float4   g_ccP;          // M-EXT0 追加：x = clearcoat 因子（0=关），y = ccRoughness，
+                             // z = normalScale（0=无贴图关），w = normal UV scale。
+                             // 128→144B（envP 先例同款尾部扩槽）
 };
 
 // M-E1b.4：ECS 方向灯 2D 阴影——psScene 专用（shadePbr 不声明不读，pbr-direct 零波及）。
@@ -103,6 +108,15 @@ Texture2D<float4> g_emissiveTex  : register(t4);
 // StructuredBuffer——per-entry 纪律（t1 先例）：各自单独编译、bindings 互不见
 // 面。LUT 用整数 Load 采样（无采样器状态、双后端逐位一致，§2.8 精神）。
 Texture2D<float4> g_toonRamp     : register(t5);
+// M-IBL0：IBL 环境贴图组（psMain shadePbr env 分支专属；t7 在 psScene 调用图
+// 是 g_shadowMap Texture2DArray——per-entry 死剥离互不见面，t1/t5 先例同款）。
+Texture2D<float4> g_iblPrefilter : register(t6);   // RGBA16F cube-atlas 1536x512 ×10 mip
+                                                   // （官方 GGX PMREM：mip0..5，
+                                                   // roughness=l/4；lod=rough·4）
+Texture2D<float2> g_iblLut       : register(t7);   // RG16F split-sum LUT
+Texture2D<float4> g_iblIrradiance : register(t8);  // 官方 Lambertian cube-atlas
+                                                   // （1536x512 单 mip，cosine
+                                                   // N=2048 卷积）
 // M1.3 entry points (two pairs, one source file):
 //   vsMain / psMain        - 3-attribute signature (normal scene). D3D12's debug
 //                            layer treats "VS input not provided by the input
@@ -235,9 +249,16 @@ static const float kPi = 3.14159265f;
 
 float D_GGX(float roughness, float NdotH)
 {
-    float a  = NdotH * roughness;
-    float k  = roughness / ((1.0f - NdotH * NdotH) + a * a);
-    return k * k * (1.0f / kPi);
+    // 官方/Filament 稳定代数形式：(NoH·a²−NoH)·NoH + 1 —— 与旧式
+    // (1−NoH²)+a² 数学恒等，但 NoH→1 无灾难性消去。旧式在清漆瓣 ccR=0
+    //（a=0）且子光照点 h≈n → NoH 舍入到精确 1.0 时分母恰为 0 → 0/0=NaN
+    // → direct=NaN → 全黑条纹/散点（2026-11-28 实锤；flake 扰动把 NaN patch
+    // 打散成散点、平滑 ccN 下呈条带，codegen 对 FMA 收缩敏感所以探针时隐时现）。
+    const float a2 = roughness * roughness;
+    const float f  = (NdotH * a2 - NdotH) * NdotH + 1.0f;
+    // 守卫：a2=0（清漆 ccR=0）且 NoH 舍入到精确 1.0 时 f=0 → 0/0=NaN（官方
+    // 原式同样有此边界，只是官方样例 ccR>0 没踩）。f≤0 时瓣宽为零 → 贡献 0。
+    return (f > 0.0f) ? a2 / (kPi * f * f) : 0.0f;
 }
 
 float V_SmithGGXCorrelated(float roughness, float NdotV, float NdotL)
@@ -250,9 +271,122 @@ float V_SmithGGXCorrelated(float roughness, float NdotV, float NdotL)
 
 // Cook-Torrance direct light, single directional light + constant ambient.
 // Only reachable on the normal .glb scene (viewer forces mode 4 on nmesh scenes).
-float4 shadePbr(float3 normal, float3 worldPos, float2 uv)
+// M-IBL0：方向 → equirect uv（env.slang csIblPrefilter 正映射的严格逆）。
+// 文件作用域（slang 不允许嵌套函数定义）。
+static const float kPiIbl = 3.14159265358979f;
+float2 equirectUv(float3 d)
 {
-    float3 n = normalize(normal);
+    // 2026-11-28 黑散点破案：d.x=d.z=0（±Y 天顶/天底方向）时 atan2(0,0) 在
+    // DXIL 返回 NaN → uv=NaN → prefilter 采样 NaN → color=lerp(color,NaN,ccW)
+    // 全 NaN → KhronosPbrNeutral x=NaN 走 offset=0.04 分支 → tc-=0.04 →
+    // saturate 全 0 = 精确黑散点（球顶 rC 朝天顶的像素；官方样例 cubemap 直采
+    // 无 atan2 故不踩）。z 兜底 1e-8：方向角分辨率远超纹理精度，视觉零影响。
+    const float z = (abs(d.x) < 1e-9f && abs(d.z) < 1e-9f) ? 1e-8f : d.z;
+    return float2(atan2(d.x, z) / (2.0f * kPiIbl) + 0.5f,
+                  0.5f - asin(clamp(d.y, -1.0f, 1.0f)) / kPiIbl);
+}
+
+// diag4 专用：方向 → GGX cube-atlas uv（与 env.slang dirToCubeAtlasUv 同式，
+// 3×2 面布局；face 边缘渗色对本诊断无影响）。
+float2 diagCubeAtlasUv(float3 d)
+{
+    const float ax = abs(d.x), ay = abs(d.y), az = abs(d.z);
+    float2 uv; uint face;
+    if (ax >= ay && ax >= az) {
+        face = d.x > 0.0f ? 0u : 1u;
+        uv = (d.x > 0.0f) ? float2(-d.z, d.y) : float2(d.z, d.y);
+        uv /= d.x;
+    } else if (ay >= az) {
+        face = d.y > 0.0f ? 2u : 3u;
+        uv = (d.y > 0.0f) ? float2(d.x, d.z) : float2(d.x, -d.z);
+        uv /= d.y;
+    } else {
+        face = d.z > 0.0f ? 4u : 5u;
+        uv = (d.z > 0.0f) ? float2(d.x, d.y) : float2(-d.x, d.y);
+        uv /= d.z;
+    }
+    const uint col = face % 3u, row = face / 3u;
+    return float2((float(col) + saturate(uv.x * 0.5f + 0.5f)) / 3.0f,
+                  (float(row) + saturate(uv.y * 0.5f + 0.5f)) / 2.0f);
+}
+
+// 效果对齐（2026-11-28）：官方 PMREM cube-atlas 采样端映射（env.slang
+// csIblPrefilterGgx/csIblLambertian 写入映射的严格逆，成对自洽函数）。
+// cube 3×2 face atlas（每面 256²，atlas 1536×512）。
+float2 dirToCubeAtlasUv(float3 d)
+{
+    const float ax = abs(d.x), ay = abs(d.y), az = abs(d.z);
+    float2 uv;
+    uint face;
+    // 官方硬件 cube sampler 同款透视除法（2026-11-28 实锤修复，同 env.slang）
+    if (ax >= ay && ax >= az) {
+        face = d.x > 0.0f ? 0u : 1u;
+        uv = (d.x > 0.0f) ? float2(-d.z, d.y) : float2(d.z, d.y);
+        uv /= d.x;
+    } else if (ay >= az) {
+        face = d.y > 0.0f ? 2u : 3u;
+        uv = (d.y > 0.0f) ? float2(d.x, d.z) : float2(d.x, -d.z);
+        uv /= d.y;
+    } else {
+        face = d.z > 0.0f ? 4u : 5u;
+        uv = (d.z > 0.0f) ? float2(d.x, d.y) : float2(-d.x, d.y);
+        uv /= d.z;
+    }
+    const uint col = face % 3u, row = face / 3u;
+    return float2((float(col) + saturate(uv.x * 0.5f + 0.5f)) / 3.0f,
+                  (float(row) + saturate(uv.y * 0.5f + 0.5f)) / 2.0f);
+}
+
+// M-EXT0：normal 贴图扰动（无 TANGENT 顶点属性 → screen-space TBN，
+// LearnOpenGL/Filament perturbNormalArb 同口径；glTF 合法回退，真切线属性挂 M-GEO0）。
+float3 perturbNormal(float3 pos, float3 n, float2 nuv, float3 texN, float scale)
+{
+    const float3 dp1 = ddx(pos);
+    const float3 dp2 = ddy(pos);
+    const float2 duv1 = ddx(nuv);
+    const float2 duv2 = ddy(nuv);
+    const float3 dp2perp = cross(dp2, n);
+    const float3 dp1perp = cross(n, dp1);
+    float3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+    const float invmax = rsqrt(max(dot(t, t), dot(b, b)));
+    return normalize(t * (invmax * texN.x * scale)
+                   + b * (invmax * texN.y * scale)
+                   + n * texN.z);
+}
+
+// 官方 fresnel.glsl f_Schlick 口径：x = clamp(1-VdotH, 0, 1)——不加 clamp 时
+// 浮点舍入 dot 可取 1.0000001 → pow(负, 5) = NaN → 全黑条纹（2026-11-28 实锤，
+// 黑条纹 = 子光照点 VdotH≈1 区域；Python 对拍用精确算术踩不到）。
+float schlickPow5(float d)
+{
+    const float x = clamp(1.0f - d, 0.0f, 1.0f);
+    return x * x * x * x * x;
+}
+
+float4 shadePbr(float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f)
+{    float3 n = normalize(normal);
+    // 官方口径：无 clearcoatNormalTexture 时 getClearcoatNormal() = 几何法线
+    // ——flakes 只扰底面，玻璃层保持平滑。混用是散点黑斑（flake 把 lod0 锐利
+    // 反射搅进暗 texel）与「玻璃质感出不来」的共同根因（2026-11-28 实锤）。
+    const float3 ccN = n;
+    // DIAG 三组自洽收集（无条件执行——所有 mode 同一数值链，codegen 恒定；
+    // diag 模式只换 return 选择）：
+    //   d1 = (baseColor.r, irr.r, pre.r)
+    //   d2 = (fresD.r, color.r*0.2, ambient.r*20)
+    //   d3 = (tc.r*20, direct.r*20, g_lightColor.a*0.5)
+    float3 d1 = float3(0.0f, 0.0f, 0.0f);
+    float3 d2 = float3(0.0f, 0.0f, 0.0f);
+    float3 d3 = float3(0.0f, 0.0f, 0.0f);
+    // M-EXT0：normal 贴图扰动（g_ccP.z=0 = 无贴图关，兜底纹理零采样分支不进）。
+    if (g_ccP.z > 0.0f) {
+        const float2 nuv = uv * g_ccP.w;
+        // 官方口径 1:1（2026-11-28）：裸 Sample 零 mip bias——M-EXT0 时代的
+        // +2 bias 是 IBL 未对齐时压 glint 过曝的 hack，PMREM 链对齐后即残留
+        // 失真（flake 被拉粗 16 倍纹素 → 大团颗粒 + 分界粗噪点）。
+        const float3 texN = g_normalTex.Sample(g_sampler, nuv).rgb * 2.0f - 1.0f;
+        n = perturbNormal(worldPos, n, nuv, texN, g_ccP.z);
+    }
     float3 v = normalize(g_cameraPos.xyz - worldPos);
     float3 l = normalize(g_lightDirW.xyz);          // towards the light (mode-0 convention)
     float3 h = normalize(l + v);
@@ -265,39 +399,182 @@ float4 shadePbr(float3 normal, float3 worldPos, float2 uv)
     float3 baseColor = g_baseColorF.rgb *
         (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));  // z>=0.5 = 误用 UNORM 直读的对照路径
     float4 mrTex = g_metallicRoughness.Sample(g_sampler, uv);
-    float roughness = clamp(mrTex.g * g_mrF.y, 0.045f, 1.0f);   // 下限防 D 尖峰锯齿（k != 0）
+    float perceptualRoughness = clamp(mrTex.g * g_mrF.y, 0.045f, 1.0f);
     float metallic  = saturate(mrTex.b * g_mrF.x);
 
-    float3 F0     = lerp(float3(0.04f, 0.04f, 0.04f), baseColor, metallic);
-    float3 cDiff  = baseColor * (1.0f - metallic);   // metallic 下 baseColor 不进 diffuse
+    // ---- 2026-11-27 照抄官方 glTF-Sample-Renderer（用户拍板「人家的参数抄」）----
+    // 权威 = source/Renderer/shaders/{pbr,brdf,punctual,ibl,material_info,tonemapping}。
+    // 关键口径差异（此前自造版的病根）：
+    // ① alphaRoughness = perceptual²，D 与 V 统一吃 α（旧版 D 吃 perceptual、
+    //    V 吃 perceptual² → D/V 口径错位，高光宽而糊 =「假」）。
+    // ② metal/dielectric 双路径 mix(dielectric, metal, metallic)（旧版单路径
+    //    F0 插值，非官方口径）。
+    // ③ clearcoat 直射瓣 F 不进 BRDF——折进 mix 权重 ccFresnel（NdotV 口径，
+    //    非 VdotH）；IBL clearcoat = 整层替换 mix（非加法）。
+    // ④ IBL Fresnel = Fdez-Aguera（roughness 相关 k_S + multiple scattering
+    //    能量补偿；旧版纯 Karis 一次散射偏暗）。
+    // ⑤ tonemap = Khronos PBR Neutral + exposure 1.0（官方默认；旧版裸 sRGB）。
+    const float alphaR = perceptualRoughness * perceptualRoughness;
 
-    float  D = D_GGX(roughness, NdotH);
-    float  V = V_SmithGGXCorrelated(roughness, NdotV, NdotL);
-    float3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
+    // F_Schlick(f0, f90=1, VdotH)（官方 fresnel() 同式）
+    const float f5 = schlickPow5(VdotH);
+    const float3 metalFresnel     = baseColor + (1.0f - baseColor) * f5;
+    const float3 dielectricFresnel = float3(0.04f, 0.04f, 0.04f) + 0.96f * f5;
 
-    float3 radiance = g_lightColor.rgb * g_lightColor.a * NdotL;
-    float3 diffuse  = cDiff * (1.0f - F) * (1.0f / kPi);
-    float3 specular = D * V * F;
+    // 直射光整段按官方口径 NdotL 闸（pbr.frag if (NdotL > 0.)）：背光面零贡献。
+    // 不加闸时背光 NdotL=0 且 aCc=ccR²=0 → Vc=0.5/(0+0)=inf → Dc×Vc=0×inf=NaN
+    // → direct=NaN → ×lightColor.a(0)=NaN → saturate=精确黑（2026-11-28 实锤，
+    // 黑区=球面背光弦月；官方样例纯 IBL 无直射所以没暴露）。
+    float3 direct = float3(0.0f, 0.0f, 0.0f);
+    float ccW = 0.0f;
+    if (NdotL > 0.0f) {
+        // BRDF_specularGGX：D·V（F 由调用侧乘）；D/V 都吃 α=perceptual²
+        const float D = D_GGX(alphaR, NdotH);
+        const float V = V_SmithGGXCorrelated(alphaR, NdotV, NdotL);
+        const float3 lSpecular = float3(D * V, D * V, D * V);
+
+        // BRDF_lambertian：c_diff/π；dielectric = mix(diffuse, spec, F)
+        const float3 lDiffuse = baseColor * (1.0f / kPi);
+        const float3 lDielectric = lerp(lDiffuse, lSpecular, dielectricFresnel);
+        const float3 lMetal = metalFresnel * lSpecular;
+
+        direct = lerp(lDielectric, lMetal, metallic);
+
+        // MATERIAL_CLEARCOAT 直射瓣：NdotL·D(αcc)·V(αcc)，αcc=ccR²（官方
+        // getPunctualRadianceClearCoat 传 clearcoatRoughness² 进 BRDF_specularGGX）；
+        // Fresnel 不进瓣——进 mix 权重 ccFresnel = F_Schlick(0.04, 1, NdotV)。
+        if (g_ccP.x > 0.0f) {
+            // 官方 getPunctualRadianceClearCoat：瓣内 NdotL/V/H 全用 clearcoatNormal
+            const float ccNdotL = saturate(dot(ccN, l));
+            const float ccNdotV = max(dot(ccN, v), 1e-4f);
+            const float ccNdotH = saturate(dot(ccN, h));
+            const float ccR = clamp(g_ccP.y, 0.0f, 1.0f);
+            // 2026-11-28 轮廓黑点破案：ccR=0 → aCc=0 → V_SmithGGXCorrelated 的
+            // λv/λl 无下限，掠射 ccNdotL<~1e-38 时 λ 下溢 → Vc=0.5/(λ和)=inf →
+            // Dc(0守卫)×inf=NaN → direct=NaN → ×lc.a=NaN → saturate 全 0 黑。
+            // 官方样例不踩：官方材质 clearcoatRoughness=0.03（aCc=9e-4 给 λ 下限）。
+            // aCc 下限 1e-4：sqrt(1e-4)=0.01 → Vc≤5e5 有限，视觉零差（ccR=0
+            // 语义=完全光滑镜面，掠射处本就该高光收敛）。
+            const float aCc = max(ccR * ccR, 1e-4f);
+            const float Dc = D_GGX(aCc, ccNdotH);
+            const float Vc = V_SmithGGXCorrelated(aCc, ccNdotV, ccNdotL);
+            const float ccFres = 0.04f + 0.96f * schlickPow5(ccNdotV);
+            ccW = g_ccP.x * ccFres;
+            direct = lerp(direct, float3(Dc * Vc, Dc * Vc, Dc * Vc), ccW);
+        }
+    }
     // M10.2：g_options.z=1（probe gather 模式）时 ambient 置零——间接光由
     // probe_gather.slang csGatherCompose 补上（Q13-2 真替换，防双重计费）。
-    // g_options.z 全路径空闲（g_options.y 被 frustumCull 的 clusterCount 与
-    // params.options[0] pbr-naive 开关双重占用——首版误占 g_options.y 导致
-    // pbr-direct/naive ambient 被误清零，全量回归实锤后挪位）。
-    // M-MAT0（拍板 A）：半球天空环境光。原 0.03f 是硬编码常数，场景 ambient
-    // （g_lightDir.w = scene.ambient，CPU 直传）根本没进着色 —— 背光面只剩 3%
-    // albedo，3 万栋真实楼在白天航拍里全成黑块（M-BLD0 实锤）。改为：场景
-    // ambient × 半球权重（朝上 1.0 / 水平 0.67 / 朝下 0.35 地面反弹）+ 0.03 垫底。
-    // probe gather 态（g_options.z=1）仍置零 —— 间接光由 probe_gather 补（防双重计费）。
+    // M-MAT0（拍板 A）：半球天空环境光（非 IBL 路径保形——城市模式 0 不走 pbr，
+    // 此分支只影响历史 pbr 基线）。
     const float sceneAmb = saturate(g_lightDir.w);
     const float hemi     = saturate(0.5f + 0.5f * n.y);
     const float ambientScale = (g_options.z > 0.5f) ? 0.0f
                              : (sceneAmb * (0.35f + 0.65f * hemi) + 0.03f);
     float3 ambient  = ambientScale * baseColor;
 
+    // M-IBL0：IBL 环境光项（g_envP.x 闸；off = 分支不进，既有输出保形）。
+    // 2026-11-27 照抄官方 pbr.frag IBL 合成段：
+    //   f_diffuse = diffuseLight * baseColor
+    //   f_metal_brdf_ibl  = getIBLGGXFresnel(baseColor) * prefilteredSample
+    //   f_dielectric_brdf = mix(f_diffuse, sample, getIBLGGXFresnel(0.04))
+    //   color = mix(dielectric, metal, metallic) → mix(color, ccSample, ccW)
+    // getIBLGGXFresnel = Fdez-Aguera：k_S = F0 + (max(1-rough, F0)-F0)(1-NdotV)^5，
+    // FssEss = k_S·ab.x + ab.y，加 multiple-scattering 补偿 FmsEms。
+    if (g_envP.x > 0.5f)
+    {
+        const float3 r = reflect(-v, n);
+        // 官方 ibl.glsl getIBLRadianceGGX：lod = roughness·(mipCount-1)，
+        // mipCount=5（ibl_sampler.js mipmapLevels=5 实锤）→ lod = rough·4。
+        // 采样端 = 官方 GGX PMREM cube-atlas（csIblPrefilterGgx 烘焙，每面
+        // 256² + generateMipmap 等价 box 链——官方自然渐变机制 1:1）。
+        const float mipF = perceptualRoughness * 4.0f;
+        const float2 ab = g_iblLut.SampleLevel(g_sampler,
+                            float2(NdotV, perceptualRoughness), 0.0f).rg;
+        // 官方 GGX PMREM cube-atlas 采样（csIblPrefilterGgx 烘焙，lod=rough·4）
+        const float3 pre = g_iblPrefilter.SampleLevel(g_sampler,
+                            dirToCubeAtlasUv(r), mipF).rgb;
+        const float Ems = 1.0f - (ab.x + ab.y);
+        const float nv5 = schlickPow5(NdotV);
+
+        // metal 路径：F0 = baseColor
+        const float3 FavgM = baseColor + (1.0f - baseColor) / 21.0f;
+        const float3 FssEssM = (baseColor + (max(1.0f - perceptualRoughness, baseColor) - baseColor) * nv5) * ab.x + ab.y;
+        const float3 fresM = FssEssM + Ems * FssEssM * FavgM / (1.0f - FavgM * Ems);
+
+        // dielectric 路径：F0 = 0.04（ior 1.5）
+        const float3 FavgD = float3(0.04f + 0.96f / 21.0f, 0.04f + 0.96f / 21.0f, 0.04f + 0.96f / 21.0f);
+        const float3 FssEssD = (float3(0.04f, 0.04f, 0.04f) + (max(1.0f - perceptualRoughness, 0.04f) - 0.04f) * nv5) * ab.x + ab.y;
+        const float3 fresD = FssEssD + Ems * FssEssD * FavgD / (1.0f - FavgD * Ems);
+
+        // 官方 getDiffuseLight：texture(u_LambertianEnvSampler, n)——lambert
+        // atlas mip0（csIblLambertian cosine N=2048 烘焙）。
+        const float4 irr4 = g_iblIrradiance.SampleLevel(g_sampler,
+                            dirToCubeAtlasUv(n), 0.0f);
+        const float3 irr = irr4.rgb;
+        const float3 fDiffuse = irr * baseColor;
+        const float3 fMetal = fresM * pre;
+        float3 color = lerp(lerp(fDiffuse, pre, fresD), fMetal, metallic);
+
+        // MATERIAL_CLEARCOAT IBL：官方 = getIBLRadianceGGX(ccNormal, v, ccR)
+        // （裸 prefiltered 样本，lod = perceptual ccR·(mip-1)），经
+        // mix(color, cc, clearcoatFactor * clearcoatFresnel) 整层替换——非加法。
+        // DIAG d1（在 cc 块内收，preC 作用域）：isnan(preC) / isnan(color) / isnan(fresD)
+        if (g_ccP.x > 0.0f) {
+            // 官方 applyClearcoat(IBL)：样本走 clearcoatNormal 反射向量，mix
+            // 权重 = ccFactor·F_Schlick(0.04, 1, 基面 NdotV)——独立于直射闸。
+            const float ccR = clamp(g_ccP.y, 0.0f, 1.0f);
+            const float3 rC = reflect(-v, ccN);
+            const float3 preC = g_iblPrefilter.SampleLevel(g_sampler,
+                                dirToCubeAtlasUv(rC), ccR * 4.0f).rgb;
+            // 官方 getClearcoatNormal()=几何法线 → 清漆 Fresnel 的 NdotV 必须
+            // 用 ccN（几何），用 flakes 扰动 NdotV 会让 ccW 逐纹素跳变 → 球缘
+            // 掠射带离散白斑（2026-11-28 实锤：白斑全在 ~0.9R 带且 mip 前后不变）。
+            const float ccNdotVg = saturate(dot(ccN, v));
+            const float ccFresI = 0.04f + 0.96f * schlickPow5(ccNdotVg);
+
+            // DIAG 通道已还原（2026-11-28 效果对齐收尾）。
+            color = lerp(color, preC, g_ccP.x * ccFresI);
+        }
+        ambient = color * saturate(g_envP.y);
+        d1 = float3(baseColor.r, irr.r, pre.r);
+    }
+
     float alpha = g_baseColorF.a * baseTex.a;
-    // 输出端 gamma 编码（pow 1/2.2，显示变换——不算 tonemap，plan 边界不碰后处理）。
-    // Lo 是线性辐射度量，交换链 UNORM 直写，不编码整帧会过暗。
-    float3 encoded = pow(saturate((diffuse + specular) * radiance + ambient), 1.0f / 2.2f);
+    // 输出端：官方 toneMap() = color·exposure(1.0) → ACESFilmic(Hill) →
+    // linearTosRGB（pow 1/2.2）。逐行抄 glTF-Sample-Renderer
+    // source/Renderer/shaders/tonemapping.glsl（2026-11-28 效果对齐拍板：
+    // 官方 screenshot 出自该管线；KhronosPbrNeutral 不压高光，Wide Street
+    // 天空 38976 反射爆白毁倒影，官方默认模式即 ACESFilmic）。
+    // slang mat3x3 行主序构造 = GLSL mat3 列主序的转置，矩阵已换算。
+    float3 tc = direct * (g_lightColor.rgb * g_lightColor.a) + ambient;
+    // ACESInputMat（RRT_SAT 前的线性→AP1 空间变换）
+    tc = mul(
+        float3x3( 0.59719,  0.35458,  0.04823,
+                0.07600,  0.90834,  0.01566,
+                0.02840,  0.13383,  0.83777),
+        tc);
+    // RRTAndODTFit
+    float3 a = tc * (tc + 0.0245786) - 0.000090537;
+    float3 b = tc * (0.983729 * tc + 0.4329510) + 0.238081;
+    tc = a / b;
+    // ACESOutputMat（ODT_SAT → sRGB D65）
+    tc = mul(
+        float3x3( 1.60475, -0.53108, -0.07367,
+               -0.10208,  1.10813, -0.00605,
+               -0.00327, -0.07276,  1.07602),
+        tc);
+    tc = clamp(tc, 0.0f, 1.0f);
+    if (diagMode > 3.5f) {
+        const float lodSweep = saturate(uv.x) * 5.0f;
+        const float3 pre = g_iblPrefilter.SampleLevel(g_sampler,
+                            diagCubeAtlasUv(normalize(normal)), lodSweep).rgb;
+        return float4(pre / (1.0f + pre), 1.0f);
+    }
+    if (diagMode > 2.5f) return float4(d3, alpha);
+    if (diagMode > 1.5f) return float4(d2, alpha);
+    if (diagMode > 0.5f) return float4(d1, alpha);
+    float3 encoded = pow(saturate(tc), 1.0f / 2.2f);
     return float4(encoded, alpha);
 }
 
@@ -436,6 +713,15 @@ float4 psMain(PSInput input) : SV_Target
     // pbr-direct: mode 5 lives only on this entry (normal .glb / skin scenes);
     // see the binding-scope note at the top of this file.
     if (mode == 5u) return shadePbr(input.normal, input.worldPos, input.uv);
+    // DIAG：mode 7/8/9 = shadePbr 诊断通道组 d1/d2/d3（同一次编译，codegen 恒定）
+    if (mode == 7u) return shadePbr(input.normal, input.worldPos, input.uv, 1.0f);
+    if (mode == 8u) return shadePbr(input.normal, input.worldPos, input.uv, 2.0f);
+    if (mode == 9u) return shadePbr(input.normal, input.worldPos, input.uv, 3.0f);
+    // diag4（2026-11-28）：GGX atlas lod 扫描——uv.x 0..1 → lod 0..5，法线方向
+    // 采样，Reinhard 压 HDR。一次渲染看全 mip 链块结构（块状伪影定位）。
+    if (mode == 10u) return shadePbr(input.normal, input.worldPos, input.uv, 4.0f);
+    // diag5（2026-11-28）：ambient 线性直读（Reinhard 可逆还原，量化引擎 vs 官方数学）
+    if (mode == 11u) return shadePbr(input.normal, input.worldPos, input.uv, 5.0f);
     // toon 穿插项：mode 6 与 pbr 同款 b1 作用域，只在此入口可达。
     if (mode == 6u) return shadeToon(input.normal, input.worldPos, input.uv);
     return shade(input.normal, input.uv, input.triId, mode, float3(0.0f, 0.0f, 0.0f));

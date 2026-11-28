@@ -284,6 +284,15 @@ public:
     void setToonRampFile(const char* path) override {
         scene_.setToonRampFile(path ? path : "");
     }
+    // M-IBL0：--env 环境光（create 后调用——scene 已 init，直接建 env 链；
+    // 失败记日志降级直光路径，不阻塞 viewer）。
+    void setEnvFile(const char* path) override {
+        if (!path || !*path) return;
+        std::string envErr;
+        if (!scene_.initEnvironment(device_, path, envErr))
+            nl::core::log::deviceError("env", envErr);
+    }
+    void dumpEnvDebug() override { scene_.dumpEnvDebug(device_); }
     // 真拆多资产（2026-11-23）：列表转发（init 前调用，Scene 只存资产规格）。
     void setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count) override {
         scene_.setNaniteAssets(assets, count);

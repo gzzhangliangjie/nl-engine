@@ -448,6 +448,7 @@ add_library(nl_core STATIC
     core/src/modes.cpp
     core/src/mesh_io.cpp       # M1.0：tinygltf 实现 TU 只在此展开（原在 scene.cpp）
     core/src/ktx2.cpp          # M-RG1：KTX2 容器只读解析（原生 BC7，零运行时解码）
+    core/src/env_hdr.cpp       # M-IBL0：Radiance RGBE 解码（IBL 环境入口格式，纯 stdlib）
     core/src/hotwatch.cpp      # M-EFF1：资产热重载监听基建（mtime 轮询+去抖，零线程零图形）
     core/src/meshlet.cpp       # M1.1：meshlet 贪心切簇（参考 meshoptimizer clusterizer）
     core/src/meshlet_io.cpp    # M1.2：.nmesh 二进制资产读写
@@ -804,6 +805,13 @@ set(_ENTRIES_SSR "csSSRDepth|csssrdepth|compute" "csSSRDown|csssrdown|compute"
 # 无 RayQuery → 默认 profile，不入 _SM66 白名单）。
 set(_ENTRIES_GTAO "csGtao|csgtao|compute" "csGtaoDenoise|csgtaodenoise|compute"
                   "csGtaoCompose|csgtaocompose|compute")
+# M-IBL0+效果对齐（2026-11-28）：env.slang 官方 PMREM 全链 1:1 移植——
+# panorama→cube-atlas / box 降采样 / GGX 卷积 / Lambertian 卷积 / BRDF LUT
+# / 全屏背景 vs/ps。
+set(_ENTRIES_ENV "csPanoramaToCube|cspanoramap|compute" "csCubeDownsample|csboxdown|compute"
+                 "csIblPrefilterGgx|csiblpreggx|compute" "csIblLambertian|csibllambert|compute"
+                 "csIblBrdfLut|csiblbrdflut|compute"
+                 "vsEnvBg|vsenvbg|vertex" "psEnvBg|psenvbg|fragment")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
     if(_SRC_NAME STREQUAL "model")
@@ -856,6 +864,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_SSR}")
     elseif(_SRC_NAME STREQUAL "gtao")
         set(_ENTRIES "${_ENTRIES_GTAO}")
+    elseif(_SRC_NAME STREQUAL "env")
+        set(_ENTRIES "${_ENTRIES_ENV}")
     else()
         set(_ENTRIES "${_ENTRIES_DEFAULT}")
     endif()

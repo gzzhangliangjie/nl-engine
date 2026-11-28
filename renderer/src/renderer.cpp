@@ -96,6 +96,14 @@ static const Artifact kArtifacts[] = {
     {"gtao.csgtao", true}, {"gtao.csgtao", false},
     {"gtao.csgtaodenoise", true}, {"gtao.csgtaodenoise", false},
     {"gtao.csgtaocompose", true}, {"gtao.csgtaocompose", false},
+    // M-IBL0+效果对齐（2026-11-28）：env.slang 官方 PMREM 全链 × 双目标 = 14。
+    {"env.cspanoramap", true}, {"env.cspanoramap", false},
+    {"env.csboxdown", true}, {"env.csboxdown", false},
+    {"env.csiblpreggx", true}, {"env.csiblpreggx", false},
+    {"env.csibllambert", true}, {"env.csibllambert", false},
+    {"env.csiblbrdflut", true}, {"env.csiblbrdflut", false},
+    {"env.vsenvbg", true}, {"env.vsenvbg", false},
+    {"env.psenvbg", true}, {"env.psenvbg", false},
     // M8.1：tlas_probe.slang 单 compute 入口（RayQuery 探针）× 双目标 = 2。
     {"tlas_probe.cs", true}, {"tlas_probe.cs", false},
     // M8.2：rt.slang 三入口（RayQuery 每像素射线 compute + 呈现 vs/ps）× 双目标 = 6。
@@ -393,7 +401,9 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
                                            // 多条独立烘链，非空时 sceneMode+pulling
                                            // 链按列表加载（modelFile 仅过白名单）。
                                            const NaniteAssetDesc* naniteAssets,
-                                           std::uint32_t naniteAssetCount) {
+                                           std::uint32_t naniteAssetCount,
+                                           // M-IBL0：--env HDR 环境光（见 renderer.hpp）。
+                                           const char* envFile) {
     std::unique_ptr<Renderer> r(new Renderer());
     // cull 模式（M4.0 GPU vertex pulling）、dag 模式（M5.1 多层遍历）与 hiz 模式
     // （M6.0 = dag + Hi-Z 金字塔）资产同样是 assets/meshlets/ 下的 .nmesh。
@@ -460,11 +470,15 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
         return r;
     }
     { std::fprintf(stderr, "[renderer-create] backend->init OK\n"); fflush(stderr); }
+    // M-IBL0：--env 环境光链（scene init 成功后灌；失败仅日志降级直光路径）。
+    if (envFile && *envFile)
+        r->impl_->backend->setEnvFile(envFile);
     r->impl_->info = r->impl_->backend->info();
     return r;
 }
 
 bool Renderer::valid() const { return impl_ && impl_->backend != nullptr; }
+void Renderer::dumpEnvDebug() { if (impl_ && impl_->backend) impl_->backend->dumpEnvDebug(); }
 const std::string& Renderer::lastError() const { return impl_->error; }
 const DeviceInfo& Renderer::info() const { return impl_->info; }
 Extent Renderer::extent() const {

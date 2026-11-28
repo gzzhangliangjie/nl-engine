@@ -252,10 +252,12 @@ struct SpriteDemoState {
 // SPIR-V 不含 t1/b1，选了也只落到 mode-0 兜底，N 键在 cluster 场景钳到 0..4）
 // toon 穿插项：6 = toon（与 pbr 同款 b1 作用域，只进 psMain；--shading toon，
 // 描边宽度走独立的 --outline <宽度>，与着色模式正交）
-constexpr int kShadingCount = 7;
+constexpr int kShadingCount = 11;
 const char* shadingName(int s) {
     static const char* kNames[kShadingCount] =
-        { "textured", "normal", "uv", "tri-id", "cluster", "pbr", "toon" };
+        { "textured", "normal", "uv", "tri-id", "cluster", "pbr", "toon",
+          "diag1", "diag2", "diag3",
+          "diag4" };   // 7/8/9 = d1/d2/d3；10 = diag4（GGX atlas lod 扫描）
     return (s >= 0 && s < kShadingCount) ? kNames[s] : "?";
 }
 
@@ -351,6 +353,8 @@ struct Options {
     bool rectLight   = false; // M-LTC0：--rect-light（ECS 场景追加测试矩形面光，缺省关）
     int  pathtraceSpp = 0;    // M-PTR0：--pathtrace <spp>（路径追踪参考图总样本数，0=关）
     bool skyBg       = false; // M10.3：--sky-bg（Q14-4 背景 = 解析天穹，probe 链生效）
+    std::string envFile;      // M-IBL0：--env <hdr>（IBL 环境光 + 天空盒背景，缺省空 = 保形）
+    bool dumpEnv = false;     // M-IBL0 诊断：--dump-env（prefilter/LUT 回读统计）
     bool cacheVizRadiance = false; // M11.1：--cache-viz-radiance（viz 亮度=出射辐照度）
     bool ssr = false;              // M-WAT0（water 轨）：--ssr（pulling 模式 SSR 反射，
                                    //  缺省关 = 冻结基线 bytes）
@@ -369,6 +373,7 @@ struct Options {
     double weatherFogHeight  = -1.0;   // --weather-fog-height Y（m）
     double weatherWetness = -1.0;      // --weather-wetness W（M-WEA3：0..1 锁定；
                                        // <0 = 跟随 ODE 记忆态。同相位湿度对比用）
+    float sunIntensity = -1.0f;        // M-EXT0：--sun <f>（<0 不覆写；0 = 官方纯 IBL 口径）
     bool probeCacheDiag = false;   // M11.2：--probe-cache-diag（命中查缓存 RGB 伪彩）
     bool probeAtlasDump = false;   // M11.2：--probe-atlas-dump（irrad atlas 直出，开关自比验收）
     // M-NL0：bloom post-chain 辉光（--bloom，缺省关 → tonemap 复合恒等 bytes 保形）。
@@ -432,11 +437,15 @@ struct Options {
     float pitchDeg  = 9.2f;
     bool distSet = false;                     // 用户显式给了 --dist（skin 模式缺省距离不同）
     float distance  = 4.2f;
+    bool fovSet = false;                      // 用户显式给了 --fov（垂直 FOV 度数）
+    float fovYDegrees = 60.0f;
     // M-NG1 跟进（lm-m0）：--pivot x,z（nmesh 局部空间）把轨道中心挪到建成区。
     // 全城 nmesh recentre 后原点在无楼区，pulling-city 机位需要 pivot 才有内容。
     bool  pivotSet = false;
     float pivotX   = 0.0f;
     float pivotZ   = 0.0f;
+    bool  pivotYSet = false;               // 效果对齐：--pivot-y（贴地 glb 球心 y≈0.49）
+    float pivotY   = 0.0f;
     std::string screenshotPath;
     float orbitSpeed = 0.0f;               // M11.3：每帧 yaw 增量（度/帧），快速移动压力测试
     float orbitDistSpeed = 0.0f;           // M13.2：每帧 dist 增量（正拉远/负拉近，camera clamp 钳住后恒定），LOD 切换压力测试
@@ -567,6 +576,13 @@ Options parseArgs(int argc, char** argv) {
         // M-PTR0：--pathtrace <spp>（>=1；隐含 --mode reference，见 parseArgs 尾）
         if (std::strcmp(argv[i], "--pathtrace") == 0 && i + 1 < argc)
             o.pathtraceSpp = std::max(1, std::atoi(argv[++i]));
+        // M-IBL0：--env <hdr>（Radiance RGBE；equirect IBL，拍板 docs/IBL-PLAN.md）
+        if (std::strcmp(argv[i], "--env") == 0 && i + 1 < argc) o.envFile = argv[++i];
+        if (std::strcmp(argv[i], "--dump-env") == 0) o.dumpEnv = true;
+        // M-EXT0：--sun <f> 直射光强度倍率（<0 不覆写；0 = 官方纯 IBL 对照口径）。
+        // 走预扫环（主梯子贴 C1061 上限，见下方注释）。
+        if (std::strcmp(argv[i], "--sun") == 0 && i + 1 < argc)
+            o.sunIntensity = static_cast<float>(std::atof(argv[++i]));
     }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
@@ -999,7 +1015,10 @@ Options parseArgs(int argc, char** argv) {
                 std::cerr << "invalid --vis-viz '" << v << "' (expected cluster|triangle)\n";
                 std::exit(1);
             }
-        } else if (a == "--shading" && i + 1 < argc) {
+        }
+        // C1061 修复：这条参数链太长（>128 层嵌套），从 --shading 起拆成第二条
+        // 独立语句。全部为 a == "--xxx" 精确匹配，不会与上半段双处理。
+        if (a == "--shading" && i + 1 < argc) {
             const std::string v = argv[++i];
             o.shading = -1;
             o.shadingSet = true;
@@ -1069,9 +1088,17 @@ Options parseArgs(int argc, char** argv) {
         } else if (a == "--dist" && i + 1 < argc) {
             o.distance = static_cast<float>(std::atof(argv[++i]));
             o.distSet = true;
+        } else if (a == "--fov" && i + 1 < argc) {
+            // M-IBL 对拍：垂直 FOV 度数（官方参考截图同取景用；交互里仍走
+            // cam.fov CVar，此处只是 CLI 直传）。
+            o.fovYDegrees = static_cast<float>(std::atof(argv[++i]));
+            o.fovSet = true;
         } else if (a == "--pivot" && i + 1 < argc) {   // M-NG1 跟进：x,z（nmesh 局部空间）
             if (std::sscanf(argv[++i], "%f,%f", &o.pivotX, &o.pivotZ) == 2)
                 o.pivotSet = true;
+        } else if (a == "--pivot-y" && i + 1 < argc) { // 效果对齐：轨道 pivot 的 Y（贴地资产球心）
+            o.pivotY = static_cast<float>(std::atof(argv[++i]));
+            o.pivotYSet = true;
         } else if (a == "--anim-time" && i + 1 < argc) {
             // M-A5：固定蒙皮动画时间（秒，clip 内循环采样）——截图确定性与验收用。
             o.animTimeSet = true;
@@ -1328,6 +1355,12 @@ static bool applyLightCvars(nl::renderer::FrameParams& fp) {
     fp.lightDir[2] = ce * static_cast<float>(std::cos(azR));
     fp.lightDir[3] = static_cast<float>(amb->value().f);
     return true;
+}
+
+// M-EXT0：--sun <f> 直射光强度倍率覆写（weatherSunIntensity 通道；<0 不动）。
+// 独立函数形态 = 零新增嵌套层（主循环已贴 MSVC C1061 深度红线）。
+static void applySunOverride(nl::renderer::FrameParams& fp, float sun) {
+    if (sun >= 0.0f) fp.weatherSunIntensity = sun;
 }
 
 std::function<void()> registerViewerConsole(nl::viewer::ViewerCamera* camera, bool* hudEnabled,
@@ -3345,7 +3378,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
                                                    o.water && pullingMode,   // M-WAT1
                                                    restirMode, probeAdaptiveMode,
                                                    o.rmluiDemo,   // M-UI0
-                                                   o.toonRampFile.c_str());   // M-ASG0
+                                                   o.toonRampFile.c_str(),   // M-ASG0
+                                                   nullptr, 0,               // nanite 列表缺省
+                                                   o.envFile.c_str());       // M-IBL0 --env
     if (!renderer->valid()) {
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
@@ -4092,6 +4127,10 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         if (sph[3] > 0.0f) camDist = std::max(camDist, sph[3] * 2.4f);
     }
     camera.setOrbit(o.yawDeg, o.pitchDeg, camDist);
+    if (o.fovSet) {
+        camera.setFovYDegrees(o.fovYDegrees);
+        nl::core::log::infoCh("viewer", "fov set: ", o.fovYDegrees);
+    }
     // M-REF0 挂账回收：轨道 pivot 落 asset 球心 XZ（模型不在原点时盯原点永远
     // 取不到景，ToyCar 类资产即此坑）。仅 Normal 无 --dist 无 --pivot 时生效，
     // 球心在原点附近（|x|,|z| ≤ 1e-4）不触发——缺省行为逐位兼容。
@@ -4107,6 +4146,11 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     if (o.pivotSet) {
         camera.setPivot(o.pivotX, o.pivotZ);
         nl::core::log::infoCh("viewer", "orbit pivot: ", o.pivotX, ", ", o.pivotZ);
+    }
+    // 效果对齐：--pivot-y（贴地 glb 球心 y≈0.49；不改缺省行为，逐位兼容）。
+    if (o.pivotYSet) {
+        camera.setPivotY(o.pivotY);
+        nl::core::log::infoCh("viewer", "orbit pivotY: ", o.pivotY);
     }
     // M-P4：走查场固定机位——场地 x∈[-13,17]、y∈[0,6.8]，OrbitCamera pivot 固定
     // 在原点，缺省 4.2 距离取不到景；scenario=1 且未显式给 --dist 时摆侧视机位
@@ -4984,6 +5028,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             wPrevWet_    = fp.weatherWetness;
             wPrevValid_  = true;
         }
+        // M-EXT0：--sun <f> 直射光强度倍率（官方 ClearCoatCarPaint 参照 = 纯 IBL，
+        // Sample-Viewer 默认无 punctual 光；对照拍 --sun 0）。函数形态零嵌套层。
+        applySunOverride(fp, o.sunIntensity);
         // M-E7：light.* cvar 覆写（天气块之后 = 显式调光优先；未调光零回归）。
         applyLightCvars(fp);
         fp.probeAtlasDump = o.probeAtlasDump;
@@ -5710,6 +5757,10 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         if (autoRun && frame >= static_cast<std::uint64_t>(o.frames)) break;
         if (!autoRun) std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
+
+    // M-IBL0 诊断：--dump-env（主循环刚结束、teardown 前跑——shutdown 后设备
+    // 会被 remove，dump 的 staging copy/map 必须在设备活着时做）。
+    if (o.dumpEnv) renderer->dumpEnvDebug();
 
     if (o.navCrowdOn && navCrowdSystem) {
         char pair[96];
@@ -6800,6 +6851,11 @@ int runScene(const Options& o) {
     if (o.pivotSet) {
         camera.setPivot(o.pivotX, o.pivotZ);
         nl::core::log::infoCh("viewer", "orbit pivot: ", o.pivotX, ", ", o.pivotZ);
+    }
+    // 效果对齐：--pivot-y（贴地 glb 球心 y≈0.49；不改缺省行为，逐位兼容）。
+    if (o.pivotYSet) {
+        camera.setPivotY(o.pivotY);
+        nl::core::log::infoCh("viewer", "orbit pivotY: ", o.pivotY);
     }
     // P8 M-CAM b-segment：加载可选轨迹并按 CLI 选择相机模式（orbit 缺省 = 零回归）
     if (!o.cameraTrack.empty()) {

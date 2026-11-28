@@ -125,3 +125,41 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
   tools/；hooks basename 匹配零改动；AGENTS.md 活指令已改指新路径；
   老卡零迁移（只换登记表位置）。
 - Suzanne 不单独抽象——它本来就是 cases.json 一张卡，与新卡同框架。
+
+## 官方渲染对齐差距清单（2026-11-27 盘点固化，用户拍板「渲染对齐很重要」）
+
+官方口径：Khronos 截图 = glTF Sample Viewer + HDR 环境光（IBL 漫反射+镜面）+
+ACES tone map；Bistro 截图 = Falcor 路径追踪。
+
+### Tier 1 — 全局观感层（M-IBL 轨，docs/IBL-PLAN.md）
+| # | 能力 | 现状 |
+|---|---|---|
+| 1 | IBL 镜面+漫反射（split-sum） | M-IBL0 在轨（B 路线已拍板） |
+| 2 | HDR 天空盒背景 | sky_bg 基建已有，缺 equirect 采样分支 |
+| 3 | baseColorFactor 烘贴图（--model 白模路径） | 已定位，M-IBL0 顺带落 |
+| 4 | ACES tone map + 曝光 | 无；IBL 上线硬依赖，M-IBL 内旗标门控落 |
+
+### Tier 2 — 材质扩展（M-EXT 轨，逐个解锁模型）
+| # | 扩展 | 被卡模型 | 代价 |
+|---|---|---|---|
+| 5 | KHR_materials_clearcoat | ClearCoatCarPaint / ToyCar | 小 |
+| 6 | KHR_materials_sheen | GlamVelvetSofa | 小 |
+| 7 | KHR_materials_specular | SpecularTest | 小 |
+| 8 | KHR_materials_anisotropy | AnisotropyBarnLamp | 中 |
+| 9 | KHR_materials_iridescence | IridescenceSuzanne | 中 |
+| 10 | transmission+volume+attenuation | TransmissionRoughnessTest / AttenuationTest | 大（透射 pass） |
+
+### Tier 3 — 几何/UV 基建（M-GEO0，一次重编）
+| # | 能力 | 被卡模型 |
+|---|---|---|
+| 11 | TEXCOORD_1 | MultiUVTest |
+| 12 | KHR_texture_transform | ClearCoatCarPaint（normal 3×实锤）等 |
+| 13 | alpha MASK（alphaCutoff） | AlphaBlendModeTest |
+| 14 | TANGENT 顶点属性 | NormalTangentTest 双卡 |
+| 15 | OrbitCamera pivot-Y | BistroInterior |
+
+不追：Bistro 路径追踪画质（raster 定性口径已有）；多节点实例化（2026-11-27
+证伪撤销——mesh_io visitNode 有完整场景图遍历，glb 本体即单球）。
+
+推进序：M-IBL（1-4）→ M-EXT0（5+6+7）→ M-EXT1（8+9）→ M-EXT2（10）→
+M-GEO0（11-14）。每层做完拿官方截图并排核验，qual 卡逐个升级标注。

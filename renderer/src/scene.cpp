@@ -7,6 +7,7 @@
 #include "nl/core/mesh_io.hpp"     // M1.0：glTF 解析抽到 core，与 nanite-tools 共用
 #include "nl/core/meshlet_io.hpp"  // M1.3：cluster 场景吃 .nmesh 资产
 #include "nl/core/ktx2.hpp"        // M-RG1：KTX2 只读解析（原生 BC7 上传）
+#include "nl/core/env_hdr.hpp"     // M-IBL0：Radiance RGBE 解码（IBL 环境入口格式）
 #include "ltc_lut_data.hpp"        // M-LTC0：官方 Heitz 2016 LUT（tools/ltc_gen.py 生成）
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件原为语义复制点）
 #include "json.hpp"                // M-PT1：.nfx v1 解析（vendored nlohmann，与 core 同源）
@@ -130,6 +131,7 @@ static std::vector<std::vector<std::uint8_t>> buildMipChainRGBA8(
     }
     return mips;
 }
+// mipChainCount(w,h) 复用 M-SC-MIP 包既有定义（55 行，级数与上面烤链一致）。
 
 // M-ASG0：toon ramp LUT 纹理（懒建，init/initSkin 共用）。--toon-ramp 给文件
 // 则整张加载（N×RGBA8 raw，N∈[1,4096]），否则用旧三段 ramp 复刻当缺省内容
@@ -178,6 +180,656 @@ bool Scene::ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError)
     device->executeCommandList(up);
     toonRampWidth_ = w;
     return true;
+}
+
+// ---- M-IBL0+效果对齐：官方 PMREM 全链参数（2026-11-28，gtsr-ref 实锤）----
+// ibl_sampler.js：textureSize=256, ggxSampleCount=1024, lambertianSampleCount=
+// 2048, lutResolution=1024, LUT u_sampleCount=512, mipCount=5（采样 lod=rough·4）。
+namespace {
+constexpr std::uint32_t kEnvEqW = 2048, kEnvEqH = 1024;   // equirect 内部分辨率
+constexpr std::uint32_t kEnvLutSize = 1024;               // BRDF LUT 边长（官方 lutResolution）
+constexpr std::uint32_t kIblPrefilterSamples = 1024;      // 官方 ggxSampleCount
+constexpr std::uint32_t kIblLambertSamples = 2048;        // 官方 lambertianSampleCount
+constexpr std::uint32_t kIblLutSamples = 512;             // 官方 LUT u_sampleCount=512
+} // namespace
+
+bool Scene::ensureEnvResources(nvrhi::IDevice* device, std::string& outError) {
+    if (envReady_) return true;
+
+    nvrhi::TextureDesc d;
+    d.width = kEnvEqW; d.height = kEnvEqH;
+    d.format = nvrhi::Format::RGBA16_FLOAT;
+    d.initialState = nvrhi::ResourceStates::ShaderResource;
+    d.keepInitialState = true;
+    d.isUAV = true;   // prefilter/LUT 走 compute UAV 写（DX12 校验强制，VK 宽松）
+    d.debugName = "EnvEquirect";
+    envEquirect_ = device->createTexture(d);
+    if (!envEquirect_) { outError = "createTexture failed for env equirect"; return false; }
+
+    d.width = kCubeAtlasW; d.height = kCubeAtlasH;
+    d.mipLevels = kCubeAtlasMips;
+    d.debugName = "EnvCubeAtlas";
+    envCubeAtlas_ = device->createTexture(d);
+    if (!envCubeAtlas_) { outError = "createTexture failed for env cube atlas"; return false; }
+
+    d.debugName = "EnvGgxAtlas";
+    envGgxAtlas_ = device->createTexture(d);
+    if (!envGgxAtlas_) { outError = "createTexture failed for env ggx atlas"; return false; }
+
+    d.mipLevels = 1;
+    d.debugName = "EnvLambertAtlas";
+    envLambertAtlas_ = device->createTexture(d);
+    if (!envLambertAtlas_) { outError = "createTexture failed for env lambert atlas"; return false; }
+
+    d.width = kEnvLutSize; d.height = kEnvLutSize;
+    d.mipLevels = 1;
+    // 2026-11-27 诊断：RG16F→RG32F——16F 写入把 NaN canonical 成 0x7FFF，掩盖
+    // NaN/inf 真实 payload；32F 保留原始位模式供 dump 位分析定位 NaN 产生路径
+    //（顺带 LUT 精度升级，采样端 SRV 自动转换无感）。
+    d.format = nvrhi::Format::RG32_FLOAT;
+    d.debugName = "IblBrdfLut";
+    brdfLut_ = device->createTexture(d);
+    if (!brdfLut_) { outError = "createTexture failed for ibl brdf lut"; return false; }
+
+    // bake 链 CB（2026-11-28 重做）：每 dispatch 一个独立 volatile 16B CB——
+    // 旧设计 18 次 writeBuffer 共享 1 个 volatile CB，dispatch 读到别的级参数
+    // （编码探针实测 face/fl/sx/sy 全乱 + guard 拦截大半线程）→ box 链毁 →
+    // IBL irradiance 爆 11× 的总根因。改 per-dispatch CB 后每 CB 只写一次、
+    // 版本一一对应，错位源消除。参数在 bake command list 开头一次性写入。
+    {
+        bool bakeCbOk = true;
+        for (auto& c : bakeCb_) {
+            nvrhi::BufferDesc cb;
+            cb.isConstantBuffer = true;
+            cb.isVolatile = true;
+            cb.maxVersions = 2;
+            cb.byteSize = 16;
+            c = device->createBuffer(cb);
+            bakeCbOk = bakeCbOk && (c != nullptr);
+        }
+        if (!bakeCbOk) { outError = "createBuffer failed for bake CB array"; return false; }
+    }
+    nvrhi::BufferDesc cb;
+    cb.isConstantBuffer = true;
+    cb.byteSize = 16;
+    cb.debugName = "IblLutCB";
+    // 2026-11-27 哨兵桩⑤实锤（dump-env 32F 位流）：非 volatile 版 CB 数据没进
+    // dispatch——g_lutSize 读到垃圾 → 哨兵分支恒真写满全图；16F 时代「volatile
+    // 版 CB 数据没进（nSamples=0）」是误诊（真凶 = integrateBrdf D·V·F 发散
+    // inf×0→NaN，CB 被冤枉）。prefilter 的 volatile CB 数据链一直健康 → 回归
+    // 同款 volatile 口径（isVolatile=true + maxVersions 16 + 免状态跟踪）。
+    // 2026-11-28：重构 per-dispatch bakeCb_ 数组后 cb 是全新 desc，maxVersions
+    // 不再从旧 prefilter CB（16）继承——volatile 必须 >0，否则 createBuffer 拒收。
+    cb.isVolatile = true;
+    cb.maxVersions = 16;
+    lutCb_ = device->createBuffer(cb);
+    if (!lutCb_) { outError = "createBuffer failed for IblLutCB"; return false; }
+    cb.isVolatile = true;   // 背景恢复 volatile（帧循环每帧 writeBuffer 口径）——
+                            // 注意 cb 参数块复用，上一行必须恢复
+    cb.byteSize = 96;
+    cb.debugName = "EnvBgCB";
+    envBgCb_ = device->createBuffer(cb);
+    if (!envBgCb_) { outError = "createBuffer failed for EnvBgCB"; return false; }
+
+    // 零内容占位上传（绑定面合法性；旗标关时零采样零影响）。writeTexture 是
+    // 整 mip 语义（读 rowPitch×height 字节），必须给全尺寸缓冲防越界读。
+    // 免状态跟踪（initModel 贴图上传同款——NVRHI upload manager 自带 barrier）。
+    nvrhi::CommandListHandle up = device->createCommandList();
+    up->open();
+    {
+        std::vector<std::uint16_t> zero(static_cast<size_t>(kEnvEqW) * kEnvEqH * 4, 0);
+        up->writeTexture(envEquirect_, 0, 0, zero.data(),
+                         static_cast<size_t>(kEnvEqW) * 8u);
+        // LUT 占位 = float(1,1)：RG32F 每像素 8B（16F 时代 0x3c00 half 残留是
+        // 第二处 bug——16-bit 数据按 32-bit 纹理灌，rowPitch/总字节全错）。
+        // off 态若被数学触碰也是中性值。
+        std::vector<std::uint32_t> lut(static_cast<size_t>(kEnvLutSize) * kEnvLutSize * 2,
+                                       0x3f800000u);
+        up->writeTexture(brdfLut_, 0, 0, lut.data(),
+                         static_cast<size_t>(kEnvLutSize) * 8u);
+    }
+    // prefilter 全 mip 不占位上传（未初始化内容：旗标关 = 分支不进零采样；
+    // initEnvironment 会对全部 6 级 dispatch 覆写）。
+    up->close();
+    device->executeCommandList(up);
+
+    envReady_ = true;
+    return true;
+}
+
+bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
+                            std::string& outError) {
+    if (!envReady_ && !ensureEnvResources(device, outError)) return false;
+    if (envOn_) return true;   // 幂等：重复调只刷内容，不重建链
+
+    // ---- 1. HDR 解码 → 2:1 下采样 → half RGBA ----
+    nl::core::EnvHDR hdr;
+    std::string hdrErr;
+    if (!nl::core::decodeHdrRGBE(hdrFile, hdr, hdrErr)) {
+        outError = std::string("env: ") + hdrErr;
+        return false;
+    }
+    if (hdr.width < 2 || hdr.height < 2) {
+        outError = "env: HDR too small to downsample";
+        return false;
+    }
+    std::vector<float> small;
+    nl::core::downsampleRGB2x(hdr.rgb, hdr.width, hdr.height, small);
+    const std::uint32_t w = hdr.width / 2, h = hdr.height / 2;
+    if (w != kEnvEqW || h != kEnvEqH) {
+        // 分辨率对不上内部分辨率：CPU 二次盒滤波硬收敛（简单最近邻抽点；
+        // 4K 源经 2:1 = 2048×1024 正好命中，其它分辨率走兜底）。
+        std::vector<float> fit(static_cast<size_t>(kEnvEqW) * kEnvEqH * 3, 0.0f);
+        for (std::uint32_t y = 0; y < kEnvEqH; ++y) {
+            const std::uint32_t sy = std::min(y * h / kEnvEqH, h - 1);
+            for (std::uint32_t x = 0; x < kEnvEqW; ++x) {
+                const std::uint32_t sx = std::min(x * w / kEnvEqW, w - 1);
+                std::memcpy(&fit[(static_cast<size_t>(y) * kEnvEqW + x) * 3],
+                            &small[(static_cast<size_t>(sy) * w + sx) * 3], sizeof(float) * 3);
+            }
+        }
+        small.swap(fit);
+    }
+    std::vector<std::uint16_t> px(static_cast<size_t>(kEnvEqW) * kEnvEqH * 4);
+    for (size_t i = 0; i < static_cast<size_t>(kEnvEqW) * kEnvEqH; ++i) {
+        px[i * 4 + 0] = nl::core::floatToHalf(small[i * 3 + 0]);
+        px[i * 4 + 1] = nl::core::floatToHalf(small[i * 3 + 1]);
+        px[i * 4 + 2] = nl::core::floatToHalf(small[i * 3 + 2]);
+        px[i * 4 + 3] = 0x3c00u;   // half(1.0)
+    }
+
+    // ---- 2. compute 管线 + 布局 + per-mip 绑定集 ----
+    auto envPath = [this](const char* artifact) {
+        return nl::core::paths::shaderDir() + "/" + artifact + "." + shaderSuffix_;
+    };
+    auto loadCs = [&](const char* artifact, nvrhi::ShaderHandle& out) -> bool {
+        std::vector<std::uint8_t> blob;
+        if (!readFileBytes(envPath(artifact).c_str(), blob)) return false;
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(nvrhi::ShaderType::Compute).setEntryName("main");
+        out = device->createShader(desc, blob.data(), blob.size());
+        return out != nullptr;
+    };
+    if (!loadCs("env.cspanoramap", csPan_) || !loadCs("env.csboxdown", csDs_) ||
+        !loadCs("env.csiblpreggx", csPf_) || !loadCs("env.csibllambert", csLam_) ||
+        !loadCs("env.csiblbrdflut", csLut_)) {
+        outError = std::string("env: failed to load compute shaders from ") +
+                   nl::core::paths::shaderDir();
+        return false;
+    }
+    // pf layout：t0 源 + s0 + b0 参数 + u0 目标（pan/ggx/lambert 三入口共用）
+    {
+        nvrhi::BindingLayoutDesc ld;
+        ld.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+        pfLayout_ = device->createBindingLayout(ld);
+        if (!pfLayout_) { outError = "createBindingLayout failed for env atlas"; return false; }
+    }
+    // ds layout：t0 atlas + b0 + u0 目标（无采样器——Load 读）
+    {
+        nvrhi::BindingLayoutDesc ld;
+        ld.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+        dsLayout_ = device->createBindingLayout(ld);
+        if (!dsLayout_) { outError = "createBindingLayout failed for env downsample"; return false; }
+        nvrhi::ComputePipelineDesc pd;
+        pd.setComputeShader(csDs_).addBindingLayout(dsLayout_);
+        dsPSO_ = device->createComputePipeline(pd);
+        if (!dsPSO_) { outError = "createComputePipeline failed for env downsample"; return false; }
+    }
+    // panorama→atlas mip0（t0 equirect + u0 atlas mip0 + s0 + b0）
+    {
+        nvrhi::ComputePipelineDesc pd;
+        pd.setComputeShader(csPan_).addBindingLayout(pfLayout_);
+        panPSO_ = device->createComputePipeline(pd);
+        if (!panPSO_) { outError = "createComputePipeline failed for env panorama"; return false; }
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, envEquirect_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, envCubeAtlas_,
+                     nvrhi::Format::UNKNOWN,
+                     nvrhi::TextureSubresourceSet(0, 1, 0,
+                         nvrhi::TextureSubresourceSet::AllArraySlices)))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, bakeCb_[0]));
+        panSet_ = device->createBindingSet(sd, pfLayout_);
+        if (!panSet_) { outError = "createBindingSet failed for env panorama"; return false; }
+    }
+    // downsample per-mip（l=1..kCubeAtlasMips-1）：t0 atlas + u0 atlas mip l + b0
+    for (std::uint32_t l = 1; l < kCubeAtlasMips; ++l) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, envCubeAtlas_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, envCubeAtlas_,
+                     nvrhi::Format::UNKNOWN,
+                     nvrhi::TextureSubresourceSet(l, 1, 0,
+                         nvrhi::TextureSubresourceSet::AllArraySlices)))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, bakeCb_[l]));
+        dsSets_[l - 1] = device->createBindingSet(sd, dsLayout_);
+        if (!dsSets_[l - 1]) { outError = "createBindingSet failed for env downsample mip"; return false; }
+    }
+    // GGX per-mip（l=0..kIblMipLevels-1，官方循环 0..mipmapLevels）：t0 atlas + u0 ggx mip l + s0 + b0
+    {
+        nvrhi::ComputePipelineDesc pd;
+        pd.setComputeShader(csPf_).addBindingLayout(pfLayout_);
+        pfPSO_ = device->createComputePipeline(pd);
+        if (!pfPSO_) { outError = "createComputePipeline failed for env ggx prefilter"; return false; }
+        for (std::uint32_t l = 0; l < kIblMipLevels; ++l) {
+            nvrhi::BindingSetDesc sd;
+            sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, envCubeAtlas_))
+              .addItem(nvrhi::BindingSetItem::Texture_UAV(0, envGgxAtlas_,
+                         nvrhi::Format::UNKNOWN,
+                         nvrhi::TextureSubresourceSet(l, 1, 0,
+                             nvrhi::TextureSubresourceSet::AllArraySlices)))
+              .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+              .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, bakeCb_[9 + l]));
+            pfSets_[l] = device->createBindingSet(sd, pfLayout_);
+            if (!pfSets_[l]) { outError = "createBindingSet failed for env ggx mip"; return false; }
+        }
+    }
+    // Lambertian（单 dispatch）：t0 atlas + u0 lambert mip0 + s0 + b0
+    {
+        nvrhi::ComputePipelineDesc pd;
+        pd.setComputeShader(csLam_).addBindingLayout(pfLayout_);
+        lamPSO_ = device->createComputePipeline(pd);
+        if (!lamPSO_) { outError = "createComputePipeline failed for env lambert"; return false; }
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, envCubeAtlas_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, envLambertAtlas_,
+                     nvrhi::Format::UNKNOWN,
+                     nvrhi::TextureSubresourceSet(0, 1, 0,
+                         nvrhi::TextureSubresourceSet::AllArraySlices)))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, bakeCb_[9 + kIblMipLevels]));
+        lamSet_ = device->createBindingSet(sd, pfLayout_);
+        if (!lamSet_) { outError = "createBindingSet failed for env lambert"; return false; }
+    }
+    // LUT layout：b0 参数 + u0 目标（volatile CB 必须配 VolatileConstantBuffer
+    // 槽——2026-11-27 第二轮实锤：volatile CB 走非 volatile ConstantBuffer 槽
+    // 绑不上 → g_lutSize=0 全线程提前 return → LUT 保持占位 (1,1)；非 volatile
+    // CB 配同型槽则数据链也断（哨兵桩⑤ g_lutSize 读垃圾）。回归 prefilter
+    // 完全同款 volatile 组合：volatile CB + VolatileConstantBuffer 槽 = 唯一
+    // 被验证健康的口径）。
+    {
+        nvrhi::BindingLayoutDesc ld;
+        ld.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+        lutLayout_ = device->createBindingLayout(ld);
+        if (!lutLayout_) { outError = "createBindingLayout failed for env lut"; return false; }
+        nvrhi::ComputePipelineDesc pd;
+        pd.setComputeShader(csLut_).addBindingLayout(lutLayout_);
+        lutPSO_ = device->createComputePipeline(pd);
+        if (!lutPSO_) { outError = "createComputePipeline failed for env lut"; return false; }
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::Texture_UAV(0, brdfLut_, nvrhi::Format::UNKNOWN,
+                     nvrhi::TextureSubresourceSet(0, 1, 0,
+                         nvrhi::TextureSubresourceSet::AllArraySlices),
+                     nvrhi::TextureDimension::Texture2D))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, lutCb_));
+        lutSet_ = device->createBindingSet(sd, lutLayout_);
+        if (!lutSet_) { outError = "createBindingSet failed for env lut"; return false; }
+    }
+
+    // ---- 3. 背景通道（vsEnvBg/psEnvBg；PSO 与 t0 HDR 格式锁定 RGBA32F+D32，
+    //     skyBg 同款锁定语义——仅 t0Active 生效，直渲回落态跳过）----
+    {
+        std::vector<std::uint8_t> vsBlob, psBlob;
+        if (!readFileBytes(envPath("env.vsenvbg").c_str(), vsBlob) ||
+            !readFileBytes(envPath("env.psenvbg").c_str(), psBlob)) {
+            outError = std::string("env: failed to load background shaders from ") +
+                       nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc vd;
+        vd.setShaderType(nvrhi::ShaderType::Vertex).setEntryName("main");
+        nvrhi::ShaderDesc pd;
+        pd.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        vsEnvBg_ = device->createShader(vd, vsBlob.data(), vsBlob.size());
+        psEnvBg_ = device->createShader(pd, psBlob.data(), psBlob.size());
+        if (!vsEnvBg_ || !psEnvBg_) { outError = "createShader failed for env bg"; return false; }
+        nvrhi::BindingLayoutDesc ld;
+        ld.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2));
+        envBgLayout_ = device->createBindingLayout(ld);
+        if (!envBgLayout_) { outError = "createBindingLayout failed for env bg"; return false; }
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, envEquirect_))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, envBgCb_));
+        envBgSet_ = device->createBindingSet(sd, envBgLayout_);
+        if (!envBgSet_) { outError = "createBindingSet failed for env bg"; return false; }
+        nvrhi::GraphicsPipelineDesc gd;
+        gd.setPrimType(nvrhi::PrimitiveType::TriangleList)
+          .setVertexShader(vsEnvBg_)
+          .setFragmentShader(psEnvBg_)
+          .addBindingLayout(envBgLayout_);
+        gd.renderState.rasterState
+            .setFrontCounterClockwise(true)
+            .setFillMode(nvrhi::RasterFillMode::Solid)
+            .setCullMode(nvrhi::RasterCullMode::None);
+        gd.renderState.depthStencilState.disableDepthTest().disableDepthWrite();
+        nvrhi::FramebufferInfo fbInfo;
+        fbInfo.addColorFormat(nvrhi::Format::RGBA32_FLOAT);   // t0 离屏 HDR 同格式
+        fbInfo.setDepthFormat(nvrhi::Format::D32);
+        pipelineEnvBg_ = device->createGraphicsPipeline(gd, fbInfo);
+        if (!pipelineEnvBg_) { outError = "createGraphicsPipeline failed for env bg"; return false; }
+    }
+
+    // ---- 4. 一次性灌内容：equirect 上传 → panorama→atlas → box 链 → GGX 6 级
+    //          → Lambertian → LUT（官方 ibl_sampler.filterAll 编排同序）----
+    nvrhi::CommandListHandle cmd = device->createCommandList();
+    cmd->open();
+    // equirect 直写（initModel 贴图上传同款免跟踪；初态 SRV）。
+    cmd->writeTexture(envEquirect_, 0, 0, px.data(),
+                      static_cast<size_t>(kEnvEqW) * 8u);
+    // bake CB 参数一次写齐（2026-11-28 per-dispatch CB 方案：每 CB 只写 1 次）
+    {
+        const float pan[4] = {static_cast<float>(kCubeAtlasW), static_cast<float>(kCubeAtlasH),
+                              0.0f, 0.0f};
+        cmd->writeBuffer(bakeCb_[0], pan, sizeof(pan));
+        for (std::uint32_t l = 1; l < kCubeAtlasMips; ++l) {
+            const float ds[4] = {static_cast<float>(kCubeAtlasW >> l),
+                                 static_cast<float>(kCubeAtlasH >> l),
+                                 static_cast<float>(l - 1), 0.0f};
+            cmd->writeBuffer(bakeCb_[l], ds, sizeof(ds));
+        }
+        for (std::uint32_t l = 0; l < kIblMipLevels; ++l) {
+            const float pf[4] = {static_cast<float>(kCubeAtlasW >> l),
+                                 static_cast<float>(kCubeAtlasH >> l),
+                                 static_cast<float>(l) / static_cast<float>(kIblMipLevels - 1),
+                                 static_cast<float>(kIblPrefilterSamples)};
+            cmd->writeBuffer(bakeCb_[9 + l], pf, sizeof(pf));
+        }
+        const float lam[4] = {static_cast<float>(kCubeAtlasW), static_cast<float>(kCubeAtlasH),
+                              0.0f, static_cast<float>(kIblLambertSamples)};
+        cmd->writeBuffer(bakeCb_[9 + kIblMipLevels], lam, sizeof(lam));
+    }
+    // atlas 全链：panorama 写 mip0 → 逐级 box 降采样（subresource 粒度状态切换：
+    // 源 mip SRV + 目标 mip UAV，DX12 子资源 barrier 由 NVRHI 状态跟踪插入）。
+    cmd->beginTrackingTextureState(envCubeAtlas_, nvrhi::TextureSubresourceSet(),
+                                   nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(envCubeAtlas_,
+                         nvrhi::TextureSubresourceSet(0, 1, 0,
+                             nvrhi::TextureSubresourceSet::AllArraySlices),
+                         nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cst;
+        cst.setPipeline(panPSO_).addBindingSet(panSet_);
+        cmd->setComputeState(cst);
+        cmd->dispatch((kCubeAtlasW + 7u) / 8u, (kCubeAtlasH + 7u) / 8u, 1);
+    }
+    cmd->setTextureState(envCubeAtlas_,
+                         nvrhi::TextureSubresourceSet(0, 1, 0,
+                             nvrhi::TextureSubresourceSet::AllArraySlices),
+                         nvrhi::ResourceStates::ShaderResource);
+    for (std::uint32_t l = 1; l < kCubeAtlasMips; ++l) {
+        const std::uint32_t lw = kCubeAtlasW >> l, lh = kCubeAtlasH >> l;
+        cmd->setTextureState(envCubeAtlas_,
+                             nvrhi::TextureSubresourceSet(l - 1, 1, 0,
+                                 nvrhi::TextureSubresourceSet::AllArraySlices),
+                             nvrhi::ResourceStates::ShaderResource);
+        cmd->setTextureState(envCubeAtlas_,
+                             nvrhi::TextureSubresourceSet(l, 1, 0,
+                                 nvrhi::TextureSubresourceSet::AllArraySlices),
+                             nvrhi::ResourceStates::UnorderedAccess);
+        nvrhi::ComputeState cst;
+        cst.setPipeline(dsPSO_).addBindingSet(dsSets_[l - 1]);
+        cmd->setComputeState(cst);
+        cmd->dispatch((lw + 7u) / 8u, (lh + 7u) / 8u, 1);
+    }
+    cmd->setTextureState(envCubeAtlas_, nvrhi::TextureSubresourceSet(),
+                         nvrhi::ResourceStates::ShaderResource);
+    // GGX 6 级（官方 cubeMapToGGX：roughness = l/(mipmapLevels-1) = l/4；
+    // 目标全链先 UAV，逐级写完回 SRV）。
+    cmd->beginTrackingTextureState(envGgxAtlas_, nvrhi::TextureSubresourceSet(),
+                                   nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(envGgxAtlas_, nvrhi::TextureSubresourceSet(),
+                         nvrhi::ResourceStates::UnorderedAccess);
+    for (std::uint32_t l = 0; l < kIblMipLevels; ++l) {
+        const std::uint32_t lw = kCubeAtlasW >> l, lh = kCubeAtlasH >> l;
+        nvrhi::ComputeState cst;
+        cst.setPipeline(pfPSO_).addBindingSet(pfSets_[l]);
+        cmd->setComputeState(cst);
+        cmd->dispatch((lw + 7u) / 8u, (lh + 7u) / 8u, 1);
+    }
+    cmd->setTextureState(envGgxAtlas_, nvrhi::TextureSubresourceSet(),
+                         nvrhi::ResourceStates::ShaderResource);
+    // Lambertian 单 dispatch（状态口径同上）。
+    cmd->beginTrackingTextureState(envLambertAtlas_, nvrhi::TextureSubresourceSet(),
+                                   nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(envLambertAtlas_, nvrhi::TextureSubresourceSet(),
+                         nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cst;
+        cst.setPipeline(lamPSO_).addBindingSet(lamSet_);
+        cmd->setComputeState(cst);
+        cmd->dispatch((kCubeAtlasW + 7u) / 8u, (kCubeAtlasH + 7u) / 8u, 1);
+    }
+    cmd->setTextureState(envLambertAtlas_, nvrhi::TextureSubresourceSet(),
+                         nvrhi::ResourceStates::ShaderResource);
+    // LUT：1024² 一次 dispatch（N=512 官方；状态口径同上）。
+    cmd->beginTrackingTextureState(brdfLut_, nvrhi::TextureSubresourceSet(),
+                                   nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(brdfLut_, nvrhi::TextureSubresourceSet(),
+                         nvrhi::ResourceStates::UnorderedAccess);
+    // 2026-11-27 哨兵桩⑤实锤：lutCb_ 回归 volatile 口径（非 volatile 版 CB 数据
+    // 没进 dispatch，g_lutSize 读垃圾 → 哨兵分支恒真写满全图；详见 ensureEnvResources
+    // IblLutCB 创建处注释）。volatile writeBuffer 免状态跟踪，与 prefilter 同款。
+    {
+        const float lut[4] = {static_cast<float>(kEnvLutSize),
+                              static_cast<float>(kEnvLutSize),
+                              static_cast<float>(kIblLutSamples), 0.0f};
+        cmd->writeBuffer(lutCb_, lut, sizeof(lut));
+        nvrhi::ComputeState cst;
+        cst.setPipeline(lutPSO_).addBindingSet(lutSet_);
+        cmd->setComputeState(cst);
+        cmd->dispatch((kEnvLutSize + 7u) / 8u, (kEnvLutSize + 7u) / 8u, 1);
+    }
+    cmd->setTextureState(brdfLut_, nvrhi::TextureSubresourceSet(),
+                         nvrhi::ResourceStates::ShaderResource);
+    cmd->close();
+    device->executeCommandList(cmd);
+
+    envOn_ = true;
+    // M-IBL0 修复（2026-11-28）：initModel 先于 setEnvFile 执行——批次绑定集
+    // 创建时 envGgxAtlas_/brdfLut_ 还是 null 句柄，绑进去的 IBL 纹理采样恒 0
+    //（模型探针下冠纯黑、整球只剩直射光的根因；envBg 正常因其绑定集在
+    // initEnvironment 内部创建）。env 链就绪后凭 batch.srv* 重建全部绑定集。
+    if (!modelBatches_.empty()) {
+        for (ModelPrimBatch& b : modelBatches_) {
+            nvrhi::BindingSetDesc sd;
+            sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, b.srvBc))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(1, b.srvMr))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(2, b.srvNormal))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
+              .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
+              .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+              .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
+              .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, b.lightConstants));
+            nvrhi::BindingSetHandle ns = device->createBindingSet(sd, bindingLayout_);
+            if (ns) b.set = ns;
+        }
+        bindingSet_ = modelBatches_[0].set;   // 930 惯例：fields 指向 prim 0
+    }
+    nl::core::log::infoCh("scene", "env ready: ", hdrFile,
+                        " | equirect ", kEnvEqW, "x", kEnvEqH,
+                        " | cube-atlas ", kCubeAtlasW, "x", kCubeAtlasH,
+                        " x", kCubeAtlasMips, "mips (official PMREM)",
+                        " | ggx mips=", kIblMipLevels, " samples=", kIblPrefilterSamples,
+                        " | lambert samples=", kIblLambertSamples,
+                        " | lut=", kEnvLutSize, " n=", kIblLutSamples);
+    return true;
+}
+
+// M-IBL0 诊断：--dump-env（口径见 scene.hpp 注）。staging 回读 → half 位模式
+// 统计（NaN: exp=0x1F 且 mantissa≠0；数值 half→float 手解码）。不落盘，一行
+// 日志出硬证据。目标：prefilter 整纹（6 mips 全复制）+ LUT。
+// 坑（2026-11-27 实锤）：src mip>0 的 region copy（TextureSlice{mip}）触发
+// DX12 device removed（先例 7139 从不跨 mip copy——全走整纹/独立纹理路径）。
+void Scene::dumpEnvDebug(nvrhi::IDevice* device) {
+    if (!envGgxAtlas_ || !brdfLut_) {
+        nl::core::log::infoCh("scene", "dump-env: env textures not ready");
+        return;
+    }
+    nvrhi::StagingTextureHandle pfStag, lutStag, cubeStag;
+    nvrhi::CommandListHandle cmd = device->createCommandList();
+    cmd->open();
+    {
+        const auto& d = envGgxAtlas_->getDesc();
+        auto sDesc = nvrhi::TextureDesc()
+            .setWidth(d.width).setHeight(d.height)
+            .setFormat(d.format).setDebugName("EnvDumpStagingPf");
+        sDesc.mipLevels = d.mipLevels;
+        sDesc.arraySize = 1;
+        sDesc.sampleCount = 1;
+        pfStag = device->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+        if (pfStag) {
+            cmd->setTextureState(envGgxAtlas_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::CopySource);
+            // 2026-11-28 二次实锤：src mip>0 的 copyTexture（TextureSlice{m}）=
+            // device removed（同 675 行 11-27 坑）。staging 只回读 mip0；mip1+
+            // 不可经 copyTexture 回读，链路验证改走 diag1 探针（lod0 对照）。
+            cmd->copyTexture(pfStag, nvrhi::TextureSlice(), envGgxAtlas_,
+                             nvrhi::TextureSlice());
+            cmd->setTextureState(envGgxAtlas_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::ShaderResource);
+        }
+    }
+    // TEMP-DIAG（待回滚）：box 链 envCubeAtlas_ 全 mip staging 回读统计
+    if (envCubeAtlas_) {
+        const auto& d = envCubeAtlas_->getDesc();
+        auto sDesc = nvrhi::TextureDesc()
+            .setWidth(d.width).setHeight(d.height)
+            .setFormat(d.format).setDebugName("EnvDumpStagingCube");
+        sDesc.mipLevels = d.mipLevels;
+        sDesc.arraySize = 1;
+        sDesc.sampleCount = 1;
+        cubeStag = device->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+        if (cubeStag) {
+            cmd->setTextureState(envCubeAtlas_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::CopySource);
+            // 2026-11-28 二次实锤：同 pf 段——src mip>0 copy = device removed。
+            // 只回读 mip0（太阳应恰好一次 = face 公式修复的直接验证）。
+            cmd->copyTexture(cubeStag, nvrhi::TextureSlice(), envCubeAtlas_,
+                             nvrhi::TextureSlice());
+            cmd->setTextureState(envCubeAtlas_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::ShaderResource);
+        }
+    }
+    {
+        const auto& d = brdfLut_->getDesc();
+        auto sDesc = nvrhi::TextureDesc()
+            .setWidth(d.width).setHeight(d.height)
+            .setFormat(d.format).setDebugName("EnvDumpStagingLut");
+        sDesc.mipLevels = 1;
+        sDesc.arraySize = 1;
+        sDesc.sampleCount = 1;
+        lutStag = device->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+        if (lutStag) {
+            cmd->setTextureState(brdfLut_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::CopySource);
+            cmd->copyTexture(lutStag, nvrhi::TextureSlice(), brdfLut_,
+                             nvrhi::TextureSlice());
+            cmd->setTextureState(brdfLut_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::ShaderResource);
+        }
+    }
+    cmd->close();
+    device->executeCommandList(cmd);
+    device->waitForIdle();
+    auto stat = [](const std::uint16_t* p, size_t n, const char* tag) {
+        std::uint32_t nan = 0, inf = 0, zero = 0;
+        float mn = 1e30f, mx = -1e30f;
+        for (size_t i = 0; i < n; ++i) {
+            const std::uint16_t h = p[i];
+            const std::uint32_t e = (h >> 10) & 0x1Fu, m = h & 0x03FFu;
+            if (e == 0x1F) { (m ? nan : inf)++; continue; }
+            if (h == 0) { zero++; continue; }
+            const float sign = ((h >> 15) & 1) ? -1.0f : 1.0f;
+            const float frac = 1.0f + float(m) / 1024.0f;
+            const float v = sign * std::ldexp(frac, int(e) - 15);
+            mn = (v < mn) ? v : mn;
+            mx = (v > mx) ? v : mx;
+        }
+        nl::core::log::infoCh("scene", "dump-env ", tag, ": n=", (std::uint32_t)n,
+                            " nan=", nan, " inf=", inf, " zero=", zero,
+                            " min=", mn, " max=", mx);
+    };
+    auto readStag = [&](nvrhi::StagingTextureHandle st, nvrhi::ITexture* tex,
+                        std::uint32_t mips, const char* tag) {
+        if (!st) { nl::core::log::infoCh("scene", "dump-env ", tag, ": staging fail"); return; }
+        const bool isLut32F =
+            tex->getDesc().format == nvrhi::Format::RG32_FLOAT;
+        const std::uint32_t ch =
+            isLut32F ? 2u : (tex->getDesc().format == nvrhi::Format::RG16_FLOAT ? 2u : 4u);
+        for (std::uint32_t m = 0; m < mips; ++m) {
+            size_t rowPitch = 0;
+            void* p = device->mapStagingTexture(st, nvrhi::TextureSlice{m},
+                                                nvrhi::CpuAccessMode::Read, &rowPitch);
+            if (!p) { nl::core::log::infoCh("scene", "dump-env ", tag, " mip", m, ": map fail"); continue; }
+            const std::uint32_t w = tex->getDesc().width >> m;
+            const std::uint32_t hgt = tex->getDesc().height >> m;
+            if (isLut32F) {
+                // RG32F：float 位流落盘（原始 NaN/inf payload 不被 16F canonical 化），
+                // Python 逐位分析定位 NaN 产生路径。
+                std::vector<float> flat(size_t(w) * hgt * ch);
+                for (std::uint32_t y = 0; y < hgt; ++y) {
+                    const auto* row = reinterpret_cast<const float*>(
+                        reinterpret_cast<const std::uint8_t*>(p) + size_t(y) * rowPitch);
+                    std::memcpy(flat.data() + size_t(y) * w * ch, row,
+                                size_t(w) * ch * 4u);
+                }
+                device->unmapStagingTexture(st);
+                FILE* f = std::fopen((nl::core::paths::exeDir() + "/lut-dump.bin").c_str(), "wb");
+                if (f) {
+                    std::fwrite(flat.data(), 4u, flat.size(), f);
+                    std::fclose(f);
+                    nl::core::log::infoCh("scene", "dump-env: lut float bits -> exeDir/lut-dump.bin (",
+                                        flat.size(), " floats)");
+                }
+                continue;
+            }
+            std::vector<std::uint16_t> flat(size_t(w) * hgt * ch);
+            for (std::uint32_t y = 0; y < hgt; ++y) {
+                const auto* row = reinterpret_cast<const std::uint16_t*>(
+                    reinterpret_cast<const std::uint8_t*>(p) + size_t(y) * rowPitch);
+                std::memcpy(flat.data() + size_t(y) * w * ch, row,
+                            size_t(w) * ch * 2u);
+            }
+            device->unmapStagingTexture(st);
+            const std::string tg = std::string(tag) + (mips > 1 ? "-mip" : "") +
+                                   (mips > 1 ? std::to_string(m) : "");
+            stat(flat.data(), flat.size(), tg.c_str());
+            // 诊断：全 mip 原始 half 位流落盘（exeDir/pf-mip<m>.bin）——
+            // Python 官方公式对拍用 GPU 真实 mip 链（box-filter 近似会抹掉
+            // HDR 热点能量，造成 2.5× 亮度误判）。
+            {
+                FILE* f = std::fopen(
+                    (nl::core::paths::exeDir() + "/" + tag + "-mip" + std::to_string(m) + ".bin").c_str(),
+                    "wb");
+                if (f) {
+                    std::fwrite(flat.data(), 2u, flat.size(), f);
+                    std::fclose(f);
+                }
+            }
+        }
+    };
+    readStag(pfStag, envGgxAtlas_, 1, "pf");
+    readStag(lutStag, brdfLut_, 1, "lut");
+    // TEMP-DIAG（待回滚）：cube atlas mip0 统计 + half 位流落盘。mip1+ 不可
+    // copyTexture 回读（675 行坑），链路验证走 diag1 探针。
+    if (cubeStag) {
+        // 复用 readStag：RG16F 判定只对 lut 生效，cube 是 RGBA16F → ch=4 ✓
+        readStag(cubeStag, envCubeAtlas_, 1, "cube");
+    }
 }
 
 bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
@@ -324,6 +976,10 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     // 必须齐）。缺省内容 = 旧三段 ramp 复刻；--toon-ramp 文件整张替换。
     if (!ensureToonRampTexture(device, outError)) return false;
 
+    // M-IBL0：env 纹理组（psMain t6/t7 恒绑定面齐——ensureEnvResources 建全尺寸
+    // 黑占位；--env 时 initEnvironment 再灌内容。旗标关 = 内容零采样零影响）。
+    if (!ensureEnvResources(device, outError)) return false;
+
     // M7.2：每 prim 一套贴图 + 因子 + 绑定集（共享 layout/sampler/constants_），
     // 几何共享 VB/IB 按 drawIndexed(startIndex) 分区间画。缺贴图的 prim 用
     // 1x1 dummy（白基色 / roughness=1 metallic=0），与 initCull 的占位语义一致。
@@ -333,7 +989,7 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     if (!sampler_) { outError = "createSampler failed"; return false; }
     modelBatches_.clear();
     nvrhi::TextureHandle prim0BaseColor, prim0MR;
-    std::vector<nvrhi::TextureHandle> bcHandles, mrHandles;
+    std::vector<nvrhi::TextureHandle> bcHandles, mrHandles, normalHandles;
     for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
         const nl::core::PrimitiveMesh& prim = meshData.meshes[pi];
         const std::string suffix = std::to_string(pi);
@@ -351,8 +1007,31 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
             bcDesc.debugName = (std::string(modelFile) + "BaseColor" + suffix).c_str();
             bcDesc.initialState = nvrhi::ResourceStates::ShaderResource;
             bcDesc.keepInitialState = true;
+            // 2026-11-28：显式全链（NVRHI 本版拒 mipLevels=0）——flakes/极点无
+            // mip 时单纹素糊 30px 大星斑（官方样例同资产有 mip 平滑）。
+            bcDesc.mipLevels = prim.hasBaseColor ? mipChainCount(prim.texWidth, prim.texHeight) : 1u;
             bcHandle = device->createTexture(bcDesc);
             if (!bcHandle) { outError = "createTexture failed for base color " + suffix; return false; }
+        }
+        // M-EXT0：normal 贴图（t2）。无贴图材质退 1×1 中性兜底（0.5,0.5,1），
+        // shader 按 g_ccP.z=0 关分支零采样（psScene P9 V2 兜底惯例同源）。
+        nvrhi::TextureHandle normalHandle;
+        {
+            nvrhi::TextureDesc ntDesc;
+            if (prim.hasNormalTex) {
+                ntDesc.width = prim.normalWidth;
+                ntDesc.height = prim.normalHeight;
+            } else {
+                ntDesc.width = 1;
+                ntDesc.height = 1;
+            }
+            ntDesc.format = nvrhi::Format::RGBA8_UNORM;
+            ntDesc.debugName = (std::string(modelFile) + "Normal" + suffix).c_str();
+            ntDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+            ntDesc.keepInitialState = true;
+            ntDesc.mipLevels = prim.hasNormalTex ? mipChainCount(prim.normalWidth, prim.normalHeight) : 1u;   // 全链：极点缩小采样必须走 mip（同 bcDesc 注释）。
+            normalHandle = device->createTexture(ntDesc);
+            if (!normalHandle) { outError = "createTexture failed for normal " + suffix; return false; }
         }
         // pbr-direct：metallicRoughness 贴图（t1）。RGBA8_UNORM——MR 是线性数据
         // （G=roughness B=metallic，glTF 2.0 spec §3.9.3），千万别学 baseColor 上
@@ -371,6 +1050,7 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
                 mrDesc.height = 1;
             }
             mrDesc.debugName = (std::string(modelFile) + "MetallicRoughness" + suffix).c_str();
+            mrDesc.mipLevels = prim.hasMR ? mipChainCount(prim.mrWidth, prim.mrHeight) : 1u;   // 全链（同 bcDesc 注释）。
             mrHandle = device->createTexture(mrDesc);
             if (!mrHandle) { outError = "createTexture failed for metallicRoughness " + suffix; return false; }
         }
@@ -396,9 +1076,20 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
             layoutDesc.setVisibility(nvrhi::ShaderType::All)
                 .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
                 .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+                // M-EXT0：t2 normal 贴图（shadePbr 扰动分支引用；psScene 调用图
+                // 同名槽位是另一条编译调用图——t1/t5/t6 先例互不见面）。
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
                 // M-ASG0：t5 toon ramp LUT（psMain shadeToon 引用；ECS 段的
                 // t5 instanceData StructuredBuffer 是另一条编译调用图——t1 先例）。
                 .addItem(nvrhi::BindingLayoutItem::Texture_SRV(5))
+                // M-IBL0：t6 prefilter mip 链 / t7 BRDF LUT（psMain shadePbr env
+                // 分支引用；t7 在 psScene 调用图是 shadowMap Texture2DArray——
+                // 同文件跨入口 dead-strip，t1/t5 先例同款互不见面）。
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(6))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(7))
+                // M-IBL1：t8 irradiance（shadePbr env 分支引用；t8 在 toon
+                // 调用图是 toonRampScene——跨入口 dead-strip 互不见面）。
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))
                 .addItem(nvrhi::BindingLayoutItem::Sampler(0))
                 .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
                 .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));
@@ -408,7 +1099,11 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         nvrhi::BindingSetDesc setDesc;
         setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, bcHandle))
                .addItem(nvrhi::BindingSetItem::Texture_SRV(1, mrHandle))
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(2, normalHandle))
                .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
                .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lcBuf));
@@ -416,15 +1111,41 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         batch.set = device->createBindingSet(setDesc, bindingLayout_);
         if (!batch.set) { outError = "createBindingSet failed for prim " + suffix; return false; }
         batch.lightConstants = lcBuf;
+        batch.srvBc = bcHandle;
+        batch.srvMr = mrHandle;
+        batch.srvNormal = normalHandle;
         batch.startIndex = primSpans[pi].firstIndex;
         batch.indexCount = primSpans[pi].indexCount;
-        std::memcpy(batch.baseColorFactor, prim.baseColorFactor,
-                    sizeof(batch.baseColorFactor));
-        batch.metallicFactor = prim.metallicFactor;
-        batch.roughnessFactor = prim.roughnessFactor;
+        // M-IBL0：白模兜底（无 baseColor 贴图）时 factor 已烘进 1×1 贴图
+        //（下方上传分支），batch 因子置恒等 1 防 pbr 分支 factor×texel 双重计费
+        //（ECS 路径 11775 惯例同源：贴图是唯一颜色源）。有贴图 = 因子照传。
+        if (prim.hasBaseColor) {
+            std::memcpy(batch.baseColorFactor, prim.baseColorFactor,
+                        sizeof(batch.baseColorFactor));
+        } else {
+            const float identity[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            std::memcpy(batch.baseColorFactor, identity, sizeof(identity));
+        }
+        if (prim.hasMR) {
+            // 有 MR 贴图：因子照传（贴图值 × factor 双乘，spec 口径）。
+            batch.metallicFactor = prim.metallicFactor;
+            batch.roughnessFactor = prim.roughnessFactor;
+        } else {
+            // M-EXT0：factor-only 材质 MR 因子烘 1×1 贴图（下方上传分支），
+            // 批因子置恒等 1 防双乘（baseColorFactor 烘贴图惯例同源；旧 dummy
+            // G=255/B=0 会把 metallicFactor 压成 0——红球金属项丢失根因之二）。
+            batch.metallicFactor = 1.0f;
+            batch.roughnessFactor = 1.0f;
+        }
+        // M-EXT0：清漆层/normal 参数进批（每帧写 b1 g_ccP；normalScale=0 关）。
+        batch.clearcoatFactor = prim.clearcoatFactor;
+        batch.ccRoughnessFactor = prim.ccRoughnessFactor;
+        batch.normalScale = prim.hasNormalTex ? prim.normalScale : 0.0f;
+        batch.normalUVScale = prim.normalUVScale;
         modelBatches_.push_back(batch);
         bcHandles.push_back(bcHandle);
         mrHandles.push_back(mrHandle);
+        normalHandles.push_back(normalHandle);
         if (pi == 0) { prim0BaseColor = bcHandle; prim0MR = mrHandle; }
     }
     // 老 fields 指向 prim 0（既有消费者/日志语义不变）。
@@ -433,6 +1154,11 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     lightConstants_ = modelBatches_[0].lightConstants;
     bindingSet_ = modelBatches_[0].set;
     std::memcpy(pbrBaseColorFactor_, prim0.baseColorFactor, sizeof(pbrBaseColorFactor_));
+    if (!prim0.hasBaseColor) {
+        // M-IBL0：白模兜底 prim0 同款恒等（factor 烘贴图，resolve 链防双重计费）。
+        const float identity[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        std::memcpy(pbrBaseColorFactor_, identity, sizeof(identity));
+    }
     pbrMetallicFactor_  = prim0.metallicFactor;
     pbrRoughnessFactor_ = prim0.roughnessFactor;
 
@@ -467,19 +1193,69 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     // 起 per-prim 贴图逐套上传（句柄由创建循环的 bcHandles/mrHandles 给出）。
     for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
         const nl::core::PrimitiveMesh& prim = meshData.meshes[pi];
-        if (prim.hasBaseColor) {
-            upload->writeTexture(bcHandles[pi], 0, 0, prim.baseColorRGBA.data(),
-                                 static_cast<size_t>(prim.texWidth) * 4u);
-        } else {
-            const std::uint8_t white[4] = {255u, 255u, 255u, 255u};
-            upload->writeTexture(bcHandles[pi], 0, 0, white, 4u);
+        // M-SC-MIP 同款（ECS 13097 惯例）：CPU 预烤整链逐级上传。writeTexture
+        // 参数序 = (arraySlice, mipLevel)。baseColor sRGB 语义 gamma 正确滤波；
+        // MR/normal 线性数据直接均值。1×1 兜底链长 1，写法统一。
+        {
+            std::vector<std::uint8_t> bc1x1;
+            const std::uint8_t* bcData = prim.baseColorRGBA.data();
+            std::uint32_t bcW = prim.texWidth;
+            if (!prim.hasBaseColor) {
+                const auto enc = [](float f) -> std::uint8_t {
+                    return static_cast<std::uint8_t>(
+                        std::lround(std::min(1.0f, std::max(0.0f, f)) * 255.0f));
+                };
+                bc1x1 = {enc(prim.baseColorFactor[0]), enc(prim.baseColorFactor[1]),
+                         enc(prim.baseColorFactor[2]), enc(prim.baseColorFactor[3])};
+                bcData = bc1x1.data();
+                bcW = 1;
+            }
+            const auto chain = buildMipChainRGBA8(bcData, bcW,
+                prim.hasBaseColor ? prim.texHeight : 1, /*srgb=*/true);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, bcW >> m);
+                upload->writeTexture(bcHandles[pi], 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
         }
-        if (prim.hasMR) {
-            upload->writeTexture(mrHandles[pi], 0, 0, prim.metallicRoughnessRGBA.data(),
-                                 static_cast<size_t>(prim.mrWidth) * 4u);
-        } else {
-            const std::uint8_t dummyMR[4] = {0u, 255u, 0u, 255u};   // roughness=1, metallic=0
-            upload->writeTexture(mrHandles[pi], 0, 0, dummyMR, 4u);
+        {
+            std::vector<std::uint8_t> mr1x1;
+            const std::uint8_t* mrData = prim.metallicRoughnessRGBA.data();
+            std::uint32_t mrW = prim.mrWidth;
+            if (!prim.hasMR) {
+                const auto encL = [](float f) -> std::uint8_t {
+                    return static_cast<std::uint8_t>(
+                        std::lround(std::min(1.0f, std::max(0.0f, f)) * 255.0f));
+                };
+                // G=roughness B=metallic（批因子已置恒等防双乘）。
+                mr1x1 = {0u, encL(prim.roughnessFactor), encL(prim.metallicFactor), 255u};
+                mrData = mr1x1.data();
+                mrW = 1;
+            }
+            const auto chain = buildMipChainRGBA8(mrData, mrW,
+                prim.hasMR ? prim.mrHeight : 1, /*srgb=*/false);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, mrW >> m);
+                upload->writeTexture(mrHandles[pi], 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
+        }
+        {
+            std::vector<std::uint8_t> nt1x1;
+            const std::uint8_t* ntData = prim.normalRGBA.data();
+            std::uint32_t ntW = prim.normalWidth;
+            if (!prim.hasNormalTex) {
+                nt1x1 = {128u, 128u, 255u, 255u};   // (0.5,0.5,1) 中性兜底
+                ntData = nt1x1.data();
+                ntW = 1;
+            }
+            const auto chain = buildMipChainRGBA8(ntData, ntW,
+                prim.hasNormalTex ? prim.normalHeight : 1, /*srgb=*/false);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, ntW >> m);
+                upload->writeTexture(normalHandles[pi], 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
         }
     }
     upload->close();
@@ -10422,11 +11198,17 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     // M-ASG0：toon ramp LUT（skin 同走 psMain，t5 绑定面与 init 同款）。
     if (!ensureToonRampTexture(device, outError)) return false;
 
+    // M-IBL0：skin 同走 psMain（t6/t7 绑定面齐；skin 不接 --env，纹理黑占位）。
+    if (!ensureEnvResources(device, outError)) return false;
+
     nvrhi::BindingLayoutDesc layoutDesc;
     layoutDesc.setVisibility(nvrhi::ShaderType::All)
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))    // pbr-direct：psMain 引用 t1
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(5))    // M-ASG0：toon ramp LUT
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(6))    // M-IBL0：prefilter（恒绑定面）
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(7))    // M-IBL0：BRDF LUT（恒绑定面）
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))    // M-IBL1：irradiance
         .addItem(nvrhi::BindingLayoutItem::Sampler(0))
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));   // b1 LightConstants
@@ -10437,6 +11219,9 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, texture_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(1, mrTexture_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
            .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
            .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
            .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lightConstants_));
@@ -13277,6 +14062,19 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // M-ASG1 §0：toon 场景参数同版写入（shadeToonScene 消费 g_toonP/g_toonP2，
         // 与 glTF 路径 draw() 的 b1 写点同源字段）。缺省全 0 = 与旧写法逐字节一致。
         LightConstants lc{};
+        // M-EXT0：glTF 模型探针模式（非 reference/shadow/pulling 分支）的唯一 b1
+        // 写点——此前只填 camera/toon，lightColor 恒 {0}（零初始化）→ 模型模式
+        // 永远无直射光、--sun 覆写无效（2026-11-27 --sun 5 哈希不变实锤）。
+        // 补 lightDirW/lightColor（writeResolveConstants 10056 同源字段）；
+        // 城市路径 drawShadow→writeResolveConstants 后写覆盖，最终值不变零回归。
+        lc.lightDirW[0] = params.lightDir[0];
+        lc.lightDirW[1] = params.lightDir[1];
+        lc.lightDirW[2] = params.lightDir[2];
+        lc.lightDirW[3] = params.lightDir[3];     // w = scene.ambient（shader sceneAmb）
+        lc.lightColor[0] = params.weatherSunCol[0];
+        lc.lightColor[1] = params.weatherSunCol[1];
+        lc.lightColor[2] = params.weatherSunCol[2];
+        lc.lightColor[3] = 2.5f * params.weatherSunIntensity;
         lc.cameraPos[0] = params.eye[0];
         lc.cameraPos[1] = params.eye[1];
         lc.cameraPos[2] = params.eye[2];
@@ -14016,6 +14814,38 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         return;
     }
 
+    // ---- M-IBL0：--env HDR 天空盒背景（clear 之后、几何之前；sky_bg 惯例：
+    // 仅 t0Active 生效——PSO 与 RGBA32F+D32 锁定，直渲回落态跳过；缺省关 =
+    // 整块不执行，历史基线一像素不动）。远平面反投影 → 视线方向 → equirect
+    // 采样，显示变换在 shader 内（pow 1/2.2，与 model 链输出端一致）。----
+    if (t0Active && envOn_ && envReady_ && pipelineEnvBg_) {
+        static bool envCondLogged = false;
+        if (!envCondLogged) {
+            envCondLogged = true;
+            nl::core::log::infoCh("scene", "env bg pass on: t0=1 pso=1");
+        }
+        nl::math::Mat4 evp{};
+        std::memcpy(evp.m, params.mvp, sizeof(evp.m));   // model 链 g_mvp = viewProj
+        const nl::math::Mat4 invVP = nl::math::inverseMat4(evp);
+        float eb[24] = {};
+        std::memcpy(eb, invVP.m, sizeof(invVP.m));        // [0..15]
+        eb[16] = params.eye[0]; eb[17] = params.eye[1]; eb[18] = params.eye[2];  // [16..19]
+        eb[20] = viewport.maxX - viewport.minX;                                  // [20..21]
+        eb[21] = viewport.maxY - viewport.minY;
+        eb[22] = envIntensity_;                                                  // [22]
+        cmd->writeBuffer(envBgCb_, eb, sizeof(eb));
+        nvrhi::GraphicsState estate;
+        estate.setPipeline(pipelineEnvBg_)
+              .setFramebuffer(sceneFb)
+              .addBindingSet(envBgSet_);
+        estate.viewport.addViewportAndScissorRect(viewport);
+        cmd->setGraphicsState(estate);
+        nvrhi::DrawArguments eargs;
+        eargs.setVertexCount(3);   // 全屏大三角（skyBg 同款）
+        noteDraw();
+        cmd->draw(eargs);
+    }
+
     // M-A5：CPU 蒙皮——采样 clip[0] → FK → 调色板(model*IBM) → LBS → 动态 VB。
     // VB 是 CopyDest+keepInitialState（hud.cpp 同款）：每帧命令列表开头自动回到
     // CopyDest，writeBuffer 可反复执行，无需手工状态跟踪。
@@ -14093,7 +14923,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.lightDirW[1] = params.lightDir[1];
         lc.lightDirW[2] = params.lightDir[2];
         lc.lightColor[0] = 1.0f; lc.lightColor[1] = 1.0f; lc.lightColor[2] = 1.0f;
-        lc.lightColor[3] = 2.5f;                // 白光强度 2.5：金属体无 IBL 只剩直射高光
+        lc.lightColor[3] = 2.5f * params.weatherSunIntensity;   // M-E7：--sun 显式调光（缺省 1.0 = 原值保形）                // 白光强度 2.5：金属体无 IBL 只剩直射高光
         lc.cameraPos[0] = params.eye[0];
         lc.cameraPos[1] = params.eye[1];
         lc.cameraPos[2] = params.eye[2];
@@ -14114,6 +14944,15 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // M-ASG1 §1：逐 prim 着色模式覆盖（psMain 读 toonP2.w；0 = 跟随全局）。
         lc.toonP2[3] = (primIdx < primShadingModes_.size())
                            ? static_cast<float>(primShadingModes_[primIdx]) : 0.0f;
+        // M-IBL0：IBL 环境开关/强度（shadePbr env 分支闸；off = 逐字节保形）。
+        lc.envP[0] = envOn_ ? 1.0f : 0.0f;
+        lc.envP[1] = envIntensity_;
+        lc.envP[2] = 1.0f;   // 曝光恒等（M-IBL1 拍板外部曝光控制）
+        // M-EXT0：清漆层/normal 参数（shadePbr 第二镜面瓣 + 扰动分支）。
+        lc.ccP[0] = b.clearcoatFactor;
+        lc.ccP[1] = b.ccRoughnessFactor;
+        lc.ccP[2] = b.normalScale;
+        lc.ccP[3] = b.normalUVScale;
         ++primIdx;
         cmd->writeBuffer(b.lightConstants, &lc, sizeof(lc));
     }
@@ -15362,6 +16201,42 @@ void Scene::shutdown() {
     toonRampTex_ = nullptr;
     outlineColorCB_ = nullptr;
     shadowCmpSampler_ = nullptr;
+    // M-IBL0：env 资源组（纹理×3 + CB×3 + layout/set/PSO/shader 全清——
+    // shutdown 纪律同上，Vulkan 退出 139 防线）。
+    envEquirect_ = nullptr;
+    envCubeAtlas_ = nullptr;
+    envGgxAtlas_ = nullptr;
+    envLambertAtlas_ = nullptr;
+    brdfLut_ = nullptr;
+    for (auto& c : bakeCb_) c = nullptr;
+    lutCb_ = nullptr;
+    envBgCb_ = nullptr;
+    pfLayout_ = nullptr;
+    panSet_ = nullptr;
+    for (auto& s : pfSets_) s = nullptr;
+    lamSet_ = nullptr;
+    dsLayout_ = nullptr;
+    for (auto& s : dsSets_) s = nullptr;
+    lutLayout_ = nullptr;
+    lutSet_ = nullptr;
+    envBgLayout_ = nullptr;
+    envBgSet_ = nullptr;
+    panPSO_ = nullptr;
+    pfPSO_ = nullptr;
+    dsPSO_ = nullptr;
+    lamPSO_ = nullptr;
+    lutPSO_ = nullptr;
+    csPan_ = nullptr;
+    csDs_ = nullptr;
+    csPf_ = nullptr;
+    csLam_ = nullptr;
+    csLut_ = nullptr;
+    vsEnvBg_ = nullptr;
+    psEnvBg_ = nullptr;
+    pipelineEnvBg_ = nullptr;
+    envOn_ = false;
+    envReady_ = false;
+    envIntensity_ = 1.0f;
     // M8.1：TLAS 资源（AS 句柄 + 探针管线，device 存活期释放）。
     tlasReady_ = false;
     tlasInstanceCount_ = 0;
@@ -15968,6 +16843,11 @@ void Scene::shutdown() {
     for (auto& b : modelBatches_) {
         b.set = nullptr;
         b.lightConstants = nullptr;
+        // M-IBL0：批次 SRV 句柄同样要清（漏 = 纹理活到 device 析构后 → VK 退出 139，
+        // M-TOON/M7.2 同款教训；2026-11-28 bindfix 探针实锤）。
+        b.srvBc = nullptr;
+        b.srvMr = nullptr;
+        b.srvNormal = nullptr;
     }
     constants_ = nullptr;
     indexBuffer_ = nullptr;

@@ -59,8 +59,14 @@ struct LightConstants {
                                // direct.slang/material.slang 仍声明 80B 前缀（合法：声明范围 ≤ 缓冲即可）
     float toonP2[4];           // M-ASG0 追加：x = 偏色强度 0..1（0 = 恒等保形），y = ramp LUT 启用（>0.5），
                                // z = LUT 宽度（整数），w 预留
+    float envP[4];             // M-IBL0 追加：x = IBL 环境启用（>0.5 开），y = 环境强度，
+                               // z = 曝光（1=恒等），w 预留。toon 先例同款尾部扩槽
+                               //（direct.slang/material.slang 前缀声明合法）
+    float ccP[4];              // M-EXT0 追加：x = clearcoat 因子（0=关），y = ccRoughness，
+                               // z = normalScale（0=无 normal 贴图关），w = normal UV scale。
+                               // 128→144B（envP 先例同款尾部扩槽）
 };
-static_assert(sizeof(LightConstants) == 112, "cbuffer layout must match shader");
+static_assert(sizeof(LightConstants) == 144, "cbuffer layout must match shader");
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
 // visbuf_common.slangh——两处 static_assert 锁 32B，漂移编译期就爆）。
@@ -78,6 +84,17 @@ static_assert(sizeof(GPUMaterial) == 32, "GPUMaterial must be 32B and match shad
 // 扩容三处同步：本常量 + addResolveLayoutItems/addResolveSetItems + shader
 // 寄存器（material.slang / direct.slang / ssr.slang），见 SHADER-CONVENTIONS §2.14。
 inline constexpr std::uint32_t kMaxVisMaterials = 8;
+
+// M-IBL0+效果对齐（2026-11-28）：官方 PMREM 全链参数（gtsr-ref 实锤）。
+// GGX 目标级数（官方 ibl_sampler.js mipmapLevels=5 → 循环写 mip 0..5 共 6 级，
+// roughness=l/4；采样端 lod=roughness·(mipCount-1)=roughness·4）。
+inline constexpr std::uint32_t kIblMipLevels = 6;
+// cube-atlas：3×2 面、每面 256²（官方 textureSize=256）→ atlas 1536×512；
+// mip 链 10 级（log2(512)+1，等价 GL generateMipmap 全链）。
+inline constexpr std::uint32_t kCubeAtlasFace = 256;
+inline constexpr std::uint32_t kCubeAtlasW = kCubeAtlasFace * 3u;
+inline constexpr std::uint32_t kCubeAtlasH = kCubeAtlasFace * 2u;
+inline constexpr std::uint32_t kCubeAtlasMips = 10;
 
 // M-WAT1（water 轨，拍板 A）：水体伪 cluster 的保留 materialId 标记（clusterMeta
 // 槽 3）。GPUMaterial 间接表不占位（kMaxVisMaterials 只装真实材质），shader 侧
@@ -433,6 +450,15 @@ public:
     // 并列注册全部链（材质槽全局重映射、cluster 号跨链连续），不再走单资产路径。
     // nullptr/count=0 = 清空回单资产老路径。消费条件 = sceneMode+pulling 组合。
     void setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count);
+
+    // M-IBL0：--env 环境光（后端 setEnvFile 转发面，public——backend_dx12/vulkan
+    // 直调）。HDR 解码 + prefilter/LUT compute 一次性灌内容 + 背景通道建链。
+    // 成功置 envOn_；失败报错不置（回落无 env 直光路径）。
+    bool initEnvironment(nvrhi::IDevice* device, const char* hdrFile, std::string& outError);
+
+    // M-IBL0 诊断：--dump-env —— prefilter mip0/mip5 + LUT staging 回读，统计
+    // min/max/NaN 计数打 info 日志（中间产物硬证据；纹理工夫不落盘）。
+    void dumpEnvDebug(nvrhi::IDevice* device);
 
     // M1.3：cluster 场景——加载 assets/meshlets/ 下的 .nmesh（上层白名单校验），
     // 每簇随机着色（CPU pcg hash 烘进 CLUSTERCOLOR 顶点属性），簇窗口展开成
@@ -1090,6 +1116,42 @@ private:
     // Vulkan 树不建不绑（SPIR-V 无 SampleCmp，回落手工 3×3——Q2 拍板）。
     nvrhi::SamplerHandle          shadowCmpSampler_;
 
+    // ---- M-IBL0+效果对齐（2026-11-28）：官方 PMREM 全链 1:1 移植（cube-atlas
+    // 等价实现：3×2 面每面 256²，官方 cube 256 + generateMipmap 结构照搬）。
+    // envCubeAtlas_=equirect→cube 源链；envGgxAtlas_=GGX PMREM（mip0..5，
+    // roughness=l/4，psMain t6）；envLambertAtlas_=Lambertian irradiance
+    // （单 mip，psMain t8）。----
+    nvrhi::TextureHandle envEquirect_;      // RGBA16F 2048x1024（背景 t0 + panorama 源）
+    nvrhi::TextureHandle envCubeAtlas_;     // RGBA16F 1536x512 ×10 mip（卷积源链）
+    nvrhi::TextureHandle envGgxAtlas_;      // RGBA16F 1536x512 ×10 mip（写 0..5；t6）
+    nvrhi::TextureHandle envLambertAtlas_;  // RGBA16F 1536x512 单 mip（t8）
+    nvrhi::TextureHandle brdfLut_;          // RG32F 1024²（psMain t7）
+    nvrhi::BufferHandle  bakeCb_[1 + 9 + kIblMipLevels + 1]; // pan1+ds9+ggx6+lam1 各自静态 16B
+                                                            // （2026-11-28：volatile 共享 CB 版本错位实锤——
+                                                            // 18 次 writeBuffer 的 dispatch 读到别的级参数 →
+                                                            // box 链毁 → IBL 爆 11×；改 per-dispatch 静态 CB）
+    nvrhi::BufferHandle  lutCb_;            // volatile 16B
+    nvrhi::BufferHandle  envBgCb_;          // volatile 96B（invVP/eye/size+强度）
+    nvrhi::BindingLayoutHandle pfLayout_;   // t0+s0+b0+u0（pan/ggx/lambert 共用）
+    nvrhi::BindingSetHandle    panSet_;
+    nvrhi::BindingSetHandle    pfSets_[kIblMipLevels];    // GGX per-mip（UAV 切片）
+    nvrhi::BindingSetHandle    lamSet_;
+    nvrhi::BindingLayoutHandle dsLayout_;                  // t0+b0+u0（downsample）
+    nvrhi::BindingSetHandle    dsSets_[kCubeAtlasMips - 1];
+    nvrhi::BindingLayoutHandle lutLayout_;
+    nvrhi::BindingSetHandle    lutSet_;
+    nvrhi::BindingLayoutHandle envBgLayout_;
+    nvrhi::BindingSetHandle    envBgSet_;
+    nvrhi::ComputePipelineHandle  panPSO_, pfPSO_, dsPSO_, lamPSO_, lutPSO_;
+    nvrhi::ShaderHandle           csPan_, csDs_, csPf_, csLam_, csLut_;
+    nvrhi::ShaderHandle           vsEnvBg_, psEnvBg_;
+    nvrhi::GraphicsPipelineHandle pipelineEnvBg_;
+    float  envIntensity_ = 1.0f;
+    bool   envOn_     = false;   // --env 落地成功（背景 + shadePbr IBL 项总闸）
+    bool   envReady_  = false;   // 纹理/compute 资源就位（ensure 完成）
+
+    bool ensureEnvResources(nvrhi::IDevice* device, std::string& outError);
+
     // M-ASG0：toon ramp LUT 纹理懒建（init/initSkin 各调一次，二者共用）。
     // 文件路径由 setToonRampFile 预先存好；缺省 = 旧三段 ramp 复刻（256×1）。
     bool ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError);
@@ -1119,6 +1181,17 @@ private:
         float                   baseColorFactor[4] = {1.f, 1.f, 1.f, 1.f};
         float                   metallicFactor = 1.0f;
         float                   roughnessFactor = 1.0f;
+        // M-EXT0：清漆层因子（逐帧写进 b1 g_ccP；normalScale=0 = 无贴图关）。
+        float                   clearcoatFactor = 0.0f;
+        float                   ccRoughnessFactor = 0.0f;
+        float                   normalScale = 0.0f;
+        float                   normalUVScale = 1.0f;
+        // M-IBL0 修复：本批 SRV 句柄（initModel 跑在 setEnvFile 之前，绑定集
+        // 里的 t6/t7 当时是 null——initEnvironment 建完 env 链后凭这些句柄
+        // 重建绑定集，IBL 纹理才真正进采样器）。
+        nvrhi::TextureHandle    srvBc;
+        nvrhi::TextureHandle    srvMr;
+        nvrhi::TextureHandle    srvNormal;
     };
     std::vector<ModelPrimBatch> modelBatches_;
     std::uint32_t                 indexCount_ = 0;

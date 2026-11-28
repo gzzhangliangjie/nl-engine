@@ -39,6 +39,12 @@ struct PrimitiveMesh {
     float baseColorFactor[4] = {1.f, 1.f, 1.f, 1.f};
     float metallicFactor  = 1.0f;
     float roughnessFactor = 1.0f;
+    // M-EXT0：KHR_materials_clearcoat 车漆清漆层因子（spec 缺省 0/0 = 无清漆层）。
+    float clearcoatFactor    = 0.0f;
+    float ccRoughnessFactor  = 0.0f;
+    // M-EXT0：normalTexture KHR_texture_transform UV 缩放（spec 缺省 1；仅
+    // hasNormalTex 时消费。样本 ClearCoatCarPaint 用 [3,3] 平铺）。
+    float normalUVScale = 1.0f;
     // P9 V2 全 PBR：法线 / 遮挡 / 自发光贴图与对应因子。与 baseColor 同一
     // image 解码路径，均解码成 RGBA8 原样上传（法线是切线空间 RGB，遮挡在
     // R 通道，自发光为线性 RGB）。无对应贴图 has*=false，由渲染侧绑定中性

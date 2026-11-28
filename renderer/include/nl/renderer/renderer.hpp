@@ -768,7 +768,12 @@ public:
                                             // 加载，modelFile 参数被忽略（调用方
                                             // 仍须传第一链 nmesh 名过白名单）。
                                             const NaniteAssetDesc* naniteAssets = nullptr,
-                                            std::uint32_t naniteAssetCount = 0);
+                                            std::uint32_t naniteAssetCount = 0,
+                                            // M-IBL0：--env HDR 环境光文件路径
+                                            //（Radiance RGBE；空/nullptr = 直光
+                                            //  保形。init 成功后建 env 链，失败
+                                            //  仅日志降级不阻塞）。
+                                            const char* envFile = nullptr);
     ~Renderer();
 
     Renderer(const Renderer&) = delete;
@@ -802,6 +807,8 @@ public:
     // enableHotReload：注册 shader 字节码（shaderDir 下全部 kArtifacts 产物）与
     // scenePath（空 = 只监听 shader）。重复调用幂等。返回 false = 无可监听路径。
     bool enableHotReload(const char* scenePath);
+    // M-IBL0 诊断：--dump-env（prefilter mip0/mip5 + LUT staging 回读统计日志）。
+    void dumpEnvDebug();
     // Scene json 变化回调（viewer 侧重载 World 用；cb==nullptr 清除）。
     void setHotReloadSceneChanged(void (*cb)(void* user), void* user);
     // M-EFF1.2：追加纹理监听（enableHotReload 之后调用；watcher 未启用时空操作）。

@@ -124,10 +124,10 @@ Matrix4 OrbitCamera::viewProjection() const {
     // M-NG1 跟进：eye = pivot + 轨道偏移（pivot=(0,0) 时数值逐位不变）。
     const float eye[3] = {
         pivotX_ + distance_ * cp * std::sin(yaw_),
-        distance_ * std::sin(pitch_),
+        pivotY_ + distance_ * std::sin(pitch_),
         pivotZ_ + distance_ * cp * std::cos(yaw_)
     };
-    const float center[3] = {pivotX_, 0.0f, pivotZ_};
+    const float center[3] = {pivotX_, pivotY_, pivotZ_};
     const float up[3] = {0.0f, 1.0f, 0.0f};
     // M-A5.4：远平面随距离自适应（kFar=100 只够 dist≤33 的场景）。dist>33 时
     // 模型会被远平面整体裁掉；dist ≤ 33 时取值与旧 kFar 完全一致，历史基线不破。
@@ -146,10 +146,10 @@ Matrix4 OrbitCamera::view() const {
     const float cp = std::cos(pitch_);
     const float eye[3] = {
         pivotX_ + distance_ * cp * std::sin(yaw_),
-        distance_ * std::sin(pitch_),
+        pivotY_ + distance_ * std::sin(pitch_),
         pivotZ_ + distance_ * cp * std::cos(yaw_)
     };
-    const float center[3] = {pivotX_, 0.0f, pivotZ_};
+    const float center[3] = {pivotX_, pivotY_, pivotZ_};
     const float up[3] = {0.0f, 1.0f, 0.0f};
     return lookAt(eye, center, up);
 }
@@ -168,7 +168,7 @@ float OrbitCamera::distance() const     { return distance_; }
 void OrbitCamera::eyePosition(float out[3]) const {
     const float cp = std::cos(pitch_);
     out[0] = pivotX_ + distance_ * cp * std::sin(yaw_);
-    out[1] = distance_ * std::sin(pitch_);
+    out[1] = pivotY_ + distance_ * std::sin(pitch_);
     out[2] = pivotZ_ + distance_ * cp * std::cos(yaw_);
 }
 

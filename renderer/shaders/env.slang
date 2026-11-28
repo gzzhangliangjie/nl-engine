@@ -1,0 +1,512 @@
+// M-IBL1+效果对齐：官方 glTF-Sample-Renderer PMREM 全链 1:1 移植（2026-11-28）。
+// 参考：gtsr-ref/_ref_ibl_sampler.js（编排参数）+ _ref_ibl_filtering.frag（卷积
+// 公式）。cube 用 3×2 atlas 等价实现（每面 256²，atlas 1536×512）——face 映射
+// 为自洽成对函数（写入↔读取严格互逆），官方 GL face 约定不搬（其 y 翻转内嵌
+// 于其管线前端，效果无关）。
+//
+// 官方链（ibl_sampler.js 实锤参数）：
+//   1. panorama→cube 256²/面（bilinear）→ generateMipmap（box 降采样全链）
+//   2. GGX PMREM：目标 mip l=0..5，roughness=l/(mipCount-1)=l/4；N=1024
+//      Hammersley；样本 lod = 0.5·log2(6·W²/(N·pdf))（computeLod，W=256，
+//      pdf=GGX D(alpha)/4 含 Jacobian）；归一 = Σ(L·NdotL)/ΣNdotL；
+//      roughness==0 → lod=u_lodBias(0)（官方防 mip0 过糊特判）
+//   3. Lambertian：目标 256²/面单 mip；N=2048 cosine 采样；样本 lod=computeLod
+//      （防火萤，官方注释）；Σcolor/N（cosine 加权与 pdf 约分抵消，官方同式）
+//   4. BRDF LUT：1024²，N=512（官方 JS u_sampleCount=512，公式已对齐）
+//   5. 运行时（ibl.glsl）：specular lod = roughness·(mipCount-1) = roughness·4；
+//      diffuse 直接采 lambertian mip0
+// mipCount=5：ibl_sampler.js `mipmapLevels = log2(256)+1-4 = 5`，官方
+// `environment.mipCount` 即此值，采样端 u_MipCount-1=4。
+//
+// 四 compute 入口（per-entry 死剥离，t1/t5 先例；t0 双声明同现有文件结构）：
+//   csPanoramaToCube  equirect(bilinear) → atlas mip0（6 面，tid→face 映射）
+//   csCubeDownsample  atlas mip l-1 --box 2×2(SRV Load)--> mip l（generateMipmap 等价）
+//   csIblPrefilterGgx atlas(全链 SRV) → ggxAtlas mip l（官方卷积全式）
+//   csIblLambertian   atlas → lambertAtlas mip0（官方 cosine N=2048）
+//   csIblBrdfLut      保留（公式已抄官方，N 改 512）
+// Registers（§2.5 SPIR-V 平移 b→256）：
+//   csPanoramaToCube: t0 equirect s0 b0 u0 atlasMip0
+//   csCubeDownsample: t0 atlas b0 u0 atlasMipL
+//   csIblPrefilterGgx: t0 atlas s0 b0 u0 ggxAtlasMipL
+//   csIblLambertian:  t0 atlas s0 b0 u0 lambertAtlasMip0
+//   csIblBrdfLut:     b0 u0
+//   vsEnvBg/psEnvBg:  b2 t0 equirect s0（不变）
+
+#include "gbuffer_common.slangh"
+
+// ---- 资源声明（文件级；per-entry 死剥离）----
+
+// csPanoramaToCube：equirect 源（bilinear，官方 texture(u_panorama) 同口径）
+Texture2D<float4>     g_panSource  : register(t0);
+// 其余 compute：atlas 源（GGX/Lambertian 卷积 + downsample 读）
+Texture2D<float4>     g_cubeSource : register(t0);
+// psEnvBg：equirect 背景（不变）
+Texture2D<float4>     g_bgEquirect : register(t0);
+
+SamplerState          g_panSampler : register(s0);
+SamplerState          g_cubeSampler : register(s0);
+SamplerState          g_bgSampler : register(s0);
+
+RWTexture2D<float4>   g_panTarget  : register(u0);   // csPanoramaToCube：atlas mip0
+RWTexture2D<float4>   g_dsTarget   : register(u0);   // csCubeDownsample：atlas mip l
+RWTexture2D<float4>   g_ggxTarget  : register(u0);   // csIblPrefilterGgx：ggx atlas mip l
+RWTexture2D<float4>   g_lamTarget  : register(u0);   // csIblLambertian：lambert atlas mip0
+RWTexture2D<float2>   g_lutTarget : register(u0);    // csIblBrdfLut
+                                                    //（2026-11-27 实锤：u1 版 DXIL
+                                                    // createHandle index=1 与 NVRHI
+                                                    // DX12 descriptor table 错位，
+                                                    // dispatch 静默不写；u0 与 pf 同构）
+
+// ---- 公共常量 ----
+
+static const float kPiEnv = 3.1415926535897932384626433832795f;
+// atlas 布局：3×2 面，每面 kCubeFace²（官方 textureSize=256）
+static const float kCubeFaceF = 256.0f;
+static const uint  kCubeFace  = 256u;
+
+// ---- cube-atlas 成对映射（自洽：写入↔读取严格互逆；+Y up 与 equirect 一致）----
+// face 布局：face i → 列 i%3、行 i/3。
+//   写 atlasToDir(face, u, v∈[-1,1])：
+//     f0(+X) d=( 1, v,-u)  f1(-X) d=(-1, v, u)
+//     f2(+Y) d=( u, 1, v)  f3(-Y) d=( u,-1,-v)
+//     f4(+Z) d=( u, v, 1)  f5(-Z) d=(-u, v,-1)
+uint cubeFaceOf(float3 d)
+{
+    const float ax = abs(d.x), ay = abs(d.y), az = abs(d.z);
+    if (ax >= ay && ax >= az) return d.x > 0.0f ? 0u : 1u;
+    if (ay >= az)             return d.y > 0.0f ? 2u : 3u;
+    return d.z > 0.0f ? 4u : 5u;
+}
+
+// 读：方向 → atlas uv（SampleLevel 用；face 边缘 bilinear 跨面渗色 ≤0.5 texel，
+// 接受——若对拍暴露接缝再补 gutter）
+float2 dirToCubeAtlasUv(float3 d)
+{
+    const float ax = abs(d.x), ay = abs(d.y), az = abs(d.z);
+    float2 uv;
+    uint face;
+    if (ax >= ay && ax >= az) {
+        face = d.x > 0.0f ? 0u : 1u;
+        uv = (d.x > 0.0f) ? float2(-d.z, d.y) : float2(d.z, d.y);
+    } else if (ay >= az) {
+        face = d.y > 0.0f ? 2u : 3u;
+        uv = (d.y > 0.0f) ? float2(d.x, d.z) : float2(d.x, -d.z);
+    } else {
+        face = d.z > 0.0f ? 4u : 5u;
+        uv = (d.z > 0.0f) ? float2(d.x, d.y) : float2(-d.x, d.y);
+    }
+    const uint col = face % 3u, row = face / 3u;
+    return float2((float(col) + saturate(uv.x * 0.5f + 0.5f)) / 3.0f,
+                  (float(row) + saturate(uv.y * 0.5f + 0.5f)) / 2.0f);
+}
+
+// cube-atlas trilinear 采样——面内 clamped 手写双线性（硬件 cube 滤波等价）。
+// 2026-11-28 勘误：原 SampleLevel+atlas uv 在高 lod（face 缩到 1~4px）双线性
+// 跨 face 边界渗邻面内容——真实 cubemap 硬件滤波按方向跨面连续，而 atlas 的
+// 「邻面」是无关图块 → 球面块状伪影 + 天际白带硬边。官方 GL 链路 =
+// generateMipmap 每面独立 box（我们的 csCubeDownsample 已等价）+
+// textureLod(samplerCube) 硬件 bilinear（面内 4 tap、边缘面内 clamp）——
+// 本函数逐项等价实现，接缝行为与官方一致。
+float3 bilinearCubeMip(uint face, float2 uv01, uint mip)
+{
+    const uint fsize = kCubeFace >> mip;
+    const float2 px = uv01 * float(fsize) - 0.5f;
+    const int2 i0 = int2(floor(px));
+    const float2 t = px - float2(i0);
+    const int x0 = int((face % 3u) * fsize), y0 = int((face / 3u) * fsize);
+    const int xc = clamp(i0.x, 0, int(fsize) - 1);
+    const int yc = clamp(i0.y, 0, int(fsize) - 1);
+    const int xs = clamp(i0.x + 1, 0, int(fsize) - 1);
+    const int ys = clamp(i0.y + 1, 0, int(fsize) - 1);
+    const float3 c00 = g_cubeSource.Load(uint3(x0 + xc, y0 + yc, mip)).rgb;
+    const float3 c10 = g_cubeSource.Load(uint3(x0 + xs, y0 + yc, mip)).rgb;
+    const float3 c01 = g_cubeSource.Load(uint3(x0 + xc, y0 + ys, mip)).rgb;
+    const float3 c11 = g_cubeSource.Load(uint3(x0 + xs, y0 + ys, mip)).rgb;
+    return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
+}
+
+float3 sampleCubeAtlas(float3 dir, float lod)
+{
+    const float ax = abs(dir.x), ay = abs(dir.y), az = abs(dir.z);
+    float2 uv;
+    uint face;
+    // 官方硬件 cube sampler 同款透视除法（s_t/s_c, s_p/s_c）——2026-11-28 实锤：
+    // 此前 d.xy 直用缺主轴除法 → face 边缘采样错位 → IBL 全链系统性偏差。
+    if (ax >= ay && ax >= az) {
+        face = dir.x > 0.0f ? 0u : 1u;
+        uv = (dir.x > 0.0f) ? float2(-dir.z, dir.y) : float2(dir.z, dir.y);
+        uv /= dir.x;
+    } else if (ay >= az) {
+        face = dir.y > 0.0f ? 2u : 3u;
+        uv = (dir.y > 0.0f) ? float2(dir.x, dir.z) : float2(dir.x, -dir.z);
+        uv /= dir.y;
+    } else {
+        face = dir.z > 0.0f ? 4u : 5u;
+        uv = (dir.z > 0.0f) ? float2(dir.x, dir.y) : float2(-dir.x, dir.y);
+        uv /= dir.z;
+    }
+    const float2 uv01 = saturate(uv * 0.5f + 0.5f);
+    const float lodC = clamp(lod, 0.0f, 8.0f);
+    const float lf = floor(lodC);
+    const uint l0 = uint(lf);
+    const float3 c0 = bilinearCubeMip(face, uv01, l0);
+    const float3 c1 = bilinearCubeMip(face, uv01, min(l0 + 1u, 8u));
+    return lerp(c0, c1, lodC - lf);
+}
+
+// ---- equirect 采样（panorama 源 + 背景；水平环绕 + 极区 clamp）----
+// atan2(0,0)=NaN 防御（2026-11-28 model.slang 黑散点同款根因）。
+float3 sampleEquirect(Texture2D<float4> tex, SamplerState smp, float3 dir)
+{
+    const float z = (abs(dir.x) < 1e-9f && abs(dir.z) < 1e-9f) ? 1e-8f : dir.z;
+    // u：官方 dirToUV 同式 atan2(dir.z, dir.x)——2026-11-28 实锤修复：此前
+    // atan2(dir.x, z) 参数序反 = 全环境水平镜像（高光/背景/镜面反射内容全
+    // 左右颠倒，官方楼左我方楼右；三证据闭环见当班会话）。v 保持我方上传
+    // 朝向口径（bg 直立实证，官方 GL 上传翻转对冲，不等价改写）。
+    const float2 uv = float2(
+        atan2(z, dir.x) / (2.0f * kPiEnv) + 0.5f,
+        0.5f - asin(clamp(dir.y, -1.0f, 1.0f)) / kPiEnv);
+    return tex.SampleLevel(smp, uv, 0.0f).rgb;
+}
+
+// ---- Hammersley（官方 radicalInverse_VdC 逐位照抄；替代旧 pcg 随机序列）----
+float radicalInverseVdC(uint bits)
+{
+    bits = (bits << 16u) | (bits >> 16u);
+    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+    bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+    bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+    return float(bits) * 2.3283064365386963e-10f;
+}
+float2 hammersley2d(uint i, uint n)
+{
+    return float2(float(i) / float(n), radicalInverseVdC(i));
+}
+
+// ---- 官方 TBN（ibl_filtering.frag generateTBN：bitangent=+Y，极区换 ±Z）----
+void generateTBN(float3 n, out float3 tangent, out float3 bitangent)
+{
+    bitangent = float3(0.0f, 1.0f, 0.0f);
+    const float ndotUp = dot(n, float3(0.0f, 1.0f, 0.0f));
+    if (1.0f - abs(ndotUp) <= 1e-7f)
+        bitangent = (ndotUp > 0.0f) ? float3(0.0f, 0.0f, 1.0f) : float3(0.0f, 0.0f, -1.0f);
+    tangent = normalize(cross(bitangent, n));
+    bitangent = cross(n, tangent);
+}
+
+// ---- csPanoramaToCube ----
+// equirect → atlas mip0。官方 panorama_to_cubemap.frag：bilinear texture(u_panorama)
+// （MIRRORED_REPEAT wrap 官方；我们 sampleEquirect 手动环绕等价）。
+
+cbuffer PanCB : register(b0)
+{
+    float2 g_panSize;      // atlas mip0 尺寸（1536×512，float 载体）
+    float  g_panSpare1;
+    float  g_panSpare2;
+}
+
+[numthreads(8, 8, 1)]
+void csPanoramaToCube(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 size = uint2(g_panSize.xy);
+    if (tid.x >= size.x || tid.y >= size.y) return;
+
+    const uint face = tid.x / kCubeFace + 3u * (tid.y / kCubeFace);
+    const float2 fc = (float2(tid.x % kCubeFace, tid.y % kCubeFace) + 0.5f) / kCubeFaceF;
+    const float2 uvc = fc * 2.0f - 1.0f;
+    float3 d;
+    if      (face == 0u) d = float3( 1.0f, uvc.y, -uvc.x);
+    else if (face == 1u) d = float3(-1.0f, uvc.y,  uvc.x);
+    else if (face == 2u) d = float3(uvc.x,  1.0f,  uvc.y);
+    else if (face == 3u) d = float3(uvc.x, -1.0f, -uvc.y);
+    else if (face == 4u) d = float3(uvc.x, uvc.y,  1.0f);
+    else                 d = float3(-uvc.x, uvc.y, -1.0f);
+
+    g_panTarget[tid.xy] = float4(sampleEquirect(g_panSource, g_panSampler, normalize(d)), 1.0f);
+}
+
+// ---- csCubeDownsample ----
+// atlas mip l-1 → mip l，box 2×2（GL generateMipmap 等价）。SRV Load 带 mip 读
+// （UAV load 16F 有 TypedUAVLoad feature 风险——SRV load 任意格式安全）。
+// 256=2^8 块结构保证 2fx+1 不越 face 边界（无 clamp）。
+
+cbuffer DsCB : register(b0)
+{
+    float2 g_dsSize;       // 目标 mip 尺寸（float 载体）
+    float  g_dsSrcMip;     // 源 mip（l-1）
+    float  g_dsSpare;
+}
+
+[numthreads(8, 8, 1)]
+void csCubeDownsample(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 size = uint2(g_dsSize.xy);
+    if (tid.x >= size.x || tid.y >= size.y) return;
+
+    const uint fl = kCubeFace >> uint(g_dsSrcMip + 1.0f);   // 目标级 face 尺寸
+    const uint face = tid.x / fl + 3u * (tid.y / fl);
+    const uint fx = tid.x % fl, fy = tid.y % fl;
+    const uint fls = fl * 2u;                               // 源 face 尺寸
+    const uint sx = (face % 3u) * fls + 2u * fx;
+    const uint sy = (face / 3u) * fls + 2u * fy;
+    const uint mip = uint(g_dsSrcMip);
+
+    float3 sum = float3(0.0f, 0.0f, 0.0f);
+    sum += g_cubeSource.Load(uint3(sx,       sy,       mip)).rgb;
+    sum += g_cubeSource.Load(uint3(sx + 1u,  sy,       mip)).rgb;
+    sum += g_cubeSource.Load(uint3(sx,       sy + 1u,  mip)).rgb;
+    sum += g_cubeSource.Load(uint3(sx + 1u,  sy + 1u,  mip)).rgb;
+    g_dsTarget[tid.xy] = float4(sum * 0.25f, 1.0f);
+}
+
+// ---- csIblPrefilterGgx ----
+// 官方 filterColor GGX 分支逐行（ibl_filtering.frag L283-345）：
+//   pdf = D_GGX(cosTheta, alpha)/4（alpha=roughness²，官方 Jacobian 约定）
+//   lod = 0.5·log2(6·W²/(N·pdf))（computeLod，W=官方 textureSize=256）
+//   roughness==0 → lod=u_lodBias（官方 L323-327 特判）
+//   color += sample·NdotL；weight += NdotL；color/=weight（官方归一口径，
+//   旧实现 Σ/N 是错的——weight 归一才是官方）
+
+cbuffer PrefilterCB : register(b0)
+{
+    // volatile 16B：float2 尺寸 + roughness + samples（2026-11-27 口径：
+    // CPU float 写入，uint2 声明位模式错位坑已勘误）
+    float2 g_pfSize;       // 目标 mip 尺寸（float 载体）
+    float  g_pfRoughness;  // 本 mip roughness（l/4，官方 cubeMapToGGX）
+    float  g_pfSamples;    // N（官方 ggxSampleCount=1024）
+}
+
+// 官方 D_GGX（ibl_filtering.frag L124-128；第二参为 alpha）
+float dGgxOfficial(float ndh, float alpha)
+{
+    const float a = ndh * alpha;
+    const float k = alpha / (1.0f - ndh * ndh + a * a);
+    return k * k * (1.0f / kPiEnv);
+}
+
+// 官方 computeLod（L277）
+float computeLodOfficial(float pdf, float width, float sampleCount)
+{
+    return 0.5f * log2(6.0f * width * width / (sampleCount * pdf));
+}
+
+[numthreads(8, 8, 1)]
+void csIblPrefilterGgx(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 size = uint2(g_pfSize.xy);
+    if (tid.x >= size.x || tid.y >= size.y) return;
+
+    // texel → face → 方向（写入映射与 dirToCubeAtlasUv 互逆）。
+    // 2026-11-28 破案：mip l 的 face 尺寸 = 256>>l（atlas 768>>l×512>>l），
+    // 固定 256 让 mip1..5 的 face/uv 全歪 → roughness>0 采样黑 → G 通道塌零
+    //（球心 (255,0,0) vs 官方 (164,53,60) 实锤）。faceL 从 CB 尺寸推导。
+    const uint faceL = uint(g_pfSize.x) / 3u;
+    const uint face = tid.x / faceL + 3u * (tid.y / faceL);
+    const float2 fc = (float2(tid.x % faceL, tid.y % faceL) + 0.5f) / float(faceL);
+    const float2 uvc = fc * 2.0f - 1.0f;
+    float3 n;
+    if      (face == 0u) n = float3( 1.0f, uvc.y, -uvc.x);
+    else if (face == 1u) n = float3(-1.0f, uvc.y,  uvc.x);
+    else if (face == 2u) n = float3(uvc.x,  1.0f,  uvc.y);
+    else if (face == 3u) n = float3(uvc.x, -1.0f, -uvc.y);
+    else if (face == 4u) n = float3(uvc.x, uvc.y,  1.0f);
+    else                 n = float3(-uvc.x, uvc.y, -1.0f);
+    n = normalize(n);
+
+    const float roughness = g_pfRoughness;
+    const float alpha = roughness * roughness;
+    const uint nSamples = uint(g_pfSamples);
+
+    float3 tangent, bitangent;
+    generateTBN(n, tangent, bitangent);
+
+    float3 color = float3(0.0f, 0.0f, 0.0f);
+    float weight = 0.0f;
+
+    for (uint i = 0; i < nSamples; ++i) {
+        const float2 xi = hammersley2d(i, nSamples);
+
+        // 官方 GGX(xi, roughness)（L135-156）
+        const float cosTheta = saturate(sqrt((1.0f - xi.y) / (1.0f + (alpha * alpha - 1.0f) * xi.y)));
+        const float sinTheta = sqrt(1.0f - cosTheta * cosTheta);
+        const float phi = 2.0f * kPiEnv * xi.x;
+        const float pdf = dGgxOfficial(cosTheta, alpha) / 4.0f;
+
+        // 官方 getImportanceSample 局部→世界（L242-249；slang 行主序陷阱——
+        // GLSL TBN*local 逐基展开，不用矩阵乘）
+        const float3 h = normalize(
+            tangent * (sinTheta * cos(phi)) +
+            bitangent * (sinTheta * sin(phi)) +
+            n * cosTheta);
+
+        // 官方 filterColor GGX 分支（L314-332）
+        float lod = computeLodOfficial(pdf, kCubeFaceF, float(nSamples));
+        const float3 v = n;
+        const float3 l = normalize(reflect(-v, h));
+        const float ndl = dot(n, l);
+        if (ndl > 0.0f) {
+            if (roughness == 0.0f)
+                lod = 0.0f;   // 官方 u_lodBias=0（防 roughness=0 lod 过高）
+            color += sampleCubeAtlas(l, lod) * ndl;
+            weight += ndl;
+        }
+    }
+
+    if (weight != 0.0f)
+        color /= weight;
+    else
+        color /= float(nSamples);
+    g_ggxTarget[tid.xy] = float4(color, 1.0f);
+}
+
+// ---- csIblLambertian ----
+// 官方 filterColor Lambertian 分支（L301-313）：cosine 采样 N=2048；
+// 样本 lod = computeLod(pdf)（防火萤官方注释）；Σcolor/N（cosine 加权与
+// pdf=cosθ/π 约分抵消，官方注释明示）。
+
+cbuffer LambertCB : register(b0)
+{
+    float2 g_lamSize;
+    float  g_lamSpare1;
+    float  g_lamSamples;   // N（官方 lambertianSampleCount=2048）
+}
+
+[numthreads(8, 8, 1)]
+void csIblLambertian(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 size = uint2(g_lamSize.xy);
+    if (tid.x >= size.x || tid.y >= size.y) return;
+
+    const uint face = tid.x / kCubeFace + 3u * (tid.y / kCubeFace);
+    const float2 fc = (float2(tid.x % kCubeFace, tid.y % kCubeFace) + 0.5f) / kCubeFaceF;
+    const float2 uvc = fc * 2.0f - 1.0f;
+    float3 n;
+    if      (face == 0u) n = float3( 1.0f, uvc.y, -uvc.x);
+    else if (face == 1u) n = float3(-1.0f, uvc.y,  uvc.x);
+    else if (face == 2u) n = float3(uvc.x,  1.0f,  uvc.y);
+    else if (face == 3u) n = float3(uvc.x, -1.0f, -uvc.y);
+    else if (face == 4u) n = float3(uvc.x, uvc.y,  1.0f);
+    else                 n = float3(-uvc.x, uvc.y, -1.0f);
+    n = normalize(n);
+
+    float3 tangent, bitangent;
+    generateTBN(n, tangent, bitangent);
+
+    float3 color = float3(0.0f, 0.0f, 0.0f);
+    const uint nSamples = uint(g_lamSamples);
+    for (uint i = 0; i < nSamples; ++i) {
+        const float2 xi = hammersley2d(i, nSamples);
+        // 官方 Lambertian(xi)（L200-213）：cosTheta=sqrt(1-xi.y)
+        const float cosTheta = sqrt(1.0f - xi.y);
+        const float sinTheta = sqrt(xi.y);
+        const float phi = 2.0f * kPiEnv * xi.x;
+        const float pdf = cosTheta / kPiEnv;
+        const float lod = computeLodOfficial(pdf, kCubeFaceF, float(nSamples));
+
+        const float3 h = normalize(
+            tangent * (sinTheta * cos(phi)) +
+            bitangent * (sinTheta * sin(phi)) +
+            n * cosTheta);
+        color += sampleCubeAtlas(h, lod);
+    }
+    g_lamTarget[tid.xy] = float4(color / float(nSamples), 1.0f);
+}
+
+// ---- csIblBrdfLut ----
+// 公式已抄官方（vSmithGGXCorrelated a2=rough⁴ + V_pdf + ×4/N）；采样序列换
+// Hammersley 对齐官方 getImportanceSample；N=512（官方 JS）。
+
+cbuffer LutCB : register(b0)
+{
+    float2 g_lutSize;      // 1024²（官方 lutResolution）
+    float  g_lutSamples;   // N=512
+    float  g_lutSpare;
+}
+
+// 官方 V_SmithGGXCorrelated（ibl_filtering.frag L349-354）
+float vSmithGGXCorrelated(float nov, float nol, float roughness)
+{
+    const float a2 = roughness * roughness * roughness * roughness;
+    const float ggxv = nol * sqrt(nov * nov * (1.0f - a2) + a2);
+    const float ggxl = nov * sqrt(nol * nol * (1.0f - a2) + a2);
+    return 0.5f / (ggxv + ggxl);
+}
+
+// 官方 LUT GGX 分支逐行（L364-425）：V_pdf = V·VdotH·NdotL/NdotH；
+// 输出 (4A,4B)/N（Jacobian 4 抽出）。
+float2 integrateBrdf(float ndv, float roughness, uint sampleIdx, uint nSamples)
+{
+    const float alpha = roughness * roughness;
+    const float3 v = float3(sqrt(1.0f - ndv * ndv), 0.0f, ndv);
+    const float3 n = float3(0.0f, 0.0f, 1.0f);
+
+    const float2 xi = hammersley2d(sampleIdx, nSamples);
+    const float cosTheta = saturate(sqrt((1.0f - xi.y) / (1.0f + (alpha * alpha - 1.0f) * xi.y)));
+    const float sinTheta = sqrt(1.0f - cosTheta * cosTheta);
+    const float phi = 2.0f * kPiEnv * xi.x;
+    const float3 h = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+    const float3 l = normalize(2.0f * dot(v, h) * h - v);
+
+    const float ndl = saturate(l.z);
+    const float ndh = saturate(h.z);
+    const float vdh = saturate(dot(v, h));
+    if (ndl <= 0.0f || ndh <= 0.0f) return float2(0.0f, 0.0f);
+    // ndh→0 时 vPdf→inf 防御（16F canonical 掩盖 / 32F 显式剪枝，官方
+    // HALF_FLOAT 写入自动 canonical 同效果；正常样本值域远小于 8）
+    const float vPdf = vSmithGGXCorrelated(ndv, ndl, roughness) * vdh * ndl / max(ndh, 1e-4f);
+    if (!(vPdf < 8.0f)) return float2(0.0f, 0.0f);
+    const float fc = (1.0f - vdh);
+    const float f5 = fc * fc * fc * fc * fc;
+    return float2((1.0f - f5) * vPdf, f5 * vPdf);
+}
+
+[numthreads(8, 8, 1)]
+void csIblBrdfLut(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 size = uint2(g_lutSize);
+    if (tid.x >= size.x || tid.y >= size.y) return;
+
+    const float2 uv = (float2(tid.xy) + 0.5f) / float2(size);
+    const float ndv = uv.x;
+    const float roughness = uv.y;
+    float2 sum = float2(0.0f, 0.0f);
+    const uint nSamples = uint(g_lutSamples);
+    for (uint i = 0; i < nSamples; ++i)
+        sum += integrateBrdf(ndv, roughness, i, nSamples);
+    // 官方：Jacobian 4 抽出循环外 → (4A, 4B)/N
+    g_lutTarget[tid.xy] = sum * 4.0f / float(nSamples);
+}
+
+// ---- vsEnvBg / psEnvBg（背景通道；骨架 = sky_bg.slang 全文复刻；不变）----
+
+cbuffer EnvBgCB : register(b2)
+{
+    float4x4 g_invVP;      // CPU invViewProj（Mesa 口径，skyBgCB 同源）
+    float4   g_eye;        // xyz
+    float4   g_sizeIntensity; // xy = viewport，z = 背景强度
+};
+
+struct EnvBgOut
+{
+    float4 position : SV_Position;
+};
+
+EnvBgOut vsEnvBg(uint vid : SV_VertexID)
+{
+    EnvBgOut o;
+    const float2 p = float2(float((vid << 1u) & 2u), float(vid & 2u));
+    o.position = float4(p * 2.0f - 1.0f, 0.0f, 1.0f);   // z=0.0：sky_bg 文件头同款勘误
+    return o;
+}
+
+float4 psEnvBg(EnvBgOut input) : SV_Target
+{
+    const float2 size = g_sizeIntensity.xy;
+    const uint2 pixel = uint2(input.position.xy);
+    const float3 wpFar = gbReconstructWorldPos(pixel, 1.0f, size, g_invVP);
+    const float3 vd = normalize(wpFar - g_eye.xyz);
+    const float3 env = sampleEquirect(g_bgEquirect, g_bgSampler, vd) * g_sizeIntensity.z;
+    // 显示变换与 model 链输出端一致（pow 1/2.2 直写 HDR 目标，tonemap 统一链）
+    return float4(pow(saturate(env), 1.0f / 2.2f), 1.0f);
+}

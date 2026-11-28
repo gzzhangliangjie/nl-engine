@@ -63,6 +63,13 @@ public:
     // init/initSkin 建 t5 绑定面时一次性建纹理）。
     virtual void setToonRampFile(const char* path) = 0;
 
+    // M-IBL0：--env HDR 环境光（create 之后调用——scene 已 init，此处直接
+    // 解码 HDR + 跑 prefilter/LUT compute + 建背景通道；失败仅记日志降级直光）。
+    virtual void setEnvFile(const char* path) = 0;
+
+    // M-IBL0 诊断：--dump-env（scene 无 env 时 Scene::dumpEnvDebug 内部自检不炸）。
+    virtual void dumpEnvDebug() {}
+
     // 真拆多资产（2026-11-23）：init 之前调用——Scene 只存资产列表，
     // initCull/initVisbuf(pulling)/initDag 按列表并列注册（见 renderer.hpp
     // NaniteAssetDesc 注释）。nullptr/count=0 = 清空，回单资产老路径。
