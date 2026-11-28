@@ -84,3 +84,12 @@
 - 判定 1 = **A**：S12 栈原地演进（时域 filter_temporal 形态不动；空间双边读时域输出+写回 history 并轨；luminance-delta 自适应历史；零新增全屏 RT）。
 - 判定 2 = **A**：四件套全做（查询点 jitter / cell 跨越终止门 t>√3·cellSize / luminance-delta 自适应 blend / active-cell list + DI/GI 入口分离）。
 - 判定 3 = **A**：新多物体 ECS 场景作定量验收尺（M12.1 单凸体教训直接回应）。
+
+## §4 GIV2a 收口固化（2026-11-28）
+
+- **验收口径变更**：cache-viz 像素阶梯（帧数阶梯出像素差）退役——首帧 blend amt=1 即冻结 + 四件套是收敛动力学优化（定点不变），原理性不分辨。GIV2a 验收 = readback 证据链（pollCacheEvidence staging 回读 count+lumDeltaMax，count==0 或 lumDeltaMax==0 → deviceError；giv2a 必有 `chain evidence activeCount=N` 锚、legacy 必无 M-GIV2a 输出）。后续「优化不改末态像素」类里程碑沿用此口径。
+- **互斥固化**：`--mode cache-viz` 与 `--scene` 互斥（M-E1b.0：给 --scene 强制 mode=Scene，probe_ 仅模型态为真）。cache-viz 验收场景一律 nmesh 模型态。
+- **nmesh 验收场景双前置**：① 伴生 `assets/models/<同名>.glb` 必须存在；② TLAS 必须有 lod fallback（`nanite-tools lod` 产 lod0.nmesh），否则 tlasReady_ 恒假、懒建分支静默不跑。
+- **glb 手写三坑**：accessor 必有 bufferView 键；bufferView.byteOffset 才是绝对偏移；--model 只收 assets/meshlets 裸 ASCII 名。
+- **traceCB 36 float（144B）**：volatile CB 每帧全量铁律——所有覆写点必须写满 144B，旧覆写点 128B 会静默读 0。
+- **基线树口径**：全量基线必须在本轨 exe 拍（w3/t3 8 张旧基线系 worldgen 树已丢失旧 exe 瞬时态，2026-11-28 重拍定基）。
