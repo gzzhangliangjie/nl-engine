@@ -17472,6 +17472,55 @@
      }
     }
    ]
+  },
+  {
+   "id": "giv-m2b",
+   "label": "GI-VOL M-GIV2b",
+   "name": "S12 时域降噪器接进城市 GI 链（判定 1=A sync-history 并轨 / 3=A ECS 场景链接；--gi/--city-filter/--filter-gi-dump，Q12-E 抖动接线）",
+   "date": "2026-11-28",
+   "summary": "GI-VOL 轨道第三步后半（M-GIV2b）：S12 spatiotemporal 降噪链复用进城市 GI 路径（runCityGi）。Phase 1（判定 1=A 并轨）：csFilterSyncHistory——spatial 输出写回 history + luminance-delta 自适应历史，零新增 RT（filterCB 48B 声明/64B 分配）；--filter-sync/--filter-lumdelta 链外旗标（parseArgs else-if 链 C1061 极限）。Phase 2（判定 3=A）：--gi 城市四连 place→trace→gather→filter→compose，城市成员句柄即城市纹理 → drawFilter*/drawGiDump 零改动复用；旗标缺省关 = 基线零漂。坑与修复：①CityGiPrevDelta 首帧契约（begin SRV + csPlace 后 UAV→SRV 收尾，probe 同款）；②城市 traceCB Q12-E 抖动字段硬编码 0 → trace 每帧确定性 → 时域累积恒等于直通（ON/OFF byte-identical 验收尺失效）→ tcb[18]=filterTemporal 门控 + tcb[19]=s12Frame_%64 接线（frame seed 锚）。定量（DX12 64 帧）：temporal hf 1.856→1.675 单调收敛；+spatial hf 0.9206 = off 基线 -41%；合成图口径 MAER 失真（4.78，GI ambient 占比小）→ Phase 3 GI 分量直出对拍（--filter-gi-dump 复用 drawGiDump，compose 分支保形）。验收 = run.bat verify（REF 无抖动确定性 / OFF temporal / ON temporal+spatial，check-s12-spatial onoffref 统计断言 + 负向控制 + selftest）。挂账：城市链无 velocity prepass（velocity 恒 0 → 固定机位验收，移动相机 ghost）。",
+   "acceptance": [
+    "city-smoke 双后端 rc=0 deviceErrors=0（--gi + filter 链不炸、缺省 run 无 jitter 锚 = 基线零漂）",
+    "city-filter-stats（run.bat verify）双后端全绿：ON!=OFF、hf(ON)<=0.90*hf(OFF)、MAE(ON,ref)<=MAER*MAE(OFF,ref)、edgeGradRatio>=0.30（糊平画面骗降噪硬断言）、负向控制拒绝、工具 selftest",
+    "收敛证据：64 帧窗口 temporal hf 单调收敛（1.856@8f→1.675@64f），+spatial 较 off 基线 hf -41%",
+    "保形：缺省（无旗标）城市 run 无 filter/jitter 锚；s12 系冻结基线零漂"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "city-smoke",
+     "name": "城市 GI filter 链 GPU 冒烟：--gi --city-filter --filter-sync 双后端",
+     "kind": "tool",
+     "note": "只断言退出码与 deviceErrors=0（Q11-1 统计口径，禁 bytes）。--filter-gi-dump 直出 GI 分量。jitter 锚 giv2b: city trace jitter enabled 必在（filter 态）；对照缺省 run 无该锚。",
+     "args": [
+      "--scene",
+      "{root}/example/cg2-m0/city.scene.engine",
+      "--gi",
+      "--city-filter",
+      "--filter-sync",
+      "--filter-gi-dump",
+      "--frames",
+      "16",
+      "--no-hud",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --scene example/cg2-m0/city.scene.engine --gi --city-filter --filter-sync --filter-gi-dump --frames 16 --no-hud",
+     "baselines": {}
+    },
+    {
+     "id": "city-filter-stats",
+     "name": "城市链时域+空间统计验收：双后端 REF/OFF/ON 三图 + 负向控制 + 工具 selftest",
+     "kind": "manual",
+     "note": "run.bat verify 每后端重拍 REF（--gi --filter-gi-dump，无 filter 无抖动确定性）/ OFF（--city-filter --filter-sync temporal+sync）/ ON（+--spatial）三张 GI 直出图，check-s12-spatial.py onoffref 统计断言（hf ratio/MAER/edgeGradRatio>=0.30 硬断言）；64 帧窗口（alpha=0.1 收敛需 >40 帧）。负向控制用 OFF 冒充 ON 必须被拒。",
+     "args": [],
+     "command": "example/giv-m2b/run.bat verify",
+     "script": "example/giv-m2b/run.bat verify"
+    }
+   ]
   }
  ]
 }

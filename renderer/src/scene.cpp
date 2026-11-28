@@ -6741,6 +6741,11 @@ bool Scene::ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_
         for (auto& s : filterSet_) s = nullptr;
         for (auto& s : filterSpatialSet_) s = nullptr;
         for (auto& s : filterSyncSet_) s = nullptr;
+        // GIV2b P3：giDumpSet_ 绑定城市帧尺寸纹理，同款防悬空（drawGiDump 内
+        // 按句柄失配重建，但显式清更直接）。
+        giDumpSet_ = nullptr;
+        giDumpSrc_ = nullptr;
+        giDumpHdr_ = nullptr;
         cityGiActive_ = false;
         cityGiFirstFrame_ = true;
     }
@@ -7089,6 +7094,35 @@ bool Scene::ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_
         }
     }
 
+    // ---- GIV2b Phase 3：GI 分量直出（--filter-gi-dump）城市惰建。probe 的
+    // initProbe 建 irradDump 三件套（shader/layout/PSO），城市模式未跑
+    // initProbe → 此处同款补齐。与 filterTemporal 块独立门控：REF 跑法 =
+    // --gi --filter-gi-dump（无 filter 链）。giDumpSet_ 在 drawGiDump 内按
+    // gatherLinear_/hdrSceneColor_ 句柄失配自动重建（成员即城市纹理，
+    // probe/city 每进程互斥无冲突）。
+    if (params.filterGiDump && gatherLinear_ && hdrSceneColor_) {
+        // drawGiDump 经 probeDevice_ 建绑定集（probe 模式专属成员，城市模式
+        // initProbe 未跑 → 此处补；两模式每进程互斥无冲突）。
+        probeDevice_ = device;
+        if (!loadCs("probe_atlas_dump.csirraddump", csIrradDump_))
+            return false;
+        if (!irradDumpLayout_) {
+            // initProbe 同款（t0 SRV 读 gatherLinear_ + u0 UAV 写 hdr，无 CB）。
+            nvrhi::BindingLayoutDesc iDesc;
+            iDesc.setVisibility(nvrhi::ShaderType::All)
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+            irradDumpLayout_ = device->createBindingLayout(iDesc);
+            if (!irradDumpLayout_) { outError = "city gi: irrad dump layout failed"; return false; }
+        }
+        if (!irradDumpPSO_) {
+            nvrhi::ComputePipelineDesc p;
+            p.setComputeShader(csIrradDump_).addBindingLayout(irradDumpLayout_);
+            irradDumpPSO_ = device->createComputePipeline(p);
+            if (!irradDumpPSO_) { outError = "city gi: irrad dump PSO failed"; return false; }
+        }
+    }
+
     cityGiW_ = vpW;
     cityGiH_ = vpH;
     cityGiActive_ = true;
@@ -7269,10 +7303,22 @@ bool Scene::runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
 
     // ---- (10) csGatherCompose：hdr RenderTarget（城市渲染刚写完）→ UAV RMW。
     cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
-    nvrhi::ComputeState pstate;
-    pstate.setPipeline(gatherComposePSO_).addBindingSet(gatherSet_[cityGiParity_]);
-    cmd->setComputeState(pstate);
-    cmd->dispatch((std::uint32_t(vpW) + 7u) / 8u, (std::uint32_t(vpH) + 7u) / 8u, 1u);
+    // GIV2b Phase 3：S12 M12.0 同款验收分支（默认关）——合成图对拍口径失真
+    //（城市合成图 GI ambient 占比小，MAE 比值放大失真）→ GI 分量直出对拍。
+    // 复用 probe 的 drawGiDump（城市模式成员 gatherLinear_ 即城市纹理，
+    // giDumpSet_ 按成员名重建，probe/city 每进程互斥无冲突）；缺省走 compose
+    // 块一字不动（T5 保形硬边界同 probe (2)）。
+    if (params.filterGiDump) {
+        std::string gdErr;
+        if (!drawGiDump(cmd, viewport, gdErr))
+            nl::core::log::deviceError("gi-dump(city)", gdErr);
+    } else
+    {
+        nvrhi::ComputeState pstate;
+        pstate.setPipeline(gatherComposePSO_).addBindingSet(gatherSet_[cityGiParity_]);
+        cmd->setComputeState(pstate);
+        cmd->dispatch((std::uint32_t(vpW) + 7u) / 8u, (std::uint32_t(vpH) + 7u) / 8u, 1u);
+    }
 
     cityGiParity_ ^= 1u;
     return true;

@@ -7566,6 +7566,9 @@ int runScene(const Options& o) {
             fp.filterSync         = o.filterSync;
             fp.filterLumSigma     = std::clamp(o.filterLumSigma, 0.0f, 8.0f);
         }
+        // GIV2b Phase 3：GI 分量直出对拍（S12 --filter-gi-dump 同款，城市链版）。
+        // 不依赖 --city-filter（REF 无抖动确定性直出也要走此旗标）。
+        if (o.filterGiDump) fp.filterGiDump = true;
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
         camera.eyePosition(eye3);
