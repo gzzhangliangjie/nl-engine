@@ -304,6 +304,9 @@ struct FrameParams {
     bool  filterReject        = false;  // 拒绝层（M12.2 已实现，--filter-reject 开启）
     float rejectThreshold     = 0.01f; // M12.2：拒绝阈值（写入 g_flags.w，0 = 层关）
     bool  filterGiDump        = false;  // S12 验收：把累积后的 gatherLinear_ 直出（绕开 compose）
+    // ---- GIV2b（M-GIV2 判定 1=A，2026-11-28 拍板落码）----
+    bool  filterSync          = false;  // history 并轨：空间输出写回 history[write]（csFilterSyncHistory）
+    float filterLumSigma      = 0.0f;   // luminance-delta 自适应历史 sigma（0=关；建议 0.5 起标定）
     // ---- M14C1（S14-C）：--mode probe-adaptive 探针自适应加密（Q-C1A/C2A/C3B
     // 拍板：均匀网格减半 + 每格位至多 1 个自适应探针写 atlas 预留区）。仅该模式
     // 消费；缺省 false = probe/filter/restir 路径零扰动（s10-*/s12-*/s14b-* 保形）。

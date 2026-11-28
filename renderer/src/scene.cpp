@@ -5646,6 +5646,9 @@ bool Scene::initProbe(nvrhi::IDevice* device, const char* shaderSuffix,
         !loadShader("filter_temporal.csfiltertemporal", nvrhi::ShaderType::Compute, csFilterTemporal_) ||
         // S12 M12.1：filter_spatial 单 compute 入口（Q12-C A，仅 filter 态 dispatch）。
         !loadShader("filter_spatial.csfilterspatial", nvrhi::ShaderType::Compute, csFilterSpatial_) ||
+        // GIV2b（判定 1=A）：csFilterSyncHistory——history 并轨 + lumDelta 自适应
+        //（仅 filterSync 开时 dispatch；加载本身零画面影响）。
+        !loadShader("filter_spatial.csfiltersynchistory", nvrhi::ShaderType::Compute, csFilterSyncHistory_) ||
         !loadShader("probe_viz.vsprobedots", nvrhi::ShaderType::Vertex, vsProbeDots_) ||
         !loadShader("probe_viz.psprobedots", nvrhi::ShaderType::Pixel, psProbeDots_))
         return false;
@@ -5947,6 +5950,23 @@ bool Scene::initProbe(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     if (!filterSpatialPSO_) { outError = "createComputePipeline failed for filter spatial"; return false; }
 
+    // ---- GIV2b（判定 1=A）：csFilterSyncHistory 布局（b0 filterCB_ + t2 SRV +
+    // u1 UAV；槽位避开 spatial 的 t0/u0，见 filter_spatial.slang 文件头）。
+    nvrhi::BindingLayoutDesc syDesc;
+    syDesc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1));
+    filterSyncLayout_ = device->createBindingLayout(syDesc);
+    if (!filterSyncLayout_) { outError = "createBindingLayout failed for filter sync"; return false; }
+
+    {
+        nvrhi::ComputePipelineDesc cpDesc;
+        cpDesc.setComputeShader(csFilterSyncHistory_).addBindingLayout(filterSyncLayout_);
+        filterSyncPSO_ = device->createComputePipeline(cpDesc);
+    }
+    if (!filterSyncPSO_) { outError = "createComputePipeline failed for filter sync"; return false; }
+
     nl::core::log::infoCh("scene", "probe scene ready (velocity prepass + 4-level cascade placement",
                         ", viz dots) | shader=", shaderSuffix);
     // S11 M11.0：世界缓存基建随 probe 链初始化（cache-viz 复用 probeDepth_ 反投影）。
@@ -6203,7 +6223,7 @@ bool Scene::ensureProbeTargets(nvrhi::IDevice* device, float viewportW, float vi
         // t0Parity_ 每帧在 drawFilterTemporal 末尾翻转。
         if (tlasReady_ && hdrSceneColor_ && history0_ && history1_ && velocity_ &&
             probeDepth_ && filterLayout_ && filterCB_ && gatherCB_ &&
-            filterSpatialLayout_) {
+            filterSpatialLayout_ && filterSyncLayout_) {
             nvrhi::BindingSetDesc fsDesc;
             fsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, filterCB_))
                   .addItem(nvrhi::BindingSetItem::Texture_SRV(0, velocity_))
@@ -6228,6 +6248,17 @@ bool Scene::ensureProbeTargets(nvrhi::IDevice* device, float viewportW, float vi
                   .addItem(nvrhi::BindingSetItem::Texture_UAV(0, gatherLinear_));
             filterSpatialSet_[spatialW] = device->createBindingSet(ssDesc, filterSpatialLayout_);
             if (!filterSpatialSet_[spatialW]) { outError = "createBindingSet failed for filter spatial"; return false; }
+            // GIV2b（判定 1=A）：sync set——t2 = gatherLinear_ SRV、u1 = history
+            // [1-parity] UAV（= 本帧 temporal write 侧；索引 syncW 与 spatial 的
+            // spatialW 同款，drawFilterSyncHistory 直接取 filterSyncSet_[t0Parity_]）。
+            const std::uint32_t syncW = 1u - parity;
+            nvrhi::BindingSetDesc sySetDesc;
+            sySetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, filterCB_))
+                     .addItem(nvrhi::BindingSetItem::Texture_SRV(2, gatherLinear_))
+                     .addItem(nvrhi::BindingSetItem::Texture_UAV(
+                         1, syncW == 0u ? history0_ : history1_));
+            filterSyncSet_[syncW] = device->createBindingSet(sySetDesc, filterSyncLayout_);
+            if (!filterSyncSet_[syncW]) { outError = "createBindingSet failed for filter sync"; return false; }
         }
     }
 
@@ -6691,7 +6722,7 @@ void Scene::drawProbeFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
 // 表）；视口变了整组帧尺寸资源释放重建（ensureProbeTargets 同款守卫）。
 // ============================================================================
 bool Scene::ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_t vpH,
-                         std::string& outError) {
+                         const FrameParams& params, std::string& outError) {
     if (cityGiActive_ && cityGiW_ == vpW && cityGiH_ == vpH) return true;
     if (!device) { outError = "city gi: device not captured"; return false; }
 
@@ -6705,6 +6736,11 @@ bool Scene::ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_
         for (auto& s : placeSet_) s = nullptr;
         for (auto& s : traceSet_) s = nullptr;
         for (auto& s : gatherSet_) s = nullptr;
+        // GIV2b Phase 2：filter 三组 set 绑定城市帧尺寸纹理，纹理重建必须同步
+        // 重绑（悬空句柄 = dispatch 挂）。PSO/layout/filterCB_ 不依赖视口，保留。
+        for (auto& s : filterSet_) s = nullptr;
+        for (auto& s : filterSpatialSet_) s = nullptr;
+        for (auto& s : filterSyncSet_) s = nullptr;
         cityGiActive_ = false;
         cityGiFirstFrame_ = true;
     }
@@ -6933,6 +6969,126 @@ bool Scene::ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_
         }
     }
 
+    // ---- GIV2b Phase 2：S12 filter 链资源（city 版）。城市模式下成员
+    // probeDepth_/gatherLinear_ 已是城市句柄（上方创建），三个 drawFilter*
+    // 函数按成员名取纹理，直接复用；此处只补城市缺的资源：shader/布局/PSO
+    // （initProbe 未跑）+ filterCB_（同左）+ 三组绑定集（绑定城市句柄）。
+    // history0_/1_ 与 velocity_ 是 T0 帧尺寸共享资源（ensureRtTargets 建），
+    // 两模式同源。缺省关（params.filterTemporal=false）= 整块不进 = 零新增资源。
+    // 旗标关→开跨帧切换：惰建 if-null 守卫，首开帧补齐即可（PSO/CB/layout 不随
+    // 旗标释放）。
+    if (params.filterTemporal && history0_ && history1_ && velocity_) {
+        if (!loadCs("filter_temporal.csfiltertemporal", csFilterTemporal_) ||
+            !loadCs("filter_spatial.csfilterspatial", csFilterSpatial_) ||
+            !loadCs("filter_spatial.csfiltersynchistory", csFilterSyncHistory_))
+            return false;
+
+        if (!filterLayout_) {
+            nvrhi::BindingLayoutDesc fDesc;
+            fDesc.setVisibility(nvrhi::ShaderType::All)
+                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+                .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1));
+            filterLayout_ = device->createBindingLayout(fDesc);
+            if (!filterLayout_) { outError = "city gi: filter layout failed"; return false; }
+        }
+        if (!filterSpatialLayout_) {
+            nvrhi::BindingLayoutDesc sDesc;
+            sDesc.setVisibility(nvrhi::ShaderType::All)
+                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+                .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+            filterSpatialLayout_ = device->createBindingLayout(sDesc);
+            if (!filterSpatialLayout_) { outError = "city gi: filter spatial layout failed"; return false; }
+        }
+        if (!filterSyncLayout_) {
+            nvrhi::BindingLayoutDesc syDesc;
+            syDesc.setVisibility(nvrhi::ShaderType::All)
+                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+                .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1));
+            filterSyncLayout_ = device->createBindingLayout(syDesc);
+            if (!filterSyncLayout_) { outError = "city gi: filter sync layout failed"; return false; }
+        }
+        if (!filterCB_) {
+            // initProbe 同款：FilterConstants 声明 48B，过量分配 64B（SSC §2.21）。
+            nvrhi::BufferDesc fcbDesc;
+            fcbDesc.byteSize = 64;
+            fcbDesc.isConstantBuffer = true;
+            fcbDesc.isVolatile = true;
+            fcbDesc.maxVersions = 16;
+            fcbDesc.debugName = "CityGiFilterConstants";
+            filterCB_ = device->createBuffer(fcbDesc);
+            if (!filterCB_) { outError = "city gi: filter CB failed"; return false; }
+        }
+        auto makeCityCsPso = [&](nvrhi::ShaderHandle shader, nvrhi::BindingLayoutHandle layout,
+                                 nvrhi::ComputePipelineHandle& out) -> bool {
+            if (out) return true;
+            nvrhi::ComputePipelineDesc cpDesc;
+            cpDesc.setComputeShader(shader).addBindingLayout(layout);
+            out = device->createComputePipeline(cpDesc);
+            return out != nullptr;
+        };
+        if (!makeCityCsPso(csFilterTemporal_, filterLayout_, filterPSO_) ||
+            !makeCityCsPso(csFilterSpatial_, filterSpatialLayout_, filterSpatialPSO_) ||
+            !makeCityCsPso(csFilterSyncHistory_, filterSyncLayout_, filterSyncPSO_)) {
+            outError = "city gi: filter PSO failed";
+            return false;
+        }
+
+        for (std::uint32_t parity = 0; parity < 2; ++parity) {
+            if (!filterSet_[parity]) {
+                // initProbe 同款（Q12-A）：t0 velocity + t1 history[read] + t2
+                // probeDepth_（城市句柄）+ u0 gatherLinear_ + u1 history[write]。
+                nvrhi::BindingSetDesc fsDesc;
+                fsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, filterCB_))
+                      .addItem(nvrhi::BindingSetItem::Texture_SRV(0, velocity_))
+                      .addItem(nvrhi::BindingSetItem::Texture_SRV(
+                          1, parity == 0 ? history0_ : history1_))
+                      .addItem(nvrhi::BindingSetItem::Texture_SRV(2, probeDepth_))
+                      .addItem(nvrhi::BindingSetItem::Texture_UAV(0, gatherLinear_))
+                      .addItem(nvrhi::BindingSetItem::Texture_UAV(
+                          1, parity == 0 ? history1_ : history0_));
+                filterSet_[parity] = device->createBindingSet(fsDesc, filterLayout_);
+                if (!filterSet_[parity]) { outError = "city gi: filter set failed"; return false; }
+            }
+            const std::uint32_t spatialW = 1u - parity;
+            if (!filterSpatialSet_[spatialW]) {
+                // t0 = temporal write 侧 + t1 = probeDepth_（城市句柄）+ b1 = 城市
+                // gatherCB_（深度选级阈值 = 城市尺度 {40,120,300}）。
+                nvrhi::BindingSetDesc ssDesc;
+                ssDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, filterCB_))
+                      .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, gatherCB_))
+                      .addItem(nvrhi::BindingSetItem::Texture_SRV(
+                          0, spatialW == 0u ? history0_ : history1_))
+                      .addItem(nvrhi::BindingSetItem::Texture_SRV(1, probeDepth_))
+                      .addItem(nvrhi::BindingSetItem::Texture_UAV(0, gatherLinear_));
+                filterSpatialSet_[spatialW] = device->createBindingSet(ssDesc, filterSpatialLayout_);
+                if (!filterSpatialSet_[spatialW]) { outError = "city gi: filter spatial set failed"; return false; }
+            }
+            if (!filterSyncSet_[spatialW]) {
+                nvrhi::BindingSetDesc sySetDesc;
+                sySetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, filterCB_))
+                         .addItem(nvrhi::BindingSetItem::Texture_SRV(2, gatherLinear_))
+                         .addItem(nvrhi::BindingSetItem::Texture_UAV(
+                             1, spatialW == 0u ? history0_ : history1_));
+                filterSyncSet_[spatialW] = device->createBindingSet(sySetDesc, filterSyncLayout_);
+                if (!filterSyncSet_[spatialW]) { outError = "city gi: filter sync set failed"; return false; }
+            }
+        }
+        if (!cityFilterLogged_) {
+            nl::core::log::infoCh("scene", "city-gi: s12 filter chain wired (temporal->"
+                                "spatial->sync, city probeDepth/gatherLinear, shared "
+                                "history0/1 + velocity; velocity=0 => static reproject)");
+            cityFilterLogged_ = true;
+        }
+    }
+
     cityGiW_ = vpW;
     cityGiH_ = vpH;
     cityGiActive_ = true;
@@ -6991,8 +7147,14 @@ bool Scene::runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
     cmd->writeBuffer(probeCB_, pcb, sizeof(pcb));
 
     // ---- (4) traceCB_ 全量覆写（144B = 36 floats，initProbe 同布局）：灯 =
-    // 城市天气太阳（weatherSunCol/weatherSunIntensity）；bounce/DIAG/抖动全 0；
+    // 城市天气太阳（weatherSunCol/weatherSunIntensity）；bounce/DIAG 全 0；
     // M-GIV2a [32..35] 终止门 = 0（旧语义，城市路径不启用缓存跨越终止）。
+    // GIV2b P2 复验修正：tcb[18]/[19] = Q12-E 抖动开关/帧号（probe 路径同款
+    // 口径：params.filterTemporal 门控 + s12Frame_ % 64 确定性帧号）。此前
+    // 硬编码全 0 → 城市 trace 每帧确定性相同 → 时域累积恒等于直通（ON/OFF
+    // 截图 byte 一致，--city-filter 验收尺失效）。缺省关 = 基线零漂（保形
+    // 硬边界同 probe：非 filter 态抖动分支整块不执行）。城市/probe 每进程
+    // 互斥，s12Frame_ 复用安全（16115 重置点同样互斥成立）。
     {
         float tcb[36] = {};
         tcb[0] = params.lightDir[0]; tcb[1] = params.lightDir[1]; tcb[2] = params.lightDir[2];
@@ -7008,7 +7170,16 @@ bool Scene::runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
         tcb[24] = params.weatherHorizon[0]; tcb[25] = params.weatherHorizon[1];
         tcb[26] = params.weatherHorizon[2];
         tcb[28] = params.weatherFogDensity; tcb[29] = params.weatherFogHeight;
+        tcb[18] = params.filterTemporal ? 1.0f : 0.0f;       // z = Q12-E 抖动（仅 filter 态）
+        tcb[19] = static_cast<float>(s12Frame_ % 64u);       // w = 确定性帧号
         cmd->writeBuffer(traceCB_, tcb, sizeof(tcb));
+        ++s12Frame_;
+        static bool cityJitterLogged = false;
+        if (!cityJitterLogged && tcb[18] > 0.5f) {
+            nl::core::log::infoCh("scene", "giv2b: city trace jitter enabled (frame seed=",
+                                  tcb[19], ", GIV2b P2, temporal convergence needed)");
+            cityJitterLogged = true;
+        }
     }
 
     // ---- (5) gatherCB_ 全量覆写（192B = 48 floats）：深度选级阈值城市尺度
@@ -7039,11 +7210,14 @@ bool Scene::runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
     cmd->writeBuffer(gatherCB_, gcb, sizeof(gcb));
 
     // ---- (6) 帧首状态声明（跨帧契约：上一帧末态；跨命令列表 tracking 必须每帧重建）。
+    // GIV2b P2 修正：prevDelta 契约对齐 probe 路径（帧首 SRV；csPlace 写 UAV 后
+    // 显式转回 SRV 收尾）。旧口径帧首声明 UAV 与创建态 SRV 首帧错位——DX12 调试层
+    // ECL 挂（CityGiPrevDelta barrier layout UAV vs expected SRV，--gi 一帧即现）。
     for (std::uint32_t level = 0; level < 4; ++level)
         cmd->beginTrackingTextureState(probeAtlas_[cityGiParity_][level], allSub,
                                        nvrhi::ResourceStates::ShaderResource);
     cmd->beginTrackingTextureState(probePrevDelta_, allSub,
-                                   nvrhi::ResourceStates::UnorderedAccess);
+                                   nvrhi::ResourceStates::ShaderResource);
     for (std::uint32_t level = 0; level < 4; ++level)
         cmd->beginTrackingTextureState(irradAtlas_[level], allSub,
                                        nvrhi::ResourceStates::ShaderResource);
@@ -7058,6 +7232,10 @@ bool Scene::runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
     cmd->setComputeState(cstate);
     cmd->dispatch((res + 7u) / 8u, (res + 7u) / 8u, 1u);
 
+    // GIV2b P2：prevDelta UAV→SRV 收尾（probe drawProbeGather 同款契约——
+    // 帧末 SRV = 下帧帧首声明，首帧创建态 SRV 也闭合）。
+    cmd->setTextureState(probePrevDelta_, allSub, nvrhi::ResourceStates::ShaderResource);
+
     // ---- (8) csTrace dispatch（10×10 八面体格：res*10 线程² × 4 级）。
     nvrhi::ComputeState tstate;
     tstate.setPipeline(tracePSO_).addBindingSet(traceSet_[cityGiParity_]);
@@ -7070,6 +7248,24 @@ bool Scene::runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
     gstate.setPipeline(gatherPSO_).addBindingSet(gatherSet_[cityGiParity_]);
     cmd->setComputeState(gstate);
     cmd->dispatch((std::uint32_t(vpW) + 7u) / 8u, (std::uint32_t(vpH) + 7u) / 8u, 1u);
+
+    // ---- (9.5) GIV2b Phase 2：S12 filter 链接进城市路径（判定 3=A）。插在
+    // csGather 与 csGatherCompose 之间（probe 链 1.5 节同款位置），三个 pass
+    // 复用 probe 的 drawFilter* 函数（城市模式下成员 probeDepth_/gatherLinear_
+    // 即城市句柄，函数按成员名取纹理）。旗标关（缺省）= 整块不进 = 基线零漂。
+    // 口径注意：城市链无 velocity prepass，velocity_ 恒 0（本函数 (2) 清零）→
+    // 时域重投影按静态画面处理；验收尺用固定机位（相机移动会 ghost，挂账）。
+    if (params.filterTemporal) {
+        std::string fErr;
+        if (!drawFilterTemporal(cmd, viewport, params, fErr))
+            nl::core::log::deviceError("filter-temporal(city)", fErr);
+        // spatial 恒 dispatch（shader 内 g_flags.z 门控 = 关时 pass-through），
+        // history ping-pong 末态逐帧连续（probe 链同款）。
+        if (!drawFilterSpatial(cmd, viewport, params, fErr))
+            nl::core::log::deviceError("filter-spatial(city)", fErr);
+        if (params.filterSync && !drawFilterSyncHistory(cmd, viewport, params, fErr))
+            nl::core::log::deviceError("filter-sync(city)", fErr);
+    }
 
     // ---- (10) csGatherCompose：hdr RenderTarget（城市渲染刚写完）→ UAV RMW。
     cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
@@ -7173,6 +7369,13 @@ bool Scene::drawProbeGather(nvrhi::ICommandList* cmd, const nvrhi::Viewport& vie
         // pass-through，M12.0 的 gatherLinear_ 末态逐值不变、验收尺子沿用。
         if (!drawFilterSpatial(cmd, viewport, params, fErr))
             nl::core::log::deviceError("filter-spatial", fErr);
+        // ---- (1.7) GIV2b（判定 1=A）：spatial 之后、compose 之前并轨——空间输出
+        // 写回 history[write] + lumDelta 自适应。params.filterSync 缺省关 = 一行
+        // 不执行（S12 基线零漂）；与 spatial 不同，本 pass 只在开时 dispatch。
+        if (params.filterSync) {
+            if (!drawFilterSyncHistory(cmd, viewport, params, fErr))
+                nl::core::log::deviceError("filter-sync", fErr);
+        }
     }
 
     // ---- (2) csGatherCompose：hdr RenderTarget（matResolve 刚写完）→ UAV RMW。
@@ -7509,6 +7712,11 @@ bool Scene::drawFilterTemporal(nvrhi::ICommandList* cmd, const nvrhi::Viewport& 
     const float rejThr = params.rejectThreshold < 0.0001f ? 0.0001f
                        : (params.rejectThreshold > 1.0f ? 1.0f : params.rejectThreshold);
     fcb[7] = params.filterReject ? rejThr : 0.0f;
+    // GIV2b（判定 1=A）：g_flags2 = [8..11]——x=并轨总开关 y=lumDelta sigma。
+    // FilterConstants 声明 32→48B 仍在 64B 分配内；缺省 0,0 = sync pass 不写
+    //（shader 侧 g_flags2.x<0.5 直接 return），S12 基线逐值零漂。
+    fcb[8] = params.filterSync ? 1.0f : 0.0f;
+    fcb[9] = params.filterLumSigma;
     cmd->writeBuffer(filterCB_, fcb, sizeof(fcb));
 
     // M-PERF1：csFilterTemporal pass 计时。
@@ -7575,6 +7783,47 @@ bool Scene::drawFilterSpatial(nvrhi::ICommandList* cmd, const nvrhi::Viewport& v
         nl::core::log::infoCh("scene", "s12: spatial bilateral active (5x5 joint "
                             "weights, Q12-C A temporal->spatial, zero new RT)");
         filterSpatialLogged_ = true;
+    }
+    return true;
+}
+
+// ---- GIV2b（M-GIV2 判定 1=A）：csFilterSyncHistory——空间输出写回 history 并轨
+// + luminance-delta 自适应历史。插在 csFilterSpatial 之后、csGatherCompose 之前；
+// 仅 params.filterSync 开时 dispatch（缺省关 = S12 基线零漂）。
+// 状态机：gatherLinear_ 此刻是 UAV 末态（spatial 刚写完）→ 本 pass 转 SRV 读、
+// 帧末还原 UAV（drawGiDump/compose 的 SRV 声明依赖）；history[write] 保持 UAV
+// （spatial 帧末已还原，本 pass 直接以 UAV 写，下一帧 temporal 的 beginTracking
+//  UnorderedAccess 声明正好闭合——M12.0 状态机不变）。
+bool Scene::drawFilterSyncHistory(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                                  const FrameParams& params, std::string& outError) {
+    (void)params;   // g_flags2 由 drawFilterTemporal 写入 filterCB_，本 pass 不重写 CB
+    if (!filterSyncPSO_ || !filterCB_ ||
+        !filterSyncSet_[0] || !filterSyncSet_[1] ||
+        !gatherLinear_ || !history0_ || !history1_) {
+        outError = "filter sync: set/pipeline/texture missing";
+        return false;
+    }
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    // 本帧 temporal write 侧 = history[t0Parity_]（temporal 末尾已翻转，与
+    // drawFilterSpatial 的 w 同款口径）；filterSyncSet_[w].u1 = 同一张纹理。
+    const std::uint32_t w = t0Parity_ & 1u;
+    // gatherLinear_：spatial 刚写完（UAV 末态）→ 转 SRV 读，dispatch 后还原
+    // UAV（compose/gi-dump 的消费态声明依赖，drawGiDump 帧末还原纪律同款）。
+    cmd->setTextureState(gatherLinear_, allSub, nvrhi::ResourceStates::ShaderResource);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(filterSyncPSO_).addBindingSet(filterSyncSet_[w]);
+        cmd->setComputeState(cstate);
+        const float vpW = viewport.maxX - viewport.minX;
+        const float vpH = viewport.maxY - viewport.minY;
+        cmd->dispatch((std::uint32_t(vpW) + 7u) / 8u, (std::uint32_t(vpH) + 7u) / 8u, 1u);
+    }
+    cmd->setTextureState(gatherLinear_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    if (!filterSyncLogged_) {
+        nl::core::log::infoCh("scene", "giv2b: filter sync-history active (spatial->history "
+                            "merge + lumDelta adaptive, judgment 1=A, zero new RT)");
+        filterSyncLogged_ = true;
     }
     return true;
 }
@@ -13361,7 +13610,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             std::string giErr;
             const std::uint32_t giW = static_cast<std::uint32_t>(viewport.maxX - viewport.minX);
             const std::uint32_t giH = static_cast<std::uint32_t>(viewport.maxY - viewport.minY);
-            if (!ensureCityGi(t0Device_, giW, giH, giErr)) {
+            if (!ensureCityGi(t0Device_, giW, giH, params, giErr)) {
                 nl::core::log::deviceError("city-gi", giErr);
                 cityGiFailed_ = true;   // 一次性报错，后续帧静默降级纯直光
             }
@@ -15825,6 +16074,13 @@ void Scene::shutdown() {
     csFilterSpatial_ = nullptr;
     filterSpatialLayout_ = nullptr;
     filterSpatialPSO_ = nullptr;
+    // GIV2b（判定 1=A）：sync 链句柄同批释放（Scene 新增 GPU 对象必进 shutdown
+    // 清单铁律——M12.2/M14C1 三犯教训，落码即登记）。
+    csFilterSyncHistory_ = nullptr;
+    filterSyncLayout_ = nullptr;
+    filterSyncSet_[0] = nullptr;
+    filterSyncSet_[1] = nullptr;
+    filterSyncPSO_ = nullptr;
     // M14B1（S14-B）：restir 链句柄同批释放（同上口径）。
     csRestirTemporal_ = nullptr;
     csRestirSpatial_ = nullptr;
@@ -15861,8 +16117,14 @@ void Scene::shutdown() {
     adaptiveSpawnPSO_ = nullptr;
     filterSpatialSet_[0] = nullptr;
     filterSpatialSet_[1] = nullptr;
+    filterSyncSet_[0] = nullptr;   // GIV2b：新 GPU 对象必进 shutdown（漏=VK 退出 139）
+    filterSyncSet_[1] = nullptr;
     filterHistoryCur_ = nullptr;
     filterSpatialLogged_ = false;
+    // GIV2b：sync set 同批置空（set 句柄随 device 存活期释放纪律）。
+    filterSyncSet_[0] = nullptr;
+    filterSyncSet_[1] = nullptr;
+    filterSyncLogged_ = false;
     temporalHistoryValid_ = false;
     filterLogged_ = false;
     s12Frame_ = 0;                 // S12 Q12-E：抖动序列重开，保证截图基线可复现

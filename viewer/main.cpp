@@ -529,6 +529,13 @@ struct Options {
     // S12 M12.2：拒绝层默认关（B1 维持不落盘）；阈值写入 g_flags.w，0 = 层关。
     bool  filterReject       = false;
     float rejectThreshold    = 0.01f;
+    // GIV2b（判定 1=A）：history 并轨 + lumDelta 自适应，默认关 = S12 基线零漂。
+    bool  filterSync         = false;
+    float filterLumSigma     = 0.0f;
+    // GIV2b Phase 2：城市链 S12 filter 验收尺（--gi 开城市链、--city-filter 开
+    // filter 链；时域/空间参数复用上方 S12 字段）。缺省全关 = 基线零漂。
+    bool  cityGi             = false;
+    bool  cityFilter         = false;
     // M-PERF1：per-pass GPU 计时（Q-P5，默认关 = 渲染路径零变化）。
     bool  passTiming         = false;
 };
@@ -785,6 +792,17 @@ Options parseArgs(int argc, char** argv) {
     }
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        // GIV2b（判定 1=A）：history 并轨 + lumDelta 自适应。不进下方 else-if 链：
+        // 该链已达 MSVC C1061 块嵌套极限（HEAD 184 分支恰过，链内加分支即挂），
+        // 故用链外前置 if+continue（普通 if 不占嵌套深度）。
+        if (a == "--filter-sync") { o.filterSync = true; continue; }
+        if (a == "--filter-lumdelta" && i + 1 < argc) {
+            o.filterLumSigma = static_cast<float>(std::atof(argv[++i]));
+            continue;
+        }
+        // GIV2b Phase 2：城市链 + 城市 filter 验收尺（同上，链外）。
+        if (a == "--gi") { o.cityGi = true; continue; }
+        if (a == "--city-filter") { o.cityFilter = true; continue; }
         if (a == "--selftest") o.selftest = true;
         else if (a == "--editor-bridge") o.editorBridge = true;   // M-E2：外置编辑器嵌入
         else if (a == "--editor-endpoint" && i + 1 < argc) o.editorEndpoint = argv[++i]; // M-E6
@@ -843,6 +861,7 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--filter-reject") o.filterReject = true;
         else if (a == "--reject-threshold" && i + 1 < argc)
             o.rejectThreshold = static_cast<float>(std::atof(argv[++i]));
+        // GIV2b：--filter-sync / --filter-lumdelta 已移到链外（C1061 极限，见 791 行注）。
         // M-PERF1（Q-P5）：per-pass GPU 计时 HUD + 日志锚（默认关）。
         else if (a == "--pass-timing") o.passTiming = true;
         // M-NL0：bloom post-chain 辉光（缺省关；参数 cvar/CLI 手调语义）。
@@ -4084,6 +4103,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     bool  filterSpatialLocal = o.filterSpatial;
     bool  filterRejectLocal = o.filterReject;
     float rejectThresholdLocal = o.rejectThreshold;
+    // GIV2b（判定 1=A）：并轨 + lumDelta 旗标直传（无 HUD 面板，验收卡用）。
+    bool  filterSyncLocal = o.filterSync;
+    float filterLumSigmaLocal = o.filterLumSigma;
 
     const auto st = nl::renderer::status();
     const auto& info = renderer->info();
@@ -4913,6 +4935,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.filterSpatial       = filterSpatialLocal;
         fp.filterReject        = filterRejectLocal;
         fp.rejectThreshold     = std::clamp(rejectThresholdLocal, 0.0001f, 1.0f);
+        // GIV2b（判定 1=A）：history 并轨 + lumDelta 自适应（缺省关 = S12 零漂）。
+        fp.filterSync          = filterSyncLocal;
+        fp.filterLumSigma      = std::clamp(filterLumSigmaLocal, 0.0f, 8.0f);
         fp.filterGiDump        = o.filterGiDump;
         // M-PERF1（Q-P5）：per-pass GPU 计时开关透传（Scene 侧单向锁存）。
         fp.passTiming          = o.passTiming;
@@ -7527,6 +7552,20 @@ int runScene(const Options& o) {
         fp.froxeShadow = o.froxeShadow;   // M-GIV1：键灯阴影注入（缺省 0）
         fp.wcGiv2a = o.wcGiv2a;           // M-GIV2a：世界缓存升级（缺省关）
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
+        // GIV2b Phase 2：--gi 城市链 + --city-filter S12 filter 验收尺（缺省全关
+        // = bytes 零漂）。时域/空间参数复用 S12 字段口径（clamp 同 runNormal）。
+        fp.cityGi = o.cityGi;
+        if (o.cityFilter) {
+            fp.filterTemporal     = true;
+            fp.temporalEnable     = o.temporalEnable;
+            fp.temporalAlpha      = std::clamp(o.temporalAlpha, 0.01f, 1.0f);
+            fp.temporalHistoryMax = std::clamp(o.temporalHistoryMax, 1, 256);
+            fp.filterSpatial      = o.filterSpatial;
+            fp.filterReject       = o.filterReject;
+            fp.rejectThreshold    = std::clamp(o.rejectThreshold, 0.0001f, 1.0f);
+            fp.filterSync         = o.filterSync;
+            fp.filterLumSigma     = std::clamp(o.filterLumSigma, 0.0f, 8.0f);
+        }
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
         camera.eyePosition(eye3);
@@ -7846,6 +7885,10 @@ void printUsage() {
               << "  viewer.exe --spatial                S12 M12.1: enable 5x5 joint bilateral spatial layer\n"
               << "  viewer.exe --filter-reject          S12 M12.2: enable history rejection layer (B1, no prev GBuffer)\n"
               << "  viewer.exe --reject-threshold <f>   reject depth/plane threshold (default 0.01)\n"
+              << "  viewer.exe --filter-sync            GIV2b: merge spatial output back into history (default off)\n"
+              << "  viewer.exe --filter-lumdelta <f>    GIV2b: luminance-delta adaptive history sigma (0=off)\n"
+              << "  viewer.exe --gi                     GIV2b P2: city GI chain in scene mode (default off)\n"
+              << "  viewer.exe --city-filter            GIV2b P2: S12 filter chain on city GI (needs --gi)\n"
               << "  viewer.exe --filter-gi-dump         S12 acceptance: dump accumulated GI component\n"
               << "  viewer.exe --pass-timing           PERF M-PERF1: per-pass GPU timing HUD rows\n"
               << "                                     + first-resolve log anchors (default off)\n"

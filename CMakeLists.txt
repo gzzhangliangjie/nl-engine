@@ -784,9 +784,11 @@ set(_ENTRIES_PROBE_ATLAS_DUMP "csIrradDump|csirraddump|compute")
 # S12 M12.0：filter_temporal.slang 单 compute 入口——GI 分量独立时域累积
 #（Q12-A 方案 A；纯纹理采样无 RayQuery → 不入 _SM66 白名单，默认 profile）。
 set(_ENTRIES_FILTER_TEMPORAL "csFilterTemporal|csfiltertemporal|compute")
-# S12 M12.1：filter_spatial.slang 单 compute 入口——5x5 联合双边（Q12-C A）
+# S12 M12.1：filter_spatial.slang 入口——5x5 联合双边（Q12-C A）
 #（纯纹理采样无 RayQuery → 不入 _SM66 白名单，默认 profile）。
-set(_ENTRIES_FILTER_SPATIAL "csFilterSpatial|csfilterspatial|compute")
+# GIV2b（M-GIV2 判定 1=A）：+csFilterSyncHistory——history 并轨 + lumDelta 自适应。
+set(_ENTRIES_FILTER_SPATIAL "csFilterSpatial|csfilterspatial|compute"
+                            "csFilterSyncHistory|csfiltersynchistory|compute")
 # M-WAT0（water 轨）：ssr.slang 五 compute 入口——SSR 本体（march + 深度/金字塔/
 # 场景色链/合成，详见 ssr.slang 文件头）。csSSR 用 NonUniformResourceIndex 选
 # MR 纹理槽（direct.slang 同款）→ 进 _SM66 白名单；其余纯纹理读默认 profile。

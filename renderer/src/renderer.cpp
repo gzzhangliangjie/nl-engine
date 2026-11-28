@@ -173,6 +173,9 @@ static const Artifact kArtifacts[] = {
     {"filter_temporal.csfiltertemporal", true}, {"filter_temporal.csfiltertemporal", false},
     // S12 M12.1：filter_spatial.slang 单 compute 入口（Q12-C A）× 双目标 = 2。
     {"filter_spatial.csfilterspatial", true}, {"filter_spatial.csfilterspatial", false},
+    // GIV2b（M-GIV2 判定 1=A）：filter_spatial.slang 第二入口——history 并轨 +
+    // lumDelta 自适应 × 双目标 = 2（2026-11-28 落码即登记，M15.0 漏登教训前置）。
+    {"filter_spatial.csfiltersynchistory", true}, {"filter_spatial.csfiltersynchistory", false},
     // S15 M15.0：vsm.slang 深度 pass 双入口 × 双目标 = 4（M15.1 补登——M15.0 落码
     // 时漏登记，selftest 只查列出项所以一直绿；M8.1/M7.1 同款教训两犯，补上）。
     {"vsm.vs", true}, {"vsm.vs", false},

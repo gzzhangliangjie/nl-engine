@@ -787,6 +787,11 @@ public:
     // 从 history[write] 只读邻域、写回 gatherLinear_（零新增 RT）。
     bool drawFilterSpatial(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
                            const FrameParams& params, std::string& outError);
+    // GIV2b（M-GIV2 判定 1=A，2026-11-28 拍板）：csFilterSyncHistory——空间输出
+    // 写回 history[write] 并轨 + luminance-delta 自适应历史。插在 spatial 之后、
+    // compose 之前；params.filterSync 缺省关 = 一行不执行（S12 基线零漂）。
+    bool drawFilterSyncHistory(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                               const FrameParams& params, std::string& outError);
 
     // ---- S11 M11.0（S11）：--mode cache-viz 世界缓存 flat hashmap ----
     // initCache = 缓冲（checksums/life/geo ×kCacheCapacity）+ 三 compute 管线；
@@ -1520,11 +1525,12 @@ private:
     bool                         cityGiActive_ = false;
     bool                         cityGiFailed_ = false;   // ensure 失败后不再试（一次性日志）
     bool                         cityGiFirstFrame_ = true;
+    bool                         cityFilterLogged_ = false;   // GIV2b Phase 2：filter 链接线一次性日志锚
     std::uint32_t                cityGiParity_ = 0;
     std::uint32_t                cityGiW_ = 0, cityGiH_ = 0;   // 视口守卫（变了重建）
     static constexpr std::uint32_t kCityGiBaseRes = 64;        // 0 级 cascade（城市尺度固定）
     bool ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_t vpH,
-                      std::string& outError);
+                      const FrameParams& params, std::string& outError);
     bool runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
                    const nvrhi::Viewport& viewport, std::string& outError);
     std::uint64_t                clusterBlasEstBytes_ = 0;       // AS 上界估算（NVRHI 不暴露真实尺寸）
@@ -1880,7 +1886,7 @@ private:
     // 复用 T0 history0_/1_ ping-pong（rgb 累积 GI / a 帧数）与 probe 链 velocity_；
     // gatherLinear_ 原地替换为累积结果，compose 完全不感知。
     nvrhi::ShaderHandle          csFilterTemporal_;          // filter_temporal.csfiltertemporal
-    nvrhi::BufferHandle          filterCB_;                  // volatile 64B（声明 32B，过量分配见 init）
+    nvrhi::BufferHandle          filterCB_;                  // volatile 64B（声明 48B，过量分配见 init）
     nvrhi::BindingLayoutHandle   filterLayout_;              // b0 + t0..t1 SRV + u0..u1 UAV
     nvrhi::BindingSetHandle      filterSet_[2];              // 每 t0Parity_ 一份（read/write 交换）
     nvrhi::ComputePipelineHandle filterPSO_;
@@ -1896,6 +1902,16 @@ private:
     nvrhi::ComputePipelineHandle filterSpatialPSO_;
     nvrhi::TextureHandle         filterHistoryCur_;         // 本帧 temporal write 侧
     bool                         filterSpatialLogged_ = false;
+
+    // ---- GIV2b（M-GIV2 判定 1=A，2026-11-28 拍板）：csFilterSyncHistory ----
+    // b0 = filterCB_（复用 48B 声明）、t2 = gatherLinear_ SRV、u1 = history[write]
+    // UAV（Load 自身 texel + 写 rgb/len，M12.0 原地读写同款先例）。set 索引 =
+    // 本帧 temporal write 侧（= spatial 同款 t0Parity_ 口径）。零新增 RT / CB。
+    nvrhi::ShaderHandle          csFilterSyncHistory_;      // filter_spatial.csfiltersynchistory
+    nvrhi::BindingLayoutHandle   filterSyncLayout_;
+    nvrhi::BindingSetHandle      filterSyncSet_[2];
+    nvrhi::ComputePipelineHandle filterSyncPSO_;
+    bool                         filterSyncLogged_ = false;
 
     // ---- M10.0：probe-place 资源（Q10-1/Q10-2 拍板 UE 口径）----
     // velocity prepass：独立小 pass（vsVelocity/psVelocity）自建 D32 深度
