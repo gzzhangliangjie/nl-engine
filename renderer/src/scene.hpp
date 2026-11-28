@@ -53,20 +53,27 @@ struct LightConstants {
     float lightColor[4];       // rgb = 颜色，a = 强度
     float cameraPos[4];        // xyz = 世界空间相机位置（FrameParams.eye）
     float baseColorFactor[4];  // glTF baseColorFactor
-    float mrFactor[4];         // x = metallicFactor，y = roughnessFactor，z = pbr-naive 对照开关
+    float mrFactor[4];         // x = metallicFactor，y = roughnessFactor，z = pbr-naive 对照开关，
+                               // w = REF-T10 transmissionFactor（薄壁透射，0=关保形）
     float toonParams[4];       // toon 穿插项追加（2026-11-22 全做）：x = 色阶软过渡半宽 e（[0,0.5)，0=硬阶梯保形）；
                                // M-ASG0：yzw = 暗部偏色 RGB（--toon-tint；白 = 恒等）
                                // direct.slang/material.slang 仍声明 80B 前缀（合法：声明范围 ≤ 缓冲即可）
     float toonP2[4];           // M-ASG0 追加：x = 偏色强度 0..1（0 = 恒等保形），y = ramp LUT 启用（>0.5），
                                // z = LUT 宽度（整数），w 预留
     float envP[4];             // M-IBL0 追加：x = IBL 环境启用（>0.5 开），y = 环境强度，
-                               // z = 曝光（1=恒等），w 预留。toon 先例同款尾部扩槽
-                               //（direct.slang/material.slang 前缀声明合法）
+                               // z = M-IBL1 起 = baseColor KHR_texture_transform UV scale
+                               //（原曝光槽恒 1 未消费；曝光 tonemap 固定 1），
+                               // w = M-IBL1 clearcoatTexture 遮罩启用（>0.5 采样 t9）。
+                               // toon 先例同款尾部扩槽（direct.slang/material.slang 前缀合法）
     float ccP[4];              // M-EXT0 追加：x = clearcoat 因子（0=关），y = ccRoughness，
                                // z = normalScale（0=无 normal 贴图关），w = normal UV scale。
                                // 128→144B（envP 先例同款尾部扩槽）
+    float sheenP[4];           // M-IBL1 追加：rgb = sheenColorFactor（0=无 sheen 层），
+                               // w = sheenRoughnessFactor。baseColorUVScale 复用 envP.z
+                               //（原曝光槽恒 1 未消费，M-IBL1 改用途；曝光 tonemap 固定 1）。
+                               // 144→160B（envP/ccP 先例同款尾部扩槽）
 };
-static_assert(sizeof(LightConstants) == 144, "cbuffer layout must match shader");
+static_assert(sizeof(LightConstants) == 160, "cbuffer layout must match shader");
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
 // visbuf_common.slangh——两处 static_assert 锁 32B，漂移编译期就爆）。
@@ -907,6 +914,10 @@ public:
   private:
     bool ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
                          std::string& outError);
+    // REF-T10：env 链就绪 / transmissionBg_ 懒建后，凭 batch.srv* 重建全部
+    // model 绑定集（t6/t7/t8 IBL + t9 cc + t10 透射背景）。init 期这两组纹理
+    // 尚为 null，先绑 dummy 让 NVRHI 通过，就绪后调本函数换真句柄。
+    void rebuildModelBindingSets(nvrhi::IDevice* device);
   public:
   private:
     bool ensureTlasProbe(nvrhi::ICommandList* cmd);
@@ -1186,12 +1197,18 @@ private:
         float                   ccRoughnessFactor = 0.0f;
         float                   normalScale = 0.0f;
         float                   normalUVScale = 1.0f;
+        float                   baseColorUVScale = 1.0f;   // M-IBL1：baseColor UV 平铺
+        float                   sheenColorFactor[3] = {0.f, 0.f, 0.f};  // M-IBL1
+        float                   sheenRoughnessFactor = 0.0f;
+        float                   transmissionFactor = 0.0f;  // REF-T10：KHR_materials_transmission
+        bool                    hasCcTex = false;   // M-IBL1：clearcoatTexture 遮罩启用
         // M-IBL0 修复：本批 SRV 句柄（initModel 跑在 setEnvFile 之前，绑定集
         // 里的 t6/t7 当时是 null——initEnvironment 建完 env 链后凭这些句柄
         // 重建绑定集，IBL 纹理才真正进采样器）。
         nvrhi::TextureHandle    srvBc;
         nvrhi::TextureHandle    srvMr;
         nvrhi::TextureHandle    srvNormal;
+        nvrhi::TextureHandle    srvCc;   // M-IBL1：clearcoatTexture 遮罩（t9）
     };
     std::vector<ModelPrimBatch> modelBatches_;
     std::uint32_t                 indexCount_ = 0;
@@ -1702,6 +1719,12 @@ private:
     // 渲到 hdrSceneColor_，经最小 tonemap 直通合成写 swapchain（Q-H3=UE：tonemap 前无 TSR 时
     // 即最终输出）。属性 GBuffer 不落盘（Q-H2，即取即算）。状态纪律见 §2.19。
     nvrhi::TextureHandle         hdrSceneColor_;   // R11G11B10_FLOAT 离屏 HDR 场景色
+    nvrhi::TextureHandle         transmissionBg_;  // REF-T10：不透明场景色副本（单 mip，透射采样）
+    // REF-T10：1x1 RGBA32F 占位。initModel 早于 ensureRtTargets（帧首懒建），
+    // 绑定集创建时 transmissionBg_ 尚不存在 → t10 绑 null 被 NVRHI 拒收
+    //（2026-11-28 实锤 createBindingSet failed for prim 0）。init 期绑它，
+    // ensureRtTargets 建真纹理后 rebuildModelBindingSets 换成真句柄。
+    nvrhi::TextureHandle         transmissionDummy_;
     nvrhi::FramebufferHandle     hdrColorFb_;      // 仅 hdrSceneColor_（blit 写点，无 depth）
     nvrhi::TextureHandle         velocity_;        // RG16_FLOAT 逐像素 motion vector
     nvrhi::TextureHandle         history0_;        // RGBA32_FLOAT ping-pong A（S12 起消费：rgb 累积 GI + a 帧数）

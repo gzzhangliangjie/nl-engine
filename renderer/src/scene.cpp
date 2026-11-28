@@ -193,6 +193,32 @@ constexpr std::uint32_t kIblLambertSamples = 2048;        // 官方 lambertianSa
 constexpr std::uint32_t kIblLutSamples = 512;             // 官方 LUT u_sampleCount=512
 } // namespace
 
+// REF-T10：env 链就绪 / transmissionBg_ 懒建后重建 model 绑定集。init 期
+// IBL 组与透射背景均为 null，先绑 dummy/thread-local 占位让 NVRHI 通过；
+// 这里凭 batch.srv* 换真句柄（M-IBL0 640 行段抽成函数，新增 t10 调用点共用）。
+void Scene::rebuildModelBindingSets(nvrhi::IDevice* device) {
+    if (modelBatches_.empty()) return;
+    nvrhi::ITexture* t10 = transmissionBg_ ? transmissionBg_.Get() : transmissionDummy_.Get();
+    for (ModelPrimBatch& b : modelBatches_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, b.srvBc))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(1, b.srvMr))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, b.srvNormal))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(9, b.srvCc))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(10, t10))
+          .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
+          .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, b.lightConstants));
+        nvrhi::BindingSetHandle ns = device->createBindingSet(sd, bindingLayout_);
+        if (ns) b.set = ns;
+    }
+    bindingSet_ = modelBatches_[0].set;   // 930 惯例：fields 指向 prim 0
+}
+
 bool Scene::ensureEnvResources(nvrhi::IDevice* device, std::string& outError) {
     if (envReady_) return true;
 
@@ -641,24 +667,9 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
     // 创建时 envGgxAtlas_/brdfLut_ 还是 null 句柄，绑进去的 IBL 纹理采样恒 0
     //（模型探针下冠纯黑、整球只剩直射光的根因；envBg 正常因其绑定集在
     // initEnvironment 内部创建）。env 链就绪后凭 batch.srv* 重建全部绑定集。
-    if (!modelBatches_.empty()) {
-        for (ModelPrimBatch& b : modelBatches_) {
-            nvrhi::BindingSetDesc sd;
-            sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, b.srvBc))
-              .addItem(nvrhi::BindingSetItem::Texture_SRV(1, b.srvMr))
-              .addItem(nvrhi::BindingSetItem::Texture_SRV(2, b.srvNormal))
-              .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
-              .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
-              .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
-              .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
-              .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
-              .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
-              .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, b.lightConstants));
-            nvrhi::BindingSetHandle ns = device->createBindingSet(sd, bindingLayout_);
-            if (ns) b.set = ns;
-        }
-        bindingSet_ = modelBatches_[0].set;   // 930 惯例：fields 指向 prim 0
-    }
+    // REF-T10：t10 同步换真 transmissionBg_（此时仍为 null → helper 用 dummy；
+    // 首帧 ensureRtTargets 建真纹理后再重建一次，见该函数内调用点）。
+    rebuildModelBindingSets(device);
     nl::core::log::infoCh("scene", "env ready: ", hdrFile,
                         " | equirect ", kEnvEqW, "x", kEnvEqH,
                         " | cube-atlas ", kCubeAtlasW, "x", kCubeAtlasH,
@@ -987,9 +998,23 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     samplerDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Wrap);
     sampler_ = device->createSampler(samplerDesc);
     if (!sampler_) { outError = "createSampler failed"; return false; }
+    // REF-T10：t10 透射背景 1x1 占位（init 期 transmissionBg_ 懒建未就绪；
+    // NVRHI 拒收 null SRV 绑定，2026-11-28 createBindingSet failed 实锤）。
+    // RGBA32F 与真 transmissionBg_ 同格式，采样路径一致，init 期不会读
+    //（transmissionFactor=0 分支不进）；真纹理就绪后重建绑定集换句柄。
+    {
+        nvrhi::TextureDesc d;
+        d.width = 1; d.height = 1;
+        d.format = nvrhi::Format::RGBA32_FLOAT;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "TransmissionDummy1x1";
+        transmissionDummy_ = device->createTexture(d);
+        if (!transmissionDummy_) { outError = "createTexture failed for transmission dummy"; return false; }
+    }
     modelBatches_.clear();
     nvrhi::TextureHandle prim0BaseColor, prim0MR;
-    std::vector<nvrhi::TextureHandle> bcHandles, mrHandles, normalHandles;
+    std::vector<nvrhi::TextureHandle> bcHandles, mrHandles, normalHandles, ccHandles;
     for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
         const nl::core::PrimitiveMesh& prim = meshData.meshes[pi];
         const std::string suffix = std::to_string(pi);
@@ -1032,6 +1057,21 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
             ntDesc.mipLevels = prim.hasNormalTex ? mipChainCount(prim.normalWidth, prim.normalHeight) : 1u;   // 全链：极点缩小采样必须走 mip（同 bcDesc 注释）。
             normalHandle = device->createTexture(ntDesc);
             if (!normalHandle) { outError = "createTexture failed for normal " + suffix; return false; }
+        }
+        // M-IBL1：clearcoatTexture 遮罩（t9）。无贴图退 1×1 白兜底（=1，遮罩恒开），
+        // shader 按 g_envP.w<0.5 关分支零采样。
+        nvrhi::TextureHandle ccHandle;
+        {
+            nvrhi::TextureDesc ccDesc;
+            ccDesc.width = prim.hasCcTex ? prim.ccWidth : 1;
+            ccDesc.height = prim.hasCcTex ? prim.ccHeight : 1;
+            ccDesc.format = nvrhi::Format::RGBA8_UNORM;
+            ccDesc.debugName = (std::string(modelFile) + "CcMask" + suffix).c_str();
+            ccDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+            ccDesc.keepInitialState = true;
+            ccDesc.mipLevels = 1u;   // 遮罩线性采样，无需 mip 链
+            ccHandle = device->createTexture(ccDesc);
+            if (!ccHandle) { outError = "createTexture failed for cc mask " + suffix; return false; }
         }
         // pbr-direct：metallicRoughness 贴图（t1）。RGBA8_UNORM——MR 是线性数据
         // （G=roughness B=metallic，glTF 2.0 spec §3.9.3），千万别学 baseColor 上
@@ -1090,6 +1130,12 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
                 // M-IBL1：t8 irradiance（shadePbr env 分支引用；t8 在 toon
                 // 调用图是 toonRampScene——跨入口 dead-strip 互不见面）。
                 .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))
+                // M-IBL1：t9 clearcoatTexture 遮罩（psMain 调用图未用 t9，
+                // psScene 的 g_objAttrs 是另一条编译调用图——t1/t5 先例同款）。
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(9))
+                // REF-T10：t10 透射背景（psMain shadePbr 引用；psScene 的
+                // g_ltcLut 是另一条编译调用图——t1/t5/t8/t9 先例同款）。
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(10))
                 .addItem(nvrhi::BindingLayoutItem::Sampler(0))
                 .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
                 .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));
@@ -1104,6 +1150,11 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
                .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
                .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
                .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(9, ccHandle))
+               // REF-T10：init 期 transmissionBg_ 尚未懒建（ensureRtTargets
+               // 在首帧才跑），绑 1x1 dummy 让 createBindingSet 通过；真纹理
+               // 就绪后 rebuildModelBindingSets 换真句柄。
+               .addItem(nvrhi::BindingSetItem::Texture_SRV(10, transmissionDummy_))
                .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lcBuf));
@@ -1114,6 +1165,8 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         batch.srvBc = bcHandle;
         batch.srvMr = mrHandle;
         batch.srvNormal = normalHandle;
+        batch.srvCc = ccHandle;
+        batch.hasCcTex = prim.hasCcTex;
         batch.startIndex = primSpans[pi].firstIndex;
         batch.indexCount = primSpans[pi].indexCount;
         // M-IBL0：白模兜底（无 baseColor 贴图）时 factor 已烘进 1×1 贴图
@@ -1142,10 +1195,16 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         batch.ccRoughnessFactor = prim.ccRoughnessFactor;
         batch.normalScale = prim.hasNormalTex ? prim.normalScale : 0.0f;
         batch.normalUVScale = prim.normalUVScale;
+        batch.baseColorUVScale = prim.baseColorUVScale;
+        std::memcpy(batch.sheenColorFactor, prim.sheenColorFactor,
+                    sizeof(batch.sheenColorFactor));
+        batch.sheenRoughnessFactor = prim.sheenRoughnessFactor;
+        batch.transmissionFactor = prim.transmissionFactor;  // REF-T10
         modelBatches_.push_back(batch);
         bcHandles.push_back(bcHandle);
         mrHandles.push_back(mrHandle);
         normalHandles.push_back(normalHandle);
+        ccHandles.push_back(ccHandle);
         if (pi == 0) { prim0BaseColor = bcHandle; prim0MR = mrHandle; }
     }
     // 老 fields 指向 prim 0（既有消费者/日志语义不变）。
@@ -1255,6 +1314,20 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
                 const std::uint32_t mw = std::max(1u, ntW >> m);
                 upload->writeTexture(normalHandles[pi], 0, m, chain[m].data(),
                                      static_cast<size_t>(mw) * 4u);
+            }
+        }
+        // M-IBL1：clearcoatTexture 遮罩上传（线性数据，单 mip）。无贴图白兜底
+        // （R=255 → 遮罩恒 1，配合 g_envP.w=0 关分支）。
+        {
+            const std::uint8_t ccWhite[4] = {255u, 255u, 255u, 255u};
+            const std::uint8_t* ccData = prim.hasCcTex ? prim.ccRGBA.data() : ccWhite;
+            // writeTexture 第 5 参是 rowPitch（每行字节数），不是总字节数——
+            // 传总字节 1024×1024×4=4MB 会让 NVRHI 按 1024 行×4MB 算 staging
+            // → 越界 segfault（2026-11-28 实锤 rc=139，ToyCar ccTexture 专属）。
+            const size_t ccRowPitch = prim.hasCcTex
+                ? static_cast<size_t>(prim.ccWidth) * 4u : 4u;
+            if (ccData) {
+                upload->writeTexture(ccHandles[pi], 0, 0, ccData, ccRowPitch);
             }
         }
     }
@@ -4878,6 +4951,24 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         d.debugName = "HdrSceneColor";
         hdrSceneColor_ = device->createTexture(d);
         if (!hdrSceneColor_) { outError = "createTexture failed for hdrSceneColor"; return false; }
+    }
+    // REF-T10：透射背景副本（同格式同尺寸单 mip；copyTexture 从 hdrSceneColor_
+    // 拷不透明场景色，透射 prim 采样它得到 see-through）。与 waterBg_ 同款
+    // 「SceneWithoutTransmission」思路；仅 --model 带 transmission 材质时才填。
+    {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::RGBA32_FLOAT;
+        d.isUAV = true;   // copyTexture 目标需要 CopyDest 能力，isUAV 保险
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "TransmissionBg";
+        transmissionBg_ = device->createTexture(d);
+        if (!transmissionBg_) { outError = "createTexture failed for transmissionBg"; return false; }
+        // REF-T10：真纹理就绪 → 把 model 绑定集 t10 从 dummy 换真句柄
+        //（init/setEnvFile 期 transmissionBg_ 尚 null，只能先绑 dummy）。
+        // resize 整组重建时同样走到这里，句柄自动更新。
+        rebuildModelBindingSets(device);
     }
     {
         nvrhi::FramebufferDesc fb;
@@ -14933,6 +15024,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.mrFactor[0] = b.metallicFactor;
         lc.mrFactor[1] = b.roughnessFactor;
         lc.mrFactor[2] = params.options[0];
+        lc.mrFactor[3] = b.transmissionFactor;  // REF-T10：薄壁透射因子（0=关保形）
         lc.toonParams[0] = params.toonSoft;   // toon 软过渡半宽（psMain mode6 消费）
         // M-ASG0：暗部偏色 + ramp LUT（psMain mode6 消费；缺省 = 恒等保形）
         lc.toonParams[1] = params.toonTint[0];
@@ -14947,12 +15039,18 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // M-IBL0：IBL 环境开关/强度（shadePbr env 分支闸；off = 逐字节保形）。
         lc.envP[0] = envOn_ ? 1.0f : 0.0f;
         lc.envP[1] = envIntensity_;
-        lc.envP[2] = 1.0f;   // 曝光恒等（M-IBL1 拍板外部曝光控制）
+        lc.envP[2] = b.baseColorUVScale;  // M-IBL1：baseColor KHR_texture_transform UV 平铺
+        lc.envP[3] = b.hasCcTex ? 1.0f : 0.0f;  // M-IBL1：clearcoatTexture 遮罩启用
         // M-EXT0：清漆层/normal 参数（shadePbr 第二镜面瓣 + 扰动分支）。
         lc.ccP[0] = b.clearcoatFactor;
         lc.ccP[1] = b.ccRoughnessFactor;
         lc.ccP[2] = b.normalScale;
         lc.ccP[3] = b.normalUVScale;
+        // M-IBL1：sheen 因子（ToyCar Fabric 红绒布；0 = 无 sheen 保形）。
+        lc.sheenP[0] = b.sheenColorFactor[0];
+        lc.sheenP[1] = b.sheenColorFactor[1];
+        lc.sheenP[2] = b.sheenColorFactor[2];
+        lc.sheenP[3] = b.sheenRoughnessFactor;
         ++primIdx;
         cmd->writeBuffer(b.lightConstants, &lc, sizeof(lc));
     }
@@ -15027,22 +15125,44 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     // M7.2：每 prim 一批（共享 VB/IB，按 startIndex 区间画）；单 prim 资产 =
     // 1 批，与 M0.4 逐字节一致。本 NVRHI 无逐 draw setBindingSet，照 M-E1b
     // sceneBatch 先例每批重建 GraphicsState（含 addBindingSet）。
-    for (const ModelPrimBatch& b : modelBatches_) {
-        nvrhi::GraphicsState state;
-        state.setPipeline(pipeline)
-             .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
-             .addBindingSet(b.set)
-             .addVertexBuffer(nvrhi::VertexBufferBinding()
-                 .setBuffer(vertexBuffer_).setSlot(0).setOffset(0))
-             .setIndexBuffer(nvrhi::IndexBufferBinding()
-                 .setBuffer(indexBuffer_).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
-        state.viewport.addViewportAndScissorRect(viewport);
-        cmd->setGraphicsState(state);
-        nvrhi::DrawArguments args;
-        args.setVertexCount(b.indexCount)   // drawIndexed 复用 vertexCount 表示索引数
-            .setStartIndexLocation(b.startIndex);
-        noteDraw();  // M-TR0 K1: draw-call counter
-        cmd->drawIndexed(args);
+    // REF-T10：透射两趟绘制。官方 pass 顺序 = 不透明 → 场景色副本 → 透射物体采样副本。
+    // 无透射材质时 passTwo 恒 false，第一趟画全部 prim = 原逐字节行为（零回归）。
+    bool hasTransmission = false;
+    for (const ModelPrimBatch& b : modelBatches_)
+        if (b.transmissionFactor > 0.0f) { hasTransmission = true; break; }
+    for (int passTwo = 0; passTwo < (hasTransmission ? 2 : 1); ++passTwo) {
+        if (passTwo == 1) {
+            // 第一趟（不透明 + 天空）已写入 hdrSceneColor_ → copyTexture 到独立副本。
+            // 严格照 waterBg_ 状态切换口径：src 先 SRV / dst CopyDest，copy 后 dst SRV。
+            cmd->setTextureState(hdrSceneColor_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::ShaderResource);
+            cmd->setTextureState(transmissionBg_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::CopyDest);
+            cmd->copyTexture(transmissionBg_, nvrhi::TextureSlice(),
+                             hdrSceneColor_, nvrhi::TextureSlice());
+            cmd->setTextureState(transmissionBg_, nvrhi::TextureSubresourceSet(),
+                                 nvrhi::ResourceStates::ShaderResource);
+        }
+        for (const ModelPrimBatch& b : modelBatches_) {
+            // 第一趟跳透射 prim（它自己不能出现在被采样的背景里），第二趟只画透射。
+            const bool transmissive = b.transmissionFactor > 0.0f;
+            if (transmissive != (passTwo == 1)) continue;
+            nvrhi::GraphicsState state;
+            state.setPipeline(pipeline)
+                 .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
+                 .addBindingSet(b.set)
+                 .addVertexBuffer(nvrhi::VertexBufferBinding()
+                     .setBuffer(vertexBuffer_).setSlot(0).setOffset(0))
+                 .setIndexBuffer(nvrhi::IndexBufferBinding()
+                     .setBuffer(indexBuffer_).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+            state.viewport.addViewportAndScissorRect(viewport);
+            cmd->setGraphicsState(state);
+            nvrhi::DrawArguments args;
+            args.setVertexCount(b.indexCount)   // drawIndexed 复用 vertexCount 表示索引数
+                .setStartIndexLocation(b.startIndex);
+            noteDraw();  // M-TR0 K1: draw-call counter
+            cmd->drawIndexed(args);
+        }
     }
     // T0 T2：HDR 场景色 → swapchain 直通合成（per-prim 批次路径出口）。
     if (t0Active) {

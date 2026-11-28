@@ -170,11 +170,18 @@ Mat4 nodeLocalMatrix(const tinygltf::Node& node) {
         std::memcpy(rm.m, rot, sizeof(rot));
         r = matMultiply(r, rm);
     }
-    // S
+    // S：glTF 规范 M = T·R·S。r 此时已是 T·R，S 必须按"列"右乘——
+    // 每个基向量列 m[col*4+row] (row=0..2) 整体乘 s[col]（列主序）。
+    // 旧实现只乘对角线 m[0]/m[5]/m[10]：R=I 时碰巧正确；一旦有旋转，
+    // 旋转后 Y/Z 轴的 scale 全丢 → ToyCar 绕 X 90°+scale 1e-4 的节点被拉成
+    // 1×1×1 的巨片（车/布薄片根因，2026-11-28 实证 AABB 0.073×288×740）。
     if (node.scale.size() == 3) {
-        r.m[0] *= static_cast<float>(node.scale[0]);
-        r.m[5] *= static_cast<float>(node.scale[1]);
-        r.m[10] *= static_cast<float>(node.scale[2]);
+        const float s[3] = {static_cast<float>(node.scale[0]),
+                            static_cast<float>(node.scale[1]),
+                            static_cast<float>(node.scale[2])};
+        for (int col = 0; col < 3; ++col)
+            for (int row = 0; row < 3; ++row)
+                r.m[col * 4 + row] *= s[col];   // col=3（平移列）不能动
     }
     return r;
 }
@@ -236,6 +243,19 @@ bool extractBaseColor(const Model& model, int materialIndex,
     const int imageIndex = model.textures[texIndex].source;
     if (imageIndex < 0 || imageIndex >= static_cast<int>(model.images.size()))
         return true;
+    // M-IBL1：baseColorTexture 的 KHR_texture_transform.scale（ToyCar Fabric
+    // [3,3] 平铺）。此前只有 normal 解析 UV 缩放，底色糊成一片。offset/
+    // rotation 样本未用（玩具车 offset=[0,0]），不解析。
+    const auto& bcInfo = model.materials[materialIndex].pbrMetallicRoughness.baseColorTexture;
+    auto tit = bcInfo.extensions.find("KHR_texture_transform");
+    if (tit != bcInfo.extensions.end() && tit->second.Has("scale")) {
+        const auto& sv = tit->second.Get("scale");
+        if (sv.IsNumber()) {
+            prim.baseColorUVScale = static_cast<float>(sv.GetNumberAsDouble());
+        } else if (sv.IsArray() && sv.ArrayLen() > 0 && sv.Get(0).IsNumber()) {
+            prim.baseColorUVScale = static_cast<float>(sv.Get(0).GetNumberAsDouble());
+        }
+    }
     if (!toRGBA8(model.images[imageIndex], prim.baseColorRGBA, outError)) return false;
     prim.hasBaseColor = true;
     prim.texWidth = static_cast<std::uint32_t>(model.images[imageIndex].width);
@@ -335,6 +355,65 @@ bool extractClearcoat(const Model& model, int materialIndex,
         v.Get("clearcoatRoughnessFactor").IsNumber())
         prim.ccRoughnessFactor =
             static_cast<float>(v.Get("clearcoatRoughnessFactor").GetNumberAsDouble());
+    // M-IBL1：clearcoatTexture 遮罩（glTF spec：R 通道 × factor）。ToyCar 车漆
+    // 遮罩 53% 像素=0，缺它全车强制清漆 + ccRoughness=0 → 镜面瓣爆炸白化。
+    // tinygltf 老版本无强类型 clearcoatTexture，从 extensions Value 手取 index。
+    if (v.Has("clearcoatTexture") && v.Get("clearcoatTexture").IsObject()) {
+        const auto& ct = v.Get("clearcoatTexture");
+        if (ct.Has("index") && ct.Get("index").IsNumber()) {
+            const int texIndex = ct.Get("index").GetNumberAsInt();
+            if (texIndex >= 0 && texIndex < static_cast<int>(model.textures.size())) {
+                const int imageIndex = model.textures[texIndex].source;
+                if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) &&
+                    toRGBA8(model.images[imageIndex], prim.ccRGBA, outError)) {
+                    prim.hasCcTex = true;
+                    prim.ccWidth = static_cast<std::uint32_t>(model.images[imageIndex].width);
+                    prim.ccHeight = static_cast<std::uint32_t>(model.images[imageIndex].height);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// M-IBL1：KHR_materials_sheen 因子提取（spec 缺省 0/0 = 无 sheen 层；ToyCar
+// Fabric = sheenColor[1,0,0] + roughness 0.5）。tinygltf 老版本 Material 无
+// sheen 字段，仿 clearcoat 从 extensions["KHR_materials_sheen"] 手取 Value。
+// 样本 Fabric 无 sheenColorTexture/sheenRoughnessTexture，只需 factor。
+bool extractSheen(const Model& model, int materialIndex,
+                  PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_sheen");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("sheenRoughnessFactor") && v.Get("sheenRoughnessFactor").IsNumber())
+        prim.sheenRoughnessFactor =
+            static_cast<float>(v.Get("sheenRoughnessFactor").GetNumberAsDouble());
+    if (v.Has("sheenColorFactor") && v.Get("sheenColorFactor").IsArray()) {
+        const auto& c = v.Get("sheenColorFactor");
+        for (int i = 0; i < 3 && i < c.ArrayLen(); ++i)
+            if (c.Get(i).IsNumber())
+                prim.sheenColorFactor[i] = static_cast<float>(c.Get(i).GetNumberAsDouble());
+    }
+    return true;
+}
+
+// REF-T10：KHR_materials_transmission 因子提取（薄壁路径最小实现）。spec 缺省
+// 0；ToyCar Glass = 1。transmissionTexture / ior / thickness / attenuation 暂不
+// 支持（官方 ToyCar 只用 factor；transmissionTexture 挂 REF 轨后续）。
+bool extractTransmission(const Model& model, int materialIndex,
+                         PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_transmission");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("transmissionFactor") && v.Get("transmissionFactor").IsNumber())
+        prim.transmissionFactor =
+            static_cast<float>(v.Get("transmissionFactor").GetNumberAsDouble());
     return true;
 }
 
@@ -433,6 +512,8 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
             if (!extractMetallicRoughness(model, primGltf.material, prim, outError)) return false;
             if (!extractNormal(model, primGltf.material, prim, outError)) return false;
             if (!extractClearcoat(model, primGltf.material, prim, outError)) return false;
+            if (!extractSheen(model, primGltf.material, prim, outError)) return false;
+            if (!extractTransmission(model, primGltf.material, prim, outError)) return false;
             if (!extractOcclusion(model, primGltf.material, prim, outError)) return false;
             if (!extractEmissive(model, primGltf.material, prim, outError)) return false;
             out.meshes.push_back(std::move(prim));

@@ -55,6 +55,49 @@
 - `dxc -dumpbin` 反汇编输出空 → 死路，别恋战；编码探针直读更快。
 - CB 尺寸以 `dxc -dumpbin` 为准的老规矩仍然有效（小于声明 = 静默读 0）。
 
+## 一·补、第二轮 ToyCar.glb 对齐官方的新坑（2026-11-28）
+
+> 场景：ToyCar.glb（车漆 clearcoat + 红布 sheen + 车窗 transmission）对齐官方
+> glTF-Sample-Renderer（Wide_Street）。第一轮 IBL 烘焙链已修，本轮补材质扩展 gap。
+
+### 7. glTF 节点 TRS 组合：M = T·R·S，不能只把 scale 乘对角线
+- **坑**：mesh_io 原实现把 scale 只乘 `m[0]/m[5]/m[10]`（对角缩放），遇到
+  带 rotation 的节点就把旋转与缩放拆开算。ToyCar 三节点 `rotation=[0.707,0,0,0.707]`
+  + `scale=1e-4`，结果车与红布被拉成薄片，怎么调相机都不对。
+- **修法**：按规范先组旋转矩阵再逐列乘 scale（`M = T·R·S`），顶点烘变换后
+  几何恢复。
+- **教训**：几何形态不对先看节点矩阵组合顺序，别在 IBL/材质上调参数背锅。
+
+### 8. writeTexture 第 5 参是 rowPitch（每行字节数），不是总字节
+- **坑**：clearcoat 遮罩上传把 `ccWidth*ccHeight*4`（整张 4MB）传作 rowPitch，
+  NVRHI staging 按 1024 行×4MB 算 → 越界 segfault（viewer rc=139）。
+- **修法**：传单行字节 `prim.ccWidth*4u`，与既有 baseColor/MR 上传同款口径。
+- **教训**：`writeTexture(slice,mip,data,rowPitch)` 的 rowPitch 是 stride，
+  传总量会假装「每行 4MB」——图像类上传错参先看这里。
+
+### 9. 懒建纹理必须给 init 期绑定集留 dummy（transmissionBg_ 坑）
+- **坑**：t10 `transmissionBg_` 在 `ensureRtTargets`（首帧懒建）才创建，但
+  `Scene::init` 的 prim 绑定集更早创建 → t10 绑 null → NVRHI 拒收
+  `Null resource bindings are not allowed for textures` /
+  `createBindingSet failed for prim 0`（viewer rc=1 无图）。
+- **修法**：加 1×1 RGBA32F `transmissionDummy_`，init 期绑它；
+  `rebuildModelBindingSets()` helper 在两处换真句柄——`initEnvironment`（env 就绪，
+  M-IBL0 老坑同款）与 `ensureRtTargets`（transmissionBg_ 真纹理刚建 / resize 重建）。
+- **教训**：**凡懒建纹理进绑定集，init 期必须有同格式 dummy 占位**。NVRHI 对
+  null SRV 是硬拒收（不同于「采样恒 0」），这条和 M-IBL0 的 IBL 纹理坑同源。
+
+### 10. 蓝白车漆误判：先排除材质再锁定透射 gap
+- **过程**：diag1 证明 baseColor 正确（非贴图错）；关 clearcoat 探针蓝像素
+  18.4%→17.7%（非 clearcoat）；高分辨率 18.4%→15.8%（非 mip 平均化）。
+  最终锁定 transmission gap——车窗缺透射 pass，背景没透进来才显蓝白。
+- **教训**：「看起来像材质 bug」时先用诊断通道逐一排除，别在着色参数上打地鼠。
+
+### 11. 环境路径与 viewer 参数两个小坑
+- `--env` 必须用相对 assetDir 的完整路径 `assets/env/wide_street_01_4k.hdr`；
+  裸文件名 → `failed to read HDR file` + deviceErrors=1（车暗/深蓝背景）。
+- viewer 相机 `dist` 下限 0.45，默认 auto-fit 不会放近；对齐官方取景要显式
+  `--dist 0.45 --yaw 28 --pitch 12 --size 1280x720`。
+
 ## 二、方法论教训（比 bug 本身更贵）
 
 1. **先整体 review，一次列全差异清单，再动手**——打地鼠式「试一下改一下」
@@ -91,4 +134,22 @@
   （探针解码）、`build/gt-serve/`（官方 viewer 本地部署 + CORS server）。
 - 证据：`build/pbr-final-vs-official.png`（引擎 vs 官方）、
   `build/gt-wide-street.png`（官方基准）。
+
+### 第二轮新增（ToyCar / gap #10 thin-wall 透射）
+- 代码：`core/src/mesh_io.cpp|hpp`（TRS 组合 / texture_transform / sheen /
+  clearcoat 遮罩 / transmission 提取）、`renderer/src/scene.cpp|hpp`
+  （t9 遮罩 / t10 透射背景两趟绘制 / dummy 绑定集重建）、
+  `renderer/shaders/model.slang`（sheen Charlie / cc 遮罩 / thin-wall 透射）。
+- 工具：`build/make_toycar_compare.py`（引擎 vs 官方拼图）、
+  `build/analyze_toycar.py`（语义色锚）、`build/scan_toycar_yaw.ps1`（yaw 扫描）。
+- 证据：`build/gt-toycar-wide.png`（官方基准，Wide_Street）、
+  `build/engine-toycar-trans.png`（修后引擎）、
+  `build/toycar-trans-vs-official.png`（拼图）、
+  `build/transmission-test.png`（TransmissionRoughnessTest 5 档 IOR 透射实证：
+  球体透出背后棋盘格与标签，Smooth/Rough 粗糙度模糊差异正确）。
+- 验收数：DX12 重编 rc=0 / SELFTEST 19/19 / 214 shader artifact；
+  ToyCar 渲染 rc=0 deviceErrors=0；transmission pass 生效但 ToyCar 玻璃被
+  红布遮挡，两版 diff 仅 101px（车顶小区域）——透射实证改由无遮挡的
+  TransmissionRoughnessTest 完成。**volume + attenuation（IOR 体积吸收）未做**，
+  gap #10 仅 thin-wall 部分闭合。
 - 日志：`.workbuddy/memory/2026-11-28.md`。

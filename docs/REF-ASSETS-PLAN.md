@@ -147,7 +147,7 @@ ACES tone map；Bistro 截图 = Falcor 路径追踪。
 | 7 | KHR_materials_specular | SpecularTest | 小 |
 | 8 | KHR_materials_anisotropy | AnisotropyBarnLamp | 中 |
 | 9 | KHR_materials_iridescence | IridescenceSuzanne | 中 |
-| 10 | transmission+volume+attenuation | TransmissionRoughnessTest / AttenuationTest | 大（透射 pass） |
+| 10 | transmission+volume+attenuation | TransmissionRoughnessTest / AttenuationTest | 大（透射 pass）；thin-wall 透射 pass 已落并实证（M-IBL2，`build/transmission-test.png` 5 档 IOR 球透出背景），volume+attenuation（IOR 体积吸收）仍未做 |
 
 ### Tier 3 — 几何/UV 基建（M-GEO0，一次重编）
 | # | 能力 | 被卡模型 |

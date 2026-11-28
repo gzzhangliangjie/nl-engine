@@ -57,16 +57,20 @@ cbuffer LightConstants : register(b1)
     float4   g_lightColor;   // rgb = color, a = intensity
     float4   g_cameraPos;    // xyz = world-space camera position (FrameParams.eye)
     float4   g_baseColorF;   // glTF baseColorFactor (spec default 1,1,1,1)
-    float4   g_mrF;          // x = metallicFactor, y = roughnessFactor, z = pbr-naive debug switch (>=0.5 skips sRGB->linear)
+    float4   g_mrF;          // x = metallicFactor, y = roughnessFactor, z = pbr-naive debug switch (>=0.5 skips sRGB->linear),
+                             // w = REF-T10 transmissionFactor（薄壁透射，0=关保形）
     float4   g_toonP;        // toon 穿插项追加（2026-11-22 全做）：x = 色阶软过渡半宽 e（[0,0.5)，0=硬阶梯逐字节保形）；
                              // M-ASG0：yzw = 暗部偏色 RGB（--toon-tint；白 = 恒等）
     float4   g_toonP2;       // M-ASG0 追加：x = 偏色强度 0..1（0 = 恒等保形），y = ramp LUT 启用（>0.5 = 采样 t5 LUT），
                              // z = ramp LUT 宽度（整数），w 预留
     float4   g_envP;         // M-IBL0 追加：x = IBL 环境启用（>0.5 开），y = 环境强度，
-                             // z = 曝光（M-IBL1），w 预留。112→128B（toon 先例同款尾部扩槽）
+                             // z = M-IBL1 起 = baseColor KHR_texture_transform UV scale
+                             //（原曝光恒 1 未消费，0 = 保形不缩放），
+                             // w = M-IBL1 clearcoatTexture 遮罩启用（>0.5 采样 t9）。
     float4   g_ccP;          // M-EXT0 追加：x = clearcoat 因子（0=关），y = ccRoughness，
                              // z = normalScale（0=无贴图关），w = normal UV scale。
-                             // 128→144B（envP 先例同款尾部扩槽）
+    float4   g_sheenP;       // M-IBL1 追加：rgb = sheenColorFactor（0=无 sheen 层），
+                             // w = sheenRoughnessFactor。144→160B（尾部扩槽先例）
 };
 
 // M-E1b.4：ECS 方向灯 2D 阴影——psScene 专用（shadePbr 不声明不读，pbr-direct 零波及）。
@@ -117,6 +121,12 @@ Texture2D<float2> g_iblLut       : register(t7);   // RG16F split-sum LUT
 Texture2D<float4> g_iblIrradiance : register(t8);  // 官方 Lambertian cube-atlas
                                                    // （1536x512 单 mip，cosine
                                                    // N=2048 卷积）
+// M-IBL1：clearcoatTexture 遮罩（psMain shadePbr 专属；t9 在 psScene 是 g_objAttrs
+// StructuredBuffer——跨入口 dead-strip 互不见面，t1/t5/t7/t8 先例同款）。
+Texture2D<float4> g_ccMask : register(t9);
+// REF-T10：透射背景（不透明场景色副本；psMain shadePbr 专属。t10 在 psScene 是
+// g_ltcLut StructuredBuffer——跨入口 dead-strip，t1/t5/t8/t9 先例同款互不见面）。
+Texture2D<float4> g_transmissionBg : register(t10);
 // M1.3 entry points (two pairs, one source file):
 //   vsMain / psMain        - 3-attribute signature (normal scene). D3D12's debug
 //                            layer treats "VS input not provided by the input
@@ -364,6 +374,49 @@ float schlickPow5(float d)
     return x * x * x * x * x;
 }
 
+// ---- M-IBL1：KHR_materials_sheen（官方 brdf.glsl D_Charlie / V_Sheen 逐行）----
+// 红绒布掠射边高光的唯一来源。slang 无 3 参 max，嵌套写。
+float lambdaSheenNumericHelper(float x, float alphaG)
+{
+    const float oma2 = (1.0f - alphaG) * (1.0f - alphaG);
+    const float a = lerp(21.5473f, 25.3245f, oma2);
+    const float b = lerp(3.82987f, 3.32435f, oma2);
+    const float c = lerp(0.19823f, 0.16801f, oma2);
+    const float d = lerp(-1.97760f, -1.27393f, oma2);
+    const float e = lerp(-4.32054f, -4.85967f, oma2);
+    return a / (1.0f + b * pow(x, c)) + d * x + e;
+}
+float lambdaSheen(float cosTheta, float alphaG)
+{
+    if (abs(cosTheta) < 0.5f)
+        return exp(lambdaSheenNumericHelper(cosTheta, alphaG));
+    return exp(2.0f * lambdaSheenNumericHelper(0.5f, alphaG)
+               - lambdaSheenNumericHelper(1.0f - cosTheta, alphaG));
+}
+float vSheen(float NdotL, float NdotV, float sheenRoughness)
+{
+    const float sr = max(sheenRoughness, 1e-6f);
+    const float alphaG = sr * sr;
+    return clamp(1.0f / ((1.0f + lambdaSheen(NdotV, alphaG)
+                          + lambdaSheen(NdotL, alphaG))
+                         * (4.0f * NdotV * NdotL)), 0.0f, 1.0f);
+}
+float dCharlie(float sheenRoughness, float NdotH)
+{
+    const float sr = max(sheenRoughness, 1e-6f);
+    const float alphaG = sr * sr;
+    const float invR = 1.0f / alphaG;
+    const float cos2h = NdotH * NdotH;
+    const float sin2h = 1.0f - cos2h;
+    return (2.0f + invR) * pow(sin2h, invR * 0.5f) / (2.0f * kPi);
+}
+float3 brdfSpecularSheen(float3 sheenColor, float sheenRoughness,
+                         float NdotL, float NdotV, float NdotH)
+{
+    return sheenColor * dCharlie(sheenRoughness, NdotH)
+           * vSheen(NdotL, NdotV, sheenRoughness);
+}
+
 float4 shadePbr(float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f)
 {    float3 n = normalize(normal);
     // 官方口径：无 clearcoatNormalTexture 时 getClearcoatNormal() = 几何法线
@@ -395,7 +448,10 @@ float4 shadePbr(float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f
     float NdotH = saturate(dot(n, h));
     float VdotH = saturate(dot(v, h));
 
-    float4 baseTex = g_baseColor.Sample(g_sampler, uv);
+    // M-IBL1：baseColor KHR_texture_transform UV 平铺（ToyCar Fabric [3,3]；
+    // g_envP.z=0 的非模型路径保形不缩放）。MR 贴图无 transform，仍用裸 uv。
+    const float2 bcUv = (g_envP.z > 0.0f) ? uv * g_envP.z : uv;
+    float4 baseTex = g_baseColor.Sample(g_sampler, bcUv);
     float3 baseColor = g_baseColorF.rgb *
         (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));  // z>=0.5 = 误用 UNORM 直读的对照路径
     float4 mrTex = g_metallicRoughness.Sample(g_sampler, uv);
@@ -452,15 +508,35 @@ float4 shadePbr(float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f
             // 2026-11-28 轮廓黑点破案：ccR=0 → aCc=0 → V_SmithGGXCorrelated 的
             // λv/λl 无下限，掠射 ccNdotL<~1e-38 时 λ 下溢 → Vc=0.5/(λ和)=inf →
             // Dc(0守卫)×inf=NaN → direct=NaN → ×lc.a=NaN → saturate 全 0 黑。
-            // 官方样例不踩：官方材质 clearcoatRoughness=0.03（aCc=9e-4 给 λ 下限）。
-            // aCc 下限 1e-4：sqrt(1e-4)=0.01 → Vc≤5e5 有限，视觉零差（ccR=0
-            // 语义=完全光滑镜面，掠射处本就该高光收敛）。
-            const float aCc = max(ccR * ccR, 1e-4f);
+            // M-IBL1 ToyCar 车漆 ccRoughness 缺省 0 + clearcoatTexture 遮罩：
+            // aCc 下限抬到 9e-4（=0.03²，官方 ClearCoatCarPaint 同款有效粗糙度）
+            // ——ccR<0.03 的资产镜面瓣收敛，≥0.03 逐位不变（ClearCoatCarPaint
+            // 上一轮对齐基线不破）。此前 1e-4 下限在车漆全车 cc=1 时镜面方向
+            // Dc*Vc 爆到 1e7 → 车身蓝白化（缺 clearcoatTexture 遮罩叠加放大）。
+            const float aCc = max(ccR * ccR, 9e-4f);
             const float Dc = D_GGX(aCc, ccNdotH);
             const float Vc = V_SmithGGXCorrelated(aCc, ccNdotV, ccNdotL);
             const float ccFres = 0.04f + 0.96f * schlickPow5(ccNdotV);
-            ccW = g_ccP.x * ccFres;
+            // M-IBL1 clearcoatTexture 遮罩（glTF spec：R × clearcoatFactor）。
+            // ToyCar 车漆 53% 像素遮罩=0，缺它全车强制清漆 + 镜面爆炸白化。
+            const float ccMask = (g_envP.w > 0.5f)
+                ? g_ccMask.Sample(g_sampler, uv).r : 1.0f;
+            ccW = g_ccP.x * ccMask * ccFres;
             direct = lerp(direct, float3(Dc * Vc, Dc * Vc, Dc * Vc), ccW);
+        }
+        // M-IBL1：KHR_materials_sheen 直射瓣（官方 pbr.frag：
+        // l_sheen = NdotL·BRDF_specularSheen；l_albedoSheenScaling 抑制底色）。
+        // ToyCar Fabric sheenColor=[1,0,0] 红，掠射边亮红边的唯一来源。
+        if (g_sheenP.x + g_sheenP.y + g_sheenP.z > 0.0f) {
+            const float3 sheenColor = g_sheenP.rgb;
+            const float sheenRough = g_sheenP.w;
+            const float3 lSheen = NdotL *
+                brdfSpecularSheen(sheenColor, sheenRough, NdotL, NdotV, NdotH);
+            // 官方 albedoSheenScalingLUT 解析近似（无 LUT 贴图时官方 spec 推荐
+            // 退化为 1 - max(sheenColor)；掠射随 NdotV 增强 suppression）。
+            const float maxSheen = max(g_sheenP.x, max(g_sheenP.y, g_sheenP.z));
+            const float sheenScale = 1.0f - maxSheen * (0.5f + 0.5f * schlickPow5(NdotV));
+            direct = lSheen + direct * sheenScale;
         }
     }
     // M10.2：g_options.z=1（probe gather 模式）时 ambient 置零——间接光由
@@ -512,7 +588,19 @@ float4 shadePbr(float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f
         const float4 irr4 = g_iblIrradiance.SampleLevel(g_sampler,
                             dirToCubeAtlasUv(n), 0.0f);
         const float3 irr = irr4.rgb;
-        const float3 fDiffuse = irr * baseColor;
+        float3 fDiffuse = irr * baseColor;
+        // REF-T10：KHR_materials_transmission 薄壁路径（官方 pbr.frag:336/353）。
+        // 官方 f_diffuse = mix(irr*baseColor, bg*baseColor, tf)；roughness=0 →
+        // lod=0（applyIorToRoughness(0,1.5)=0），无 thickness/attenuation/dispersion。
+        // 背景屏 UV 用 g_mvp×worldPos 重建（照 psScene 阴影采样 1384 口径），
+        // 不改 varying 免 artifact 字节漂移。后续 fresD 镜面混合链复用原样。
+        if (g_mrF.w > 0.001f) {
+            const float4 clipT = mul(g_mvp, float4(worldPos, 1.0f));
+            const float2 ndcT = clipT.xy / clipT.w;
+            const float2 sUV = float2(ndcT.x * 0.5f + 0.5f, 0.5f - ndcT.y * 0.5f);
+            const float3 bg = g_transmissionBg.SampleLevel(g_sampler, sUV, 0.0f).rgb;
+            fDiffuse = bg * baseColor * saturate(g_mrF.w);
+        }
         const float3 fMetal = fresM * pre;
         float3 color = lerp(lerp(fDiffuse, pre, fresD), fMetal, metallic);
 
@@ -533,8 +621,29 @@ float4 shadePbr(float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f
             const float ccNdotVg = saturate(dot(ccN, v));
             const float ccFresI = 0.04f + 0.96f * schlickPow5(ccNdotVg);
 
-            // DIAG 通道已还原（2026-11-28 效果对齐收尾）。
-            color = lerp(color, preC, g_ccP.x * ccFresI);
+            // M-IBL1：clearcoatTexture 遮罩同时作用于 IBL 清漆层（直射瓣同款）。
+            const float ccMaskI = (g_envP.w > 0.5f)
+                ? g_ccMask.Sample(g_sampler, uv).r : 1.0f;
+            color = lerp(color, preC, g_ccP.x * ccMaskI * ccFresI);
+        }
+        // M-IBL1：KHR_materials_sheen IBL 项（官方 pbr.frag：
+        // f_sheen = getIBLRadianceCharlie(n,v,sr,color)，复写 prefiltered
+        // 环境样本 × sheenColor × Charlie 权重；albedoSheenScaling 抑制底色）。
+        // Charlie PMREM 未烘焙。首轮用 GGX prefilter（mip=sr·4）近似 → 红布爆白
+        //（GGX 高 mip 能量远高于 Charlie；Charlie 系数量级实测到 6.7 × 环境亮度
+        // 数百）。改用 Lambertian irradiance（低能量 + 平滑，接近 Charlie 柔和
+        // 环境瓣），掠射边仍由上方直射 Charlie 瓣主导——官方基准图实锤。
+        if (g_sheenP.x + g_sheenP.y + g_sheenP.z > 0.0f) {
+            const float3 sheenColor = g_sheenP.rgb;
+            const float3 sheenEnv = irr;   // Lambertian 卷积（低能量，免爆白）
+            const float srBrdf = dCharlie(g_sheenP.w, NdotH) * 2.0f * kPi
+                                 * vSheen(NdotV, NdotV, g_sheenP.w);
+            // 系数整体压到 0.15（原 1.0 × GGX 能量爆白；官方 Charlie PMREM 能量
+            // 约为 GGX 的 1/6 量级，取 0.15 近似）。
+            const float3 fSheen = sheenEnv * sheenColor * saturate(srBrdf) * 0.15f;
+            const float maxSheen = max(g_sheenP.x, max(g_sheenP.y, g_sheenP.z));
+            const float sheenScale = 1.0f - maxSheen * (0.5f + 0.5f * schlickPow5(NdotV));
+            color = fSheen + color * sheenScale;
         }
         ambient = color * saturate(g_envP.y);
         d1 = float3(baseColor.r, irr.r, pre.r);

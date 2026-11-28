@@ -42,9 +42,27 @@ struct PrimitiveMesh {
     // M-EXT0：KHR_materials_clearcoat 车漆清漆层因子（spec 缺省 0/0 = 无清漆层）。
     float clearcoatFactor    = 0.0f;
     float ccRoughnessFactor  = 0.0f;
+    // M-IBL1：clearcoatTexture 遮罩（KHR_materials_clearcoat.clearcoatTexture，
+    // R 通道 × clearcoatFactor）。ToyCar 车漆遮罩 53% 像素=0，缺它则全车
+    // 强制清漆 + ccRoughness=0 → 镜面瓣爆炸白化。无贴图 hasCcTex=false。
+    bool hasCcTex = false;
+    std::uint32_t ccWidth = 0;
+    std::uint32_t ccHeight = 0;
+    std::vector<std::uint8_t> ccRGBA;
     // M-EXT0：normalTexture KHR_texture_transform UV 缩放（spec 缺省 1；仅
     // hasNormalTex 时消费。样本 ClearCoatCarPaint 用 [3,3] 平铺）。
     float normalUVScale = 1.0f;
+    // M-IBL1：baseColorTexture KHR_texture_transform UV 缩放（ToyCar Fabric
+    // baseColor [3,3] 平铺；此前只 normal 解析，底色未平铺 → 绒布糊成一片）。
+    float baseColorUVScale = 1.0f;
+    // M-IBL1：KHR_materials_sheen 因子（spec 缺省 0/0 = 无 sheen 层）。ToyCar
+    // Fabric = sheenColor[1,0,0] 红 + roughness 0.5，红绒布掠射边的唯一来源。
+    float sheenColorFactor[3] = {0.f, 0.f, 0.f};
+    float sheenRoughnessFactor = 0.0f;
+    // M-IBL1/REF-T10：KHR_materials_transmission 因子（spec 缺省 0 = 不透射）。
+    // ToyCar Glass = transmissionFactor 1 / roughness 0 / ior 缺省 1.5 /
+    // thickness 缺省 0（薄壁路径）。只取 factor，透射背景来自场景色 copy pass。
+    float transmissionFactor = 0.0f;
     // P9 V2 全 PBR：法线 / 遮挡 / 自发光贴图与对应因子。与 baseColor 同一
     // image 解码路径，均解码成 RGBA8 原样上传（法线是切线空间 RGB，遮挡在
     // R 通道，自发光为线性 RGB）。无对应贴图 has*=false，由渲染侧绑定中性
