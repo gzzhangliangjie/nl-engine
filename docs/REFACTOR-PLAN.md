@@ -1,9 +1,11 @@
 # REFACTOR-PLAN — scene.cpp / viewer 拆分与功能裁剪宏（M-RF0~2，2026-11-27 立项挂账）
 
-> 状态：**已拍板待开工**（用户 2026-11-27「这必须得做 不然积重难返」+ 排期确认「先记一下」）。
-> 前置硬闸：**M-IBL0 收口提交后才准开工**（当前 master 工作树有 M-IBL0 进行中改动 ~555 行，
-> scene.cpp/scene.hpp/model.slang/双后端等 12 文件，拆分不得压在其上）。
-> 编号：M-SC0~11 已被 script 轨道占用，本轨用 **M-RF0/1/2**；开工时 `wt_pool claim --track refactor`。
+> 状态：**已拍板待开工**（用户 2026-11-27「这必须得做 不然积重难返」+ 排期确认「先记一下」；
+> **2026-11-28 二轮拍板**：排期更新 + M-RF3 shader 拆分立项，见文末「排期总闸」）。
+> 前置硬闸：**M-IBL0 收口提交后才准开工**——M-IBL0 已提交 `efa1d84b`（2026-11-28），
+> 但形式收口未完成（无 tag / MILESTONES 无条目 / 工作区 mesh_io +56 行在途未提交归属待确认），
+> 2026-11-28 拍板先补收口再开工。
+> 编号：M-SC0~11 已被 script 轨道占用，本轨用 **M-RF0/1/2/3**；开工时 `wt_pool claim --track refactor`。
 
 ---
 
@@ -69,7 +71,31 @@ Carrot render/ 按职责拆文件（GBuffer/ClusterManager/Composer…）、UE R
 - 候选裁剪域：GI/ReSTir/cache、RT 调试链、演示杂项（mirror/PIP/reference/compare）。
 - 运行时旗标机制本身保留不动（健康，与回归绑死），本里程碑只加编译期裁剪维度。
 
-## 排期总闸
+## M-RF3 — 核心 shader 拆分（2026-11-28 二轮拍板新增，方案 A）
 
-M-IBL0 收口 → M-RF0（scene.cpp）→ M-RF1（viewer）→ M-RF2（宏）。收口按主线口径：
-annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；每步收口后在本文件勾销对应节。
+对象：`renderer/shaders/` 三大巨石——model.slang **1623 行/15 入口**、direct.slang **924 行**、
+ssr.slang **672 行**。目标 = **可维护性**（编译非瓶颈：slangc 单入口实测 0.4~0.5s，
+model 全 30 产物 ≈15 秒，2026-11-28 实测）。
+
+**拍板 = 方案 A（下沉 slangh 函数库）**：入口文件只留 IO struct + 入口函数（目标 <300 行），
+函数按域下沉新 slangh 函数库（pbr_shade / outline / visbuf_direct 等）；现有 6 个 slangh
+（gbuffer/water/visbuf/sky/vsm/octahedral common）已是该形态雏形。与 bevy pbr_functions
+分层（入口 pbr.wesl 仅 114 行）、UE `.ush` 三层（Common → feature 公共层 → pass 私有）同构。
+否决：B（Slang `import` 模块化——涉 SHADER-CONVENTIONS 扩条款 + slangc CLI 模块缓存隐雷），
+C（按链路拆多 .slang——产物 stem 变化波及面大一个量级）。
+
+**零波及约束**：产物名 `<stem>.<entry>.{spv,dxil}` 一个不变 → CMake 入口表 / scene.cpp
+加载点 / EFF1 热更账本 / kArtifacts 自检 / cases.json 基线**全部零改动**。
+验收 = 双后端 `--only` 抽卡 bytes 零漂（编译结果不变）。
+与 M-RF0 正交（不碰 C++），可穿插排期。原预留 M-RF3「draw() 内联块提函数」候选顺延
+**M-RF4**（仍未立项）。
+
+## 排期总闸（2026-11-28 二轮拍板更新）
+
+M-IBL0 **补收口**（tag + MILESTONES 四栏 + 全量总闸；mesh_io +56 行在途归属确认）
+→ **M-EFF3 编译提速**（Ninja + PCH，见 `docs/efficiency/EFF3-BUILD-SPEED-PLAN.md`；
+提速先行让 M-RF0 拆分全程受益）→ M-RF0（scene.cpp）→ M-RF1（viewer）→
+M-RF3（shader 拆分，正交可穿插）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
+→ M-RF2（宏）。EFF2 blink spike 暂缓，RF 收官后重评（EFF2 §6 已补拍板记录）。
+收口按主线口径：annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；
+每步收口后在本文件勾销对应节。
