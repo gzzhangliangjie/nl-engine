@@ -68,11 +68,12 @@ cbuffer LightConstants : register(b1)
 };
 
 // 材质反解尺寸常量（pulling 每帧写一次）。
+// M-GAME-FACADE（2026-11-22 拍板 A）：_pad 启用为 g_fade——窗户距离淡出 LOD 区间。
 cbuffer MatResolveConstants : register(b2)
 {
     float g_width;
     float g_height;
-    float2 _pad;
+    float2 g_fade;   // x = fade 起始 LOD / y = 终止 LOD；y<=0（缺省）= 关 → 保形
 };
 
 // M-WEA2（Q-W2-1=B2）：b4 RasterFog——raster matResolve 直光雾专用 32B CB
@@ -124,6 +125,31 @@ float3 srgbToLinear(float3 c)
     return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
 }
 
+// M-GAME-FACADE（2026-11-22 拍板 A）：窗户距离淡出。城市楼体贴图是高频窗户
+// 平铺（tier 玻璃幕墙 12m/Tile × 7~10 格窗），远处一栋楼几十层窗挤进几个像素
+// = 摩尔纹逐帧闪烁（用户报告「远处窗户太密晃眼」）。mip 链（M-SC-MIP）能压
+// 但中段 LOD 仍留对比度爬动。按 UV 梯度算实际采样 LOD，超过 g_fade.x 起把
+// baseColor 混向贴图顶 mip 均值色（顶 mip = 全图线性均值回 sRGB），g_fade.y
+// 处完全均值 → 楼读成纯色玻璃体，近景零影响。g_fade.y<=0（缺省）= 关 →
+// 采样结果与既有逐字节一致（textured 冻结基线保形闸）。仅 baseColor 接入；
+// MR/法线是低频贴图无此问题。均值与混合都在 sRGB 原值域做（与消费方转换次序
+// 一致：本函数结果再走调用点既有的 srgbToLinear / ×2.2 流水）。
+float3 applyFacadeFade(Texture2D<float4> tex, float3 rgb, float2 uv,
+                       float2 ddx_uv, float2 ddy_uv)
+{
+    if (g_fade.y <= 0.0f)
+        return rgb;
+    float tw, th;
+    tex.GetDimensions(tw, th);
+    const float lod = log2(max(max(length(ddx_uv * float2(tw, th)),
+                                   length(ddy_uv * float2(tw, th))), 1.0e-6f));
+    const float f = smoothstep(g_fade.x, g_fade.y, lod);
+    if (f <= 0.0f)
+        return rgb;
+    const float3 avg = tex.SampleLevel(g_sampler, uv, 100.0f).rgb;
+    return lerp(rgb, avg, f);
+}
+
 float D_GGX(float roughness, float NdotH)
 {
     float a  = NdotH * roughness;
@@ -155,6 +181,9 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     // NonUniformResourceIndex（贴图采样用解析导数，无硬件四边形导数依赖）。
     float4 baseTex = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
+    baseTex.rgb = applyFacadeFade(
+        g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)],
+        baseTex.rgb, uv, ddx_uv, ddy_uv);
     float3 baseColor = mat.baseColorFactor.rgb *
         (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));
     float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
@@ -194,6 +223,72 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     float alpha = mat.baseColorFactor.a * baseTex.a;
     float3 encoded = pow(saturate((diffuse + specular) * radiance + ambient), 1.0f / 2.2f);
     return float4(encoded, alpha);
+}
+
+// M-ASG2：着色主体抽成共享函数（psMatResolve/psMatResolveGtao 双入口共用）。
+// 纯搬移：mode 分支逐字未改（编译期内联，bytes 保形由 pulling 链回归实测）。
+float4 matResolveShade(const GPUMaterial mat, const bool isWater,
+                       const float3 normal, const float3 worldPos, const float2 uvF)
+{
+    const uint mode = uint(g_options.x);
+    if (mode == 1u) {                       // 法线可视化
+        return float4(normalize(normal) * 0.5f + 0.5f, 1.0f);
+    }
+    if (mode == 2u) {                       // uv 可视化
+        return float4(uvF, 0.0f, 1.0f);
+    }
+    if (mode == 5u) {                       // PBR 直光（复刻 model.slang::shadePbr）
+        if (isWater) {
+            // M-WAT2（拍板 Q-WA7=A）：水像素黑占位——折射需要「水像素背后的
+            // 场景色」，hdrSceneColor_ 水像素必须是占位（csWaterComposite 在
+            // SSR 后按拍板 A 统一合成折射/吸收/Fresnel/反射/泡沫，整体替换）。
+            // M-WAT1 直光逻辑（waterGerstner + waterShadeDirect）迁移进
+            // csWaterComposite（water_common 单源函数复用，一行未抄改）。
+            return float4(0.0f, 0.0f, 0.0f, 1.0f);
+        }
+        const float4 lit = shadePbrGrad(mat, normal, worldPos, uvF, ddx(uvF), ddy(uvF));
+        // M-WEA2：raster 直光逐像素高度雾（与 csDirect 同口径；alpha 透传）
+        const float3 toP = worldPos - g_cameraPos.xyz;
+        const float  L   = length(toP);
+        const float3 col = applyHeightFog(lit.rgb, g_cameraPos.y, toP / max(L, 1.0e-4f), L,
+                                          g_rFogA.x, g_rFogA.y, g_rFogB.rgb, 1.0e4f);
+        return float4(col, lit.a);
+    }
+
+    // M-GAME-FACADE（2026-11-22）：硬件 quad 导数 + 距离淡出。解析导数并未坏
+    // （2026-11-22 四通道 GPU 探针实锤：三角形内部像素 ddx(uvF) 与解析 duv
+    // 逐像素一致，median 同为 0.0118；此前「恒 0」是 8bit·64 探针阈值误诊）。
+    // 保留 ddx 的理由：它在三角形边界测到的是跨三角形 uv 跳变 = 亚像素三角形
+    // 密度（几何欠采样）信号，与纹理梯度合成统一的 aliasing 度量——远景楼群
+    // 逐像素换三角时 fade 恰好靠它触发。解析 duv_dx/duv_dy 保留（gbuf 契约，
+    // compute 侧 direct/ssr 消费）。
+    float4 base = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
+        .SampleGrad(g_sampler, uvF, ddx(uvF), ddy(uvF));
+    base.rgb = applyFacadeFade(
+        g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)],
+        base.rgb, uvF, ddx(uvF), ddy(uvF));
+    float3 n = normalize(normal);
+    float ndl = abs(dot(n, normalize(g_lightDir.xyz)));
+    float3 albedo = base.rgb * 2.2f;
+    // M10.2：g_options.z=1（probe gather 态）时 ambient 因子置零 = 真替换——
+    // 间接光由 probe_gather.slang csGatherCompose 补上（Q13-2 防双重计费）。
+    // probe-viz 场景走本 mode 0 分支（shadePbrGrad 只在 mode 5），开关必须落这；
+    // g_options.z 全路径空闲（g_options.y 被 clusterCount / pbr-naive 双重占用）。
+    const float amb = (g_options.z > 0.5f) ? 0.03f : g_lightDir.w;
+    // M-WEA3（Q-W3-1=A2）：mode 0 湿化——viewer 缺省 shading=0（textured 简单
+    // 直光），probe 主画面走本分支；湿化 = albedo 暗化（无 roughness/specular，
+    // 与 shadePbrGrad 的 albedo 项同式同源）。wetness=0 → 精确恒等 bytes 保形。
+    // ⚠️ M-WEA2 假绿同款教训：probe 主画面走 mode 0 非 mode 5——湿化必须双分支
+    // 同接（fog 生效 / wetness 无效的事故 = 只接 mode5 漏 mode0）。
+    const float wetW0 = g_rFogA.z * lerp(0.35f, 1.0f, saturate(n.y));
+    albedo *= lerp(1.0f, 0.65f, wetW0);
+    float3 lit = min(albedo * (amb + (1.0f - amb) * ndl), 1.0f);
+    // M-WEA2：probe-viz / mode 0 直光同样逐像素雾化（与 mode 5 同口径）
+    const float3 toP = worldPos - g_cameraPos.xyz;
+    const float  L   = length(toP);
+    lit = applyHeightFog(lit, g_cameraPos.y, toP / max(L, 1.0e-4f), L,
+                         g_rFogA.x, g_rFogA.y, g_rFogB.rgb, 1.0e4f);
+    return float4(lit, 1.0f);
 }
 
 float4 psMatResolve(float4 fragPos : SV_Position) : SV_Target
@@ -245,57 +340,88 @@ float4 psMatResolve(float4 fragPos : SV_Position) : SV_Target
     const float3 normal   = gbuf.normal;
     const float2 uvF      = gbuf.uv;
     const float2 duv_dx   = gbuf.ddxUv;
-    const float2 duv_dy   = gbuf.ddyUv;
+    const float2 duv_dy   = gbuf.ddyUv;   // gbuf 契约保留（compute 侧 direct/ssr 消费）
 
-    const uint mode = uint(g_options.x);
-    if (mode == 1u) {                       // 法线可视化
-        return float4(normalize(normal) * 0.5f + 0.5f, 1.0f);
+    // M-ASG2：着色主体已抽进 matResolveShade（psMatResolveGtao 共用；编译期内联
+    // = 原机器码，bytes 保形由 pulling 链回归实测）。
+    return matResolveShade(mat, isWater, normal, worldPos, uvF);
+}
+
+// ============================================================================
+// M-ASG2：matResolve MRT2 变体（--gtao 专用；gtao 关 = 本入口不编译进任何管线）。
+// SV_Target0 = 与 psMatResolve 逐字同一 matResolveShade；
+// SV_Target1 = 八面体世界法线 + rough/metal 打包（R16G16B16A16F）：
+//   RG = octahedral(normal)*0.5+0.5，B = roughnessFactor，A = metallicFactor。
+// VIS_EMPTY discard 语义同源——空像素两 target 都不写；gtaoNormal_ 每帧清零，
+// 全零 = 「无法线」标记（八面体解码前判 0），GTAO compute 走深度 3-tap 回退。
+// ============================================================================
+struct MatResolveGtaoOut
+{
+    float4 color   : SV_Target0;
+    float4 gbuffer : SV_Target1;
+};
+
+float2 gbEncodeOcta(float3 n)
+{
+    n /= (abs(n.x) + abs(n.y) + abs(n.z));
+    float2 e = n.xy;
+    if (n.z < 0.0f)
+        e = (1.0f - abs(e.yx))
+          * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
+    return e * 0.5f + 0.5f;
+}
+
+MatResolveGtaoOut psMatResolveGtao(float4 fragPos : SV_Position)
+{
+    MatResolveGtaoOut output;
+    const uint2 pixel  = uint2(fragPos.xy);
+    const uint  width  = uint(g_width);
+    const uint  height = uint(g_height);
+    if (pixel.x >= width || pixel.y >= height) {
+        output.color   = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        output.gbuffer = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return output;
     }
-    if (mode == 2u) {                       // uv 可视化
-        return float4(uvF, 0.0f, 1.0f);
-    }
-    if (mode == 5u) {                       // PBR 直光（复刻 model.slang::shadePbr）
-        if (isWater) {
-            // M-WAT2（拍板 Q-WA7=A）：水像素黑占位——折射需要「水像素背后的
-            // 场景色」，hdrSceneColor_ 水像素必须是占位（csWaterComposite 在
-            // SSR 后按拍板 A 统一合成折射/吸收/Fresnel/反射/泡沫，整体替换）。
-            // M-WAT1 直光逻辑（waterGerstner + waterShadeDirect）迁移进
-            // csWaterComposite（water_common 单源函数复用，一行未抄改）。
-            return float4(0.0f, 0.0f, 0.0f, 1.0f);
-        }
-        const float4 lit = shadePbrGrad(mat, normal, worldPos, uvF, duv_dx, duv_dy);
-        // M-WEA2：raster 直光逐像素高度雾（与 csDirect 同口径；alpha 透传）
-        const float3 toP = worldPos - g_cameraPos.xyz;
-        const float  L   = length(toP);
-        const float3 col = applyHeightFog(lit.rgb, g_cameraPos.y, toP / max(L, 1.0e-4f), L,
-                                          g_rFogA.x, g_rFogA.y, g_rFogB.rgb, 1.0e4f);
-        return float4(col, lit.a);
+    // vis 条目是 u64：高 32 = deviceZ，低 32 = clusterId<<8|triId。必须完整读——
+    // asuint 截断会让 VIS_EMPTY（全 1 u64）判空失效 → 空像素不 discard →
+    // 垃圾 clusterId 越界读 clusterMeta → chevron 噪声画面（2026-11-25 实锤）。
+    const uint64_t v = g_visSRV[visIndex(pixel, width)];
+    if (v == VIS_EMPTY)
+        discard;
+
+    uint clusterId, triId;
+    float deviceZ;
+    visUnpack(v, clusterId, triId, deviceZ);
+
+    const uint metaBase   = clusterId * 4u;
+    const uint vertexBase = g_clusterMeta[metaBase + 0u];
+    const uint localBase  = g_clusterMeta[metaBase + 2u];
+    const uint materialId = g_clusterMeta[metaBase + 3u];
+    const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
+    const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
+
+    float3 pos[3], nrm[3];
+    float2 uv[3];
+    for (uint k = 0u; k < 3u; ++k) {
+        const uint localIdx = g_localIndices[localBase + triId * 3u + k];
+        const uint gv = vertexBase + localIdx;
+        const uint b  = gv * 8u;
+        pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
+        nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
+        uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
     }
 
-    // mode 0：文本化（复刻 model.slang::shade 的 mode 0，与 M0.4 传统画法等价）。
-    // M7.2：贴图按材质槽选（因子不参与——model.slang mode 0 也不乘因子）。
-    float4 base = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
-        .SampleGrad(g_sampler, uvF, duv_dx, duv_dy);
-    float3 n = normalize(normal);
-    float ndl = abs(dot(n, normalize(g_lightDir.xyz)));
-    float3 albedo = base.rgb * 2.2f;
-    // M10.2：g_options.z=1（probe gather 态）时 ambient 因子置零 = 真替换——
-    // 间接光由 probe_gather.slang csGatherCompose 补上（Q13-2 防双重计费）。
-    // probe-viz 场景走本 mode 0 分支（shadePbrGrad 只在 mode 5），开关必须落这；
-    // g_options.z 全路径空闲（g_options.y 被 clusterCount / pbr-naive 双重占用）。
-    const float amb = (g_options.z > 0.5f) ? 0.03f : g_lightDir.w;
-    // M-WEA3（Q-W3-1=A2）：mode 0 湿化——viewer 缺省 shading=0（textured 简单
-    // 直光），probe 主画面走本分支；湿化 = albedo 暗化（无 roughness/specular，
-    // 与 shadePbrGrad 的 albedo 项同式同源）。wetness=0 → 精确恒等 bytes 保形。
-    // ⚠️ M-WEA2 假绿同款教训：probe 主画面走 mode 0 非 mode 5——湿化必须双分支
-    // 同接（fog 生效 / wetness 无效的事故 = 只接 mode5 漏 mode0）。
-    const float wetW0 = g_rFogA.z * lerp(0.35f, 1.0f, saturate(n.y));
-    albedo *= lerp(1.0f, 0.65f, wetW0);
-    float3 lit = min(albedo * (amb + (1.0f - amb) * ndl), 1.0f);
-    // M-WEA2：probe-viz / mode 0 直光同样逐像素雾化（与 mode 5 同口径）
-    const float3 toP = worldPos - g_cameraPos.xyz;
-    const float  L   = length(toP);
-    lit = applyHeightFog(lit, g_cameraPos.y, toP / max(L, 1.0e-4f), L,
-                         g_rFogA.x, g_rFogA.y, g_rFogB.rgb, 1.0e4f);
-    return float4(lit, 1.0f);
+    const GBufGeometry gbuf = gbInterpolateVisTriangle(
+        pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
+        uv[0], uv[1], uv[2], g_mvp, g_model, fragPos.xy, g_width, g_height);
+    const float3 worldPos = gbuf.worldPos;
+    const float3 normal   = gbuf.normal;
+    const float2 uvF      = gbuf.uv;
+
+    output.color = matResolveShade(mat, isWater, normal, worldPos, uvF);
+    const float2 octa = gbEncodeOcta(normalize(normal));
+    // B = roughness（mrFactor.y），A = metallic（mrFactor.x）——占位按计划格式
+    // 打包；GTAO 本体只消费 RG 法线（AO 与 rough/metal 无关）。
+    output.gbuffer = float4(octa, mat.mrFactor.y, mat.mrFactor.x);
+    return output;
 }

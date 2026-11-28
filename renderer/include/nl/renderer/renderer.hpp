@@ -35,6 +35,10 @@ Status status();
 // M0.5 HUD 的无 GPU 自检（顶点布局 / 投影矩阵 / POD 尺寸），供 --selftest 调用。
 bool hudSelfTest();
 
+// M-RG0 薄图无 GPU 自检：依赖边推断（RAW/WAR/WAW）、稳定拓扑（注册序
+// tie-break）、显式 after 拉前、环拒绝、重复名拒绝。供 --selftest 调用。
+bool renderGraphSelfTest();
+
 // S0 第三条硬指标的机械证据：核对字节码目录（nl::core::paths::shaderDir()）下
 // 每份 .slang 都同时产出了
 // SPIR-V（魔数 0x07230203）与 DXIL（魔数 'DXBC'）的 vs/ps 四个文件，共 8 个产物。
@@ -141,6 +145,12 @@ struct FrameParams {
     // M-WAT3：--water-noshore 验收旗标（岸线软化关闭，fade 归 1；WATER-PLAN
     // §9d 岸线 A/B 硬闸用；缺省 false）。
     bool  waterNoShore       = false;
+    // M-GAME-FACADE（2026-11-22 拍板 A）：窗户距离淡出——b2 MatResolveConstants
+    // 空槽 .z/.y 传输，shader 侧 baseColor 按 UV 梯度 LOD 混向贴图均值色。
+    // [start, end] = LOD 区间；end<=0（缺省）= 关 → mc[2]/mc[3]=0 → 全链 bytes
+    // 保形（textured 冻结基线不受影响；gz-drive --facade-fade 打开）。
+    float facadeFadeStart    = 0.0f;
+    float facadeFadeEnd      = 0.0f;
     // M-RT0（后视镜，2026-11-16 拍板方案②/Q1~Q5 默认）：mirrorEnable 开 = Scene
     // 以 mirrorMvp（后向相机 yaw+180 的 viewProj，viewer 侧算好）再画一遍 sceneBatches_
     // 到半分辨率 RT，present 阶段 quad blit 到屏幕右下角。缺省关 = 整块不执行、
@@ -250,6 +260,11 @@ struct FrameParams {
     // GI 参考图（直光真值 + 单弹射蒙特卡洛）；false = M9.2 直光参考，保形。
     bool referenceGI = false;
 
+    // M-PTR0：路径追踪参考实现开关（--pathtrace <spp>；true = direct.csrefpt
+    // 渐进累积，多弹射 + 俄罗斯轮盘）。优先级高于 referenceGI；仅影响离线
+    // 参考模式，实时链零改动（验收标尺，非实时 GI 变更）。
+    bool pathTrace = false;
+
     // M-P3：物理调试线框叠加层（默认关闭 → S7.0 渲染基线字节不变）。
     // debugLineData 指向调用方（viewer）打包好的线顶点流；每顶点 6 个 float：
     //   px, py, pz, r, g, b（位置 + 顶点色）。debugLineVertexCount 为顶点数，
@@ -312,6 +327,12 @@ struct FrameParams {
     // cache-viz 之后、tonemap 之前；关 = 全链 bytes 保形（冻结基线口径）。
     bool  ssr               = false;
 
+    // ---- M-ASG2：GTAO 环境遮蔽（--gtao，缺省关零扰动）----
+    // 仅 nanite deferred（pulling/matResolve）链消费：matResolve MRT2 写法线 RT
+    // + 半分辨率 horizon AO compute 三段，compose 插 ECS forward 叠画之后、
+    // presentTonemap 之前。非 pulling 组合显式报错；关 = 全链 bytes 保形。
+    bool  gtao              = false;
+
     // ---- S12 M12.0：GI 分量独立时域累积（Q12-A 方案 A）----
     // 仅 --mode filter 消费；缺省全关 = 非 filter 路径零扰动（T5 保形硬边界：
     // 非 filter 的 csGatherCompose 绑定与执行顺序一字不动）。
@@ -341,6 +362,16 @@ struct FrameParams {
     // ---- M-PERF1：per-pass GPU 计时（Q-P5，--pass-timing 开启；默认关 = 渲染
     // 路径零变化，冻结基线 bytes 不动）。Scene 侧单向锁存（开了不关），query 懒建。
     bool  passTiming          = false;
+    // ---- M-ASG2：GTAO 参数（结构尾部追加，前置字段偏移零扰动）----
+    float gtaoRadius          = 2.0f;  // AO 世界半径（--gtao-radius，米）。缺省
+                                       // 2.0m = 地面视角口径；2600m 航拍需
+                                       // 30~100m 级（2m 投影仅 0.5px → 采样点
+                                       // 与中心重合 → NaN → 规律条纹，实测）。
+    // ---- M-MS0：mesh shader 硬件光栅分支（结构尾部追加，前置字段零扰动）----
+    // --mesh-raster 开 = visbuf 光栅段走 NVRHI MeshletPipeline（DX12 DispatchMesh
+    // / VK VK_EXT_mesh_shader），与软件光栅同帧同 vis buffer 对拍；缺省 false =
+    // 软件光栅路径逐字节保形。特性不支持自动回落软件光栅（vis-mesh 一次报错）。
+    bool  meshRaster          = false;
 };
 
 // M0.5 HUD：viewer -> HUD 的显示数据 + HUD -> viewer 的控件值，双向 POD。
@@ -573,6 +604,9 @@ struct RmlUiFrame {
     int  keyEventCount  = 0;
     unsigned int textChars[32] = {};     // 本帧文本字符（codepoint）
     int  textCharCount  = 0;
+    // M-ABS2 输出字段：backend build() 写入，viewer renderFrame() 后读回，
+    // 决定本帧是否把 HWND 的 IME 临时打开（RmlUi 输入框聚焦时 true）。
+    bool imeActive = false;
 };
 
 // M-SP0：世界空间 2D 精灵帧描述（viewer -> renderer 单向喂，POD + 指针）。
@@ -650,6 +684,28 @@ struct SceneLightDesc {
     // M-ASG1 §2：光照组（0=场景 / 1=角色…；物体经逐实例属性表按组取灯，
     // 缺省 0 = 全场景共用，与旧布局逐字节一致——值不变只挪位置）。
     int   group       = 0;
+    // M-LTC0 尾部追加：矩形面光（type=2）专属几何。right/up 为单位轴（forward
+    // = right×up 指向被照侧），halfW/halfH 半宽/半高；非矩形光忽略。POD 尾部
+    // 追加（M-E1b.2 同款）：既有 `SceneLightDesc l{}` 零初始化不受影响。
+    float rectRight[3] = {1.0f, 0.0f, 0.0f};
+    float rectUp[3]    = {0.0f, 0.0f, 1.0f};
+    float rectHalfW    = 2.0f;
+    float rectHalfH    = 2.0f;
+};
+
+// 真拆多资产（2026-11-23 用户拍板「不搞中间方案」）：渲染器原生并列注册多条
+// 独立烘链（地形 / 水面 / 主城…），不经过任何离线合并。每条链：
+//   nmeshFile = assets/meshlets/ 下的 .nmesh（lod stem 的 L0 主文件，
+//               仅 ASCII 文件名，白名单校验同单资产路径）；
+//   glbFile   = assets/models/ 下的材质源 .glb（与该 nmesh 的 NSUB 段配对，
+//               子网格数必须相等，错配显式报错）。
+// 约束（visBuffer 既有硬约定，超限显式失败）：
+//   - 各链材质槽求和 ≤ kMaxVisMaterials(8)，各链 submesh id 重映射为全局槽；
+//   - 全局 cluster 号跨链连续编号，24 位 clusterId 天然唯一。
+// 仅 sceneMode+pulling 组合消费（gz-drive nanite 城主路径）；其余模式传 0 忽略。
+struct NaniteAssetDesc {
+    const char* nmeshFile = nullptr;
+    const char* glbFile = nullptr;
 };
 
 // 设备能力与当前后端调试层来源，验收时打印出来做机械对照。
@@ -769,7 +825,14 @@ public:
                                             // M-ASG0：--toon-ramp raw LUT 文件路径
                                             //（空/nullptr = 缺省旧三段 ramp 复刻；
                                             // 非法文件在 init 期报错退出）。
-                                            const char* toonRampFile = nullptr);
+                                            const char* toonRampFile = nullptr,
+                                            // 真拆多资产（2026-11-23）：并列注册
+                                            // 多条独立烘链（见 NaniteAssetDesc）。
+                                            // 非空时 sceneMode+pulling 链按列表
+                                            // 加载，modelFile 参数被忽略（调用方
+                                            // 仍须传第一链 nmesh 名过白名单）。
+                                            const NaniteAssetDesc* naniteAssets = nullptr,
+                                            std::uint32_t naniteAssetCount = 0);
     ~Renderer();
 
     Renderer(const Renderer&) = delete;
@@ -795,6 +858,23 @@ public:
 
     // 把当前后端调试层里积累的消息转成日志并返回新增的设备错误数（验收要求为 0）。
     int drainMessages();
+
+    // ---- M-EFF1：资产热重载（--hot-reload，默认关 = 零监听零扰动）----
+    // 结构对齐 slangpy Hot Reload System 双件套分工：Watcher（core/hotwatch，
+    // mtime 轮询+去抖，本类持有）+ HotReload 协调器（Scene 侧，重载动作随
+    // 里程碑后续步接入）。失败保旧是铁律（w-slang 同款）：重载失败保留旧资源。
+    // enableHotReload：注册 shader 字节码（shaderDir 下全部 kArtifacts 产物）与
+    // scenePath（空 = 只监听 shader）。重复调用幂等。返回 false = 无可监听路径。
+    bool enableHotReload(const char* scenePath);
+    // Scene json 变化回调（viewer 侧重载 World 用；cb==nullptr 清除）。
+    void setHotReloadSceneChanged(void (*cb)(void* user), void* user);
+    // M-EFF1.2：追加纹理监听（enableHotReload 之后调用；watcher 未启用时空操作）。
+    void addHotWatchTexture(const char* path);
+    // M-EFF1.3：取走场景 json 重载请求（Scene 事件帧边界一次消费）。
+    bool consumeHotSceneReload();
+    // 每帧调用（viewer 主循环）。nowMs = 单调毫秒时钟（steady_clock）。
+    // 未启用时为空操作。
+    void hotReloadTick(double nowMs);
 
     // M2.3：切到第 level 层（0 = 最细原始层）。只对 lod 场景有效：
     // 读 assets/meshlets/<stem>.lod<level>.nmesh，重建 VB/IB 后一次性上传，
@@ -856,11 +936,23 @@ public:
     // 零 Effekseer 依赖。失败返回 false（lastError() 带原因），legacy 喷泉不受影响。
     bool loadParticlesNfx(const char* path);
 
+    // M-TOOL1：编辑器粒子调参 RPC 三件套（转发 backend 的 scene_.particles*）。
+    // get 返回状态+doc 一体 JSON（{active,name,alive,nfx}），恒成功；set/save
+    // 失败返回 false（lastError() 带原因），当前模拟参数不受影响（从严校验）。
+    bool particlesSetParamsJson(const char* jsonText);
+    bool particlesGetStateJson(std::string& outJson) const;
+    bool particlesSaveNfx(const char* path);
+
     // M10.3：--compare <png> 参考图加载（Q14-2 拍板：画面左半 live 右半参考图同屏）。
     // stb_image 解码 → NVRHI RGBA8 纹理；加载成功后每帧 renderFrame 在右半屏
     // 贴参考图（present 层 quad，HUD 之下）。失败返回 false（lastError() 带原因），
     // 画面保持全 live 不受影响。
     bool loadCompareImage(const char* path);
+
+    // M-RG1：--ktx2 <file> 参考图加载（GPU 原生 BC7 上传，运行时零解码）。
+    // KTX2 只认 vkFormat 145/146 BC7、无超压缩的 2D 纹理；失败返回 false
+    // （lastError() 带原因），画面保持全 live。与 --compare 共用右半屏通道。
+    bool loadKtx2Image(const char* path);
 
     // M-UI0：UiSink 落点转发（viewer 实现 nl::script::UiSink 时调这五个方法转发到
     // RmlUiBackend；backend 未启用时恒失败码，Bindings 侧返回 rc）。handle 由

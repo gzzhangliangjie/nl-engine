@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """cases.json 语义合并驱动（git custom merge driver）。
 
-背景（2026-11-10）：并行轨道模式下每条 feat/* 都向 example/cases.json 的
+背景（2026-11-10）：并行轨道模式下每条 feat/* 都向 modules/test-framework/cases.json 的
 `versions` 数组尾部追加版本对象，git 文本合并不懂 JSON 语义，每次必撞。
 本驱动按 JSON 语义做三路合并：
   - 字典：字段级合并，只有两边对同一字段改成不同值才算冲突；

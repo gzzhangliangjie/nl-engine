@@ -1,0 +1,75 @@
+# REFACTOR-PLAN — scene.cpp / viewer 拆分与功能裁剪宏（M-RF0~2，2026-11-27 立项挂账）
+
+> 状态：**已拍板待开工**（用户 2026-11-27「这必须得做 不然积重难返」+ 排期确认「先记一下」）。
+> 前置硬闸：**M-IBL0 收口提交后才准开工**（当前 master 工作树有 M-IBL0 进行中改动 ~555 行，
+> scene.cpp/scene.hpp/model.slang/双后端等 12 文件，拆分不得压在其上）。
+> 编号：M-SC0~11 已被 script 轨道占用，本轨用 **M-RF0/1/2**；开工时 `wt_pool claim --track refactor`。
+
+---
+
+## 背景（2026-11-27 用户发起）
+
+`renderer/src/scene.cpp` 16367 行 + `scene.hpp` 2142 行，Scene 类被当成所有渲染子系统的
+聚合根，历次里程碑只加不还债：~20 个子系统的 init/ensure/draw/shutdown 全家桶糊在一个 TU，
+`draw()` 单函数 ~1300 行（M-NL1 点光源投影等 80+ 行内联数学块直接贴在编排里）。
+三处参考口径（本轮已实读核对）：bevy_pbr 33 个模块目录（ssao/ssr/meshlet/light_probe 各自独立）、
+Carrot render/ 按职责拆文件（GBuffer/ClusterManager/Composer…）、UE Renderer/Private 285 个文件。
+结论：上帝对象反模式，按子系统拆文件是正解。
+
+## 现状盘点（wc -l，不含 thirdparty）
+
+| 档 | 文件 | 行数 | 处置 |
+|---|---|---|---|
+| T0 | renderer/src/scene.cpp | 16367 | **M-RF0 拆分** |
+| T0 | viewer/main.cpp | 8143 | **M-RF1 拆分**（runNormal ~2500 行 / runScene ~1800 行 / Options ~250 行 / EditorEmbed / RPC 群全糊一起） |
+| T0 | renderer/src/scene.hpp | 2142 | 随 M-RF0 联动（成员块注整理，不硬拆头） |
+| T1 | modules/*-tools main.cpp（nanite 4348 / phys 3373 / nav 2515 / city 2447 / script 1801…） | — | **挂账不动**：独立 CLI 单文件是刻意的，无冲突面；长出子命令族再拆 |
+| 合理 | renderer/src/ltc_lut_data.hpp 4120（生成数据表）/ core physics 1939 / nav 1664（vendored 薄封装）/ model.slang 1291 | — | 不拆 |
+
+## M-RF0 — scene.cpp 按子系统拆文件
+
+类不拆（scene.hpp 基本不动），纯机械搬移，目标零像素零行为变化：
+
+| 新文件 | 内容（scene.cpp 行号段，当前 HEAD 口径） | 约行数 |
+|---|---|---|
+| scene_meshlet.cpp | 簇/DAG/Hi-Z/visbuf/nmesh 上传（L820~2830 + 9078~9462 上传段） | ~3200 |
+| scene_gi.cpp | probe/cityGi/ReSTir/cache/irradiance/SSR/GTAO（L6015~8970 + 9330 起 GTAO） | ~3400 |
+| scene_raytrace.cpp | BLAS/TLAS/RayQuery/drawRt/RT 呈现链（L2836~4960 RT 段） | ~2000 |
+| scene_shadow.cpp | shadow/VSM/阴影变换 static 族（L4185 shadow + L10826~11900） | ~1600 |
+| scene_postfx.cpp | tonemap/bloom/godRays/呈现（L3698~4180 + bloom/god 段） | ~700 |
+| scene_particles.cpp | Particles + DebugLines（独立类，L14583~15650） | ~1100 |
+| scene_demo.cpp | reference/compare/mirror/PIP（L4967~6010） | ~1000 |
+| scene.cpp（留） | ensureToonRamp/ensureEnv(IBL0)/init/initSkin/initScene/updateObjects/`draw()` 编排/ensurePipelines/热重载/shutdown | ~3000 |
+
+行号段为立项时快照，M-IBL0 合入后以实际内容为准重新核对，机械执行不照抄本表。
+
+**工程约束**：
+- CMake 加源文件（renderer/CMakeLists.txt）；匿名 namespace static 函数随其唯一消费者走，
+  跨文件共用的去 static 化（预计：shadowTransform 族归 shadow、mip 族归 scene.cpp 主体）。
+- 改 scene.hpp 后必须删受影响 obj 强制重编（SUPPRESS_REGENERATION 树 nmake 头依赖追踪失效，
+  M-TOOL0 踩坑④；被杀 cl 留 0 字节 obj 先删，M-TOOL1 踩坑②）。
+- `draw()` 编排内联块**本轮只做文件搬移，不顺手提函数**（范围冻结，提取函数另挂 M-RF3 候选）。
+
+**回归口径**：`--only` 抽 2~3 卡双后端 bytes 逐字节零漂（建议 nanite 城 + s8.3 mirror + GI 卡各一）；
+全量总闸只在收口 tag 时跑一次；`server.py --check` 退出 0。
+
+## M-RF1 — viewer/main.cpp 拆文件
+
+同思路：`options.cpp`（旗标解析）/ `selftest.cpp` / `mode_normal.cpp`（runNormal）/
+`mode_scene.cpp`（runScene）/ `editor_embed.cpp` / `rpc_handlers.cpp`，main.cpp 只留模式分派。
+回归口径同 M-RF0。**排在 M-RF0 之后**（验证拆分方法论后再复制到 viewer）。
+
+## M-RF2 — 文件级功能裁剪宏
+
+前提：M-RF0/1 落地后，每个子系统已聚拢为独立 TU，宏 = 每文件一个 `#ifdef` + CMake 条件源列表，
+**不碰任何函数内部**（函数内撒 ifdef 会把大文件搞得更难读，且 t6/t7 槽位、kArtifacts 自检注册、
+热更账本 17 stem 是全开假设下的耦合面）。
+- **测试态恒全开配置**，回归纪律原封不动（全量 exe × 旗标组合，字节级基线照旧）；
+  裁剪组合不进回归总闸，定位是给游戏③出瘦身产物/无 RT 硬件适配。
+- 候选裁剪域：GI/ReSTir/cache、RT 调试链、演示杂项（mirror/PIP/reference/compare）。
+- 运行时旗标机制本身保留不动（健康，与回归绑死），本里程碑只加编译期裁剪维度。
+
+## 排期总闸
+
+M-IBL0 收口 → M-RF0（scene.cpp）→ M-RF1（viewer）→ M-RF2（宏）。收口按主线口径：
+annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；每步收口后在本文件勾销对应节。

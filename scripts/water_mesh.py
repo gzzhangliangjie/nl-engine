@@ -30,6 +30,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 WATER_OFFSET_M = 0.5    # 水面在地形面之上的抬升（防 z-fight）
 DP_TOL_M = 6.0          # Douglas-Peucker 简化容差（岸线 6m 内共线点删除）
+WATER_TEX_M = 8.0       # #35：水面纹理平铺周期（米）——UV=世界坐标/8
+
+
+def write_water_tex(path, size=256):
+    """程序水面纹理（#35：替换 1x1 纯蓝）。深蓝绿底 + 双向正弦波纹 + 细噪声，
+    无外部依赖（标准库 zlib 手写 PNG，同 add_material_solid 口径）。"""
+    import zlib
+    import struct as _s
+    import random
+    rnd = random.Random(20261123)
+    rows = []
+    for y in range(size):
+        row = bytearray([0])            # PNG filter 0
+        for x in range(size):
+            u, v = x / size, y / size
+            # 双向波纹（8m 周期两个方向的干涉）+ 微噪声
+            w = (0.5 + 0.5 * math.sin(2 * math.pi * (u * 3 + v * 1.7))
+                 * math.sin(2 * math.pi * (u * 1.3 - v * 2.1)))
+            n = rnd.random() * 0.04
+            r = 0.13 + 0.05 * w + n
+            g = 0.27 + 0.07 * w + n
+            b = 0.50 + 0.10 * w + n
+            row += bytes((min(255, int(r * 255)),
+                          min(255, int(g * 255)),
+                          min(255, int(b * 255))))
+        rows.append(bytes(row))
+    ihdr = _s.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+
+    def chunk(typ, data):
+        return (_s.pack(">I", len(data)) + typ + data +
+                _s.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+           chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) +
+           chunk(b"IEND", b""))
+    path.write_bytes(png)
+    print("water tex: %s (%d bytes, %dx%d tile=%.0fm)"
+          % (path, len(png), size, size, WATER_TEX_M))
 
 
 # ---------------------------------------------------------------------------
@@ -143,18 +180,22 @@ def ear_clip(pts):
                     ok = False
                     break
             if ok:
-                tris.append((i0, i1, i2))
+                # 2026-11-23 绕序修复（#35）：本函数的 "CCW"（cross>0）在 xz
+                # 平面上的叉积符号与 3D 叉积 y 分量相反——直接输出法线朝 −Y，
+                # glTF front=CCW 下顶面 98.8% 被背面剔除（任务 35 实测）。
+                # 翻转为 (i0,i2,i1) 使 3D 法线朝 +Y（顶面从上可见）。
+                tris.append((i0, i2, i1))
                 idx.pop((k + 1) % m)
                 clipped = True
                 break
         if not clipped:
             break   # 自相交/退化环兜底：剩余按扇形收尾
     if len(idx) == 3:
-        tris.append(tuple(idx))
+        tris.append((idx[0], idx[2], idx[1]))
     else:
         # 兜底扇形（可能有重叠，但保证覆盖）
         for k in range(1, len(idx) - 1):
-            tris.append((idx[0], idx[k], idx[k + 1]))
+            tris.append((idx[0], idx[k + 1], idx[k]))
     return tris
 
 
@@ -180,7 +221,10 @@ def main(argv=None):
     ap.add_argument("--osm", required=True)
     ap.add_argument("--calib-osm", required=True,
                     help="comma-separated q* fixtures (与 real_city --calib-osm 同源)")
-    ap.add_argument("--dem", default=str(REPO_ROOT / "dem-gz.npz"))
+    ap.add_argument("--dem", required=True,
+                    help="DEM grid .npz (scripts/dem_terrarium.py output; "
+                         "no default — the file lives outside this repo, "
+                         "old REPO_ROOT/dem-gz.npz default never existed)")
     ap.add_argument("--out", default=str(REPO_ROOT / "assets/models/water_gz.glb"))
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args(argv)
@@ -273,13 +317,21 @@ def main(argv=None):
     print("water mesh: verts=%d tris=%d skipped=%d"
           % (len(pos_all) // 3, tri_total, skipped))
 
-    # 3) 材质：纯蓝 1x1 + 低粗糙（psMatResolve MR 通道给镜面高光）；法线全朝上；
-    #    UV 世界平面（city2nanite --ground-uv-world water_gz.glb 接管，这里占位）
+    # 3) 材质：程序水面纹理 256²（WATER_TEX_M=8m 平铺周期，Wrap 采样）+
+    #    低粗糙（psMatResolve MR 通道给镜面高光）；法线全朝上；
+    #    UV 世界平面按 8m 平铺（#35：1x1 纯蓝 → 真水面贴图）
     nv = len(pos_all) // 3
     nor = array.array("f", [0.0, 1.0, 0.0]) * nv
+    # [0,0]*nv = 2nv 个 float = nv 个 vec2（此前误写 * (nv*2) 产出 2nv 个
+    # vec2，cluster 报 TEXCOORD_0 count disagrees with POSITION）
     uv = array.array("f", [0.0, 0.0]) * nv
-    material = builder.add_material_solid("water", (0.16, 0.30, 0.55, 1.0),
-                                          roughness=0.15)
+    for i in range(nv):
+        uv[2 * i] = pos_all[3 * i] / WATER_TEX_M
+        uv[2 * i + 1] = pos_all[3 * i + 2] / WATER_TEX_M
+    tex_path = Path(args.out).parent / "water_tex.png"
+    write_water_tex(tex_path)
+    material = builder.add_material("water", (0.16, 0.30, 0.55, 1.0), tex_path,
+                                    roughness=0.15)
     prim = add_primitive_fast(builder, pos_all, nor, uv, idx_all, material)
     mesh_i = len(builder.doc["meshes"])
     builder.doc["meshes"].append({"name": "water_gz", "primitives": [prim]})

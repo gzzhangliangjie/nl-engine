@@ -189,13 +189,17 @@ bool collectBones(const Model& model, const tinygltf::Scene& scene, Skeleton& sk
     std::vector<Frame> work;
     for (const int root : scene.nodes) work.push_back({ root, false });
     while (!work.empty()) {
-        Frame& top = work.back();
-        if (top.expanded) {
+        if (work.back().expanded) {
             work.pop_back();
             continue;
         }
-        top.expanded = true;
-        const tinygltf::Node& n = model.nodes[static_cast<std::size_t>(top.node)];
+        work.back().expanded = true;
+        // ⚠ 值拷贝而非引用：下方 push_back(children) 可能触发 vector 扩容重分配，
+        // 之后对 work.back() 的任何引用即悬空（ASAN heap-use-after-free，
+        // 2026-11-26 M-EFF0 诊断抓出：CRT 堆布局下旧缓冲区侥幸可读 → 测试假绿；
+        // mimalloc 布局下旧内存被回收复用 → ma4b/ma5 SEGFAULT）。
+        const int topNode = work.back().node;
+        const tinygltf::Node& n = model.nodes[static_cast<std::size_t>(topNode)];
         // G9.4：mesh 挂载节点不是骨骼（GPF fullbody：scene 根 = [身体根, mesh 节点]，
         // LIFO 栈先弹 mesh → 若注册为骨 0，后续全部关节错位一格）。跳过注册但继续
         // 遍历子节点（mesh 节点一般无子，本仓资产为叶）。
@@ -208,7 +212,7 @@ bool collectBones(const Model& model, const tinygltf::Scene& scene, Skeleton& sk
         // 逆序压栈 = 正序弹出，子节点紧随父节点之后追加。
         for (auto it = children.rbegin(); it != children.rend(); ++it) work.push_back(*it);
         const std::size_t boneIndex = skeleton.boneCount();
-        nodeIdToBone[static_cast<std::size_t>(top.node)] = static_cast<int>(boneIndex);
+        nodeIdToBone[static_cast<std::size_t>(topNode)] = static_cast<int>(boneIndex);
         std::string name = n.name;
         if (name.empty()) name = "bone_" + std::to_string(boneIndex);
         BonePose rest;
@@ -241,9 +245,9 @@ bool collectBones(const Model& model, const tinygltf::Scene& scene, Skeleton& sk
         }
         skeleton.boneNames.push_back(name);
         skeleton.parentIndices.push_back(
-            parentOf[static_cast<std::size_t>(top.node)] == -1
+            parentOf[static_cast<std::size_t>(topNode)] == -1
                 ? -1
-                : nodeIdToBone[static_cast<std::size_t>(parentOf[static_cast<std::size_t>(top.node)])]);
+                : nodeIdToBone[static_cast<std::size_t>(parentOf[static_cast<std::size_t>(topNode)])]);
         skeleton.restPose.push_back(rest);
     }
     return true;

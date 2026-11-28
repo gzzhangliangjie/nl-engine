@@ -15,7 +15,7 @@ provenance.txt   text eol=lf
 *.bat            text eol=crlf
 # cases.json 是机器产出的数据文件（合并驱动 tools/merge-cases.py 按字节读写），
 # 必须 LF 钉死，防 autocrlf 在驱动三路输入里混入 CRLF（同上 md5 假 FAIL 教训）
-example/cases.json text eol=lf
+modules/test-framework/cases.json text eol=lf
 
 # ---- VS/MSVC 工程文件（MSBuild 生态传统 CRLF；当前仓库暂无，防未来新增）----
 *.sln             text eol=crlf
@@ -44,4 +44,4 @@ example/cases.json text eol=lf
 *.pdb   binary
 
 # ---- cases.json 语义合并驱动（2026-11-10）：并行轨道向 versions 尾部追加不再撞冲突 ----
-example/cases.json merge=nlcases
+modules/test-framework/cases.json merge=nlcases

@@ -4711,4 +4711,162 @@
 **gz-drive 删纯 ECS（拍板落地）**：--nanite-city 缺省 city_gz_full_lm.nmesh（恒开）；静态城实体渲染分支/灰板注入整块删除（canton_tower/dongta/xita 补进退役名单——dongta.glb 63.7MB 完整高模此前不被跳过，与 nanite facade 版双画）；cullBack 恢复 true（动态实体绕序正确，纸片根因随静态城退役消失）；farZ 60km 无条件。**覆盖对账**：烘焙脚本读同一份 city.scene.real.engine，73126 楼盒全量收编（几何直接从 tier glb 读回不重算，仅跳零体积退化实例）+12866 路 slab+地形+水面——删 ECS 渲染无楼丢失。
 
 **验证**：gz-drive 双后端构建+selftest PASS；默认口径街景截图 DX12 349914B 与重构前逐字节一致、VULKAN 349828B；lm-pairing 闸卡 2/2 GREEN。
-| 2026-11-22 | FOOT M-F0/M-F1 | feat/football worktree：sqlite3 3.54.1 vendored + nl/db PIMPL + football-tools（A 类 5 ctest 全绿）+ ase2glb.py（pelvis.glb 实弹）+ 打包器 db 模块 | feat/football 首提交 | 构建（VS 并行）/ctest 全过 | build-m0.2 的 wt-gate 需 .wt_pool_busy.json 注册 track；NMake 单线程全量构建太慢改用 VS /m 并行；db.hpp 漏 <memory> 致 impl_ C2065；ctest --demo 分支 argc=5 漏处理 |
+
+## TERRAIN-V2 M-TERRAIN-V2 — 地形发射器覆盖模型 v2 重写 + 地面 L 形黑洞根因修复（主线 master，2026-11-24，tag `terrain-v2`）
+
+**拍板链**：用户质问截图黑洞「把他整好」→ 深挖定位 → 「从根本上解决问题 不要最小改动」→「不要老是想给老路擦屁股了」→「老资源该删就删 不要犹豫了」→「提交 打个tag」。
+
+**根因（100% 因果闭合）**：`build_terrain_only` 旧「挖洞+回填」补丁路径——占用 200m 格连带跳过 W/S/SW 三邻居粗格，但 25m 细分只回填占用格本身 → 每个孤立建筑格留 3 个 200m 格永不发射。glb 按三角 bbox 中心计格：**16035 个内部空格，100% 其 E/N/NE 邻格恰有细分格**（= 被挖未填的 W/S/SW），即 tetris 形黑块根因。附带破案：旧覆盖审计 bbox 栅格化把邻格三角形边界像素算成覆盖=误报绿；修正法=按格计三角数，空格=洞。
+
+**v2 重写（删补丁路径，单一覆盖规则）**：每个 200m 格恰发射一次——楼足迹 bbox（position±scale/2）与格相交 → 25m 细分（128 tri），否则粗 quad（2 tri）；无任何跨格跳过耦合；占用判定锚点单点 → 足迹相交；烘焙出口**自检闸**（覆盖缺失/格计数/三角守恒）违反 rc=1 拒绝出盘。
+
+**资产重烘全链 rc=0**：real_city --terrain-only（21065 fine cells，旧 16020；三角守恒 264055×2+21065×128=3224430 ✓）→ city2nanite --only-static → cluster（328MB）→ lod --fresh（L0..L9 九档）→ dag（四项 PASS，35502 groups）。双审计：覆盖空格 **16035→0**、绕序 glb/nmesh 均 100%、对账零差。配对闸绿（sidecar 契约值/材质槽/Ymax 全对）。
+
+**附带修复与清理**：①scene.cpp initCull 多链 vertexBase 跨链重定基（链内局部号错拿全局号→city 链整链蒸发；ng1 双后端 6/6 GREEN 验证）；②terrain lod0 续跑残留（lod 误判 ALREADY COMPLETE 3 秒假完成→--fresh 强制）；③gz-drive 根 33 张 debug 图、terrain_gz_tex.glb（零活引用）、旧 terrain_gz.obj/.mtl、build/DX12-trash-tmp（434MB）删除；city_gz_full_lm 经核实为配对闸/回归现役资产保留。
+
+**验证**：gz-drive 三机位实拍（p1 高空全帧覆盖零黑洞/p4 黑块消失/p5 塔完整）；BLAS fallback 287780 tris 与新 lod0 尾段逐位一致（运行期实锤吃新资产）；--only ng1 双后端回归 GREEN。p4 近景大色块=4096² landover 对 105km 城每 texel 25.6m 的密度极限（数据工程，非渲染 bug，另立项）。
+
+## ASG M-ASG2 — 对标鸣潮轨三期：nanite deferred 链 GTAO（主线 master，2026-11-25，tag `asg-m2`）
+
+**拍板链**：「三期开工」→ 开工闸三源证据 + Explore 管线调研 → 五轮方案收敛（deferred-only GTAO → 城市 deferred 化 → 无兼容删逃生口 → 「合并一波主干重新评估」→ **「nanite走defer ecs走forward 方针不变」终拍板**）。冻结面：不做全量 GBuffer/MRT 转换（vis buffer 路线 = UE5 Nanite 同款），forward（psScene）不吃 GTAO，缺省关零扰动。
+
+**动作**：matResolve MRT2 变体 `psMatResolveGtao`（SV_Target1 八面体法线+mrFactor，RGBA16_FLOAT）→ t0Depth_ 瞬态 CopySource 拷贝（velocity prepass 先例，ECS 叠画后拷=全场景深度）→ 半分辨率 horizon AO `csGtao`（4 切片×6 采样侧，bevy ssao.wesl 逐式对齐）→ 3×3 边缘感知降噪 `csGtaoDenoise`（typed UAV load）→ compose RMW 乘 hdrSceneColor_（SSR 同款）。GtaoConstants 224B，切片基/proj00 由 invViewProj+eye 数值差分推导。viewer 新旗标 `--scene-nanite <spec>`（nmesh,glb 分号多链）+ `--gtao` + `--gtao-radius`（缺省 2.0 保形）；FrameParams 追加 `gtao/gtaoRadius`（结构尾部）。renderer.cpp kArtifacts 184→192。
+
+**三层 bug 剥洋葱（全靠中间产物可视化实证，禁盲猜）**：
+1. **chevron 条纹/白屏** = `psMatResolveGtao` vis 条目误写 `asuint(...)` 把 u64 截断成 32 位 → VIS_EMPTY 判空失效 + clusterId 垃圾越界读。定位链：compose 原样写回 == 乘法版 MD5 相同（bug 在更上游）→ AO 场可视化红版证实 AO 链无辜 → 与 psMatResolve 逐字比对抓到。修复 = `uint64_t v = g_visSRV[visIndex(...)]`。
+2. **AO≡1.0（位级精确）** = `fp.view` 在 pulling/ecs 路径从未填充（只有 particles 模式填）→ 全零阵 → 重建 w=0 除零 NaN → NaN 保护全 skip。定位链：occluded 可视化全黑 → processed 可视化全黑 → 确认全跳。修复 = **GTAO 主体世界空间重写**（viewVec/法线/切片基全坐标无关，CPU 数值差分推导 right/up/axis+proj00，彻底不碰 fp.view）。
+3. **thickness 量纲** = 绝对 0.15m 在 2600m 航拍 delta 数十~2500m 下低于 fp32 精度 → fb.y==fb.x → span 恒 0。修复 = XeGTAO 口径 radius×0.15 相对派生。
+4. 另修两处接线：matResolveGtao PSO 默认深度态开而 gtaoFb_ 无深度附件（NVRHI DepthStencilState 默认 true）→ disableDepthTest/Write；viewer runEcs `pullingMode` 硬编码 false（注释写组合实现没传）→ `!sceneChains.empty()`。
+
+**验收**：①保形 `--only toon/asg-m0/asg-m1/ng1` 全 bytes（matResolveShade 抽函数编译期保形实锤；asg-m1 4 用例 FAIL 根因=基线 11-22 拍摄早于 11-23 主干合并 football-g6.6 psScene 阴影双修，重拍后双后端 7/7）；②新卡 `--only asg-m2` 双后端 **6/6 ALL GREEN**（3 用例 × 双后端）；③asg2on vs asg2off MD5 双后端必不同 + 像素差量化（52% 像素正确变暗、建筑边缘最强 max≈11/255·通道、开阔地极微弱）；④目检：2600m 航拍 pbr 光照下建筑周边/街道接触暗部柔和自然；⑤selftest 194/194 ×2（产物 192）；⑥**全量回归总闸 1286/1286**（首轮 1182→过期基线 96 张重拍→末轮 6 张 city/refgi 基线甄别重拍→定向复验全绿，详见踩坑 ⑦⑧⑨）。
+
+**收口踩坑（三连根因，均有对照实验实锤）**：
+- ⑦ **nanite-tools ThreadPool 路径丢 stdout**（drive 用例随机挂 'PASS' 锚缺失）：对照实验 python/cmd 子进程 40/40 全输出（环境无罪，**M-W1.1 当年「沙箱干扰」实为误诊**）→ 串行单子网格 0/20 空 vs 线程池多子网格 5/20 空、lod（池）18/20、dag（无池）0/20 → 触发器=ThreadPool 路径 exit 期 stdout flush 被跳过（空输出时 .nmesh 照常写出、exit=0，纯观测侧）。修复 = main 拆 runMain + 收尾显式 `fflush(stdout/stderr)`，修复后 cluster/lod 0/20 复现，w1-m0 4/4 GREEN。
+- ⑧ **obj2glb bump_path 误传 roughness 槽**（G6.5 引入 map_Bump→normalTexture 时 `add_material(name, kd, tex_path, bump_path)` 把 bump 塞进 roughness 形参槽）→ 城市 MTL 无 map_Bump → `roughnessFactor: null`（glTF 缺省 1.0 ≠ 0.9）→ drive 产物字节漂移 → **重拍批与总闸谁先跑谁吃漂移产物**（city-top 基线差异 78139 px 双向对称的铁证）。修复 = keyword 传参（保 G6.5 法线意图），修复后 drive 全链产物与已提交版本**逐字节一致**（git status 零脏）。
+- ⑨ **s10-refgi/compare 批内依赖顺序**：compare 用例 `--compare` 贴 refgi-dx12.png 参考图，同批 refgi 在其之后重拍 → 基线贴旧图、总闸渲染用新图。重拍对齐即绿。
+- 处置纪律：重拍一律零并发单跑；drive 用例跑后必须还原 `assets/models assets/meshlets example/cg2-m0 example/w1-m0`（本轮多次 `git checkout --` 清现场）。
+
+| 2026-11-22 | FOOT M-F0/M-F1 | feat/football worktree：sqlite3 3.54.1 vendored + nl/db PIMPL + football-tools（A 类 5 ctest 全绿）+ ase2glb.py（pelvis.glb 实弹）+ 打包器 db 模块 | feat/football 首提交 | 构建（VS 并行）/ctest 全过 | build-m0.2 的 wt-gate 需 .wt_pool_busy.json 注册 track；NMake 单线程全量构建太慢改用 VS /m 并行；db.hpp 漏 <memory> 致 impl_ C2065；ctest --demo 分支 argc=5 漏处理
+
+## ABSORB P0 M-ABS0/1/2/4 — Windows 平台层补全（absorb worktree，2026-11-26）
+
+**动作**：① `thirdparty/nativefiledialog-extended/` v1.4.1 Windows 子集（zlib）+ `nl/core/file_dialog.hpp/.cpp`（UTF-8 POD API，公开头零第三方类型），viewer 控制台 `dialog.open/save/folder`；② XInput 震动 `nl/core/gamepad.hpp` + `gamepad_rumble.cpp`（槽位 0..3、幂等去重、NaN 收敛）+ `pad.rumble/pad.stop`；③ IME 方案 A 最小接线——`window.setImeEnabled(bool)` 按焦点（RmlUi `input/textarea` 由 `RmlUiFrame::imeActive` 报，或 console 输入行）逐帧幂等开关 HWND IMC，默认关保反引号热键，GLFW `WM_CHAR` 提交串本已通到 `textChars`；RmlUi 6.3 官方 Win32 后端三件 vendor 备查但**不接整套 SystemInterface**，组合串/候选窗不做；④ HUD/console 中文——ImGui `MergeMode` 把 OFL 字体 `NotoSansSC-Regular.otf`（8.33MB）字形合进 Font0，RmlUi `LoadFontFace(path, true)` fallback，`demo.rml` 加输入框（`--rmlui-demo` 基线 0 卡）。KTX2/BC7 按 Q5=B 后排 P1，不属于本轮。
+
+**提交版本**：`feat/absorb` 分支，M-ABS0/1 = `9ea413b2`，M-ABS2/4 = `4a1cd696`；本地提交，未 merge / 未 push / 未 tag。
+
+**完成情况**：DX12 + VULKAN 双后端 BUILD OK（SELFTEST 16/16，DX12 shader 194/194）；DX12 ctest 189/189；`--console-exec` 正向路径 rc=0（`help` 列出 dialog/pad 全部命令、`pad.stop` 执行成功、`deviceErrors=0`）；`regression --only pbr-direct` 10/10 bytes ALL GREEN（含 HUD 面板双后端逐字节一致，基线零漂未重拍）；`tools/showcase/server.py --check` rc=0。保形：ASCII 字形像素不变，无新 PNG 基线需求。
+
+**踩坑**：① Win8+ SDK 导入库是 `xinput.lib` 而非 `xinput1_4.lib`（LNK1181）；② 全新 worktree 首构撞 scriptapi freshness（`exports.api` 比 `ApiTable.g.hpp` 新），先跑 `tools/scriptapi/gen.py`；③ `Rml::LoadFontFace` 第二参是 `fallback_face` 不是 face_index（`0,true` 是静默语义错）；④ ImGui CJK blob 必须用 malloc 副本 + `FontDataOwnedByAtlas=true`，局部 vector 早于 atlas 构建释放会悬空；⑤ `runScene` 的 cvar 变量叫 `viewerHudEnabled`，误抄 `runNormal` 的 `hudEnabled` → C2065；⑥ 同一 build 树二次 ctest 会在旧 `lod-suzanne.*.nmesh`/`fb-suzanne.*.nmesh` 上走 ALREADY COMPLETE 早退，锚从 `lod files :` 变为 `fallback rebuilt` → 2 卡假红（14 个产物移入 `stale-suzanne-20261126/` 后 189/189，非代码回归）；⑦ VULKAN 首构 MSVC `C1090 PDB API call failed (0x6BE)` 偶发，原样重试 rc=0；⑧ `pad.rumble` 无手柄负向调用按设计返回失败并计入日志错误计数器，会触发 viewer 零错误验收闸 rc=1，正向验收命令不要带这条。 |
+
+## ABSORB P1 M-RG0 — RenderGraph 薄图（rendergraph worktree，2026-11-26）
+
+**开工闸三源证据（推翻台账立项前提）**：① `ABSORB-PLAN §3` 写「现 renderer.cpp 固定 pass 序列手写屏障」与实际不符——`backend_dx12.cpp::recordFrame` / `backend_vulkan.cpp::recordFrame` 是固定顺序直调，barrier 由 NVRHI 状态跟踪 + 绑定 `require` 自动插（`scene.cpp :3383/:4450/:4711/:6941/:10954` 实证）；② Carrot `render/RenderGraph.cpp`（Vulkan-only）核心 = pass DAG 拓扑 + transient RT 别名 + 显式 layout + 调试图 + per-pass timestamp，其中最大块「自动 barrier/layout」本仓已由 NVRHI 覆盖；③ AGENTS.md 纪律 = 抄思路不抄代码，第三方替代不了手写 nanite/lumen 主线。
+
+**拍板链**：用户先问「直接 B 咋样」→ 报 B 的真实代价（10k+ 行 scene pass 迁移 + 1286 卡重拍 + 渲染主线冻结面 + 最大卖点已覆盖）与局部 B 选项 → **用户拍板「那还是走 A 吧」**。A 薄图 = pass 注册 + 读/写资源声明 + 拓扑排序 + 自动执行；barrier 仍归 NVRHI。B 全量迁移 / C 纯 DAG 观测切片均否。冻结面：零像素变化、不重拍基线、不 bump `kStage`；两后端 pass 序差异各自保留（DX12 = compare→RmlUi→mirror→pip→sprite→HUD，VULKAN = compare→mirror→pip→RmlUi→sprite→HUD），统一即像素漂移。
+
+**动作**：新增 `renderer/include/nl/renderer/render_graph.hpp`（262 行 header-only、纯 CPU、零 nvrhi 依赖）：`RenderPassDesc{name, reads, writes, after, execute}` + `RenderGraph::compile()`（RAW/WAR/WAW 语义边 + 显式 after 锚 + 稳定 Kahn，注册序 tie-break；环拒绝并回退注册序执行避免黑屏）+ `renderGraphSelfTest()`（6 组断言：空图/依赖推断/after 拉前/环拒绝/重名与未知前驱拒绝/独立 pass 保序）。两后端 `recordFrame` 各注册 14 个 pass（timer.begin、tlas.build、rt.clear、scene.draw/debugLines/particles/compare、ui.rml、mirror/pip、sprite2d、hud、screenshot.copy、timer.end），原 if 条件全移入 lambda 使图结构跨帧恒定；所有边 i→j 索引递增 → 拓扑序恒等于注册序。`renderer.hpp` 公开 `renderGraphSelfTest()`，`viewer --selftest` 增 1 断言。
+
+**验收**：DX12 BUILD OK（SELFTEST **17/17**，薄图断言 PASS，shader 194/194）；DX12 ctest **189/189** rc=0；DX12 保形回归 `pbr-direct` **5/5 bytes ALL GREEN**（含 HUD + selftest 17/17）、`s8.3/mirror-scene` **1/1 bytes**（mirror pass 顺序保形）——PNG 基线零漂、无需重拍。新增 1 条 selftest 断言使 `--selftest` 计数 16→17，按 `cases.json` 既有惯例（`expectLog` 随套件数演进）同步 12 张当前 exe 卡的断言锚（历史 showcase 冻结卡 14/14、15/15 未动，纯文本锚、无 PNG 重拍）。VULKAN BUILD OK（SELFTEST 17/17）；VULKAN 保形 `pbr-direct` **5/5 bytes**、`s8.3/mirror-scene` **1/1 bytes**。`tools/showcase/server.py --check` rc=0。**结论：双后端 14 pass 注册化后像素逐字节不变（12 张 PNG 全绿），零基线重拍、kStage 保持 S8.3。**
+
+**踩坑**：① `renderer.cpp` 整个文件位于 `namespace nl::renderer` 内，转发函数与头内 inline 自检同名 → C2084 重复定义且自递归；头内实现改名 `renderGraphSelfTestImpl`，公开 API 名保持 `renderGraphSelfTest()` 不变（viewer 零改动）。② 全新 worktree 首构撞 scriptapi freshness 闸（`exports.api` 比 `ApiTable.g.hpp` 新），跑 `python tools/scriptapi/gen.py` 后产物无 diff，续编即可。③ 自检两处测试用例设计错：`after:writer` + `reader读r` + `writer写r` 会同时生成 after 边与 WAR 反向边 → 自造环使 compile 失败（去掉资源声明，纯验 after）；「未知前驱」检查在 compile 而非 addPass（after 可指向后注册 pass），测试须先接受 addPass 再验 compile 报错。 |
+
+## ABSORB P1 M-RG1 — KTX2 / BC7 纹理加载（rendergraph worktree，2026-11-26）
+
+**开工闸三源证据**：① 本仓 `nvrhi.h:234-235` 原生 `BC7_UNORM/BC7_UNORM_SRGB`，两后端硬件解 BC7（DX12 FL11_0+ / Vulkan textureCompressionBC），「零运行时解码」路线成立；② 本机现成 bc7 资产 `Ryfjallet_cubemap_bc7.ktx2` = vkFormat 146 + Zstd + 6 面 cubemap，`bunny/fog_noise.ktx2` 是 64³ volume——没有直接的 2D 无压缩 BC7 资产，需离线合成测试卡；③ Carrot `Image.cpp:267-364` 的 KTX2 分支语义 = 按 levelIndex offset 原样上传，但完整 KTX-Software 225M（basisu 136M + astc 45M）对零解码路线是负收益。**拍板**：只 vendor Khronos KTX2 格式契约（常量核对 `vkformat_enum.h`：BC7_UNORM=145 / BC7_SRGB=146），自写只读解析；clustered lighting 立项依据同批被推翻（Carrot `ClusterManager` 是几何簇，本仓光源是动态 StructuredBuffer），用户拍板放弃。冻结面：不动 nanite/lumen 主线、kStage 保持 S8.3、零像素漂移。
+
+**动作**：新增 `core/include/nl/core/ktx2.hpp` + `core/src/ktx2.cpp`（POD `Image{width,height,srgb,mipCount,levels}` + `parse/loadFile/selfTest`）：只认 vkFormat 145/146、typeSize=1、2D 单 face ≤1 layer、scheme=0、1..32 mip，逐级字节严格等于 `ceil(w/4)*ceil(h/4)*16`；超压缩/cubemap/3D/非 BC7/越界 offset/尺寸不符全明确报错，不静默降级。新增 `thirdparty/ktx-format/VENDOR.md` 记录格式来源与不 vendor 完整库的理由。测试卡 `assets/textures/bc7_test_sc.ktx2` 由 Ryfjallet face0 离线 zstd 解压 + 改 header（scheme=0、faces=1）合成，512×512 BC7_SRGB。`renderer` 加 `Scene::loadKtx2Image` → `Renderer/Backend::loadKtx2Image` 转发链，复用 `--compare` 右半屏 PSO/set，只换纹理格式（BC7_UNORM[_SRGB]）与 rowPitch（`ceil(w/4)*16`）；`viewer --ktx2 <file>` 加独立预扫参数 + selftest 1 断言。新增断言使 `--selftest` 17/17→18/18，同步 12 张当前 exe 卡 `expectLog`（历史冻结卡未动，无 PNG 重拍）。
+
+**验收**：DX12 / VULKAN BUILD OK（SELFTEST **18/18**，KTX2 断言 PASS，shader 194/194）；DX12 ctest **189/189** rc=0；保形回归 `pbr-direct` **5/5 bytes** + `s8.3/mirror-scene` **1/1 bytes**，双后端共 12 张 PNG 逐字节一致（零重拍、kStage 保持 S8.3）；`--ktx2` 端到端两后端出图成功（`ktx2: loaded ... (512x512, BC7_SRGB)`、deviceErrors=0），右半屏山景经 GPU 硬件 BC7 解码正确采样、目检两后端一致；`tools/showcase/server.py --check` rc=0。**结论：BC7 压缩纹理由 GPU 原生采样，运行时零解码，旧渲染路径零漂移。**
+
+**踩坑**：① VkFormat BC7 = **145/146**（不是坊间误传的 100/101；100 在 bevy volume 资产里实为别的格式）；② viewer 参数主梯子贴 MSVC C1061 块嵌套上限 ~128，`--ktx2` 插主梯子直接编译失败，改用 parseArgs 开头独立 for 循环预扫取参；③ `fail(std::string&, const char*)` 无法接 `std::string` 拼接（C2664），改 `const std::string&`；④ `wt.bat` 的 ctest 入口内部已带 `--repeat until-pass:3`，外部重复传参被 cmake 拒「At most one --repeat」；⑤ ctest 二轮又撞旧 `fb/lod-suzanne.lod0..6.nmesh` 的 ALREADY COMPLETE 假红（与 M-ABS 时同因），14 个产物备份到 `stale-suzanne-20261126-rg1/` 后 189/189（非代码回归）。 |
+
+## EFFICIENCY M-EFF0 — mimalloc 落地（efficiency worktree，2026-11-26）
+
+**动作**：`thirdparty/mimalloc/` v3.7.0（2026-11-17 上游最新 release，MIT，sha256 `1b8653…acf8`）vendor + VENDOR.md 溯源（**`mimalloc.pc.in` 必须入库**——上游 CMakeLists 无条件 configure_file，缺了 configure 直接失败）；`core/src/allocator.cpp` 单 TU 全局 `operator new/delete` 全变体 → `mi_new/mi_free`（Carrot 同款接法，`NL_USE_ASAN` 逃生口）；根 CMakeLists `mimalloc-static` 静态链（`MI_OVERRIDE=OFF` + `MI_SKIP_COLLECT_ON_EXIT=ON` 护 VK 退出闸）+ `NL_USE_ASAN=ON` 全仓 `/fsanitize=address` 编译面升级为正式能力；`tools/package.py` SDK_BASE_LIBS 加 `thirdparty/mimalloc/mimalloc.lib`。**顺带修掉 master 潜伏真 bug**：`collectBones` 的 `Frame& top = work.back()` 引用跨 `work.push_back` 失效（ASAN 定罪 heap-use-after-free @ gltf_anim.cpp:204；CRT 布局假绿/mimalloc 布局 SEGV），`top.node` 改值拷贝。
+
+**提交版本**：`feat/efficiency` 分支 `59c8f9c0`（M-EFF0）+ `3025a585`（M-EFF2 调研报告收口稿 v1.2）；**整轨 merge 回 master `37136efe`**（2026-11-26 夜，M-EFF0+EFF2+EFF1 一次性），**annotated tag `efficiency-m0` @ `37136efe`**（2026-11-27 收口）；push 另行拍板。
+
+**完成情况**：DX12 + VULKAN 双后端 BUILD OK（SELFTEST 18/18，shader 194/194）；双后端回归套 189/189 ×2 全绿；保形回归 `pbr-direct` **10/10** + `s8.3/mirror-scene` **2/2** bytes 逐字节一致（kStage 保持 S8.3）；长跑 nanite 城（core_lm）**350 帧** `shutdown ok, deviceErrors=0`（full_lm 走 game 专用 10 材质路径超 visbuf 上限 8，viewer 用 core_lm）；内存成对采样 120 帧：**mimalloc 2356MB vs 默认堆 2399MB 峰值 Private（−1.8%）**；`nl-script selftest` 全 14 项目 **PASS 0 failures**（reload 全链 + 句柄漂移 0，dotnet hosting 无扰）；SDK 打包 `--sdk --backend both` rc=0 双后端 `mimalloc.lib` 落位；`server.py --check` rc=0。三条风险核查全销账，纪要 `docs/efficiency/EFF0-MIMALLOC-NOTES.md`。
+
+**踩坑**：① `mimalloc.pc.in` 裁剪排除 = configure 失败（上游无条件 configure_file）；② wt_pool 注册表 state 写 `planned` → claim 抄进锁 → wt_gate locate 只认 active 拒构建；③ 混合堆排查链：r9 对照（去 allocator TU）PASS 实锤接管引入 → r10 守卫（`mi_is_in_heap_region` 归属校验）未触发排除跨堆 delete → MI_DEBUG=FULL 无断言排除堆损坏 → ASAN 定罪真凶（**守卫实验方法论进验收纪要**）；④ ASAN 旗标必须注在所有 add_library/add_subdirectory **之前**（注解元数据按目录作用域落 obj，nvrhi=163 行/spdlog=111 行先后 LNK2038 0v1）；⑤ ASAN↔非 ASAN 切换不是可靠全量重编信号，混树 obj 带半吊子 ASAN 运行时重链出伪报告（r15 尾部 ktx2 假报告），r16 clean 全新树定性销账；⑥ 批量正则摘守卫把注释与 `mi_free` 挤进同一行 → delete 变体空操作（**批量正则改码后必须通读全文**）；⑦ `wt.bat clean` 只删 viewer.exe/nanite-tools.exe，lod/fb 测试产物跨 clean 存活；s2-loop/s3-fallback 两卡**非幂等**（产物在=ALREADY COMPLETE 假红），全量回归套前必须清产物（14 文件备份 stale-meff0/）；⑧ viewer 城市长跑资产用 `city_gz_core_lm`（8 材质 visbuf 上限），`city_gz_full_lm` 是 game `--nanite-city` 专用（10 材质）。
+
+## EFFICIENCY M-EFF1 — 资产热重载落码（efficiency worktree，2026-11-27）
+
+**动作**：coverage=A 全量（场景 json+png+ktx2+rml，.nmesh 排除）+ shader 热更 + 增量编译两洞。① core `hotwatch`（mtime 轮询 + quiet 去抖，零线程零图形，主循环 tick；对齐 slangpy/sgl 官方 Windows 方案）；② viewer `--hot-reload`（默认关，独立预扫环）；③ shader 真热更 = `HotShaderEntry` 账本（file stem↔shader 槽位 + PSO 依赖地址表，12 shader/10 PSO：scene 主链/sky_bg/outline/visbuf 四入口/material 三入口），重读字节码→createShader 失败保旧→覆盖槽位→依赖 PSO 置 null→下一帧 ensurePipelines 懒建段自动重建（复用 resize 重建路径）；④ 纹理热更（粒子贴图 ensureTexture 原位替换 + compare 参考图懒建重建 + efx 目录级注册）；⑤ 场景 json 热更（复用 M-SC7 帧边界 rebuild 通道，`World::deserialise` 校验失败发生在清空前=保旧；traffic-city 拦截提示重启挂账）；⑥ rml 热更扩全文档（DocRec 补 src + 循环化，demoDocHandle 特判）；⑦ `wt.bat cleanobjs`（只删 obj 保 CMake 配置状态；洞① add_dependencies 仅顺序已消解）。
+
+**提交版本**：`feat/efficiency` 分支 `3969e0c1`（M-EFF1）；随整轨 merge 回 master `37136efe` + tag `efficiency-m0`。
+
+**完成情况**：DX12 + VULKAN 双后端 BUILD OK + SELFTEST 19/19 + **ctest 189/189 ×2 全绿**；默认关零像素验收：回归 `s8.3` **2/2** + `toon` **14/14** + `asg-m1` **14/14** bytes 逐字节一致（共 30 用例，FAIL 0）；顺带修 `world_cache.slang` E39001 历史遗留（`g_hdrOut` u0→u6 + viz layout/set UAV(6) 同步——DXIL 不查跨入口 overlap、旧 VK 树靠 slang 缓存潜伏，全新树全量烘焙首次暴露；DX12 零行为变化）。计划文档 `docs/efficiency/EFF1-HOTRELOAD-PLAN.md`。
+
+**踩坑**：① 同 .slang 多入口复用 register 号是 Vulkan 隐雷（slang 增量缓存让它潜伏到全量烘焙）；② 后台沙箱环境 `cmake --build`（含 nmake all 的 check_build_system re-generate）永久挂死（Configuring done 后零 nmake，三次复现），前台同命令秒级过——解法=前台 configure 加 `-DCMAKE_SUPPRESS_REGENERATION=ON` + 后台直跑 nmake（设 INCLUDE/LIB/PATH/VCToolsInstallDir）；③ 手动 configure 漏 `VCToolsInstallDir` → `$ENV{}` 空前缀 → link.exe 补后缀 `atls.lib.lib` LNK1181（build-m0.2.bat:32 有设，绕行直跑必须带上）；④ 遗留后台链回收后孤儿 nmake 存活，双链同树文件锁竞争——重启构建前 `Get-Process nmake,cmake` 清点；⑤ s2-loop/s3-fallback 非幂等坑 EFF0⑦ 第二次踩（lod 产物=平铺 `*.lod*.nmesh` 文件非目录），重申：全量回归套前清产物；⑥ PowerShell `Remove-Item` 管道输入被沙箱 safe-delete 包装劫持，逐文件用 `[IO.File]::Delete`。 |
+
+## RENDER-P1 M-MS0 — mesh shader 硬件光栅分支（render-p1 worktree，2026-11-26）
+
+**动作**：`--mesh-raster` 旗标（默认关）的 mesh shader 硬件光栅分支，与软件 visbuf 光栅逐字节对拍。① 生存力门先行：NVRHI 双后端 MeshletPipeline API + slangc 2026.21 mesh stage（DXIL 需 `-profile lib_6_6` + 显式 `SetMeshOutputCounts`）+ GPU（RTX 4060 Ada）+ DXBC dumpbin 实验四路全过；② `visbuf_ms.slang` 双入口（`msVisRaster` numthreads(128)=kMsMaxTri、64 输出顶点，顶点槽=组内 `InterlockedMax` 最大本地索引；`psVisRasterMs` = psVisRaster 逐字节同源）；③ NVRHI 侧 MeshletState/dispatchMesh（bevy meshlet 链路同构，仓内 meshlet 常量以 `core/include/nl/core/meshlet.hpp` 唯一事实源）；④ Vulkan 后端补 VK_EXT_mesh_shader 条件扩展 + Features2 特性位（原后端没列，真机 `Feature::Meshlets` 恒 false）；⑤ 正向证据锚 `vis-mesh: hardware mesh raster active`。
+
+**提交版本**：`feat/render-p1` `bd49be07`（M-MS0）+ `518540ed`（run.bat 编码 fixup）+ 变基后 `677dd8bb`（冲突标记 fixup）；**整轨 merge 回 master `77eeb76c`**（2026-11-27 凌晨，M-MS0+LTC0+PTR0 一次性），**annotated tag `render-p1` @ `77eeb76c`**（2026-11-27 收口）；push 另行拍板。
+
+**完成情况**：双后端 BUILD OK；`example/ms-m0` 验收卡全绿——sw==hw 字节一致（DX12 三角/簇 ×2 机位 SHA256 MATCH）+ VK 扩展修复后三向一致（vk hw == dx hw == dx sw）；跨后端 hw 一致；`server.py --check` rc=0；ctest rc=0（DX12 189/189）；保形回归 pbr-direct 10/10 + s8.3/mirror-scene 2/2 bytes；kStage 保持 S8.3 零像素漂移。
+
+**踩坑**：① Slang mesh 语法 `SetVertex`/`Vertices<>` 均无效，须 `OutputVertices`/`OutputIndices` 下标赋值；② DXIL 报 "Missing SetMeshOutputCounts call"（dxc 验证层）；③ `loadVisShader` 硬编码 `visbuf.` 前缀 → 新 `loadVisMsShader`；④ `example/*/run.bat` LF+UTF-8 触发 bat 编码闸（须 CRLF+GBK），fixup 补课。
+
+## RENDER-P1 M-LTC0 — LTC 矩形面光源（render-p1 worktree，2026-11-26~27）
+
+**动作**：`--rect-light` 旗标（默认关）+ `g_lights` 扩 type=2 面光。① vendored selfshadow/ltc_code 官方数据 `thirdparty/ltc-format/`（BSD 风格 + 论文引用，`VENDOR.md` 溯源；不含 glm/CImg）；② `tools/ltc_gen.py` 解析 ltc.inc → 产 `renderer/src/ltc_lut_data.hpp`（tabM/tabMagnitude 全量 4096 表项 ×3 float4；192KB 超 DXBC 常量上限 → CPU 建 StructuredBuffer t10 SRV，弃 shader static const）；③ `model.slang`：b3 `RectLightConstants`（64B，dxc dumpbin 实测）+ Frostbite/three.js 向量 form factor 口径矩形积分（closed-loop Σ cross(v1,v2)·θ/sinθ 有理近似 + LTC_ClippedSphereFormFactor 解析地平线补偿 + 单面光背面剔除，无多边形裁剪）+ `shadeScenePBR` 矩形分支（漫反射=单位阵精确 Lambert form factor 可被 path tracer 对拍；镜面=LUT×mag×Schlick F，VENDOR 无 tabMagFresn 已声明口径）；④ LUT/CB 恒建恒绑（b3 volatile，无面光场景写全 0=分支死码保形）；⑤ rect/point 双卡对照（等位点光同位同色同强度，证明旗标真实进 shading 分支）。
+
+**提交版本**：`feat/render-p1` `4423b08a`（M-LTC0）；随整轨 merge 回 master `77eeb76c` + tag `render-p1`。
+
+**完成情况**：双后端 slangc 四路预验 → BUILD OK + selftest 18/18（当时口径）；`example/ltc-m0` 验收卡全绿（双锚 `--rect-light injected` + `ltc: rect light active`；目检中央猴头顶部受光对称衰减正确；rect≠point bytes）；保形回归 pbr-direct 10/10 + mirror-scene 2/2 bytes；跨后端 near 档（psScene 链既有属性，ecs-e1b 对照实锤）。
+
+**踩坑**：① `%.6g` 产 `0f`/`1f` 非法 C++ 字面量（须补 `.0` 规则）；② cmd 链用 `;` 当分隔符（bash 习惯）→ 参数污染成 `VULKAN-echo` 废树，cmd 分隔只准 `&`/`&&`；③ Slang `float3x3` 构造行主序，ltc.inc 列主序须转置。
+
+## RENDER-P1 M-PTR0 — path tracer 参考实现（render-p1 worktree，2026-11-27）
+
+**动作**：`--pathtrace <spp>`（默认无）路径追踪验收标尺，非实时 GI 变更。① `direct.slang` 新入口 `csPathTrace`：主射线走 vis buffer 反解（M9.2 参考尺约定 jittered fragPos + 真实材质 shadePbrLinear NEE），弹射段 TLAS RayQuery 多跳（kPtMaxBounce=4）+ 俄罗斯轮盘赌（第 2 跳起 p=max3(throughput) clamp [0.05,0.95]，sampleJitter PCG 逐后端确定性）+ 每跳 NEE；命中数据降级口径沿用 M10.3（粗代理 TLAS 无命中法线/材质）；② 渐进累积/呈现与 M9.2 完全同机制（rtTarget_ + RefConstants + psRefPresent ÷samplesDone），管线挂 refComputeLayout_ 第三成员（`csrefpt`）；③ kArtifacts 198→202；④ viewer `--pathtrace <spp>` 隐含 reference 模式 + spp→帧数换算（64 spp/frame）。
+
+**提交版本**：`feat/render-p1` `36e06d32`（M-PTR0）+ `828227e1`（pbr-direct selftest 锚 18/18→19/19 同步，EFF1 第 19 条断言遗留）；随整轨 merge 回 master `77eeb76c` + tag `render-p1`。
+
+**完成情况**：双后端 BUILD OK + selftest 19/19；`example/ptr-m0` 验收卡全绿（256 spp 收敛图 5 秒/后端；四锚 `total spp=256` / `256 / 256 spp (100%)` / `screenshot written` / `deviceErrors=0`；跨后端 diff 0.000% max-delta 2；目检三猴头柔光无噪点）；四条回归全绿（pbr-direct 10/10 + mirror-scene 2/2 + ltc-m0 4/4 + ptr-m0 2/2）；`server.py --check` rc=0；merge `77eeb76c` `--no-ff` 回主干。
+
+**踩坑**：① run.bat 内 findstr 断言段挂死（DX12 viewer 秒退后卡检查环节 2h02m 实锤）→ 断言全迁 verify.py，findstr 弃用；② `--pathtrace` 的 reference 模式覆写写在 parseArgs 被 main 的 modeText 重解析洗掉 → 改覆写 modeText（权限校验在 parseArgs 时序敏感）；③ 变基解冲突漏看 head -12 范围外第三处冲突块（scene.cpp 9503，EFF1 热更实现段 × M-MS0 ensureVisMeshRaster）→ `git add` 不拦残留标记被静默提交，构建才暴露；教训=**解冲突后必须全仓 grep 冲突标记再 add**；④ cases.json 18 处 selftest 锚 EFF1 合入未同步（18/18→19/19），本轨只修 pbr-direct 卡，其余 15 张旧版本卡欠账挂 master（下次全量回归会红，等拍板）。
+
+## TOOLS M-TOOL0 — BC7 离线烘焙工具 bake-bc7（tools worktree，2026-11-27）
+
+**开工闸三源证据**：① Carrot `thirdparty/bc7enc_rdo/` 全量 vendor（MIT；`bc7e.ispc` 部分 Apache-2.0 需 ISPC 编译器，排除），消费端 `asset_tools/fertilizer/TextureCompression.cpp` 实际走 rgbcx BC3 路线、BC7 编码器未用，KTX2 写出靠 KTX-Software 全库 `ktxTexture_WriteToNamedFile`；② bevy 无离线 BC7 编码器对应物（贴图压缩在仓外工具链，据实标注）；③ 本仓 M-RG1 已拍板不 vendor KTX-Software（225M 负收益）→ 容器写出自写，读端契约 `core/src/ktx2.cpp`（scheme=0、145/146、1..32 mip、levelIndex、逐级 `ceil(w/4)*ceil(h/4)*16`）即写端镜像，写完可用自身 parse() 闭环互证。DFD 权威常量从 Carrot KTX-Software `khr_df.h`/`createdfd.c` 核对（44B、bitLength=127、bytesPlane0=16、colorModel=134）。CLI 形态开工前已向用户对齐（落点 `modules/bake-bc7/`、`bake_bc7 <in> <out> [--linear]`、PNG/TGA/JPG 走 stb_image、RDO 不进本期）。
+
+**动作**：vendor `thirdparty/bc7enc_rdo/` 子集（bc7enc.h/cpp + MIT LICENSE + VENDOR.md 溯源，Carrot 快照 e6990bc；排除 bc7e.ispc/rgbcx/lodepng）+ `modules/bake-bc7/`（CLI：stb_image 解码 PNG/TGA/JPG → box filter 全链 mip → CPU 确定性 BC7 编码（线性等权单线程）→ 写 .ktx2（scheme=0、DFD 44B 按 khr_df.h 权威常量）→ 内部用 `nl::core::ktx2::parse` 读端回读逐字节比对自闭环；`selftest` 子命令 = 合成 8x8 梯度全链 + sRGB/linear 双口径 + 两个负向拒绝；usage/负向 exit 2）；`example/bake-bc7-m0/` 验收卡（run.bat 五闸 + verify.py 独立 python twin 逐字段校验容器 + 日志锚）；cases.json 工具卡入册（179→180）。渲染侧顺手修 merge 后既有 bug（见踩坑⑥⑦，--compare/--ktx2 在 normal/RG 缺省模式静默不画）。
+
+**提交版本**：tools 轨 M-TOOL0 提交（annotated tag `tools-m0`，见 close gate 报告）。
+
+**完成情况**：DX12/VULKAN 双树 BUILD OK；bake-bc7 双后端 selftest PASS（编码→容器→读端回读逐字节一致 + 2 负向拒绝）；实弹烘焙 tier1.jpg（CC0 1K 立面，512x512、10 mip、BC7_SRGB、349,916 B）→ 双后端产出 **sha256 逐字节一致**（编码+容器写出确定性）；verify.py 独立校验全 PASS（identifier/vkFormat 146/DFD 44B 全字段/逐级字节/offset 连续/日志锚 4 项）；`viewer --ktx2` 双后端 GPU 解码出图（`ktx2: loaded ... BC7_SRGB` 锚 + `shutdown ok deviceErrors=0` + 截图证据 PNG 各一张）；验收卡 run.bat 五闸 rc=0。
+
+**踩坑**：① `bc7enc_compress_block` 返回值是「块内有无 alpha<255」旗标、**不是错误码**（bc7enc.h 原文明示）——首版把 opaque JPEG 的 false 当编码失败误判，selftest 恰好全 alpha 变化块没暴露，实弹 tier1.jpg 才炸；② 全新树 `nl_scriptapi_freshness` gate 挡全量构建 → 先 `python tools/scriptapi/gen.py`（72 exports）再 nmake；③ `bake-bc7` CMakeLists 漏编 bc7enc.cpp（LNK2019 resolveExternals），根 CMakeLists `NL_ALL_MODULES` 接线；④ SUPPRESS_REGENERATION 树 `compiler_depend.ts` 不刷新 → **nmake 头依赖追踪失效**（scene.hpp 改后 nmake 报「viewer 是最新的」）→ 改头后必须删受影响 target 的 obj 强制重编；⑤ run.bat `--dir "%D%"` 尾部 `\"` 被 python 当转义引号（Errno 22 路径带引号）→ `"%D%."` 防转义；⑥ **M-RG1 遗留 bug（本轨修复）**：`loadCompareImage`/`loadKtx2Image` 直接 createTexture 要求 device 就绪，但 normal/RG 缺省模式 device 首帧惰性建（M10.3 --compare 回归卡全走 reference/probe 链未暴露）→ `ktx2: device not ready`；修 = load 段只存 CPU desc、纹理挪首帧 drawCompareImage 懒建（与 PSO 懒建同纪律，像素零变化）；⑦ **同根第二层**：normal 模式 `probeDevice_/rtDevice_` 皆空 → drawCompareImage 静默 return 贴片不画；修 = 新增 `Scene::setCompareDevice()`（设 probeDevice_ 回退链首位）+ 两 backend init 段统一注入（probe 链设同值无冲突）；⑧ 验收跑法：run.bat 用缺省 normal 模式 + 缺省 Suzanne.glb + `--ktx2`（右半贴片），与 M10.3 reference 链互为补充覆盖。
+
+## TOOLS M-TOOL1 — 粒子调参面板（编辑器 Particle Tuner + RPC 三件套，tools worktree，2026-11-27）
+
+**开工闸三源证据**：① Carrot editor/src/particle_editor/（ParticleEditor+TemplateEditor，671 行）是节点图编辑器（Fertilizer EditorGraph update/render 双图）——表达力前提是 Carrot 参数面图可组合，与本仓固定 NFX1 子集（12 组参数）不匹配，节点图系统（图求值+类型系统）收益为零，判定为过度设计（如实摆出未采纳）；② 本仓参数面：Particles::Params 私有 struct（M-PT0 喷泉常数到 M-PT5 spin/sizeY），.nfx = NFX1 JSON（loadNfx 折算）；③ 本仓 editor 架构：ImGui 内置面板（plugin.cpp discover() 注册制）+ M-E5 DLL 插件 + RpcBridge(29110) 跨进程（viewer 侧 20+ handler 先例 camera.*/scene.*）。拍板（用户选 1）：方案 A（RPC 直调：getState/setParams/saveNfx 即时生效）+ a（内置 plugin.cpp 面板）+ 落盘 .nfx 原格式零新格式。
+
+**动作**：viewer 增 particles.getState/setParams/saveNfx/loadNfx 四 handler（bindParticles normal/scene 两模式接线；NFX1 JSON 与 msgpack Value 递归桥在 viewer 侧，编辑器零 JSON 依赖）；Particles 增 setParamsNfxJson/paramsNfxJson/saveNfx + parseNfxJson_（loadNfx 拆共用体：面板调参与文件加载同一校验面；序列化与 loadNfx 读取面镜像——可选段 ang/sizeYRange/colorCurve/flipbook 仅启用时写出，颜色 0..255 浮点 round-trip 不经 int 截断，texture 空=null 口径）；Scene/Backend/Renderer 三层转发（get 返回状态+doc 一体 {active,name,alive,nfx}）；editor 增 ParticleTunerPlugin 内置面板（全参数 ImGui 控件 + dirty 边沿每帧至多一次 setParams WYSIWYG + Load/Save，colorCurve/flipbook 经文档透传不丢）；cases.json 卡入册（exe={python} drive_rpc.py 模式，w1-m0 先例）。
+
+**提交版本**：tag tools-m1（见 close gate 报告）。
+
+**完成情况**：DX12/VULKAN 双树 viewer+editor BUILD OK；验收卡 run.bat 四闸 rc=0——RPC 往返双后端 python host 替身（29110，与真实 editor 同拓扑）getState 回读=源文件逐字段 / setParams 即时生效 / saveNfx 落盘复读等值 / 负向（缺 render 段）拒绝且参数不受污染（0 failures ×2）；GPU 证据 tuned.nfx（rate 90/120、size 0.9、colorStart 红）双后端 --screenshot 出图（nfx loaded: tuned.nfx 锚 + deviceErrors=0），目检红色大箭头与调参一致；回归 particles-pt1 10/10 + pt2 4/4 + pt5 4/4 bytes 逐字节同（parseNfxJson_ 重构零漂移）；新卡 runner 通路 4/4 ALL GREEN。
+
+**踩坑**：① SUPPRESS_REGENERATION 树 nmake 依赖追踪比 M-TOOL0 踩坑④更烂：不只头文件，源文件改动后根级目标也可能报「是最新的」（viewer/editor 都实锤），且删 obj 后根级目标仍不重编——可靠路径 = 最内层 nmake -f <target>/CMakeFiles/<t>.dir/build.make <t>/CMakeFiles/<t>.dir/build（editor/viewer 双实锤；根级 Makefile 目标名与目录名同名的 target 会被目录存在性骗过）；② 被杀中断的 cl 留 0 字节 obj 骗过 nmake 时间戳，lib.exe LNK1136「无效或损坏的文件」——重编前先删可疑 obj（scene.cpp.obj 两中招）；③ PowerShell 后台链偶发秒死无日志（本会话 5+ 次，重发即恢复；bat 垫片链更稳——bg-*.bat 模式后续沿用）；④ msgpack Value 无 float/int 区分（python json int 走 int64）序列化往返无损但 RPC 侧比 float 宽松，编辑器 UI 全按 double 读；⑤ 前向声明类不能 make_unique（C2664 需完整类型）——discover() 注册行必须在类定义之后。
+
+**不排（触发才做）**：colorCurve/flipbook 面板编辑控件（现透传保真）；节点图形态（判定过度设计，见开工闸）。
+
+## TOOLS M-TOOL2 — 挂账清偿（KTX2 超压缩/cubemap + 热更账本补全 + MikkTSpace 销账，tools worktree，2026-11-27）
+
+**开工闸三源证据**：① KTX2 超压缩/cubemap：M-RG1 拍板拒绝 vendor KTX-Software（225M 负收益）留的后续；basis_universal 捆绑快照的 zstd decode-only 单文件合并版（zstddeclib.c，BSD/GPLv2 双许可取 BSD）可独立 vendor，KTX2 spec supercompressionScheme=2 = 容器级 zstd（不解码图像数据本体）；展示路径硬约束实读：DX12 TEXTURECUBE SRV 无逐面选择、NVRHI Vulkan view type 只随 texture dimension（textureDimensionToImageViewType）→ cube 呈现必须每面独立 2D 纹理，真 TextureCube 采样链另立项（不混入本件）。② M-EFF1 挂账：EFF1 热更只收 rt 主链，shadow/present/godrays 链 17 stem 未入账本；VSM 链 shader 为 initScene 局部句柄需先成员化，继续挂账。③ MikkTSpace：tinygltf 无切线属性，model.slang:666 ddx/ddy 构 TBN 既成路线成立。拍板（用户「按推荐来」）：① 方案 A（cubemap+Zstd 一起补）② EFF1 账本直接落码 ③ 确认现状+拍板不做。
+
+**动作**：vendor thirdparty/zstd/（zstddeclib.c 642KB decode-only 单文件 + zstd.h + LICENSE + VENDOR.md；add_subdirectory EXCLUDE_FROM_ALL + nl_core PRIVATE，MSVC /W0）；core/ktx2：Image.faceCount 字段 + parse 接受 scheme∈{0,2}（2 时 byteLength=压缩流/rawLength=解压后）与 faceCount∈{1,6} + zstdDecompressLevel（getFrameContentSize==expected 严格等长）+ selfTest 含手工合成 zstd raw-block 帧的 cube 闭环与 4 负向；renderer：ensureShadowPipeline()（initScene 原 pipelineShadow_ 构建段迁移至 draw 位点懒建，renderState 逐字保留，失败锁存 + deviceError）+ ensureHotLedger() 幂等双入口（initScene + drawCompareImage）登记 17 stem + 25 处 hotPsoLink（hotPsoLink 同 (file,PSO) 地址去重）+ loadKtx2Image compareIsCube_ + drawCompareImage cube 分支（6 独立 2D 纹理逐面 writeTexture + 右半屏 3×2 网格逐面 draw）+ hotReloadTexture cube sets 同步失效 + shutdown 清单补 compareCube*；assets 拷入 Ryfjallet_cubemap_bc7.ktx2（512²×6 面 scheme=2，1.4MB）；example/tool2-m0 验收卡五闸（selftest / ktx2-2d 双后端 / ktx2-cube 双后端 / 热更 E2E drive_hot.py / verify.py twin）+ cases.json 版本卡 4 用例；docs/ABSORB-PLAN.md MikkTSpace 销账批注。
+
+**提交版本**：tag tools-m2（见 close gate 报告）。
+
+**完成情况**：DX12/VULKAN 双后端 BUILD OK + selftest 19/19（断言数不变，无 expectLog 波及）；验收卡五闸全绿（card exit=0，4 张证据 PNG 落卡）；Ryfjallet 实弹双后端 GPU 出图（ktx2: loaded ... cubemap 6 faces 锚，目检 6 面雪山全景正确）；热更 E2E：rt.pstonemap -> 1 PSO invalidated、rt.vsrtpresent -> 9 PSO invalidated、0 reload failed / 0 createGraphicsPipeline failed；保形回归 pbr-direct 10/10 + s8.3 mirror-scene 2/2 bytes 逐字节零漂移（kStage S8.3 无像素变化）；cases.json runner 通路 tool2-m0 8/8 ALL GREEN（bytes 8 / near 0 / FAIL 0，14s）。
+
+**整轨 merge 与基线重拍（2026-11-27，用户拍板「合并到主干」）**：merge `4d1ca854` --no-ff 回 master（零冲突、全仓冲突标记扫描 0、cases.json 双面卡齐全）；merge 后验证 DX12/VULKAN BUILD OK + 保形回归 pbr-direct 10/10 + s8.3 2/2 bytes 零漂 + bake-bc7-m0 / particles-editor-m1 runner 绿。**发现 merge 时序性零漂缺口**：同日另一会话落 master 的 M-REF0 挂账回收（726904be，assetSphere 自适应取景：Normal 无 --dist 时 dist=球径×2.4 + pivot 落球心）改动了 ktx2 卡（无显式机位的缺省 Normal 卡）的取景——像素级对比实锤差异 100% 在左半 Suzanne 区域（x∈[318,478]，右半贴片零差异，maxDelta 202），两轨各自验证全绿、合并后相撞。处置：reshoot_cases.py 重拍 ktx2-2d/ktx2-cube 4 张基线（以 merge 后主干行为为准）+ tool2-m0 复跑 8/8 ALL GREEN。教训：**跨轨 merge 后必须复跑双方轨的全部缺省机位（无 --dist）卡**——「显式参数用例逐位零漂」只覆盖显式机位卡，缺省机位卡对引擎缺省行为变化敏感。
+
+**踩坑**：① zstd 帧格式：Single_Segment=1 时 FCS_flag=00 仍必填 1 字节内容大小（合成帧 104→105B，缺字节解压报错）；② selfTest put32/put64 lambda 闭包捕获 2D buf 导致 cube 段写错数组（cube 头全零）→ 改显式基址参数；③ NVRHI 无 SetSubresources（Texture_SRV 第 4 参即 subresources 直传），但 view type 只随 texture dimension → cube 整体改独立 2D 纹理方案；④ normal 模式不走 initScene（验收卡第 4 闸实测 unregistered shader: rt.pstonemap）→ ensureHotLedger 幂等双入口修法；⑤ run.bat findstr 锚笔误 SELFTEST OK（实为 SELFTEST PASS，viewer main.cpp:1236）；⑥ **回归入口迁移坑（本轨实录）**：wt.bat regression 子命令仍硬指向 b1901072/39544fb9 迁移前路径 tools\regression.py（全树该入口均已失效），且回归/展示台是不入库 worktree 本地件——从 efficiency 旧树补拷的副本是迁移前旧布局（CASES_PATH=example/cases.json），跑通必先核对「本地件版本 ↔ 树布局版本」成对；正确入口 = python modules/test-framework/regression.py --only <卡>（树上自带，CASES_PATH=test-framework/cases.json）。**修复（2026-11-27 用户拍板）：wt.bat op_regression 已改指新路径，主仓 master 与 feat/tools 双份同改，wt.bat tools regression 入口实测复通（pbr-direct/selftest 双后端 PASS）。**
+

@@ -8,6 +8,10 @@
         <div id="title">NL-Engine · RmlUi M-UI0</div>
         <div id="status">F8 toggles the debugger. Edit ui/demo.rml to see hot reload.</div>
         <div class="btn" id="btnDemo" onclick="ping">Ping (demo doc)</div>
+        <!-- M-ABS2：中文输入验证入口。聚焦时 Viewer 临时开 IME，失焦关回；
+             提交串走 GLFW WM_CHAR -> textChars -> ProcessTextInput。 -->
+        <div id="ime-title">IME test (click, then type Chinese)</div>
+        <input id="imeInput" type="text" value="" />
         <div id="sprites-title">Sprite cards (M-SP1 bridge)</div>
         <div class="sprite-row">
             <sprite class="sprite-cell" atlas="1" cell="0" grid-x="4" grid-y="2"/>

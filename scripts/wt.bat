@@ -9,7 +9,7 @@ rem
 rem Usage:
 rem   scripts\wt.bat <track> build      [DX12|VULKAN]   (default DX12)
 rem   scripts\wt.bat <track> ctest      DX12|VULKAN [extra ctest args...]
-rem   scripts\wt.bat <track> regression [regression.py args...]
+rem   scripts\wt.bat <track> regression [modules/test-framework/regression.py args...]
 rem   scripts\wt.bat <track> clean      [DX12|VULKAN|all] (default all)
 rem clean: delete build\^<backend^>\viewer.exe + nanite-tools.exe in the
 rem TARGET tree (mtime-trap staleness fix). NEVER bare-rm build products
@@ -62,7 +62,8 @@ if /i "%OP%"=="build" goto :op_build
 if /i "%OP%"=="ctest" goto :op_ctest
 if /i "%OP%"=="regression" goto :op_regression
 if /i "%OP%"=="clean" goto :op_clean
-echo WT.BAT FAIL: unknown op "%OP%" (build ^| ctest ^| regression ^| clean).
+if /i "%OP%"=="cleanobjs" goto :op_cleanobjs
+echo WT.BAT FAIL: unknown op "%OP%" (build ^| ctest ^| regression ^| clean ^| cleanobjs).
 exit /b 4
 
 :op_build
@@ -75,7 +76,10 @@ exit /b %RC%
 
 :op_regression
 pushd "%WT%"
-python "%WT%\tools\regression.py" %A1%%REST%
+rem 2026-11-27 M-TOOL2: path updated after the b1901072/39544fb9 framework
+rem migration -- tools\regression.py no longer exists in git; the framework
+rem (regression.py + showcase + cases.json) lives in modules\test-framework\.
+python "%WT%\modules\test-framework\regression.py" %A1%%REST%
 set "RC=%errorlevel%"
 popd
 exit /b %RC%
@@ -122,6 +126,24 @@ if exist "%WT%\build\%~1\nanite-tools.exe" (
   echo WT.BAT clean: none %WT%\build\%~1\nanite-tools.exe
 )
 goto :eof
+
+:op_cleanobjs
+rem M-EFF1.5: full-rebuild entry for layout-class headers (scene.hpp etc.).
+rem Deletes *.obj only, keeps CMake configure/generate state: next build =
+rem full TU recompile with zero re-configure. (ASCII-only: bat@CP936 rule.)
+if "%A1%"=="" set "A1=DX12"
+if /i not "%A1%"=="DX12" if /i not "%A1%"=="VULKAN" (
+  echo WT.BAT FAIL: cleanobjs needs DX12^|VULKAN (got "%A1%").
+  exit /b 4
+)
+if not exist "%WT%\build\%A1%" (
+  echo WT.BAT cleanobjs: no build tree %WT%\build\%A1%
+  exit /b 0
+)
+for /f %%c in ('dir /s /b "%WT%\build\%A1%\*.obj" 2^>nul ^| find /c /v ""') do set "CNT=%%c"
+del /s /q "%WT%\build\%A1%\*.obj" >nul 2>&1
+echo WT.BAT cleanobjs: %CNT% obj removed from %WT%\build\%A1% (CMake state kept)
+exit /b 0
 
 :notrack
 echo WT.BAT FAIL: no active worktree for track "%TRACK%" (details on stderr).

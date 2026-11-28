@@ -6,6 +6,8 @@
 #include "nl/core/paths.hpp"  // 发版打包：路径双层解析（B1 拍板 2026-11-15）
 #include "nl/core/mesh_io.hpp"     // M1.0：glTF 解析抽到 core，与 nanite-tools 共用
 #include "nl/core/meshlet_io.hpp"  // M1.3：cluster 场景吃 .nmesh 资产
+#include "nl/core/ktx2.hpp"        // M-RG1：KTX2 只读解析（原生 BC7 上传）
+#include "ltc_lut_data.hpp"        // M-LTC0：官方 Heitz 2016 LUT（tools/ltc_gen.py 生成）
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件原为语义复制点）
 #include "json.hpp"                // M-PT1：.nfx v1 解析（vendored nlohmann，与 core 同源）
 
@@ -25,7 +27,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <random>
+#include <memory>   // M-EFF1: std::addressof（RefCountPtr operator& 被劫持）
+#include <random>   // GPF-RENDER M2: generateGpfSsaoKernel 的 std::mt19937
 #include <sstream>
 #include <fstream>
 #include <vector>
@@ -229,9 +232,13 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         }
     }
     const nl::core::PrimitiveMesh& prim0 = meshData.meshes[0];
-    if (!prim0.hasBaseColor) {
-        outError = modelFile + std::string(" has no base color texture"); return false;
-    }
+    // 白模兜底（M-REF0 挂账回收）：无 base color texture 不再拒 init。per-prim
+    // 建纹/上传段已对缺贴图 prim 走 1×1 白 dummy（shader 采样值×baseColorFactor，
+    // factor 来自材质声明），行为与 --scene 管线的无贴图路径同语义。
+    bool anyBaseColor = false;
+    for (const auto& p : meshData.meshes) anyBaseColor = anyBaseColor || p.hasBaseColor;
+    if (!anyBaseColor)
+        nl::core::log::debugCh("scene", modelFile, ": no base color texture, white dummy fallback");
     size_t vertexCount = 0;
     std::uint32_t totalIndexCount = 0;
     for (const auto& p : meshData.meshes) {
@@ -264,6 +271,31 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     indexCount_ = totalIndexCount;
     const auto texWidth = prim0.texWidth;
     const auto texHeight = prim0.texHeight;
+
+    // M-REF0 挂账回收：glb assetSphere 自适应取景。顶点已烘节点变换（mesh_io
+    // 场景图遍历），bbox 中心/半径填 assetSphere_ —— viewer Normal 无 --dist 时
+    // 按球半径取景、pivot 落球心 XZ（与 cluster/dag/ECS 路径同字段同口径）。
+    // 恒填（历史 normal 用例全带显式 --dist，不受影响；只有无 --dist 的新资产吃到）。
+    {
+        float mn[3] = { 0, 0, 0 }, mx[3] = { 0, 0, 0 };
+        bool any = false;
+        for (const auto& v : vertices) {
+            if (!any) { mn[0] = mx[0] = v.px; mn[1] = mx[1] = v.py; mn[2] = mx[2] = v.pz; any = true; continue; }
+            mn[0] = std::min(mn[0], v.px); mx[0] = std::max(mx[0], v.px);
+            mn[1] = std::min(mn[1], v.py); mx[1] = std::max(mx[1], v.py);
+            mn[2] = std::min(mn[2], v.pz); mx[2] = std::max(mx[2], v.pz);
+        }
+        if (any) {
+            const float cx = (mn[0] + mx[0]) * 0.5f;
+            const float cy = (mn[1] + mx[1]) * 0.5f;
+            const float cz = (mn[2] + mx[2]) * 0.5f;
+            const float dx = mx[0] - mn[0], dy = mx[1] - mn[1], dz = mx[2] - mn[2];
+            assetSphere_[0] = cx;
+            assetSphere_[1] = cy;
+            assetSphere_[2] = cz;
+            assetSphere_[3] = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
 
     // ---- 3. 建 GPU 资源（debug 名带模型名，RenderDoc / validation 里分得清）----
     const std::string vbName = std::string(modelFile) + "VB";
@@ -619,6 +651,27 @@ static constexpr float kWaterFadeDist = 2.2f;     // 平坦池底 diff~1.5m → 
 static constexpr float kWaterShoreFoamDist = 2.5f; // 需 > 池深视线差 1.5m，窄带才打开
 static constexpr float kWaterShoreFoamGain = 1.0f;
 
+// 真拆多资产（2026-11-23）：init 前调用，只存资产规格（见 scene.hpp 注释）。
+// nullptr/count=0 = 清空回单资产老路径；空 nmesh/glb 文件名直接拒收（fail-loud）。
+void Scene::setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count) {
+    naniteAssets_.clear();
+    if (!assets || count == 0) return;
+    naniteAssets_.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        NaniteAssetSpec spec;
+        spec.nmeshFile = assets[i].nmeshFile ? assets[i].nmeshFile : "";
+        spec.glbFile = assets[i].glbFile ? assets[i].glbFile : "";
+        if (spec.nmeshFile.empty() || spec.glbFile.empty()) {
+            nl::core::log::warnCh("scene",
+                "nanite assets: chain ", i, " has empty nmesh/glb name — rejected, ",
+                "falling back to single-asset path");
+            naniteAssets_.clear();
+            return;
+        }
+        naniteAssets_.push_back(std::move(spec));
+    }
+}
+
 bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
                      const char* vsEntry, const char* psEntry,
                      const char* nmeshFile, bool frustumCull, std::string& outError,
@@ -646,94 +699,143 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
     if (!vsCull_ || !psCull_) { outError = "createShader failed for cull shaders"; return false; }
 
     // ---- 2. 读 .nmesh 资产 ----
-    const std::string assetPath = std::string(nl::core::paths::meshletDir() + "/") + nmeshFile;
-    nl::core::NMeshData nm;
-    std::string loadError;
-    if (!nl::core::loadNMesh(assetPath.c_str(), nm, loadError)) {
-        outError = std::string(nmeshFile) + ": " + loadError;
-        return false;
-    }
-    if (nm.meshlets.empty() || nm.triangles.empty()) {
-        outError = std::string(nmeshFile) + " has no meshlets"; return false;
-    }
-    // M8.0：资产带 fallback 段（v3 lod0）时顺路预建 BLAS（S8-PLAN：S8 直接读
-    // S3 的 fallback，不重新生成）。v1 base 资产在 initBlas 内跳过，零扰动。
-    // M-spike：多 lod 资产把 BLAS 放在 lod0 子文件、入口 nmesh 本身无 fallback
-    // 段（OcclScene1M/HizScene）；入口无 fallbackPresent 时回退加载 <stem>.lod0.nmesh
-    // 建 BLAS，与 initDag 同口径——否则 filter 模式在这类资产上取不到 BLAS → segfault。
-    if (nm.fallbackPresent) {
-        if (!initBlas(device, nm, nmeshFile, outError)) return false;
+    // 真拆多资产（2026-11-23）：naniteAssets_ 非空 = 并列注册各链 L0 nmesh，
+    // 后续铺设段逐链拼接（cluster 号跨链连续、材质槽全局重映射）；空 = 单资产
+    // 老路径逐字节不变。白名单已由 Renderer::create 校验，这里只做加载校验。
+    naniteSubmeshCounts_.clear();
+    std::vector<std::string> nmNames;                 // 报错/日志用文件名
+    std::vector<nl::core::NMeshData> nms;             // 每链一份
+    if (!naniteAssets_.empty()) {
+        for (const auto& spec : naniteAssets_) {
+            const std::string assetPath =
+                std::string(nl::core::paths::meshletDir() + "/") + spec.nmeshFile;
+            nl::core::NMeshData nm;
+            std::string loadError;
+            if (!nl::core::loadNMesh(assetPath.c_str(), nm, loadError)) {
+                outError = spec.nmeshFile + ": " + loadError;
+                return false;
+            }
+            if (nm.meshlets.empty() || nm.triangles.empty()) {
+                outError = spec.nmeshFile + " has no meshlets"; return false;
+            }
+            nmNames.push_back(spec.nmeshFile);
+            nms.push_back(std::move(nm));
+        }
     } else {
-        const std::string stem = std::string(nmeshFile).substr(
-            0, std::string(nmeshFile).rfind(".nmesh"));  // strip ".nmesh"
-        const std::string lod0Path = stem + ".lod0.nmesh";
-        const std::string lod0Full = std::string(nl::core::paths::meshletDir() + "/") + lod0Path;
-        nl::core::NMeshData lod0nm;
-        std::string lod0err;
-        if (!nl::core::loadNMesh(lod0Full.c_str(), lod0nm, lod0err)) {
-            nl::core::log::infoCh("scene", "blas: no fallback section in ", nmeshFile,
-                                  " and no ", lod0Path, " — skipped (probe trace disabled)");
-        } else if (!initBlas(device, lod0nm, lod0Path.c_str(), outError)) {
+        const std::string assetPath = std::string(nl::core::paths::meshletDir() + "/") + nmeshFile;
+        nl::core::NMeshData nm;
+        std::string loadError;
+        if (!nl::core::loadNMesh(assetPath.c_str(), nm, loadError)) {
+            outError = std::string(nmeshFile) + ": " + loadError;
             return false;
         }
-    }
-
-    // ---- 3. 铺 SSBO ----
-    // vertexPool：整份 nm.vertices 展平成 float（8 float/顶点，与 MeshVertex 布局一致）。
-    // 簇 m 的顶点在池里的起址 = meshlet.vertexOffset（不重排，局部索引直接加偏移即得全局）。
-    std::vector<float> vertexPool;
-    vertexPool.reserve(nm.vertices.size() * 8);
-    for (const auto& mv : nm.vertices) {
-        vertexPool.push_back(mv.pos[0]); vertexPool.push_back(mv.pos[1]); vertexPool.push_back(mv.pos[2]);
-        vertexPool.push_back(mv.normal[0]); vertexPool.push_back(mv.normal[1]); vertexPool.push_back(mv.normal[2]);
-        vertexPool.push_back(mv.uv[0]); vertexPool.push_back(mv.uv[1]);
-    }
-
-    // localIndices：每簇 3×triCount 个局部索引（范围 [0,vertexCount)），随簇连续铺。
-    // clusterMeta：每簇 4 个 uint = [vertexBase, triCount, localBase, materialId]。
-    // M7.2：槽 3 从 pad 升级为 materialId = 子网格序号（.nmesh NSUB 段约定，
-    // D-M7.2-1 方案 A：归属构建期随簇记录）。单子网格文件无 NSUB 段恒 0，
-    // cull/hiz/visbuf 光栅不读此槽（visbuf.slang 只读 0..2），老资产渲染零扰动。
-    // M7.2：槽 3 从 pad 升级为 materialId = 子网格序号（.nmesh NSUB 段约定，
-    // D-M7.2-1 方案 A：归属构建期随簇记录）。单子网格文件无 NSUB 段恒 0，
-    // cull/hiz/visbuf 光栅不读此槽（visbuf.slang 只读 0..2），老资产渲染零扰动。
-    const std::uint32_t clusterCount = static_cast<std::uint32_t>(nm.meshlets.size());
-    std::vector<std::uint32_t> clusterMaterialId(clusterCount, 0);
-    if (nm.submeshesPresent) {
-        for (std::size_t s = 0; s < nm.submeshes.size(); ++s) {
-            const auto& r = nm.submeshes[s];
-            for (std::uint32_t c = 0; c < r.clusterCount; ++c)
-                clusterMaterialId[r.clusterFirst + c] = static_cast<std::uint32_t>(s);
+        if (nm.meshlets.empty() || nm.triangles.empty()) {
+            outError = std::string(nmeshFile) + " has no meshlets"; return false;
         }
+        nmNames.push_back(nmeshFile);
+        nms.push_back(std::move(nm));
     }
-    clusterCount_ = clusterCount;
-    // M13.1（S13，拍板 A）：--cluster-blas 在 cull 链（rt/visbuf/probe 族）同样
-    // 逐簇预建，供 TLAS 直挂。单层资产 = 1 层 levels 指针直传，与 initDag 同实现；
-    // 用户显式开启的路径失败按硬错误拦路（M13.0 同口径）。
-    if (clusterBlasRequested_) {
-        if (!initClusterBlas(device, &nm, 1, outError)) return false;
-    }
-    std::uint32_t maxTriCount = 0;
-    std::vector<std::uint32_t> localIndices;
-    std::vector<std::uint32_t> clusterMeta;
-    clusterMeta.reserve(clusterCount * 4);
-    for (std::uint32_t m = 0; m < clusterCount; ++m) {
-        const auto& meshlet = nm.meshlets[m];
-        if (meshlet.triangleCount > maxTriCount) maxTriCount = meshlet.triangleCount;
-        const std::uint32_t localBase = static_cast<std::uint32_t>(localIndices.size());
-        const std::uint32_t base = meshlet.triangleOffset;
-        for (std::uint32_t t = 0; t < meshlet.triangleCount; ++t) {
-            for (int k = 0; k < 3; ++k) {
-                // nm.triangles 存簇内局部顶点号（[0,vertexCount)），与 cluster 模式展开一致；
-                // shader 里 gv = vertexBase + localIdx 所得即全局顶点号。
-                localIndices.push_back(nm.triangles[base + t * 3 + static_cast<std::uint32_t>(k)]);
+    // ---- 2b. 逐链铺设（BLAS 预建 + vertexPool / localIndices / clusterMeta）----
+    // 多资产：每链跑一遍原铺设逻辑，cluster 号跨链连续，clusterMeta 槽 3 =
+    // 全局材质槽（链基址 + NSUB 局部序号）。单资产 = 循环跑一遍，行为不变。
+    std::vector<float> vertexPool;                 // 8 float/顶点，跨链连续
+    std::vector<std::uint32_t> localIndices, clusterMeta;
+    std::uint32_t clusterCount = 0;                // 跨链总簇数
+    std::uint32_t maxTriCount = 0;                 // 跨链最大簇三角形数
+    std::uint32_t submeshTotal = 0;                // 跨链材质槽总数（≤8 校验在 pulling 段）
+    for (std::size_t a = 0; a < nms.size(); ++a) {
+        nl::core::NMeshData& nm = nms[a];
+        const char* assetName = nmNames[a].c_str();
+
+        // M8.0：资产带 fallback 段（v3 lod0）时顺路预建 BLAS（S8-PLAN：S8 直接读
+        // S3 的 fallback，不重新生成）。v1 base 资产在 initBlas 内跳过，零扰动。
+        // M-spike：多 lod 资产把 BLAS 放在 lod0 子文件、入口 nmesh 本身无 fallback
+        // 段（OcclScene1M/HizScene）；入口无 fallbackPresent 时回退加载 <stem>.lod0.nmesh
+        // 建 BLAS，与 initDag 同口径——否则 filter 模式在这类资产上取不到 BLAS → segfault。
+        // 多资产：每链各建各的（blasReady_ 只拦"已真建过 BLAS"的后续链；skip 分支
+        // 不置位，不吞后面链的建链机会）。
+        if (nm.fallbackPresent) {
+            if (!initBlas(device, nm, assetName, outError)) return false;
+        } else {
+            const std::string stem = std::string(assetName).substr(
+                0, std::string(assetName).rfind(".nmesh"));  // strip ".nmesh"
+            const std::string lod0Path = stem + ".lod0.nmesh";
+            const std::string lod0Full = std::string(nl::core::paths::meshletDir() + "/") + lod0Path;
+            nl::core::NMeshData lod0nm;
+            std::string lod0err;
+            if (!nl::core::loadNMesh(lod0Full.c_str(), lod0nm, lod0err)) {
+                nl::core::log::infoCh("scene", "blas: no fallback section in ", assetName,
+                                      " and no ", lod0Path, " — skipped (probe trace disabled)");
+            } else if (!initBlas(device, lod0nm, lod0Path.c_str(), outError)) {
+                return false;
             }
         }
-        clusterMeta.push_back(meshlet.vertexOffset);    // vertexBase
-        clusterMeta.push_back(meshlet.triangleCount);  // triCount
-        clusterMeta.push_back(localBase);               // localIndexBase
-        clusterMeta.push_back(clusterMaterialId[m]);   // materialId（M7.2；老文件恒 0）
+
+        // vertexPool：整份 nm.vertices 展平成 float（8 float/顶点，与 MeshVertex 布局一致）。
+        // 簇 m 的顶点在池里的起址 = meshlet.vertexOffset（不重排，局部索引直接加偏移即得全局）。
+        // 11-24 多链黑洞修复：vertexPool 是跨链拼接的全局池，但 meshlet.vertexOffset
+        // 是链内局部号（每链从 0 起）。链 0 局部==全局恰好没事，链 1+ 的簇全去池头
+        // 错拿链 0 顶点 → 几何变垃圾坐标整链不可见（gz-drive 三链 city 链蒸发案）。
+        // 与 initDag「顶点/簇/组基址跨链累计」同口径：链基址 = 本链顶点入池前的池长。
+        const std::uint32_t chainVertexBase =
+            static_cast<std::uint32_t>(vertexPool.size() / 8u);
+        vertexPool.reserve(vertexPool.size() + nm.vertices.size() * 8);
+        for (const auto& mv : nm.vertices) {
+            vertexPool.push_back(mv.pos[0]); vertexPool.push_back(mv.pos[1]); vertexPool.push_back(mv.pos[2]);
+            vertexPool.push_back(mv.normal[0]); vertexPool.push_back(mv.normal[1]); vertexPool.push_back(mv.normal[2]);
+            vertexPool.push_back(mv.uv[0]); vertexPool.push_back(mv.uv[1]);
+        }
+
+        // localIndices：每簇 3×triCount 个局部索引（范围 [0,vertexCount)），随簇连续铺。
+        // clusterMeta：每簇 4 个 uint = [vertexBase, triCount, localBase, materialId]。
+        // M7.2：槽 3 从 pad 升级为 materialId = 子网格序号（.nmesh NSUB 段约定，
+        // D-M7.2-1 方案 A：归属构建期随簇记录）。单子网格文件无 NSUB 段恒 0，
+        // cull/hiz/visbuf 光栅不读此槽（visbuf.slang 只读 0..2），老资产渲染零扰动。
+        // 多资产：槽 3 = 全局材质槽（本链基址 + 局部序号），pulling 段材质表按
+        // 同序拼接，两表天然对齐。
+        const std::uint32_t assetClusterCount =
+            static_cast<std::uint32_t>(nm.meshlets.size());
+        std::vector<std::uint32_t> clusterMaterialId(assetClusterCount, 0);
+        if (nm.submeshesPresent) {
+            for (std::size_t s = 0; s < nm.submeshes.size(); ++s) {
+                const auto& r = nm.submeshes[s];
+                for (std::uint32_t c = 0; c < r.clusterCount; ++c)
+                    clusterMaterialId[r.clusterFirst + c] = static_cast<std::uint32_t>(s);
+            }
+        }
+        const std::uint32_t matBase = submeshTotal;
+        submeshTotal += nm.submeshesPresent
+                            ? static_cast<std::uint32_t>(nm.submeshes.size())
+                            : 1u;
+        naniteSubmeshCounts_.push_back(nm.submeshesPresent
+                            ? static_cast<std::uint32_t>(nm.submeshes.size())
+                            : 1u);   // pulling 段按链对账用（多资产路径消费）
+        // M13.1（S13，拍板 A）：--cluster-blas 在 cull 链（rt/visbuf/probe 族）同样
+        // 逐簇预建，供 TLAS 直挂。单层资产 = 1 层 levels 指针直传，与 initDag 同实现；
+        // 用户显式开启的路径失败按硬错误拦路（M13.0 同口径）。多资产：每链一份。
+        if (clusterBlasRequested_) {
+            if (!initClusterBlas(device, &nm, 1, outError)) return false;
+        }
+        for (std::uint32_t m = 0; m < assetClusterCount; ++m) {
+            const auto& meshlet = nm.meshlets[m];
+            if (meshlet.triangleCount > maxTriCount) maxTriCount = meshlet.triangleCount;
+            const std::uint32_t localBase = static_cast<std::uint32_t>(localIndices.size());
+            const std::uint32_t base = meshlet.triangleOffset;
+            for (std::uint32_t t = 0; t < meshlet.triangleCount; ++t) {
+                for (int k = 0; k < 3; ++k) {
+                    // nm.triangles 存簇内局部顶点号（[0,vertexCount)），与 cluster 模式展开一致；
+                    // shader 里 gv = vertexBase + localIdx 所得即全局顶点号。
+                    localIndices.push_back(nm.triangles[base + t * 3 + static_cast<std::uint32_t>(k)]);
+                }
+            }
+            clusterMeta.push_back(chainVertexBase + meshlet.vertexOffset);   // vertexBase（多链重定基，11-24 黑洞案）
+            clusterMeta.push_back(meshlet.triangleCount);  // triCount
+            clusterMeta.push_back(localBase);               // localIndexBase
+            clusterMeta.push_back(matBase + clusterMaterialId[m]);   // 全局材质槽
+        }
+        clusterCount += assetClusterCount;
     }
+    clusterCount_ = clusterCount;
 
     // ---- M-WAT1（拍板 A）：水体伪 cluster 网格追加（waterEnable 时）----
     // 程序化网格：64×64 quad 覆盖 [-20,20]²（y=0 未位移平面，quad 0.625m），
@@ -840,20 +942,21 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
 
     const std::uint32_t stride = maxTriCount * 3;       // identity 索引缓冲长度
     maxTriPerCluster_ = maxTriCount;                    // M7.0：visbuf triId 8 位断言
-    nmeshSubmeshCount_ = nm.submeshesPresent             // M7.2：visbuf 材质数对账
-                             ? static_cast<std::uint32_t>(nm.submeshes.size())
-                             : 1u;
+    nmeshSubmeshCount_ = submeshTotal;                  // M7.2：visbuf 材质数对账
+                                                        // 多资产 = 各链材质槽总和（单链=原值）
 
     // M4.1：簇包围球（世界空间 center.xyz + radius.w，M1.0 Ritter 近似产物）。
-    // 剔除开启时才需要；nm.bounds 与 nm.meshlets 一一对应。
+    // 剔除开启时才需要；nm.bounds 与 nm.meshlets 一一对应。多资产逐链拼接。
     std::vector<float> clusterSpheres;
     if (frustumCull_) {
         clusterSpheres.reserve(clusterCount * 4);
-        for (const auto& b : nm.bounds) {
-            clusterSpheres.push_back(b.sphere[0]);
-            clusterSpheres.push_back(b.sphere[1]);
-            clusterSpheres.push_back(b.sphere[2]);
-            clusterSpheres.push_back(b.sphere[3]);
+        for (const auto& chain : nms) {
+            for (const auto& b : chain.bounds) {
+                clusterSpheres.push_back(b.sphere[0]);
+                clusterSpheres.push_back(b.sphere[1]);
+                clusterSpheres.push_back(b.sphere[2]);
+                clusterSpheres.push_back(b.sphere[3]);
+            }
         }
         // M-WAT1：水体簇球（半径含 maxAmp 膨胀——位移出锥防误剔）。仅
         // frustumCull 路径消费（pulling 链 frustumCull=false 不建 spheres）。
@@ -1174,11 +1277,14 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
     cull_ = true;
     modelName_ = nmeshFile;
     // 全簇全画，总三角形 = 各簇 triCount 之和（与 cluster 模式的截图几何一致）。
+    // 多资产 = 各链求和。
     std::uint32_t totalTri = 0;
-    for (const auto& m : nm.meshlets) totalTri += m.triangleCount;
+    for (const auto& chain : nms)
+        for (const auto& m : chain.meshlets) totalTri += m.triangleCount;
     triangleCount_ = totalTri;
 
     nl::core::log::infoCh("scene", "cull (vertex pulling) scene ready: ", nmeshFile,
+                        " | chains=", nms.size(),
                         " | meshlets=", clusterCount,
                         " | triangles=", triangleCount_,
                         " | stride=", stride,
@@ -1221,44 +1327,69 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     if (!vsCull_ || !psCull_) { outError = "createShader failed for dag graphics shaders"; return false; }
 
     // ---- 2. 逐层加载 + 拍平拼接 ----
-    std::string stem(nmeshFile ? nmeshFile : "");
+    // 真拆多资产（2026-11-23）：链列表非空 = 每链独立加载 <stem>.lodN 层序列，
+    // 多棵 DAG 并排拍平（顶点/簇/组基址跨链累计，血缘只在链内成立）；空 =
+    // 单资产老路径逐字节不变。层号跨链连续编号（dag traverse 选层语义不变）。
     const std::string ext = ".nmesh";
-    if (stem.size() < ext.size() ||
-        stem.compare(stem.size() - ext.size(), ext.size(), ext) != 0) {
-        outError = std::string("dag scene expects a .nmesh file, got '") + stem + "'";
-        return false;
-    }
-    stem.resize(stem.size() - ext.size());
-
-    constexpr int kMaxLevels = 16;
-    std::vector<nl::core::NMeshData> levels;
-    for (int L = 0; L < kMaxLevels; ++L) {
-        const std::string path = std::string(nl::core::paths::meshletDir() + "/") + stem + ".lod" +
-                                 std::to_string(L) + ".nmesh";
-        nl::core::NMeshData nm;
-        std::string err;
-        if (!nl::core::loadNMesh(path.c_str(), nm, err)) break;   // 连续层到此为止
-        if (nm.meshlets.empty() || nm.triangles.empty()) break;
-        levels.push_back(std::move(nm));
-    }
-    if (levels.size() < 2) {
-        outError = "dag scene needs >= 2 consecutive <stem>.lodN.nmesh levels under " + nl::core::paths::meshletDir();
-        return false;
-    }
-    for (std::size_t L = 0; L < levels.size(); ++L) {
-        if (!levels[L].lodMeta.dagPresent || levels[L].lodMeta.clusterGroup.size() !=
-                                             levels[L].meshlets.size()) {
-            outError = stem + ".lod" + std::to_string(L) +
-                       ".nmesh has no DAG lineage (meta version 2 required)";
+    std::vector<std::string> chainStems;            // 各链 lod stem
+    if (!naniteAssets_.empty()) {
+        for (const auto& spec : naniteAssets_) {
+            std::string stem = spec.nmeshFile;
+            if (stem.size() < ext.size() ||
+                stem.compare(stem.size() - ext.size(), ext.size(), ext) != 0) {
+                outError = std::string("dag scene expects a .nmesh file, got '") + stem + "'";
+                return false;
+            }
+            stem.resize(stem.size() - ext.size());
+            chainStems.push_back(stem);
+        }
+    } else {
+        std::string stem(nmeshFile ? nmeshFile : "");
+        if (stem.size() < ext.size() ||
+            stem.compare(stem.size() - ext.size(), ext.size(), ext) != 0) {
+            outError = std::string("dag scene expects a .nmesh file, got '") + stem + "'";
             return false;
         }
+        stem.resize(stem.size() - ext.size());
+        chainStems.push_back(stem);
     }
-    const std::uint32_t dagLevelCount = static_cast<std::uint32_t>(levels.size());
+
+    constexpr int kMaxLevels = 16;
+    std::vector<std::vector<nl::core::NMeshData>> chainLevels(chainStems.size());
+    for (std::size_t a = 0; a < chainStems.size(); ++a) {
+        for (int L = 0; L < kMaxLevels; ++L) {
+            const std::string path = std::string(nl::core::paths::meshletDir() + "/") +
+                                     chainStems[a] + ".lod" + std::to_string(L) + ".nmesh";
+            nl::core::NMeshData nm;
+            std::string err;
+            if (!nl::core::loadNMesh(path.c_str(), nm, err)) break;   // 连续层到此为止
+            if (nm.meshlets.empty() || nm.triangles.empty()) break;
+            chainLevels[a].push_back(std::move(nm));
+        }
+        if (chainLevels[a].size() < 2) {
+            outError = chainStems[a] +
+                       ": dag scene needs >= 2 consecutive <stem>.lodN.nmesh levels under " +
+                       nl::core::paths::meshletDir();
+            return false;
+        }
+        for (std::size_t L = 0; L < chainLevels[a].size(); ++L) {
+            if (!chainLevels[a][L].lodMeta.dagPresent ||
+                chainLevels[a][L].lodMeta.clusterGroup.size() !=
+                    chainLevels[a][L].meshlets.size()) {
+                outError = chainStems[a] + ".lod" + std::to_string(L) +
+                           ".nmesh has no DAG lineage (meta version 2 required)";
+                return false;
+            }
+        }
+    }
 
     // M8.0：fallback 在链最细层 lod0 的 'NFLB' 段（S3 落定），用它预建 BLAS。
     // initHiz 走本函数，dag/hiz 两模式由此覆盖；无 fallback 的资产跳过不拦路。
-    if (!initBlas(device, levels[0],
-                  (stem + ".lod0.nmesh").c_str(), outError)) return false;
+    // 多资产：每链各建（blasReady_ 只拦已真建过 BLAS 的后续链；skip 分支不置位）。
+    for (std::size_t a = 0; a < chainLevels.size(); ++a) {
+        if (!initBlas(device, chainLevels[a][0],
+                      (chainStems[a] + ".lod0.nmesh").c_str(), outError)) return false;
+    }
 
     // 拼接目标数组（M4.0 同布局；vertexBase 重定基，vsCull 寻址不变；
     // localBase 逐簇取 localIndices.size()，天然就是全局地址，无需额外重定基）。
@@ -1271,76 +1402,82 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     std::uint32_t maxTriCount = 0, finestTri = 0;
     std::vector<std::uint32_t> levelClusterCount;
 
-    for (std::uint32_t L = 0; L < dagLevelCount; ++L) {
-        const auto& nm = levels[L];
-        const std::uint32_t lc = static_cast<std::uint32_t>(nm.meshlets.size());
-        levelClusterCount.push_back(lc);
+    std::uint32_t dagLevelCount = 0;                // 全局层总数（跨链连续编号）
+    for (std::size_t a = 0; a < chainLevels.size(); ++a) {
+        const std::uint32_t chainLevelCount =
+            static_cast<std::uint32_t>(chainLevels[a].size());
+        for (std::uint32_t L = 0; L < chainLevelCount; ++L, ++dagLevelCount) {
+            const auto& nm = chainLevels[a][L];
+            const std::uint32_t lc = static_cast<std::uint32_t>(nm.meshlets.size());
+            levelClusterCount.push_back(lc);
 
-        for (std::uint32_t c = 0; c < lc; ++c) {
-            const auto& meshlet = nm.meshlets[c];
-            if (meshlet.triangleCount > maxTriCount) maxTriCount = meshlet.triangleCount;
-            const std::uint32_t localBase = static_cast<std::uint32_t>(localIndices.size());
-            const std::uint32_t base = meshlet.triangleOffset;
-            for (std::uint32_t t = 0; t < meshlet.triangleCount; ++t)
-                for (int k = 0; k < 3; ++k)
-                    localIndices.push_back(nm.triangles[base + t * 3 +
-                                                        static_cast<std::uint32_t>(k)]);
-            clusterMeta.push_back(meshlet.vertexOffset + gvBase);
-            clusterMeta.push_back(meshlet.triangleCount);
-            clusterMeta.push_back(localBase);
-            clusterMeta.push_back(0);
-            const auto& b = nm.bounds[c];
-            clusterSpheresF.insert(clusterSpheresF.end(), {b.sphere[0], b.sphere[1],
-                                                           b.sphere[2], b.sphere[3]});
-            clusterErrorsF.push_back(b.error);
-            levelF.push_back(L);
-        }
-        for (const auto& mv : nm.vertices) {
-            vertexPool.insert(vertexPool.end(),
-                              {mv.pos[0], mv.pos[1], mv.pos[2],
-                               mv.normal[0], mv.normal[1], mv.normal[2],
-                               mv.uv[0], mv.uv[1]});
-        }
-
-        // 组记录 + 成员 CSR。成员方向不保证连续（2026-11-08 资产实测 lod0 全部
-        // 31 组非连续），所以拍成显式列表而非区间——bevy cull_bvh 节点同样显式存
-        // child_offset+count，同因。
-        for (std::uint32_t g = 0; g < nm.lodMeta.dagGroups.size(); ++g) {
-            const auto& dg = nm.lodMeta.dagGroups[g];
-            groupsF.insert(groupsF.end(), {dg.sphere[0], dg.sphere[1], dg.sphere[2], dg.sphere[3]});
-            const std::uint32_t memberFirst = static_cast<std::uint32_t>(membersF.size());
-            std::uint32_t memberCount = 0;
             for (std::uint32_t c = 0; c < lc; ++c) {
-                if (nm.lodMeta.clusterGroup[c] == g) {
-                    membersF.push_back(gcBase + c);
-                    ++memberCount;
-                }
+                const auto& meshlet = nm.meshlets[c];
+                if (meshlet.triangleCount > maxTriCount) maxTriCount = meshlet.triangleCount;
+                const std::uint32_t localBase = static_cast<std::uint32_t>(localIndices.size());
+                const std::uint32_t base = meshlet.triangleOffset;
+                for (std::uint32_t t = 0; t < meshlet.triangleCount; ++t)
+                    for (int k = 0; k < 3; ++k)
+                        localIndices.push_back(nm.triangles[base + t * 3 +
+                                                            static_cast<std::uint32_t>(k)]);
+                clusterMeta.push_back(meshlet.vertexOffset + gvBase);
+                clusterMeta.push_back(meshlet.triangleCount);
+                clusterMeta.push_back(localBase);
+                clusterMeta.push_back(0);
+                const auto& b = nm.bounds[c];
+                clusterSpheresF.insert(clusterSpheresF.end(), {b.sphere[0], b.sphere[1],
+                                                               b.sphere[2], b.sphere[3]});
+                clusterErrorsF.push_back(b.error);
+                levelF.push_back(dagLevelCount);    // 全局层号（跨链连续）
             }
-            // first/count 打包进 float：全局值 < 2^24，float 精确无损（324 量级）。
-            groupsF.insert(groupsF.end(),
-                           {dg.error, static_cast<float>(memberFirst),
-                            static_cast<float>(memberCount), 0.f});
-        }
+            for (const auto& mv : nm.vertices) {
+                vertexPool.insert(vertexPool.end(),
+                                  {mv.pos[0], mv.pos[1], mv.pos[2],
+                                   mv.normal[0], mv.normal[1], mv.normal[2],
+                                   mv.uv[0], mv.uv[1]});
+            }
 
-        // 生成方向区间反转：level L 的组（genFirst/genCount 指 L+1 层局部簇号，
-        // 不变量实测：恰一生成组、无重叠无遗漏）→ L+1 层每簇的生成组（全局组号）。
-        if (L + 1 < dagLevelCount) {
-            const std::uint32_t nextBase = gcBase + lc;
+            // 组记录 + 成员 CSR。成员方向不保证连续（2026-11-08 资产实测 lod0 全部
+            // 31 组非连续），所以拍成显式列表而非区间——bevy cull_bvh 节点同样显式存
+            // child_offset+count，同因。
             for (std::uint32_t g = 0; g < nm.lodMeta.dagGroups.size(); ++g) {
                 const auto& dg = nm.lodMeta.dagGroups[g];
-                for (std::uint32_t c = 0; c < dg.genCount; ++c) {
-                    const std::uint32_t globalC = nextBase + dg.genFirst + c;
-                    if (genGroupF.size() <= globalC) genGroupF.resize(globalC + 1, 0);
-                    genGroupF[globalC] = ggBase + g;
+                groupsF.insert(groupsF.end(), {dg.sphere[0], dg.sphere[1], dg.sphere[2], dg.sphere[3]});
+                const std::uint32_t memberFirst = static_cast<std::uint32_t>(membersF.size());
+                std::uint32_t memberCount = 0;
+                for (std::uint32_t c = 0; c < lc; ++c) {
+                    if (nm.lodMeta.clusterGroup[c] == g) {
+                        membersF.push_back(gcBase + c);
+                        ++memberCount;
+                    }
+                }
+                // first/count 打包进 float：全局值 < 2^24，float 精确无损（324 量级）。
+                groupsF.insert(groupsF.end(),
+                               {dg.error, static_cast<float>(memberFirst),
+                                static_cast<float>(memberCount), 0.f});
+            }
+
+            // 生成方向区间反转：链内 level L 的组（genFirst/genCount 指 L+1 层局部
+            // 簇号，不变量实测：恰一生成组、无重叠无遗漏）→ L+1 层每簇的生成组
+            // （全局组号）。多资产：血缘只在链内——L+1 引用同链下一层。
+            if (L + 1 < chainLevelCount) {
+                const std::uint32_t nextBase = gcBase + lc;
+                for (std::uint32_t g = 0; g < nm.lodMeta.dagGroups.size(); ++g) {
+                    const auto& dg = nm.lodMeta.dagGroups[g];
+                    for (std::uint32_t c = 0; c < dg.genCount; ++c) {
+                        const std::uint32_t globalC = nextBase + dg.genFirst + c;
+                        if (genGroupF.size() <= globalC) genGroupF.resize(globalC + 1, 0);
+                        genGroupF[globalC] = ggBase + g;
+                    }
                 }
             }
-        }
-        if (L == 0)
-            for (const auto& m : nm.meshlets) finestTri += m.triangleCount;
+            if (L == 0)
+                for (const auto& m : nm.meshlets) finestTri += m.triangleCount;
 
-        gvBase += static_cast<std::uint32_t>(nm.vertices.size());
-        gcBase += lc;
-        ggBase += static_cast<std::uint32_t>(nm.lodMeta.dagGroups.size());
+            gvBase += static_cast<std::uint32_t>(nm.vertices.size());
+            gcBase += lc;
+            ggBase += static_cast<std::uint32_t>(nm.lodMeta.dagGroups.size());
+        }
     }
     genGroupF.resize(gcBase, 0);   // 叶层/未写项补 0（遍历只读有父簇的项）
     if (genGroupF.size() != gcBase) { outError = "dag: genGroup size mismatch"; return false; }
@@ -1348,11 +1485,53 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     const std::uint32_t totalClusters = gcBase;
     const std::uint32_t stride = maxTriCount * 3;   // identity 索引缓冲长度
     const std::uint32_t groupTotal = ggBase;
+    // 根簇总数 = 各链最粗层簇数之和（拍平循环后、chainLevels 尚未 move 前算好；
+    // 多链下根簇不再是连续区间，GPU 遍历 rootBase 单链假设的缺口见 dagRootCount_
+    // 赋值处注记）。
+    std::uint32_t dagRootTotal = 0;
+    for (const auto& cl : chainLevels)
+        if (!cl.empty()) dagRootTotal += static_cast<std::uint32_t>(cl.back().meshlets.size());
+    // M5.0 投影球：各链最粗层（链尾）联合球。在 cluster-blas move 掉 chainLevels
+    // 之前算完（球心 + 半径一次落定，落位段直接消费）。
+    float sphereCx = 0.f, sphereCy = 0.f, sphereCz = 0.f, sphereR = 0.f;
+    bool  sphereValid = false;
+    {
+        float minx = 1e30f, miny = 1e30f, minz = 1e30f;
+        float maxx = -1e30f, maxy = -1e30f, maxz = -1e30f;
+        for (const auto& cl : chainLevels) {
+            if (cl.empty()) continue;
+            for (const auto& mv : cl.back().vertices) {
+                minx = std::min(minx, mv.pos[0]); maxx = std::max(maxx, mv.pos[0]);
+                miny = std::min(miny, mv.pos[1]); maxy = std::max(maxy, mv.pos[1]);
+                minz = std::min(minz, mv.pos[2]); maxz = std::max(maxz, mv.pos[2]);
+            }
+        }
+        if (maxx >= minx) {
+            const float cx = (minx + maxx) * 0.5f, cy = (miny + maxy) * 0.5f,
+                        cz = (minz + maxz) * 0.5f;
+            float r2 = 0.f;
+            for (const auto& cl : chainLevels) {
+                if (cl.empty()) continue;
+                for (const auto& mv : cl.back().vertices) {
+                    const float dx = mv.pos[0] - cx, dy = mv.pos[1] - cy, dz = mv.pos[2] - cz;
+                    r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
+                }
+            }
+            sphereCx = cx; sphereCy = cy; sphereCz = cz;
+            sphereR = std::sqrt(r2);
+            sphereValid = true;
+        }
+    }
 
-    // M13.0（S13）：--cluster-blas 时逐簇预建 BLAS（S13-PLAN M13.0）。levels 仍在
-    // 作用域，专用 slab 从 CPU 侧数据展开；用户显式开启的路径失败按硬错误拦路。
+    // M13.0（S13）：--cluster-blas 时逐簇预建 BLAS（S13-PLAN M13.0）。专用 slab
+    // 从 CPU 侧数据展开；用户显式开启的路径失败按硬错误拦路。多资产：把各链全部
+    // 层按拍平顺序 move 进临时扁平数组（NMeshData move = 堆指针转移，零数据拷贝），
+    // "层连续拼接"语义在全局层序下与单链一致。
     if (clusterBlasRequested_) {
-        if (!initClusterBlas(device, levels.data(), levels.size(), outError)) return false;
+        std::vector<nl::core::NMeshData> flatLevels;
+        for (auto& cl : chainLevels)
+            for (auto& l : cl) flatLevels.push_back(std::move(l));
+        if (!initClusterBlas(device, flatLevels.data(), flatLevels.size(), outError)) return false;
     }
 
     // ---- 3. 建 GPU 资源：图形侧与 initCull 同构（M4.0 样板），DAG 侧另加 ----
@@ -1686,34 +1865,26 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
     cull_ = true;
     dag_ = true;
     clusterCount_ = totalClusters;
-    dagRootCount_ = levelClusterCount.back();
+    // 根簇数 = 各链最粗层簇数之和。⚠️ 多链缺口（2026-11-23，如实挂账）：GPU 遍历
+    // DagConstants[9] 的根簇基址 = clusterCount_ − rootCount 依赖"最粗层拼在最后"
+    // 的单链连续区间假设，多链下根簇分属各链尾、不连续——多链 DAG GPU 遍历需要
+    // 根段表（dag.slang + DagConstants 扩展）。当前 nanite 城主路径 = visbuf
+    // pulling 链（不消费 dag 遍历），多链遍历消费在 RT/选层里程碑落地。
+    dagRootCount_ = dagRootTotal;
     dagLevelCount_ = dagLevelCount;
     dagGroupCount_ = groupTotal;
     modelName_ = nmeshFile;
     triangleCount_ = finestTri;
-    // M5.0 投影球：dag 模式给最粗层联合球（HUD s5 err 行的数据源口径不变）。
-    {
-        const auto& top = levels.back();
-        float minx = 1e30f, miny = 1e30f, minz = 1e30f;
-        float maxx = -1e30f, maxy = -1e30f, maxz = -1e30f;
-        for (const auto& mv : top.vertices) {
-            minx = std::min(minx, mv.pos[0]); maxx = std::max(maxx, mv.pos[0]);
-            miny = std::min(miny, mv.pos[1]); maxy = std::max(maxy, mv.pos[1]);
-            minz = std::min(minz, mv.pos[2]); maxz = std::max(maxz, mv.pos[2]);
-        }
-        const float cx = (minx + maxx) * 0.5f, cy = (miny + maxy) * 0.5f,
-                    cz = (minz + maxz) * 0.5f;
-        float r2 = 0.f;
-        for (const auto& mv : top.vertices) {
-            const float dx = mv.pos[0] - cx, dy = mv.pos[1] - cy, dz = mv.pos[2] - cz;
-            r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
-        }
-        assetSphere_[0] = cx; assetSphere_[1] = cy; assetSphere_[2] = cz;
-        assetSphere_[3] = std::sqrt(r2);
+    // M5.0 投影球：dag 模式给最粗层联合球（HUD s5 err 行的数据源口径不变；
+    // 多链 = 各链最粗层的联合 bbox，已在拼接段预计算）。
+    if (sphereValid) {
+        assetSphere_[0] = sphereCx; assetSphere_[1] = sphereCy;
+        assetSphere_[2] = sphereCz; assetSphere_[3] = sphereR;
     }
 
-    nl::core::log::infoCh("scene", "dag (traversal) scene ready: ", stem, ".lod0..lod",
-                        dagLevelCount - 1,
+    nl::core::log::infoCh("scene", "dag (traversal) scene ready: ", chainStems.front(),
+                        ".lod0..lod", dagLevelCount - 1,
+                        " | chains=", chainStems.size(),
                         " | levels=", dagLevelCount,
                         " | clusters=", totalClusters,
                         " | groups=", groupTotal,
@@ -1933,10 +2104,45 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!out) outError = std::string("createShader failed for visbuf ") + artifact;
         return out != nullptr;
     };
+    // M-MS0：visbuf_ms.slang 产物带 <src>.<suffix> 全名（visbuf_ms.msvis.*），前缀
+    // 不同，单独一个小 lambda（复用同一读取/建 shader 体，只换拼名）。
+    auto loadVisMsShader = [&](const char* artifact, nvrhi::ShaderType type,
+                               nvrhi::ShaderHandle& out) -> bool {
+        std::vector<std::uint8_t> blob;
+        const std::string path = nl::core::paths::shaderDir() + "/visbuf_ms." + artifact + "." + shaderSuffix;
+        if (!readFileBytes(path.c_str(), blob)) {
+            outError = std::string("failed to load visbuf_ms shader ") + artifact +
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(type).setEntryName("main");
+        out = device->createShader(desc, blob.data(), blob.size());
+        if (!out) outError = std::string("createShader failed for visbuf_ms ") + artifact;
+        return out != nullptr;
+    };
     if (!loadVisShader("vsvisraster", nvrhi::ShaderType::Vertex, vsVisRaster_) ||
         !loadVisShader("psvisraster", nvrhi::ShaderType::Pixel, psVisRaster_) ||
         !loadVisShader("vsvisviz", nvrhi::ShaderType::Vertex, vsVisViz_) ||
         !loadVisShader("psvisviz", nvrhi::ShaderType::Pixel, psVisViz_))
+        return false;
+    // M-EFF1：visbuf 链登记（entry 恒 main——DX12 忽略 entryName，两后端统一）。
+    hotShaderRegister("visbuf.vsvisraster", nvrhi::ShaderType::Vertex, "main", vsVisRaster_);
+    hotShaderRegister("visbuf.psvisraster", nvrhi::ShaderType::Pixel, "main", psVisRaster_);
+    hotShaderRegister("visbuf.vsvisviz", nvrhi::ShaderType::Vertex, "main", vsVisViz_);
+    hotShaderRegister("visbuf.psvisviz", nvrhi::ShaderType::Pixel, "main", psVisViz_);
+    hotPsoLink("visbuf.vsvisraster", visRasterPSO_);
+    hotPsoLink("visbuf.psvisraster", visRasterPSO_);
+    hotPsoLink("visbuf.vsvisviz", visVizPSO_);
+    hotPsoLink("visbuf.psvisviz", visVizPSO_);
+    // M-MS0：mesh shader 硬件光栅入口（--mesh-raster 才消费）。DXIL 侧 blob =
+    // lib_6_6 库字节码（[shader("mesh")] 导出），DX12 忽略 setEntryName；
+    // SPIR-V 侧入口恒 "main"（slangc 重命名，链路同款口径）。加载失败 = init
+    // 失败（与四个软件路径入口同纪律——产物恒建，blob 缺失是构建链坏了）。
+    // 注：不入 M-EFF1 热更账本（mesh PSO 走 ensureVisMeshRaster 懒建，账本槽位
+    // 表只覆盖 graphics PSO 直链路径；热更 mesh 光栅属后续增量）。
+    if (!loadVisMsShader("msvis", nvrhi::ShaderType::Mesh, msVisRaster_) ||
+        !loadVisMsShader("psvisms", nvrhi::ShaderType::Pixel, psVisRasterMs_))
         return false;
 
     // VisConstants（visbuf.slang b1，16B）：(width, height, vizMode, unused)。
@@ -1998,98 +2204,140 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         pulling_ = true;
 
         // 资产约定：.nmesh 与 .glb 同 stem（Suzanne.nmesh ⟷ Suzanne.glb）。
-        std::string glb = std::string(nmeshFile);
-        const std::string kNm(".nmesh");
-        if (glb.size() >= kNm.size() &&
-            glb.compare(glb.size() - kNm.size(), kNm.size(), kNm) == 0)
-            glb.replace(glb.size() - kNm.size(), kNm.size(), ".glb");
-        else
-            glb += ".glb";
-        const std::string glbPath = std::string(nl::core::paths::assetDir() + "/") + glb;
-
-        nl::core::SceneMeshData meshData;
-        std::string loadWarning;
-        if (!nl::core::loadGltfScene(glbPath.c_str(), meshData, loadWarning)) {
-            outError = glb + std::string(": ") + loadWarning;
-            return false;
-        }
-        if (!loadWarning.empty()) nl::core::log::debugCh("scene", loadWarning);
-        if (meshData.meshes.empty()) {
-            outError = glb + std::string(" has no mesh primitive"); return false;
+        // 真拆多资产（2026-11-23）：链列表非空 = 按列表同序加载各链 glb，材质槽
+        // 全局重映射（链基址 = 前面链的材质数之和）；空 = 单资产老路径（glb 由
+        // nmesh 同 stem 推导）。两路共用同一铺设循环。
+        std::vector<std::string> chainGlb;              // 各链 glb 文件名
+        std::vector<std::uint32_t> chainSubmeshes;      // 各链 NSUB 数（对账用）
+        if (!naniteAssets_.empty()) {
+            if (naniteAssets_.size() != naniteSubmeshCounts_.size()) {
+                outError = "nanite chains: asset list (" +
+                           std::to_string(naniteAssets_.size()) +
+                           ") / submesh counts (" +
+                           std::to_string(naniteSubmeshCounts_.size()) +
+                           ") mismatch (initCull ran with a different list)";
+                return false;
+            }
+            for (std::size_t a = 0; a < naniteAssets_.size(); ++a) {
+                chainGlb.push_back(naniteAssets_[a].glbFile);
+                chainSubmeshes.push_back(naniteSubmeshCounts_[a]);
+            }
+        } else {
+            std::string glb = std::string(nmeshFile);
+            const std::string kNm(".nmesh");
+            if (glb.size() >= kNm.size() &&
+                glb.compare(glb.size() - kNm.size(), kNm.size(), kNm) == 0)
+                glb.replace(glb.size() - kNm.size(), kNm.size(), ".glb");
+            else
+                glb += ".glb";
+            chainGlb.push_back(glb);
+            chainSubmeshes.push_back(nmeshSubmeshCount_);
         }
 
         // ---- M7.2：多材质间接表（D-M7.2-1 方案 A）。每个 primitive 一个材质，
-        // 数量与 .nmesh NSUB 段对账（错配 = 资产配对坏了，宁可显式失败也不静默
-        // 错材质）。材质 i：基色 t4+i、MR t8+i、因子进 GPUMaterial[i]。
-        const std::size_t materialCount = meshData.meshes.size();
-        if (materialCount > kMaxVisMaterials) {
-            outError = glb + std::string(" has ") + std::to_string(materialCount) +
-                       " materials, visbuf material path allows " +
+        // 数量与各链 .nmesh NSUB 段对账（错配 = 资产配对坏了，宁可显式失败也不
+        // 静默错材质）。全局槽 g = 链基址 + 局部序号：基色 t4+g、MR t8+g、因子进
+        // GPUMaterial[g]；clusterMeta 槽 3（initCull 铺设）写的就是全局槽。
+        std::uint32_t materialTotal = 0;
+        for (const std::uint32_t c : chainSubmeshes) materialTotal += c;
+        if (materialTotal > kMaxVisMaterials) {
+            outError = "nanite chains have " + std::to_string(materialTotal) +
+                       " materials in total, visbuf material path allows " +
                        std::to_string(kMaxVisMaterials);
             return false;
         }
-        if (materialCount != nmeshSubmeshCount_) {
-            outError = glb + std::string(" has ") + std::to_string(materialCount) +
-                       " materials but " + std::string(nmeshFile) + " has " +
-                       std::to_string(nmeshSubmeshCount_) +
-                       " submeshes (.nmesh/glb pairing broken)";
-            return false;
+
+        std::vector<nl::core::SceneMeshData> chainMeshes(chainGlb.size());
+        for (std::size_t a = 0; a < chainGlb.size(); ++a) {
+            const std::string glbPath =
+                std::string(nl::core::paths::assetDir() + "/") + chainGlb[a];
+            std::string loadWarning;
+            if (!nl::core::loadGltfScene(glbPath.c_str(), chainMeshes[a], loadWarning)) {
+                outError = chainGlb[a] + std::string(": ") + loadWarning;
+                return false;
+            }
+            if (!loadWarning.empty()) nl::core::log::debugCh("scene", loadWarning);
+            if (chainMeshes[a].meshes.empty()) {
+                outError = chainGlb[a] + std::string(" has no mesh primitive");
+                return false;
+            }
+            if (chainMeshes[a].meshes.size() != chainSubmeshes[a]) {
+                outError = chainGlb[a] + std::string(" has ") +
+                           std::to_string(chainMeshes[a].meshes.size()) +
+                           " materials but its nmesh has " +
+                           std::to_string(chainSubmeshes[a]) +
+                           " submeshes (.nmesh/glb pairing broken)";
+                return false;
+            }
         }
 
-        std::vector<GPUMaterial> matTable(materialCount);
-        for (std::size_t i = 0; i < materialCount; ++i) {
-            const nl::core::PrimitiveMesh& prim = meshData.meshes[i];
-            // M-spike：无基色贴图时 fallback 到 1x1 白纹理（与下方 MR dummy
-            // 同构），让无基色资产（遮挡/层级深度场景）的几何与光照管线（含
-            // filter GI dump）可用；base color 不参与 GI 计算，基色因子仍取自 glb。
-            const bool hasBC = prim.hasBaseColor;
-            // 基色贴图（RGBA8_UNORM，无 SRGB 视图；srgbToLinear 在 shader 内）。
-            {
-                const std::string texName =
-                    glb + "BaseColor" + std::to_string(i);
-                nvrhi::TextureDesc texDesc;
-                texDesc.width = hasBC ? prim.texWidth : 1;
-                texDesc.height = hasBC ? prim.texHeight : 1;
-                texDesc.format = nvrhi::Format::RGBA8_UNORM;
-                texDesc.debugName = texName.c_str();
-                texDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-                texDesc.keepInitialState = true;
-                matBaseColor_[i] = device->createTexture(texDesc);
-                if (!matBaseColor_[i]) {
-                    outError = "createTexture failed for material base color " +
-                               std::to_string(i);
-                    return false;
+        std::vector<GPUMaterial> matTable(materialTotal);
+        std::uint32_t slotBase = 0;
+        for (std::size_t a = 0; a < chainMeshes.size(); ++a) {
+            const nl::core::SceneMeshData& meshData = chainMeshes[a];
+            const std::string& glb = chainGlb[a];
+            for (std::size_t i = 0; i < meshData.meshes.size(); ++i) {
+                const std::uint32_t g = slotBase + static_cast<std::uint32_t>(i);
+                const nl::core::PrimitiveMesh& prim = meshData.meshes[i];
+                // M-spike：无基色贴图时 fallback 到 1x1 白纹理（与下方 MR dummy
+                // 同构），让无基色资产（遮挡/层级深度场景）的几何与光照管线（含
+                // filter GI dump）可用；base color 不参与 GI 计算，基色因子仍取自 glb。
+                const bool hasBC = prim.hasBaseColor;
+                // 基色贴图（RGBA8_UNORM，无 SRGB 视图；srgbToLinear 在 shader 内）。
+                {
+                    const std::string texName =
+                        glb + "BaseColor" + std::to_string(g);
+                    nvrhi::TextureDesc texDesc;
+                    texDesc.width = hasBC ? prim.texWidth : 1;
+                    texDesc.height = hasBC ? prim.texHeight : 1;
+                    texDesc.format = nvrhi::Format::RGBA8_UNORM;
+                    texDesc.debugName = texName.c_str();
+                    texDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+                    texDesc.keepInitialState = true;
+                    // M-GAME-FACADE（2026-11-22）：pulling 材质表贴图此前单 mip——
+                    // M-SC-MIP 只修了 ECS batch 路径，本路径漏修：远处窗户 SampleGrad
+                    // 无 lod 可退（高频摩尔纹晃眼根因），fade 的顶 mip 均值色也无处
+                    // 可采（SampleLevel 钳到 mip0 = 原图 → fade 无效）。1×1 dummy
+                    // 链长 =1 与旧行为一致。
+                    texDesc.setMipLevels(mipChainCount(texDesc.width, texDesc.height));
+                    matBaseColor_[g] = device->createTexture(texDesc);
+                    if (!matBaseColor_[g]) {
+                        outError = "createTexture failed for material base color " +
+                                   std::to_string(g);
+                        return false;
+                    }
                 }
+                // MR 贴图（无则 1x1 dummy：roughness=1, metallic=0）。
+                {
+                    const std::string mrName =
+                        glb + "MetallicRoughness" + std::to_string(g);
+                    nvrhi::TextureDesc mrDesc;
+                    mrDesc.format = nvrhi::Format::RGBA8_UNORM;
+                    mrDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+                    mrDesc.keepInitialState = true;
+                    if (prim.hasMR) {
+                        mrDesc.width = prim.mrWidth;
+                        mrDesc.height = prim.mrHeight;
+                    } else {
+                        mrDesc.width = 1;
+                        mrDesc.height = 1;
+                    }
+                    mrDesc.debugName = mrName.c_str();
+                    matMR_[g] = device->createTexture(mrDesc);
+                    if (!matMR_[g]) {
+                        outError = "createTexture failed for material MR " +
+                                   std::to_string(g);
+                        return false;
+                    }
+                }
+                GPUMaterial& m = matTable[g];
+                std::memcpy(m.baseColorFactor, prim.baseColorFactor, sizeof(m.baseColorFactor));
+                m.mrFactor[0] = prim.metallicFactor;
+                m.mrFactor[1] = prim.roughnessFactor;
+                m.baseColorSlot = g;
+                m.mrSlot = g;
             }
-            // MR 贴图（无则 1x1 dummy：roughness=1, metallic=0）。
-            {
-                const std::string mrName =
-                    glb + "MetallicRoughness" + std::to_string(i);
-                nvrhi::TextureDesc mrDesc;
-                mrDesc.format = nvrhi::Format::RGBA8_UNORM;
-                mrDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-                mrDesc.keepInitialState = true;
-                if (prim.hasMR) {
-                    mrDesc.width = prim.mrWidth;
-                    mrDesc.height = prim.mrHeight;
-                } else {
-                    mrDesc.width = 1;
-                    mrDesc.height = 1;
-                }
-                mrDesc.debugName = mrName.c_str();
-                matMR_[i] = device->createTexture(mrDesc);
-                if (!matMR_[i]) {
-                    outError = "createTexture failed for material MR " +
-                               std::to_string(i);
-                    return false;
-                }
-            }
-            GPUMaterial& m = matTable[i];
-            std::memcpy(m.baseColorFactor, prim.baseColorFactor, sizeof(m.baseColorFactor));
-            m.mrFactor[0] = prim.metallicFactor;
-            m.mrFactor[1] = prim.roughnessFactor;
-            m.baseColorSlot = static_cast<std::uint32_t>(i);
-            m.mrSlot = static_cast<std::uint32_t>(i);
+            slotBase += static_cast<std::uint32_t>(meshData.meshes.size());
         }
         // 材质 0 句柄沿用 texture_/mrTexture_ 老 fields（既有消费者语义不变）；
         // 因子 fields 保留材质 0 值（仅日志/兼容用途，shader 已改走材质表）。
@@ -2116,8 +2364,8 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
 
         // 空槽填充：贴图数组槽位是固定 4 个，未用槽绑 dummy（白基色 / 中性 MR），
         // 否则 NVRHI 拒绝空句柄纹理绑定；shader 侧 NonUniformResourceIndex 只会
-        // 命中 [0, materialCount)（clusterMeta 槽 3 由 NSUB 对账保证）。
-        for (std::size_t i = materialCount; i < kMaxVisMaterials; ++i) {
+        // 命中 [0, materialTotal)（clusterMeta 槽 3 由各链 NSUB 对账保证）。
+        for (std::size_t i = materialTotal; i < kMaxVisMaterials; ++i) {
             nvrhi::TextureDesc dDesc;
             dDesc.width = 1;
             dDesc.height = 1;
@@ -2165,6 +2413,18 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!loadMatShader("vsmatresolve", nvrhi::ShaderType::Vertex, vsMatResolve_) ||
             !loadMatShader("psmatresolve", nvrhi::ShaderType::Pixel, psMatResolve_))
             return false;
+        // M-ASG2：--gtao MRT2 变体入口（matResolveLayout_ 共用；blob 恒加载，
+        // 管线/draw 侧按 params.gtao 门控——gtao 关 = 既有 matResolve 路径零扰动）。
+        if (!loadMatShader("psmatresolvegtao", nvrhi::ShaderType::Pixel, psMatResolveGtao_))
+            return false;
+        // M-EFF1：material resolve 链登记（vsMatResolve_ 同时喂两条 PSO）。
+        hotShaderRegister("material.vsmatresolve", nvrhi::ShaderType::Vertex, "main", vsMatResolve_);
+        hotShaderRegister("material.psmatresolve", nvrhi::ShaderType::Pixel, "main", psMatResolve_);
+        hotShaderRegister("material.psmatresolvegtao", nvrhi::ShaderType::Pixel, "main", psMatResolveGtao_);
+        hotPsoLink("material.vsmatresolve", matResolvePSO_);
+        hotPsoLink("material.vsmatresolve", matResolveGtaoPSO_);
+        hotPsoLink("material.psmatresolve", matResolvePSO_);
+        hotPsoLink("material.psmatresolvegtao", matResolveGtaoPSO_);
 
         // b2 MatResolveConstants（16B）：(width, height, _, _)。
         nvrhi::BufferDesc mrcDesc;
@@ -2199,28 +2459,46 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!matResolveLayout_) { outError = "createBindingLayout failed for mat resolve"; return false; }
 
         // 贴图与材质表上传（每材质 baseColor + MR，MR 无则 dummy）。
+        // 多资产：双层循环（链 × 局部材质），下标用全局槽 g。
         nvrhi::CommandListHandle upload = device->createCommandList();
         upload->open();
-        for (std::size_t i = 0; i < materialCount; ++i) {
-            const nl::core::PrimitiveMesh& prim = meshData.meshes[i];
-            // M-SPIKE-FIX：无基色贴图（遮挡/层级深度资产，如 OcclScene1M）的 baseColorRGBA
-            // 为空、texWidth=0，若仍按原路径 writeTexture(.., data(), texW*4) 会喂空指针 →
-            // SEGV。纹理本身已在上方建为 1x1 白占位，这里上传同尺寸白 dummy，占位语义一致。
-            // hasBC=true 的资产（Suzanne-materials 等 s12 基线）走原路径不变，保形字节级基线。
-            if (prim.hasBaseColor) {
-                upload->writeTexture(matBaseColor_[i], 0, 0, prim.baseColorRGBA.data(),
-                                     static_cast<size_t>(prim.texWidth) * 4u);
-            } else {
-                const std::uint8_t dummyBC[4] = {255u, 255u, 255u, 255u};   // 白基色
-                upload->writeTexture(matBaseColor_[i], 0, 0, dummyBC, 4u);
+        std::uint32_t upSlotBase = 0;
+        for (std::size_t a = 0; a < chainMeshes.size(); ++a) {
+            const nl::core::SceneMeshData& meshData = chainMeshes[a];
+            for (std::size_t i = 0; i < meshData.meshes.size(); ++i) {
+                const std::size_t g = upSlotBase + i;
+                const nl::core::PrimitiveMesh& prim = meshData.meshes[i];
+                // M-SPIKE-FIX：无基色贴图（遮挡/层级深度资产，如 OcclScene1M）的 baseColorRGBA
+                // 为空、texWidth=0，若仍按原路径 writeTexture(.., data(), texW*4) 会喂空指针 →
+                // SEGV。纹理本身已在上方建为 1x1 白占位，这里上传同尺寸白 dummy，占位语义一致。
+                // hasBC=true 的资产（Suzanne-materials 等 s12 基线）走原路径不变，保形字节级基线。
+                if (prim.hasBaseColor) {
+                    // M-GAME-FACADE：全链 mip 逐级上传（sRGB 语义 gamma 正确滤波，
+                    // 与 M-SC-MIP ECS 路径同式；单 mip 旧行为见上方 texDesc 注）。
+                    const auto mipChain = buildMipChainRGBA8(
+                        prim.baseColorRGBA.data(), prim.texWidth, prim.texHeight,
+                        /*srgb=*/true);
+                    std::fprintf(stderr, "scene: bc-mip slot=%zu chain=%u tex=%ux%u\n",
+                                 g, static_cast<unsigned>(mipChain.size()),
+                                 prim.texWidth, prim.texHeight);
+                    for (std::uint32_t m = 0; m < mipChain.size(); ++m) {
+                        const std::uint32_t mw = std::max(1u, prim.texWidth >> m);
+                        upload->writeTexture(matBaseColor_[g], 0, m, mipChain[m].data(),
+                                             static_cast<size_t>(mw) * 4u);
+                    }
+                } else {
+                    const std::uint8_t dummyBC[4] = {255u, 255u, 255u, 255u};   // 白基色
+                    upload->writeTexture(matBaseColor_[g], 0, 0, dummyBC, 4u);
+                }
+                if (prim.hasMR) {
+                    upload->writeTexture(matMR_[g], 0, 0, prim.metallicRoughnessRGBA.data(),
+                                         static_cast<size_t>(prim.mrWidth) * 4u);
+                } else {
+                    const std::uint8_t dummyMR[4] = {0u, 255u, 0u, 255u};   // roughness=1, metallic=0
+                    upload->writeTexture(matMR_[g], 0, 0, dummyMR, 4u);
+                }
             }
-            if (prim.hasMR) {
-                upload->writeTexture(matMR_[i], 0, 0, prim.metallicRoughnessRGBA.data(),
-                                     static_cast<size_t>(prim.mrWidth) * 4u);
-            } else {
-                const std::uint8_t dummyMR[4] = {0u, 255u, 0u, 255u};   // roughness=1, metallic=0
-                upload->writeTexture(matMR_[i], 0, 0, dummyMR, 4u);
-            }
+            upSlotBase += static_cast<std::uint32_t>(meshData.meshes.size());
         }
         upload->beginTrackingBufferState(materialTable_, nvrhi::ResourceStates::CopyDest);
         upload->writeBuffer(materialTable_, matTable.data(),
@@ -2229,10 +2507,11 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
         upload->close();
         device->executeCommandList(upload);
 
-        nl::core::log::infoCh("scene", "visbuf material resolve ready: ", glb,
-                            " | materials=", materialCount,
-                            " | baseColor ", meshData.meshes[0].texWidth, "x",
-                            meshData.meshes[0].texHeight,
+        nl::core::log::infoCh("scene", "visbuf material resolve ready: ", chainGlb.front(),
+                            " | chains=", chainGlb.size(),
+                            " | materials=", materialTotal,
+                            " | baseColor ", chainMeshes[0].meshes[0].texWidth, "x",
+                            chainMeshes[0].meshes[0].texHeight,
                             " | shader=", shaderSuffix);
     }
     return true;
@@ -5454,6 +5733,24 @@ bool Scene::initReference(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     if (!refGIPSO_) { outError = "createComputePipeline failed for reference-gi"; return false; }
 
+    // M-PTR0（--pathtrace）：direct.csrefpt —— 路径追踪参考实现。绑定面与
+    // csReferenceGI 完全一致（同 layout，差异全在入口逻辑），同管线族第三成员。
+    {
+        const std::string ptPath = nl::core::paths::shaderDir() + "/direct.csrefpt." + shaderSuffix;
+        std::vector<std::uint8_t> ptBlob;
+        if (!readFileBytes(ptPath.c_str(), ptBlob)) {
+            outError = "failed to load direct.csrefpt (" + std::string(shaderSuffix) +
+                       ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        csPathTrace_ = device->createShader(desc, ptBlob.data(), ptBlob.size());
+        if (!csPathTrace_) { outError = "createShader failed for direct.csrefpt"; return false; }
+        nvrhi::ComputePipelineDesc ptDesc;
+        ptDesc.setComputeShader(csPathTrace_).addBindingLayout(refComputeLayout_);
+        refPTPSO_ = device->createComputePipeline(ptDesc);
+    }
+    if (!refPTPSO_) { outError = "createComputePipeline failed for pathtrace"; return false; }
+
     // psRefPresent（rt.psrefpresent）：÷samplesDone 再 gamma 的全屏呈现（复用 vsRtPresent_）。
     auto rtPath = [shaderSuffix](const char* artifact) {
         return nl::core::paths::shaderDir() + "/rt." + artifact + "." + shaderSuffix;
@@ -5574,7 +5871,10 @@ void Scene::drawReference(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
     // M-PERF1：csRefGI pass 计时（reference / reference-gi 累积 dispatch 段）。
     const bool ptRef = passTimers_.begin(cmd, PassTimers::kPassRefGI);
     nvrhi::ComputeState cstate;
-    cstate.setPipeline(params.referenceGI ? refGIPSO_ : refPSO_).addBindingSet(refComputeSet_);
+    // M-PTR0：pathTrace 优先于 referenceGI（三态：pt / gi / 直光参考）。
+    cstate.setPipeline(params.pathTrace ? refPTPSO_
+                                        : (params.referenceGI ? refGIPSO_ : refPSO_))
+              .addBindingSet(refComputeSet_);
     cmd->setComputeState(cstate);
     cmd->dispatch((rtW_ + 7) / 8, (rtH_ + 7) / 8, 1);
     if (ptRef) passTimers_.end(cmd, PassTimers::kPassRefGI);
@@ -5591,7 +5891,9 @@ void Scene::drawReference(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebu
     // 进度日志（截图模式 HUD 关，靠日志看累积进度；每 8 帧一次避免刷屏）。
     if (refFramesTarget_ > 0 && (samplesDone_ % (samplesPerFrame_ * 8) == 0 ||
                                  samplesDone_ >= totalTarget)) {
-        nl::core::log::infoCh("scene", params.referenceGI ? "reference-gi: " : "reference: ",
+        // M-PTR0：pathTrace 前缀（进度日志是机器断言锚之一）。
+        nl::core::log::infoCh("scene", params.pathTrace ? "pathtrace: "
+                                          : (params.referenceGI ? "reference-gi: " : "reference: "),
                             samplesDone_, " / ", static_cast<std::uint32_t>(totalTarget),
                             " spp (", static_cast<int>(refProgress_ * 100.0f), "%)");
     }
@@ -5643,41 +5945,55 @@ bool Scene::presentRefTarget(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
 // ============================================================================
 bool Scene::loadCompareImage(const char* path, std::string& outError) {
     if (!path || !*path) { outError = "compare: empty path"; return false; }
+    comparePath_ = path;   // M-EFF1.2：热重载匹配用
     int w = 0, h = 0, comp = 0;
     stbi_uc* pixels = stbi_load(path, &w, &h, &comp, 4);   // 强制 RGBA8
     if (!pixels) {
         outError = std::string("compare: stbi_load failed for ") + path;
         return false;
     }
-    nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
-    if (!dev) {
-        stbi_image_free(pixels);
-        outError = "compare: device not ready";
-        return false;
-    }
-    nvrhi::TextureDesc td;
-    td.width  = static_cast<std::uint32_t>(w);
-    td.height = static_cast<std::uint32_t>(h);
-    td.format = nvrhi::Format::RGBA8_UNORM;
-    // 建纹时无 cmd list → initialState=CopyDest，首帧 drawCompareImage 里
-    // writeTexture + setTextureState(SRV) 同列表转换（M-PT2 粒子贴图同款两段式，
-    // 0x87d 第一坑同源纪律：上传与状态转换不跨列表）。
-    td.initialState = nvrhi::ResourceStates::CopyDest;
-    td.keepInitialState = true;
-    td.debugName = "CompareRefImage";
-    compareTex_ = dev->createTexture(td);
-    if (!compareTex_) {
-        stbi_image_free(pixels);
-        outError = "compare: createTexture failed";
-        return false;
-    }
+    // M-TOOL0 修复（2026-11-27）：device 惰性化后（normal 模式首帧才有
+    // probeDevice_/rtDevice_）→ load 段一律不建纹，只存 CPU 侧 desc；纹理
+    // 统一推迟到首帧 drawCompareImage 懒建（与 PSO 懒建同纪律）。任何调用
+    // 时机（init 前后/热重载）语义一致，像素行为不变。
     const std::size_t bytes = static_cast<std::size_t>(w) * h * 4u;
+    compareFormat_ = nvrhi::Format::RGBA8_UNORM;
     comparePixels_.assign(pixels, pixels + bytes);
     stbi_image_free(pixels);
     comparePendingUpload_ = true;
+    compareTexPendingCreate_ = true;
     compareW_ = static_cast<std::uint32_t>(w);
     compareH_ = static_cast<std::uint32_t>(h);
+    compareRowPitch_ = static_cast<std::size_t>(w) * 4u;
     nl::core::log::infoCh("scene", "compare: loaded ", path, " (", w, "x", h, ")");
+    return true;
+}
+
+// M-RG1：--ktx2 <file>。解析 KTX2（vkFormat 145/146 BC7；M-TOOL2 扩
+// cubemap faceCount=6 + Zstd 超压缩——zstd 在 parse 内已解压，这里拿到的
+// 恒为 BC7 原始块），建 BC7_UNORM[_SRGB] 纹理，块字节原样 writeTexture——
+// GPU 硬件解 BC7，运行时零解码。2D 复用 compare 通道的 shader/PSO/set
+//（采样同一张 SRV）；cubemap 逐面 set + 右半屏 3×2 网格（见 drawCompareImage）。
+// 只上传 level 0（多级 mip 的逐级上传挂账）。失败原因进 outError。
+bool Scene::loadKtx2Image(const char* path, std::string& outError) {
+    nl::core::ktx2::Image img;
+    if (!nl::core::ktx2::loadFile(path, img, outError)) return false;
+    // M-TOOL0 修复（2026-11-27）：同 loadCompareImage——device 惰性化后 load
+    // 段一律不建纹，只存 CPU 侧 desc；纹理首帧 drawCompareImage 懒建。
+    compareFormat_ = img.srgb ? nvrhi::Format::BC7_UNORM_SRGB : nvrhi::Format::BC7_UNORM;
+    compareIsCube_ = (img.faceCount == 6);
+
+    // 单 level 足够验证端到端；多级 mip 的 case 当前 test card 不用，拒绝在
+    // 解析层未做（>1 级仍可载），这里只上传 level 0，后续 M-RG1.x 扩逐级。
+    comparePixels_ = std::move(img.levels[0]);
+    comparePendingUpload_ = true;
+    compareTexPendingCreate_ = true;
+    compareW_ = img.width;
+    compareH_ = img.height;
+    compareRowPitch_ = static_cast<std::size_t>((img.width + 3u) / 4u) * 16u;
+    nl::core::log::infoCh("scene", "ktx2: loaded ", path, " (", img.width, "x", img.height,
+                          ", ", img.srgb ? "BC7_SRGB" : "BC7_UNORM",
+                          compareIsCube_ ? ", cubemap 6 faces" : ", 2D", ")");
     return true;
 }
 
@@ -5686,21 +6002,91 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
     // probe 链只设 probeDevice_（rtDevice_ 是 rt/shadow/reference 链成员）——
     // 两条链都要能画 compare 贴片。
     nvrhi::IDevice* dev = probeDevice_ ? probeDevice_ : rtDevice_;
-    if (!compareTex_ || !dev || !framebuffer || compareFailed_) return;
+    // M-TOOL2：normal 模式不走 initScene → 账本在此兜底登记（幂等）。
+    ensureHotLedger();
+    // M-TOOL0 修复：load 段 deferred 后纹理在此懒建（首帧 device 已就绪）。
+    if (compareTexPendingCreate_ && dev) {
+        compareTexPendingCreate_ = false;
+        if (compareIsCube_) {
+            // M-TOOL2：每面一张独立 2D 纹理。不用 isCubeMap——DX12 TEXTURECUBE
+            // SRV 无逐面选择能力、Vulkan view type 只随 texture dimension
+            //（NVRHI 不按子资源调 view type），逐面采样必须 2D 纹理。
+            for (std::uint32_t f = 0; f < 6; ++f) {
+                nvrhi::TextureDesc td;
+                td.width  = compareW_;
+                td.height = compareH_;
+                td.format = compareFormat_;
+                td.initialState = nvrhi::ResourceStates::CopyDest;
+                td.keepInitialState = true;
+                td.debugName = "CompareRefCubeFace";
+                compareCubeTex_[f] = dev->createTexture(td);
+                if (!compareCubeTex_[f]) {
+                    nl::core::log::deviceError("compare", "deferred createTexture failed (cube)");
+                    compareFailed_ = true;
+                    comparePixels_.clear();
+                    comparePixels_.shrink_to_fit();
+                    comparePendingUpload_ = false;
+                    return;
+                }
+            }
+        } else {
+            nvrhi::TextureDesc td;
+            td.width  = compareW_;
+            td.height = compareH_;
+            td.format = compareFormat_;
+            // 建纹同列表后续 upload：initialState=CopyDest（0x87d 第一坑同款纪律：
+            // 上传与状态转换不跨列表）。
+            td.initialState = nvrhi::ResourceStates::CopyDest;
+            td.keepInitialState = true;
+            td.debugName = "CompareRefImage";
+            compareTex_ = dev->createTexture(td);
+            if (!compareTex_) {
+                nl::core::log::deviceError("compare", "deferred createTexture failed");
+                compareFailed_ = true;
+                comparePixels_.clear();
+                comparePixels_.shrink_to_fit();
+                comparePendingUpload_ = false;
+                return;
+            }
+        }
+    }
+    if (!dev || !framebuffer || compareFailed_) return;
+    if (compareIsCube_ ? !compareCubeTex_[0] : !compareTex_) return;
     // 首帧像素上传 + SRV 状态转换（同列表——M-PT2 同款纪律）。
     if (comparePendingUpload_) {
-        cmd->beginTrackingTextureState(compareTex_, nvrhi::AllSubresources,
-                                       nvrhi::ResourceStates::CopyDest);
-        cmd->writeTexture(compareTex_, 0, 0, comparePixels_.data(), compareW_ * 4u);
-        cmd->setTextureState(compareTex_, nvrhi::AllSubresources,
-                             nvrhi::ResourceStates::ShaderResource);
+        if (compareIsCube_) {
+            // M-TOOL2：level0 数据 6 面顺排（BC7 rowPitch = ceil(w/4)*16，每面
+            // rows = ceil(h/4)），逐面独立纹理上传。
+            const std::size_t rows = (static_cast<std::size_t>(compareH_) + 3u) / 4u;
+            const std::size_t faceBytes = compareRowPitch_ * rows;
+            for (std::uint32_t f = 0; f < 6; ++f) {
+                cmd->beginTrackingTextureState(compareCubeTex_[f], nvrhi::AllSubresources,
+                                               nvrhi::ResourceStates::CopyDest);
+                cmd->writeTexture(compareCubeTex_[f], 0, 0,
+                                  comparePixels_.data() + f * faceBytes,
+                                  compareRowPitch_);
+                cmd->setTextureState(compareCubeTex_[f], nvrhi::AllSubresources,
+                                     nvrhi::ResourceStates::ShaderResource);
+            }
+        } else {
+            cmd->beginTrackingTextureState(compareTex_, nvrhi::AllSubresources,
+                                           nvrhi::ResourceStates::CopyDest);
+            cmd->writeTexture(compareTex_, 0, 0, comparePixels_.data(),
+                              compareRowPitch_ ? compareRowPitch_ : static_cast<std::size_t>(compareW_) * 4u);
+            cmd->setTextureState(compareTex_, nvrhi::AllSubresources,
+                                 nvrhi::ResourceStates::ShaderResource);
+        }
         comparePixels_.clear();
         comparePixels_.shrink_to_fit();
         comparePendingUpload_ = false;
     }
     // 懒建：shader + sampler + layout + set + PSO（一次性）。vsRtPresent_ 复用
     //（probe 链未建时懒加载到同一成员——与 initRtPresent 同一产物 rt.vsrtpresent）。
-    if (!psCompare_ || !compareSet_) {
+    // M-TOOL2：cube 模式 set 面 = 6 个逐面子资源 set；2D 维持单 set。
+    const bool cubeSetsMissing =
+        compareIsCube_ ? (!compareCubeSets_[0] || !compareCubeSets_[5]) : false;
+    if (!psCompare_ || !compareLayout_ || cubeSetsMissing ||
+        (!compareIsCube_ && !compareSet_)) {
         if (!psCompare_) {
             std::vector<std::uint8_t> pb, vb;
             const std::string psPath = nl::core::paths::shaderDir() + "/rt.pscompare." +
@@ -5741,14 +6127,31 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
                 compareFailed_ = true;
                 return;
             }
-            nvrhi::BindingSetDesc csd;
-            csd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, compareTex_))
-               .addItem(nvrhi::BindingSetItem::Sampler(0, compareSampler_));
-            compareSet_ = dev->createBindingSet(csd, compareLayout_);
-            if (!compareSet_) {
-                nl::core::log::deviceError("compare", "createBindingSet failed");
-                compareFailed_ = true;
-                return;
+            if (compareIsCube_) {
+                // M-TOOL2：逐面 set——每面一张独立 2D 纹理（全子资源），采样器共用。
+                // 缺哪面补哪面（热更置空后逐面懒建重建）。
+                for (std::uint32_t f = 0; f < 6; ++f) {
+                    if (compareCubeSets_[f]) continue;
+                    nvrhi::BindingSetDesc csd;
+                    csd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, compareCubeTex_[f]))
+                       .addItem(nvrhi::BindingSetItem::Sampler(0, compareSampler_));
+                    compareCubeSets_[f] = dev->createBindingSet(csd, compareLayout_);
+                    if (!compareCubeSets_[f]) {
+                        nl::core::log::deviceError("compare", "createBindingSet failed (cube face)");
+                        compareFailed_ = true;
+                        return;
+                    }
+                }
+            } else {
+                nvrhi::BindingSetDesc csd;
+                csd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, compareTex_))
+                   .addItem(nvrhi::BindingSetItem::Sampler(0, compareSampler_));
+                compareSet_ = dev->createBindingSet(csd, compareLayout_);
+                if (!compareSet_) {
+                    nl::core::log::deviceError("compare", "createBindingSet failed");
+                    compareFailed_ = true;
+                    return;
+                }
             }
         }
         if (!comparePSO_) {
@@ -5783,6 +6186,33 @@ void Scene::drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* fram
     // viewport/scissor 裁到右半屏：quad 仍是全屏 strip，但只光栅化右半——
     // shader 无 discard、uv 直接 [0,1] 映射参考图全幅（见 rt.slang psCompare）。
     const float halfMinX = (viewport.minX + viewport.maxX) * 0.5f;
+    // M-TOOL2：cubemap = 右半屏 3×2 网格逐面呈现（每面一次 draw，viewport 裁剪；
+    // 单面纵横比随格子拉伸——显示语义，不影响采样正确性）。
+    if (compareIsCube_) {
+        const float halfW = viewport.maxX - halfMinX;
+        const float halfH = viewport.maxY - viewport.minY;
+        const float cw = halfW / 3.0f, ch = halfH / 2.0f;
+        for (std::uint32_t f = 0; f < 6; ++f) {
+            nvrhi::GraphicsState gstate;
+            gstate.setPipeline(comparePSO_)
+                  .setFramebuffer(framebuffer)
+                  .addBindingSet(compareCubeSets_[f]);
+            const std::uint32_t col = f % 3u, row = f / 3u;
+            const nvrhi::Viewport cell(
+                halfMinX + static_cast<float>(col) * cw,
+                halfMinX + static_cast<float>(col + 1u) * cw,
+                viewport.minY + static_cast<float>(row) * ch,
+                viewport.minY + static_cast<float>(row + 1u) * ch,
+                0.0f, 1.0f);
+            gstate.viewport.addViewportAndScissorRect(cell);
+            cmd->setGraphicsState(gstate);
+            nvrhi::DrawArguments vargs;
+            vargs.setVertexCount(4);
+            noteDraw();  // M-TR0 K1: draw-call counter
+            cmd->draw(vargs);
+        }
+        return;
+    }
     const nvrhi::Viewport halfViewport(halfMinX, viewport.maxX,
                                        viewport.minY, viewport.maxY, 0.0f, 1.0f);
     pstate.viewport.addViewportAndScissorRect(halfViewport);
@@ -8308,7 +8738,7 @@ bool Scene::ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffi
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(1))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(2))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(5))
-        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        .addItem(nvrhi::BindingLayoutItem::Texture_UAV(6));   // slang g_hdrOut u6（E39001 修复）
     cacheVizLayout_ = device->createBindingLayout(vDesc);
     if (!cacheVizLayout_) { outError = "createBindingLayout failed for cache viz"; return false; }
 
@@ -8550,7 +8980,7 @@ bool Scene::drawCacheViz(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewpo
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(1, wcChecksums_));
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(2, wcLife_));
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, wcRadiance_));
-        d.addItem(nvrhi::BindingSetItem::Texture_UAV(0, hdrSceneColor_));
+        d.addItem(nvrhi::BindingSetItem::Texture_UAV(6, hdrSceneColor_));  // slang u6
         cacheVizSet_ = probeDevice_->createBindingSet(d, cacheVizLayout_);
         if (!cacheVizSet_) { outError = "createBindingSet failed for cache viz"; return false; }
         cacheVizSetHdr_ = hdrSceneColor_;
@@ -9759,6 +10189,329 @@ void Scene::writeWaterConstants(nvrhi::ICommandList* cmd, const FrameParams& par
     cmd->writeBuffer(waterConstants_, wc, sizeof(wc));
 }
 
+// ============================================================================
+// M-ASG2：GTAO 环境遮蔽全链（--gtao，nanite deferred 链专用；口径详见
+// gtao.slang 文件头）。结构：
+//   ensureGtaoTargets   —— 法线 RT/深度拷贝/AO ping-pong/gtaoFb_（随视口懒建）
+//   ensureGtaoPipelines —— 三 compute 的 shader/PSO/布局/CB（尺寸无关）
+//   drawGtao            —— 深度瞬态拷贝 → AO → 降噪 → compose（tonemap 前）
+// ============================================================================
+
+// 懒建 GTAO 目标。依赖 hdrSceneColor_（draw 时 ensureRtTargets 之后调用）。
+bool Scene::ensureGtaoTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                              std::string& outError) {
+    const std::uint32_t w = static_cast<std::uint32_t>(viewportW + 0.5f);
+    const std::uint32_t h = static_cast<std::uint32_t>(viewportH + 0.5f);
+    if (w == 0 || h == 0) { outError = "gtao: zero viewport"; return false; }
+    if (gtaoNormal_ && gtaoW_ == w && gtaoH_ == h) return true;   // 懒建判据按视口尺寸
+    gtaoW_ = w;
+    gtaoH_ = h;
+
+    // 法线 RT（MRT2 输出）：RGBA16F，RT + SRV。每帧清零（全零 = 「无法线」
+    // 标记——VIS_EMPTY discard 不写 + ECS forward 叠画无 MRT2 → 深度 3-tap
+    // 回退）。创建态 = ShaderResource + keepInitialState（hdrSceneColor_ 同款：
+    // 与帧首 beginTracking 声明的上一帧末态对齐，probeDepth_ 同源注释）。
+    {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::RGBA16_FLOAT;
+        d.isRenderTarget = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "GtaoNormal";
+        gtaoNormal_ = device->createTexture(d);
+        if (!gtaoNormal_) { outError = "createTexture failed for gtao normal"; return false; }
+    }
+    // 深度拷贝（D32）：t0Depth_ 瞬态 CopySource copy 的目的地（probeDepth_
+    // 同款格式口径）。纯 copy/SRV 链——非 RT 附件禁 setClearValue（D3D12
+    // pOptimizedClearValue 约束，SSR 金字塔同款注释）。
+    {
+        nvrhi::TextureDesc d;
+        d.width = w; d.height = h;
+        d.format = nvrhi::Format::D32;
+        d.isRenderTarget = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = "GtaoDepth";
+        gtaoDepth_ = device->createTexture(d);
+        if (!gtaoDepth_) { outError = "createTexture failed for gtao depth"; return false; }
+    }
+    // AO ping-pong：R32_FLOAT 半分辨率（typed UAV load 核心保证格式）。
+    for (int i = 0; i < 2; ++i) {
+        nvrhi::TextureDesc d;
+        d.width = (w + 1) / 2;
+        d.height = (h + 1) / 2;
+        d.format = nvrhi::Format::R32_FLOAT;
+        d.isUAV = true;
+        d.initialState = nvrhi::ResourceStates::ShaderResource;
+        d.keepInitialState = true;
+        d.debugName = (i == 0) ? "GtaoAoA" : "GtaoAoB";
+        const nvrhi::TextureHandle t = device->createTexture(d);
+        if (!t) { outError = "createTexture failed for gtao ao"; return false; }
+        if (i == 0) gtaoAoA_ = t; else gtaoAoB_ = t;
+    }
+    // MRT2 fb：hdrSceneColor_ + gtaoNormal_（无深度——matResolve 无深度态既有
+    // 口径，M-RD-RENDER 勘误）。hdr 句柄换新（视口 resize）→ fb 重建（句柄
+    // 登记，waterCopySetHdr_ 同款纪律）。
+    if (!gtaoFb_ || gtaoFbHdr_ != hdrSceneColor_) {
+        nvrhi::FramebufferDesc fb;
+        fb.addColorAttachment(hdrSceneColor_);
+        fb.addColorAttachment(gtaoNormal_);
+        gtaoFb_ = device->createFramebuffer(fb);
+        if (!gtaoFb_) { outError = "createFramebuffer failed for gtao fb"; return false; }
+        gtaoFbHdr_ = hdrSceneColor_;
+    }
+    // 纹理句柄已换新：绑定集全部失效重置（set 不可变对象，drawGtao 懒建重建）。
+    gtaoSet_ = nullptr;
+    gtaoDenoiseSet_ = nullptr;
+    gtaoComposeSet_ = nullptr;
+    return true;
+}
+
+// 懒建 GTAO 管线（三 compute shader/PSO/布局/CB；尺寸无关不随视口重建）。
+bool Scene::ensureGtaoPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                                std::string& outError) {
+    if (gtaoPSO_) return true;   // 已建判据（全组一起建/一起败）
+    auto gtaoPath = [shaderSuffix](const char* artifact) {
+        return nl::core::paths::shaderDir() + "/gtao." + artifact + "." + shaderSuffix;
+    };
+    auto loadGtao = [&](const char* artifact, nvrhi::ShaderHandle& out) -> bool {
+        std::vector<std::uint8_t> blob;
+        if (!readFileBytes(gtaoPath(artifact).c_str(), blob)) {
+            outError = std::string("failed to load gtao shader ") + artifact +
+                       " (" + shaderSuffix + ") from " + nl::core::paths::shaderDir();
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(nvrhi::ShaderType::Compute).setEntryName("main");
+        out = device->createShader(desc, blob.data(), blob.size());
+        if (!out) outError = std::string("createShader failed for gtao ") + artifact;
+        return out != nullptr;
+    };
+    if (!loadGtao("csgtao", csGtao_) ||
+        !loadGtao("csgtaodenoise", csGtaoDenoise_) ||
+        !loadGtao("csgtaocompose", csGtaoCompose_))
+        return false;
+
+    // b0 GtaoConstants（volatile 224B：view 64 + invViewProj 64 + camera 16 +
+    // size 16 + params 16 + right/up/axis 48。view 槽位保留但不再消费——
+    // fp.view 在 pulling/ecs 路径未填（全零曾致 AO≡1.0，2026-11-25 实锤））。
+    nvrhi::BufferDesc cbDesc;
+    cbDesc.byteSize = 224;
+    cbDesc.isConstantBuffer = true;
+    cbDesc.isVolatile = true;
+    cbDesc.maxVersions = 16;
+    cbDesc.debugName = "GtaoConstants";
+    gtaoCB_ = device->createBuffer(cbDesc);
+    if (!gtaoCB_) { outError = "createBuffer failed for gtao constants"; return false; }
+
+    // 布局：按入口实际消费列（SSR 先例——同文件资源寄存器独占，见 gtao.slang 头）。
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        gtaoLayout_ = device->createBindingLayout(d);
+        if (!gtaoLayout_) { outError = "createBindingLayout failed for gtao"; return false; }
+    }
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+        gtaoDenoiseLayout_ = device->createBindingLayout(d);
+        if (!gtaoDenoiseLayout_) { outError = "createBindingLayout failed for gtao denoise"; return false; }
+    }
+    {
+        nvrhi::BindingLayoutDesc d;
+        d.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1));
+        gtaoComposeLayout_ = device->createBindingLayout(d);
+        if (!gtaoComposeLayout_) { outError = "createBindingLayout failed for gtao compose"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csGtao_).addBindingLayout(gtaoLayout_);
+        gtaoPSO_ = device->createComputePipeline(p);
+        if (!gtaoPSO_) { outError = "createComputePipeline failed for gtao"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csGtaoDenoise_).addBindingLayout(gtaoDenoiseLayout_);
+        gtaoDenoisePSO_ = device->createComputePipeline(p);
+        if (!gtaoDenoisePSO_) { outError = "createComputePipeline failed for gtao denoise"; return false; }
+    }
+    {
+        nvrhi::ComputePipelineDesc p;
+        p.setComputeShader(csGtaoCompose_).addBindingLayout(gtaoComposeLayout_);
+        gtaoComposePSO_ = device->createComputePipeline(p);
+        if (!gtaoComposePSO_) { outError = "createComputePipeline failed for gtao compose"; return false; }
+    }
+    return true;
+}
+
+// M-ASG2：GTAO 全链。调用前提：pulling_ 链（draw 侧已闸）+ 本帧 HDR/深度已
+// 完成（ECS forward 叠画之后、presentTonemap 之前）。非 pulling 调用方不进。
+bool Scene::drawGtao(nvrhi::ICommandList* cmd, const FrameParams& params,
+                     const nvrhi::Viewport& viewport, std::string& outError) {
+    const float vpW = viewport.maxX - viewport.minX;
+    const float vpH = viewport.maxY - viewport.minY;
+    if (!ensureGtaoTargets(t0Device_, vpW, vpH, outError) ||
+        !ensureGtaoPipelines(t0Device_, shaderSuffix_.c_str(), outError))
+        return false;
+
+    const std::uint32_t w = gtaoW_, h = gtaoH_;
+    const std::uint32_t hw = (w + 1) / 2, hh = (h + 1) / 2;
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+
+    // ---- (0) 常量：invViewProj/camera/size/params + 数值推导切片基（世界空间）。
+    // ⚠️ 不消费 params.view：该字段在 pulling/ecs 路径未填（main.cpp 只在
+    // particles 模式填），全零阵曾致 pC=NaN → NaN 保护全 skip → AO≡1.0
+    //（2026-11-25 procviz 全黑实锤）。切片基/proj00 全部由 invViewProj + eye
+    // 数值差分推导，与 fp.view 无关。
+    nl::math::Mat4 viewProj{}, invViewProj{};
+    std::memcpy(viewProj.m, params.viewProj, sizeof(viewProj.m));
+    invViewProj = nl::math::inverseMat4(viewProj);
+
+    const float* ivp = invViewProj.m;   // 列主序：m[0..3]=第 0 列
+    const auto unproj = [&ivp](float nx, float ny, float nz, float out[3]) {
+        const float x = ivp[0]*nx + ivp[4]*ny + ivp[8]*nz + ivp[12];
+        const float y = ivp[1]*nx + ivp[5]*ny + ivp[9]*nz + ivp[13];
+        const float z = ivp[2]*nx + ivp[6]*ny + ivp[10]*nz + ivp[14];
+        const float w = ivp[3]*nx + ivp[7]*ny + ivp[11]*nz + ivp[15];
+        const float iw = (w != 0.0f) ? 1.0f / w : 0.0f;
+        out[0] = x*iw; out[1] = y*iw; out[2] = z*iw;
+    };
+    float pNear[3], pFar[3], pL[3], pR[3], pTop[3], pBot[3];
+    unproj(0.f, 0.f, 0.f, pNear);
+    unproj(0.f, 0.f, 1.f, pFar);
+    unproj(-1.f, 0.f, 0.5f, pL);
+    unproj(1.f, 0.f, 0.5f, pR);
+    unproj(0.f, 1.f, 0.5f, pTop);     // NDC y=+1 = 屏幕上
+    unproj(0.f, -1.f, 0.5f, pBot);
+    const auto sub3 = [](const float a[3], const float b[3], float o[3]) {
+        o[0]=a[0]-b[0]; o[1]=a[1]-b[1]; o[2]=a[2]-b[2];
+    };
+    const auto nrm3 = [](float v[3]) {
+        const float l = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+        if (l > 1.0e-8f) { v[0]/=l; v[1]/=l; v[2]/=l; }
+    };
+    float axis[3], right[3], up[3], e0[3], e1[3];
+    sub3(pFar, pNear, axis);  nrm3(axis);            // 视轴（指向远方）
+    sub3(pR, pL, right);      nrm3(right);           // 屏幕 +x 世界方向
+    sub3(pTop, pBot, e0);     nrm3(e0);              // 屏幕 -y（视空间 +y）世界方向
+    up[0]=e0[0]; up[1]=e0[1]; up[2]=e0[2];           // up = 屏幕 -y（bevy 视空间 y 同构）
+
+    // proj00 = 2*zv / |pR-pL|（ndc x=±1 同深度两点的视差精确式；
+    // zv = 中点沿视轴到眼点距离。等价旧 proj = viewProj×inv(view) 的 P00，
+    // 但不再依赖无效的 fp.view）。
+    const float mid[3] = {0.5f*(pL[0]+pR[0]), 0.5f*(pL[1]+pR[1]), 0.5f*(pL[2]+pR[2])};
+    sub3(mid, params.eye, e1);
+    const float zvMid = e1[0]*axis[0] + e1[1]*axis[1] + e1[2]*axis[2];
+    float dRL[3]; sub3(pR, pL, dRL);
+    const float dRLlen = std::sqrt(dRL[0]*dRL[0] + dRL[1]*dRL[1] + dRL[2]*dRL[2]);
+    const float proj00 = (dRLlen > 1.0e-6f && zvMid > 1.0e-4f)
+                       ? 2.0f * zvMid / dRLlen : 1.0f;
+
+    float dc[56] = {};
+    std::memcpy(dc + 16, invViewProj.m, 64);
+    dc[32] = params.eye[0]; dc[33] = params.eye[1]; dc[34] = params.eye[2];
+    dc[36] = static_cast<float>(w);  dc[37] = static_cast<float>(h);
+    dc[38] = static_cast<float>(hw); dc[39] = static_cast<float>(hh);
+    dc[40] = params.gtaoRadius;   // params.x = radius（世界米；--gtao-radius，缺省 2.0）
+    dc[41] = 1.0f;        // params.y = intensity
+    // params.z = thickness：XeGTAO 口径 = radius 的 15%（delta 归一化空间单位）。
+    // bevy ssao.wesl 同式但默认值适配近景（delta≈0.1~5m）；2600m 航拍 delta
+    // 数十~2500m，绝对 0.15m 的方向扰动低于 fp32 精度 → fb.y==fb.x → span 恒 0。
+    dc[42] = params.gtaoRadius * 0.15f;
+    dc[43] = proj00;      // params.w = proj00（数值推导，见上）
+    dc[44] = right[0]; dc[45] = right[1]; dc[46] = right[2];   // g_right
+    dc[48] = up[0];    dc[49] = up[1];    dc[50] = up[2];      // g_up
+    dc[52] = axis[0];  dc[53] = axis[1];  dc[54] = axis[2];    // g_axis
+    cmd->writeBuffer(gtaoCB_, dc, sizeof(dc));
+
+    // 绑定集懒建（纹理句柄换新/视口 resize 即重建；ensureGtaoTargets 已置空）。
+    if (!gtaoSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gtaoCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(0, gtaoDepth_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(1, gtaoNormal_))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, gtaoAoA_,
+                      nvrhi::Format::R32_FLOAT));
+        gtaoSet_ = t0Device_->createBindingSet(sd, gtaoLayout_);
+        if (!gtaoSet_) { outError = "createBindingSet failed for gtao"; return false; }
+    }
+    if (!gtaoDenoiseSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gtaoCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(0, gtaoDepth_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, gtaoAoA_,
+                      nvrhi::Format::R32_FLOAT))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(0, gtaoAoB_,
+                      nvrhi::Format::R32_FLOAT));
+        gtaoDenoiseSet_ = t0Device_->createBindingSet(sd, gtaoDenoiseLayout_);
+        if (!gtaoDenoiseSet_) { outError = "createBindingSet failed for gtao denoise"; return false; }
+    }
+    if (!gtaoComposeSet_) {
+        nvrhi::BindingSetDesc sd;
+        sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, gtaoCB_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, gtaoAoB_,
+                      nvrhi::Format::R32_FLOAT))
+          .addItem(nvrhi::BindingSetItem::Texture_UAV(1, hdrSceneColor_,
+                      nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(0, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)));
+        gtaoComposeSet_ = t0Device_->createBindingSet(sd, gtaoComposeLayout_);
+        if (!gtaoComposeSet_) { outError = "createBindingSet failed for gtao compose"; return false; }
+    }
+
+    // ---- (1) 深度瞬态拷贝（velocity prepass 先例：显式 CopySource 瞬态声明）。
+    // 此刻 = ECS forward 叠画之后 → t0Depth_ 已含全场景深度。
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::CopySource);
+    cmd->setTextureState(gtaoDepth_, allSub, nvrhi::ResourceStates::CopyDest);
+    cmd->copyTexture(gtaoDepth_, nvrhi::TextureSlice(), t0Depth_, nvrhi::TextureSlice());
+    cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
+    cmd->setTextureState(gtaoDepth_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (2) 半分辨率 horizon AO（csGtao）。
+    cmd->setTextureState(gtaoAoA_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(gtaoPSO_).addBindingSet(gtaoSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((hw + 7u) / 8u, (hh + 7u) / 8u, 1u);
+    }
+    cmd->setTextureState(gtaoAoA_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (3) 空间降噪（ping → pong，csGtaoDenoise）。
+    cmd->setTextureState(gtaoAoB_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(gtaoDenoisePSO_).addBindingSet(gtaoDenoiseSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((hw + 7u) / 8u, (hh + 7u) / 8u, 1u);
+    }
+    cmd->setTextureState(gtaoAoB_, allSub, nvrhi::ResourceStates::ShaderResource);
+
+    // ---- (4) compose：RMW 乘进 hdrSceneColor_（u1 全替换；hdr 留 UAV 态，
+    // presentTonemap 自己转回 SRV——SSR compose 尾注同款）。
+    cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+    {
+        nvrhi::ComputeState cstate;
+        cstate.setPipeline(gtaoComposePSO_).addBindingSet(gtaoComposeSet_);
+        cmd->setComputeState(cstate);
+        cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+    }
+    return true;
+}
+
 void Scene::writeResolveConstants(nvrhi::ICommandList* cmd, const FrameParams& params) {
     // 写 b1 光照常量 + b2 尺寸常量（每帧；原 pulling 分支逐字搬移，两链共享）。
     LightConstants lc{};
@@ -9778,8 +10531,9 @@ void Scene::writeResolveConstants(nvrhi::ICommandList* cmd, const FrameParams& p
     lc.mrFactor[2] = params.options[0];     // --pbr-naive 对照开关
     cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
 
+    // M-GAME-FACADE：mc[2]/mc[3] = 窗户距离淡出 LOD 区间（缺省 0/0 = 关保形）。
     const float mc[4] = {static_cast<float>(visW_), static_cast<float>(visH_),
-                         0.f, 0.f};
+                         params.facadeFadeStart, params.facadeFadeEnd};
     cmd->writeBuffer(matResolveConstants_, mc, sizeof(mc));
 
     // M-WEA2：b4 RasterFog（raster matResolve 直光雾）32B 全量覆写——与 compute
@@ -9851,6 +10605,242 @@ bool Scene::ensureVisbufTargets(nvrhi::IDevice* device, float viewportW, float v
         matResolveSet_ = device->createBindingSet(mSet, matResolveLayout_);
         if (!matResolveSet_) { outError = "createBindingSet failed for mat resolve"; return false; }
     }
+    return true;
+}
+
+// ---- M-EFF1：shader 热更账本（实现；设计注释见 scene.hpp HotShaderEntry）----
+void Scene::hotShaderRegister(const char* file, nvrhi::ShaderType type, const char* entry,
+                              nvrhi::ShaderHandle& slot) {
+    for (auto& h : hotShaders_) {
+        if (h.file == file) { h.slot = std::addressof(slot); h.type = type; h.entry = entry; return; }
+    }
+    HotShaderEntry e;
+    e.file  = file;
+    e.type  = type;
+    e.entry = entry;
+    e.slot  = std::addressof(slot);
+    hotShaders_.push_back(std::move(e));
+}
+
+void Scene::hotPsoLink(const char* file, nvrhi::GraphicsPipelineHandle& pso) {
+    for (auto& h : hotShaders_) {
+        if (h.file == file) {
+            // 幂等（M-TOOL2）：同一 (file, PSO) 重复 link 只记一次。
+            for (auto* q : h.gPsoSlots) if (q == std::addressof(pso)) return;
+            h.gPsoSlots.push_back(std::addressof(pso)); return;
+        }
+    }
+    // 顺序错误（link 先于 register）：登记面缺口，热更时该 PSO 不参与重建。
+    nl::core::log::warnCh("scene", "hot reload: pso link before register: ", file);
+}
+
+void Scene::hotPsoLinkC(const char* file, nvrhi::ComputePipelineHandle& pso) {
+    for (auto& h : hotShaders_) {
+        if (h.file == file) {
+            for (auto* q : h.cPsoSlots) if (q == std::addressof(pso)) return;
+            h.cPsoSlots.push_back(std::addressof(pso)); return;
+        }
+    }
+    nl::core::log::warnCh("scene", "hot reload: pso link before register: ", file);
+}
+
+bool Scene::hotReloadShader(nvrhi::IDevice* device, const char* fileStem, std::string& outError) {
+    for (auto& h : hotShaders_) {
+        if (h.file != fileStem || h.slot == nullptr) continue;
+        const std::string path =
+            nl::core::paths::shaderDir() + "/" + fileStem + "." + shaderSuffix_;
+        std::vector<std::uint8_t> blob;
+        // 失败保旧（w-slang 铁律）：读失败/建失败都不动槽位与 PSO，画面停在旧态。
+        if (!readFileBytes(path.c_str(), blob)) {
+            outError = "hot reload: read failed: " + path;
+            return false;
+        }
+        nvrhi::ShaderDesc desc;
+        desc.setShaderType(h.type).setEntryName(h.entry);
+        nvrhi::ShaderHandle fresh = device->createShader(desc, blob.data(), blob.size());
+        if (!fresh) {
+            outError = std::string("hot reload: createShader failed: ") + fileStem;
+            return false;
+        }
+        *h.slot = fresh;                            // 原位替换（旧 handle 由存活 PSO 保活）
+        for (auto* p : h.gPsoSlots) *p = nullptr;   // 下一帧 ensurePipelines 懒建重建
+        for (auto* p : h.cPsoSlots) *p = nullptr;
+        nl::core::log::infoCh("scene", "hot reload: ", fileStem, " -> ",
+                              h.gPsoSlots.size() + h.cPsoSlots.size(), " PSO invalidated");
+        return true;
+    }
+    outError = "hot reload: unregistered shader (restart to apply): " + std::string(fileStem);
+    return false;
+}
+
+// ---- M-EFF1.2：png/ktx2 纹理热重载（范围与机制见 scene.hpp 声明处注释）----
+bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::string& outError) {
+    const std::string p(path);
+    // 粒子贴图：路径尾段 == 当前 nfx basename → 重跑 ensureTexture（重读 png →
+    // CPU 缓存更新 → texturePendingUpload_ = true → 下一帧 draw writeTexture 原位上传）。
+    if (particles_.nfxActive() && !particles_.textureBasename().empty() &&
+        p.size() >= particles_.textureBasename().size() &&
+        p.compare(p.size() - particles_.textureBasename().size(),
+                  particles_.textureBasename().size(),
+                  particles_.textureBasename()) == 0) {
+        if (particles_.ensureTexture(device, outError)) {
+            nl::core::log::infoCh("scene", "hot reload: particle texture ", path);
+            return true;
+        }
+        outError = "hot reload: particle texture failed: " + outError;
+        return false;
+    }
+    // --ktx2 参考图：与登记路径一致 → 重跑 loadCompareImage + binding 置 null
+    // （compareSet_ 懒建持有旧纹理 SRV，必须重建；PSO 不依赖纹理保留）。
+    if (!comparePath_.empty() && p == comparePath_) {
+        if (loadCompareImage(path, outError)) {
+            compareSet_ = nullptr;   // 下一帧 drawCompareImage 懒建段用新纹理重建
+            for (auto& s : compareCubeSets_) s = nullptr;   // M-TOOL2：cube 逐面 set 同步失效
+            nl::core::log::infoCh("scene", "hot reload: compare image ", path);
+            return true;
+        }
+        outError = "hot reload: compare image failed: " + outError;
+        return false;
+    }
+    outError = "hot reload: unregistered texture (not watched): " + p;
+    return false;
+}
+
+// ---- M-TOOL2：shadow 主 PSO 懒建化 ----
+// 原为 initScene 一次性建（无重建路径，热更置空即永久失效）。抽成方法后：
+// initScene 首建 + draw 位点检测 null 重建（热更置空 → 下一帧自动恢复，
+// 与 blit/tonemap/bloom/god 全族同款懒建纪律）。renderState 逐字保持原样
+// （cull=None + R32F MIN 混合 + 无深度测试，M-E1b.4 口径）。
+bool Scene::ensureShadowPipeline(nvrhi::IDevice* device, std::string& outError) {
+    if (pipelineShadow_) return true;
+    if (!vsShadow_ || !psShadow_ || !shadowInputLayout_ || !shadowBindingLayout_ ||
+        !shadowFb_[0]) { outError = "ensureShadowPipeline: resources not ready"; return false; }
+    nvrhi::GraphicsPipelineDesc shPipeDesc;
+    shPipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+        .setInputLayout(shadowInputLayout_)
+        .setVertexShader(vsShadow_)
+        .setFragmentShader(psShadow_)
+        .addBindingLayout(shadowBindingLayout_);
+    shPipeDesc.renderState.rasterState
+        .setFrontCounterClockwise(true)
+        .setFillMode(nvrhi::RasterFillMode::Solid)
+        .setCullMode(nvrhi::RasterCullMode::None);
+    // 阴影图无 depth attachment——显式关深度/模板（默认状态会启用深度操作，
+    // 与「framebuffer 无深度格式」冲突，DX12 validation 直接拒绝建管线）。
+    shPipeDesc.renderState.depthStencilState
+        .disableDepthTest()
+        .disableDepthWrite()
+        .disableStencil();
+    // M-E1b.4：nearest-depth 用 R32F MIN 混合实现（src/dst One + BlendOp::Min，
+    // 语义 = 深度测试 LessEqual 但顺序无关，免建 depth attachment）。
+    // D3D12 对 float32 RT 强制支持 MIN/MAX blend；Vulkan 规范同一张强制表
+    // （R32_SFLOAT 要求支持 VK_BLEND_OP_MIN/MAX），双后端对称。
+    // 踩坑：无深度测试 + 无混合时 psShadow 无条件写 → 后画的（地面盘覆盖
+    // 整个灯视锥）冲掉先画的物体深度 → 阴影图全是地面深度 → 永远判亮。
+    shPipeDesc.renderState.blendState.setRenderTarget(0,
+        nvrhi::BlendState::RenderTarget()
+            .setBlendEnable(true)
+            .setSrcBlend(nvrhi::BlendFactor::One)
+            .setDestBlend(nvrhi::BlendFactor::One)
+            .setBlendOp(nvrhi::BlendOp::Min)
+            .setSrcBlendAlpha(nvrhi::BlendFactor::One)
+            .setDestBlendAlpha(nvrhi::BlendFactor::One)
+            .setBlendOpAlpha(nvrhi::BlendOp::Min));
+    pipelineShadow_ = device->createGraphicsPipeline(shPipeDesc,
+                                                     shadowFb_[0]->getFramebufferInfo());
+    if (!pipelineShadow_) { outError = "createGraphicsPipeline failed for shadow pass"; return false; }
+    return true;
+}
+
+// ---- M-TOOL2：shadow/present 链热更账本登记（幂等，bool 闸）----
+// normal 模式不走 initScene（验收卡实测：unregistered shader）——登记只依赖
+// 成员槽位地址，任何模式第一次进 draw 前调一次即可。场景模式在 initScene 调，
+// normal 模式由 drawCompareImage 懒建路径兜底。
+void Scene::ensureHotLedger() {
+    if (hotLedgerDone_) return;
+    hotLedgerDone_ = true;
+    auto regPS = [this](const char* stem, nvrhi::ShaderType t, nvrhi::ShaderHandle& slot) {
+        hotShaderRegister(stem, t, "main", slot);
+    };
+    // rt.present 族（文件 rt.<stem>.<suffix>）
+    regPS("rt.vsrtpresent",   nvrhi::ShaderType::Vertex, vsRtPresent_);
+    regPS("rt.psrtpresent",   nvrhi::ShaderType::Pixel,  psRtPresent_);
+    regPS("rt.psblittohdr",   nvrhi::ShaderType::Pixel,  psBlitToHdr_);
+    regPS("rt.pstonemap",     nvrhi::ShaderType::Pixel,  psTonemap_);
+    regPS("rt.psbloomextract",nvrhi::ShaderType::Pixel,  psBloomExtract_);
+    regPS("rt.psbloomblurh",  nvrhi::ShaderType::Pixel,  psBloomBlurH_);
+    regPS("rt.psbloomblurv",  nvrhi::ShaderType::Pixel,  psBloomBlurV_);
+    regPS("rt.psrefpresent",  nvrhi::ShaderType::Pixel,  psRefPresent_);
+    regPS("rt.psmirror",      nvrhi::ShaderType::Pixel,  psMirror_);
+    regPS("rt.pscompare",     nvrhi::ShaderType::Pixel,  psCompare_);
+    // godrays 族（文件 godrays.<stem>.<suffix>）
+    regPS("godrays.psgodraysblack", nvrhi::ShaderType::Pixel,  psGodraysBlack_);
+    regPS("godrays.vsgodraysquad",  nvrhi::ShaderType::Vertex, vsGodraysQuad_);
+    regPS("godrays.psgodraysquad",  nvrhi::ShaderType::Pixel,  psGodraysQuad_);
+    regPS("godrays.vsgodraysfull",  nvrhi::ShaderType::Vertex, vsGodraysFull_);
+    regPS("godrays.psgodraysradial",nvrhi::ShaderType::Pixel,  psGodraysRadial_);
+    // vsshadow/psshadow 在 initScene 登记（shader 创建处）；此处补登记兜底
+    // normal 模式（槽位 null 时热更 = 直接新建 shader，PSO 槽位恒 null 无需失效）。
+    regPS("vsshadow", nvrhi::ShaderType::Vertex, vsShadow_);
+    regPS("psshadow", nvrhi::ShaderType::Pixel,  psShadow_);
+    // PSO link（vsRtPresent_ 被九条全屏 pass 共用；godOccl 双依赖）
+    hotPsoLink("rt.vsrtpresent",    blitPSO_);
+    hotPsoLink("rt.vsrtpresent",    tonemapPSO_);
+    hotPsoLink("rt.vsrtpresent",    bloomExtractPSO_);
+    hotPsoLink("rt.vsrtpresent",    bloomBlurHPSO_);
+    hotPsoLink("rt.vsrtpresent",    bloomBlurVPSO_);
+    hotPsoLink("rt.vsrtpresent",    refPresentPSO_);
+    hotPsoLink("rt.vsrtpresent",    mirrorPresentPSO_);
+    hotPsoLink("rt.vsrtpresent",    pipPresentPSO_);
+    hotPsoLink("rt.vsrtpresent",    comparePSO_);
+    hotPsoLink("rt.psblittohdr",    blitPSO_);
+    hotPsoLink("rt.pstonemap",      tonemapPSO_);
+    hotPsoLink("rt.psbloomextract", bloomExtractPSO_);
+    hotPsoLink("rt.psbloomblurh",   bloomBlurHPSO_);
+    hotPsoLink("rt.psbloomblurv",   bloomBlurVPSO_);
+    hotPsoLink("rt.psrefpresent",   refPresentPSO_);
+    hotPsoLink("rt.psmirror",       mirrorPresentPSO_);
+    hotPsoLink("rt.psmirror",       pipPresentPSO_);
+    hotPsoLink("rt.pscompare",      comparePSO_);
+    hotPsoLink("godrays.psgodraysblack", godOcclPSO_);
+    hotPsoLink("godrays.vsgodraysquad",  godQuadPSO_);
+    hotPsoLink("godrays.psgodraysquad",  godQuadPSO_);
+    hotPsoLink("godrays.vsgodraysfull",  godRadialPSO_);
+    hotPsoLink("godrays.psgodraysradial",godRadialPSO_);
+    hotPsoLink("vsshadow", pipelineShadow_);
+    hotPsoLink("vsshadow", godOcclPSO_);
+    hotPsoLink("psshadow", pipelineShadow_);
+}
+
+// M-MS0：mesh shader 硬件光栅管线懒建（--mesh-raster 首帧触发）。绑定布局与
+// visRasterLayout_ 同构（MS 消费 b0/t1..t4/b2，PS 消费 b1/u0），直接复用
+// visRasterSet_。渲染态逐字照抄 visRasterPSO_（CCW 正面 + Back 剔除 + 深度
+// 测试/写入）——两条光栅路径对拍的前提就是除光栅器本体外的全部状态一致。
+// 尺寸变化（窗口 resize）重建：mesh PSO 与 fb 格式锁定，ensureVisbufTargets
+// 同款纪律。Feature::Meshlets 不支持 → 失败锁存 + 回落软件光栅（对拍工具
+// 语义，不 fatal）。
+bool Scene::ensureVisMeshRaster(nvrhi::IFramebuffer* framebuffer, float viewportW, float viewportH,
+                                std::string& outError) {
+    const std::uint32_t w = static_cast<std::uint32_t>(viewportW + 0.5f);
+    const std::uint32_t h = static_cast<std::uint32_t>(viewportH + 0.5f);
+    if (w == 0 || h == 0) { outError = "vis mesh: zero viewport"; return false; }
+    if (meshVisPipeline_ && meshVisW_ == w && meshVisH_ == h) return true;
+    if (!visbufDevice_) { outError = "vis mesh: device not ready"; return false; }
+
+    nvrhi::MeshletPipelineDesc mDesc;
+    mDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+         .setMeshShader(msVisRaster_)
+         .setPixelShader(psVisRasterMs_)
+         .addBindingLayout(visRasterLayout_);
+    mDesc.renderState.rasterState
+        .setFrontCounterClockwise(true)
+        .setFillMode(nvrhi::RasterFillMode::Solid)
+        .setCullMode(nvrhi::RasterCullMode::Back);
+    mDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
+    meshVisPipeline_ = visbufDevice_->createMeshletPipeline(mDesc, framebuffer->getFramebufferInfo());
+    if (!meshVisPipeline_) { outError = "createMeshletPipeline failed for vis raster"; return false; }
+    meshVisW_ = w;
+    meshVisH_ = h;
     return true;
 }
 
@@ -10024,7 +11014,8 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
         // M9.0：shadow 链不用 matResolvePSO_；放行条件改查 directPSO_，否则
         // material PSO 建失败会连 vis raster 一起被跳过 → 全屏黑。
         if (visRasterPSO_ && visVizPSO_ &&
-            (shadow_ ? (directPSO_ != nullptr) : (!pulling_ || matResolvePSO_))) return true;
+            (shadow_ ? (directPSO_ != nullptr)
+                     : (!pulling_ || (matResolvePSO_ && matResolveGtaoPSO_)))) return true;
         // 簇光栅：无顶点输入（VS 只读 SV_InstanceID/SV_VertexID + SSBO），
         // 深度测试照旧；PS 的 SV_Target 只是占位，真正产物是 u0 的 atomicMin。
         nvrhi::GraphicsPipelineDesc rDesc;
@@ -10073,6 +11064,29 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
 
             matResolvePSO_ = device->createGraphicsPipeline(mDesc, hdrInfo);
             if (!matResolvePSO_) { outError = "createGraphicsPipeline failed for mat resolve"; return false; }
+
+            // M-ASG2：--gtao MRT2 变体管线（psMatResolveGtao + 双 color fb info；
+            // gtaoFb_ 随视口懒建——PSO 按格式构造 info 不依赖真实纹理，hdrInfo
+            // 同款先例）。第二 color = 法线 RT（R16G16B16A16F）；无深度附件。
+            nvrhi::FramebufferInfo gtaoInfo;
+            gtaoInfo.addColorFormat(nvrhi::Format::RGBA32_FLOAT);           // hdrSceneColor_
+            gtaoInfo.addColorFormat(nvrhi::Format::RGBA16_FLOAT);     // gtaoNormal_
+            nvrhi::GraphicsPipelineDesc mgDesc;
+            mgDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+                  .setVertexShader(vsMatResolve_)
+                  .setFragmentShader(psMatResolveGtao_)
+                  .addBindingLayout(matResolveLayout_);
+            mgDesc.renderState.rasterState
+                .setFrontCounterClockwise(true)
+                .setFillMode(nvrhi::RasterFillMode::Solid)
+                .setCullMode(nvrhi::RasterCullMode::None);
+            // NVRHI DepthStencilState 默认 depthTest/Write=true（nvrhi.h:1250）；
+            // gtaoFb_ 无深度附件 → 必须显式全关，否则 createGraphicsPipeline
+            // 校验拒绝（"framebuffer info has no depth format"）。反解 pass
+            // 不需要深度读写。
+            mgDesc.renderState.depthStencilState.disableDepthTest().disableDepthWrite();
+            matResolveGtaoPSO_ = device->createGraphicsPipeline(mgDesc, gtaoInfo);
+            if (!matResolveGtaoPSO_) { outError = "createGraphicsPipeline failed for mat resolve gtao"; return false; }
         }
         return true;
     }
@@ -10224,6 +11238,10 @@ void Scene::invalidatePipelines() {
     // vis buffer / 两个 binding set 按视口尺寸懒建，不在这里清。
     visRasterPSO_ = nullptr;
     visVizPSO_ = nullptr;
+    // M-MS0：mesh 光栅管线随 framebuffer 格式重建（懒建闸 keyed by 尺寸，
+    // resize 后必须失效让下一帧按新 fbinfo 重建）。
+    meshVisPipeline_ = nullptr;
+    meshVisW_ = meshVisH_ = 0;
     pipelineSceneBack_ = nullptr;      // M-E1b.0：ECS 场景四套随 resize 一起重建
     pipelineSceneNone_ = nullptr;
     pipelineSceneWireBack_ = nullptr;
@@ -11518,6 +12536,31 @@ void Scene::pollVsmHud(HudFrame* hud) const {
     hud->vsmDebug.lineCount = n;
 }
 
+// M-LTC0：首个矩形面光（type=2）→ b3 RectLightConstants 快照（4 float4：
+// [0]=(center.xyz, intensity) [1]=(rightUnit.xyz, halfW) [2]=(upUnit.xyz, halfH)
+// [3]=(color.rgb, 0)）。axis 轴防御性归一化（shader 口径 = 单位轴 × 半宽）。
+// 返回是否有面光；无面光时 cb 全 0（shader 分支死码，恒绑定纪律）。
+static bool packRectLightCB(const SceneLightDesc* lights, std::uint32_t lightCount,
+                            float* cb) {
+    for (int k = 0; k < 16; ++k) cb[k] = 0.0f;
+    for (std::uint32_t i = 0; i < lightCount; ++i) {
+        if (lights[i].type != 2) continue;
+        auto norm3 = [](const float* a, float* o) {
+            const float len = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            if (len > 1e-8f) { o[0] = a[0] / len; o[1] = a[1] / len; o[2] = a[2] / len; }
+            else { o[0] = 1.0f; o[1] = 0.0f; o[2] = 0.0f; }   // 零轴兜底 = +X
+        };
+        cb[0] = lights[i].position[0]; cb[1] = lights[i].position[1];
+        cb[2] = lights[i].position[2]; cb[3] = lights[i].intensity;
+        norm3(lights[i].rectRight, cb + 4); cb[7] = lights[i].rectHalfW;
+        norm3(lights[i].rectUp, cb + 8);    cb[11] = lights[i].rectHalfH;
+        cb[12] = lights[i].color[0]; cb[13] = lights[i].color[1];
+        cb[14] = lights[i].color[2]; cb[15] = 0.0f;
+        return true;
+    }
+    return false;
+}
+
 bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                       const char* vsEntry, const char* psEntry,
                       const SceneObjectDesc* objects, std::uint32_t objectCount,
@@ -11559,6 +12602,17 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     vsScene_ = device->createShader(vsDesc, vsBlob.data(), vsBlob.size());
     psScene_ = device->createShader(psDesc, psBlob.data(), psBlob.size());
     if (!vsScene_ || !psScene_) { outError = "createShader failed for ecs scene shaders"; return false; }
+    // M-EFF1：热更账本登记（scene 主链——PSO 槽位由 ensurePipelines 懒建段重建）。
+    hotShaderRegister("model.vsscene", nvrhi::ShaderType::Vertex, vsEntry, vsScene_);
+    hotShaderRegister("model.pscene", nvrhi::ShaderType::Pixel, psEntry, psScene_);
+    nvrhi::GraphicsPipelineHandle* sceneSlots[] = {std::addressof(pipelineSceneBack_),
+                                                   std::addressof(pipelineSceneNone_),
+                                                   std::addressof(pipelineSceneWireBack_),
+                                                   std::addressof(pipelineSceneWireNone_)};
+    for (nvrhi::GraphicsPipelineHandle* p : sceneSlots) {
+        hotPsoLink("model.vsscene", *p);
+        hotPsoLink("model.pscene", *p);
+    }
     // G8 足球：alpha BLEND 专用像素入口（model.psceneblend，psSceneBlend）。
     // 必须存在——blend batch 若回落 psScene_ 会把网面当不透明画（回归绿板）。
     std::vector<std::uint8_t> psbBlob;
@@ -11574,6 +12628,8 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     psbDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName(psEntry);
     psSceneBlend_ = device->createShader(psbDesc, psbBlob.data(), psbBlob.size());
     if (!psSceneBlend_) { outError = "createShader failed for ecs scene blend shader"; return false; }
+    hotShaderRegister("model.psceneblend", nvrhi::ShaderType::Pixel, psEntry, psSceneBlend_);
+    hotPsoLink("model.psceneblend", pipelineSceneBlend_);
 
     // ---- 1b. M-NL2-C：天穹背景 pass 资源（--sky-bg 消费；缺省关 = 路径零变化）。
     // 独立 blob（sky_bg.vsskybg/psskybg）——psScene 冻结 blob 零扰动（M15.1 同款
@@ -11599,6 +12655,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         vsSkyBg_ = device->createShader(skyVsDesc, skyVsBlob.data(), skyVsBlob.size());
         psSkyBg_ = device->createShader(skyPsDesc, skyPsBlob.data(), skyPsBlob.size());
         if (!vsSkyBg_ || !psSkyBg_) { outError = "createShader failed for sky_bg shaders"; return false; }
+        hotShaderRegister("sky_bg.vsskybg", nvrhi::ShaderType::Vertex, "main", vsSkyBg_);
+        hotShaderRegister("sky_bg.psskybg", nvrhi::ShaderType::Pixel, "main", psSkyBg_);
+        hotPsoLink("sky_bg.vsskybg", pipelineSkyBg_);
+        hotPsoLink("sky_bg.psskybg", pipelineSkyBg_);
 
         nvrhi::BufferDesc skyCbDesc;
         skyCbDesc.byteSize = 144;
@@ -11856,7 +12916,11 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         // 但绑定恒非空——与 t7 同款恒绑定纪律）。
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))
         // M-ASG1 §1：t9 逐实例属性表（mode|group；缺省全 0 = 全局行为保形）。
-        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9));
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9))
+        // M-LTC0：b3 矩形面光 CB（volatile 恒绑定，无面光全 0）+ t10 LTC LUT
+        //（恒绑定；t7/t8 恒绑定纪律——单 set 布局不随面光有无变化）。
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(3))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(10));
     // M-ASG0（--shadow-hw，仅 dxil 编译树）：比较采样器 s1——SPIR-V 树的
     // pscene 产物不含该符号（CMake 只给 model.pscene 的 DXIL 加 -DNL_TOON_HW_PCF），
     // 布局不能多绑（NVRHI 校验 set 与 layout 逐项一致）。
@@ -12195,7 +13259,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
             const std::uint32_t g = (lights[i].group > 0) ? 1u : 0u;
             sumIntensity[g] += lights[i].intensity;
         }
-        else ++pointCount;
+        // M-LTC0：矩形面光（type=2）不计入 pointCount（[0].w 语义 = 点光数，
+        // 面光 type 判定在 shader 走专属分支，与该 uniform 判据无关）。
+        else if (lights[i].type == 1) ++pointCount;
     }
     // [0].z = 组 0 方向灯归一化因子的倒数、[1].x = 组 1——CPU 端算好让 shader
     // 只做乘法（双后端 bytes 口径，见下方原注释）。
@@ -12205,6 +13271,17 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     lightData[4] = (sumIntensity[1] > 0.0f) ? (1.0f / sumIntensity[1]) : 0.0f;
     // M-NL2 后续（拍板 B）：头部快照——天气 ambient 昼因子调制每帧重组用。
     sceneLightInvSumI_    = lightData[2];
+    // M-LTC0：矩形面光 b3 快照（首个 type=2；无 = 全 0）。状态翻转打一次日志
+    // （正向证据锚：场景里有面光 ≠ shader 分支执行，但 CPU 装载必须先自证）。
+    {
+        const bool hadRect = hasRectLight_;
+        hasRectLight_ = packRectLightCB(lights, lightCount, rectCbData_);
+        if (hasRectLight_ && !hadRect)
+            nl::core::log::infoCh("scene", "ltc: rect light active (center=",
+                                  rectCbData_[0], ",", rectCbData_[1], ",", rectCbData_[2],
+                                  " | halfW=", rectCbData_[7], " halfH=", rectCbData_[11],
+                                  " | intensity=", rectCbData_[3], ")");
+    }
     sceneLightInvSumI1_   = lightData[4];
     sceneLightPointCount_ = pointCount;
 
@@ -12276,6 +13353,29 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     sceneLights_ = device->createBuffer(lightDesc);
     if (!sceneLights_) { outError = "createBuffer failed for ecs scene lights"; return false; }
 
+    // ---- 5.5 M-LTC0：LTC LUT（t10，一次性上传）+ 矩形面光 CB（b3 volatile）----
+    // 恒建恒绑（t7/t8 恒绑定纪律）：LUT = 4096 表项 × 3 float4 = 192KB（官方
+    // ltc.inc 全量，tools/ltc_gen.py 生成 renderer/src/ltc_lut_data.hpp）；无面光
+    // 场景也绑定（SRV 空 costs 一次 192KB 显存，换来单 set 布局不变）。
+    {
+        nvrhi::BufferDesc lutDesc;
+        lutDesc.byteSize = sizeof(kLtcLutRows);
+        lutDesc.structStride = 16;               // StructuredBuffer<float4>
+        lutDesc.canHaveTypedViews = true;
+        lutDesc.debugName = "LtcLut";
+        lutDesc.initialState = nvrhi::ResourceStates::CopyDest;
+        ltcLutBuf_ = device->createBuffer(lutDesc);
+        if (!ltcLutBuf_) { outError = "createBuffer failed for ltc lut"; return false; }
+        nvrhi::BufferDesc rlDesc;
+        rlDesc.byteSize = sizeof(rectCbData_);   // 64B = 4 float4（dxc dumpbin 已验）
+        rlDesc.isConstantBuffer = true;
+        rlDesc.isVolatile = true;
+        rlDesc.maxVersions = 16;
+        rlDesc.debugName = "RectLightConstants";
+        rectLightCB_ = device->createBuffer(rlDesc);
+        if (!rectLightCB_) { outError = "createBuffer failed for rect light cb"; return false; }
+    }
+
     // ---- 5.6 M-E1b.4：阴影资源（恒建，无阴影场景也绑定空转的 b2/t7——
     // §2.7 单 set 纪律下 layout 与 set 必须对齐；R32F 1024x1024x4 ≈ 16MB，
     // POT 尺寸沿 §2.8 金字塔先例）----
@@ -12335,6 +13435,7 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         vsShadow_ = device->createShader(shVsDesc, shVsBlob.data(), shVsBlob.size());
         psShadow_ = device->createShader(shPsDesc, shPsBlob.data(), shPsBlob.size());
         if (!vsShadow_ || !psShadow_) { outError = "createShader failed for shadow pass"; return false; }
+        // M-TOOL2：shadow 链入热更账本 → ensureHotLedger()（initScene 末尾统一登记）。
 
         nvrhi::VertexAttributeDesc shAttrs[3] = {
             nvrhi::VertexAttributeDesc().setName("POSITION")
@@ -12359,41 +13460,19 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!shadowBindingLayout_) { outError = "createBindingLayout failed for shadow pass"; return false; }
 
         // shadow 管线：cull=None（abs(NdotL) 双面照亮的几何同样投影）+ 无深度测试。
-        nvrhi::GraphicsPipelineDesc shPipeDesc;
-        shPipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList)
-            .setInputLayout(shadowInputLayout_)
-            .setVertexShader(vsShadow_)
-            .setFragmentShader(psShadow_)
-            .addBindingLayout(shadowBindingLayout_);
-        shPipeDesc.renderState.rasterState
-            .setFrontCounterClockwise(true)
-            .setFillMode(nvrhi::RasterFillMode::Solid)
-            .setCullMode(nvrhi::RasterCullMode::None);
-        // 阴影图无 depth attachment——显式关深度/模板（默认状态会启用深度操作，
-        // 与「framebuffer 无深度格式」冲突，DX12 validation 直接拒绝建管线）。
-        shPipeDesc.renderState.depthStencilState
-            .disableDepthTest()
-            .disableDepthWrite()
-            .disableStencil();
-        // M-E1b.4：nearest-depth 用 R32F MIN 混合实现（src/dst One + BlendOp::Min，
-        // 语义 = 深度测试 LessEqual 但顺序无关，免建 depth attachment）。
-        // D3D12 对 float32 RT 强制支持 MIN/MAX blend；Vulkan 规范同一张强制表
-        // （R32_SFLOAT 要求支持 VK_BLEND_OP_MIN/MAX），双后端对称。
-        // 踩坑：无深度测试 + 无混合时 psShadow 无条件写 → 后画的（地面盘覆盖
-        // 整个灯视锥）冲掉先画的物体深度 → 阴影图全是地面深度 → 永远判亮。
-        shPipeDesc.renderState.blendState.setRenderTarget(0,
-            nvrhi::BlendState::RenderTarget()
-                .setBlendEnable(true)
-                .setSrcBlend(nvrhi::BlendFactor::One)
-                .setDestBlend(nvrhi::BlendFactor::One)
-                .setBlendOp(nvrhi::BlendOp::Min)
-                .setSrcBlendAlpha(nvrhi::BlendFactor::One)
-                .setDestBlendAlpha(nvrhi::BlendFactor::One)
-                .setBlendOpAlpha(nvrhi::BlendOp::Min));
-        pipelineShadow_ = device->createGraphicsPipeline(shPipeDesc,
-                                                         shadowFb_[0]->getFramebufferInfo());
-        if (!pipelineShadow_) { outError = "createGraphicsPipeline failed for shadow pass"; return false; }
+        // M-TOOL2 懒建化：构建体挪进 ensureShadowPipeline（热更置空后 draw 位点重建）。
+        if (!ensureShadowPipeline(device, outError)) return false;
     }
+
+    // ---- M-TOOL2：present/godrays 链入热更账本（登记只需成员槽位地址，
+    // 不依赖各链 shader 的实际创建时点：rt/god 族在 initRtPresent/懒建段
+    // 才建，probe-only 模式由各自懒建位点兜底使用）。PSO 全为 draw 位点
+    // 懒建（blit 3432 / tonemap 3496 / bloom 3556+ / ref 4891 / mirror 5289 /
+    // pip 5514 / compare 5072 / god 3687+ / shadow ensureShadowPipeline），
+    // 热更置空后下一帧自动重建。
+    // 抽成 ensureHotLedger()：normal 模式不走 initScene（验收卡实测），
+    // compare 懒建路径同调（幂等，bool 闸防重复）。
+    ensureHotLedger();
 
     // ---- 5.5 每 batch 一个 BindingSet（§2.7 单 set 纪律）----
     // 必须在实例/灯缓冲创建之后：t5/t6 绑空句柄会被 NVRHI 校验直接拒绝。
@@ -12459,6 +13538,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!vsOutlineScene_ || !psOutlineScene_) {
             outError = "createShader failed for ecs outline"; return false;
         }
+        hotShaderRegister("model.vsoutlinescene", nvrhi::ShaderType::Vertex, "main", vsOutlineScene_);
+        hotShaderRegister("model.psoutlinescene", nvrhi::ShaderType::Pixel, "main", psOutlineScene_);
+        hotPsoLink("model.vsoutlinescene", pipelineOutlineScene_);
+        hotPsoLink("model.psoutlinescene", pipelineOutlineScene_);
         nvrhi::BindingLayoutDesc oLayout;
         oLayout.setVisibility(nvrhi::ShaderType::All)
             .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
@@ -12764,7 +13847,10 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                // M-ASG1 §0：t8 场景链 toon ramp LUT（全 batch 共享同一纹理）。
                .addItem(nvrhi::BindingSetItem::Texture_SRV(8, toonRampTex_))
                // M-ASG1 §1：t9 逐实例属性表（全 batch 共享同一缓冲）。
-               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, objAttrs_));
+               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, objAttrs_))
+               // M-LTC0：b3 矩形面光 CB（volatile 每帧写）+ t10 LTC LUT（静态）。
+               .addItem(nvrhi::BindingSetItem::ConstantBuffer(3, rectLightCB_))
+               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(10, ltcLutBuf_));
         // M-ASG0（--shadow-hw）：s1 比较采样器——仅 dxil 树且采样器已建时追加
         //（SPIR-V 产物无该符号，布局亦无该槽，set 不能多绑）。
         if (shadowCmpSampler_)
@@ -12896,6 +13982,9 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
     }
     upload->beginTrackingBufferState(sceneLights_, nvrhi::ResourceStates::CopyDest);
     upload->writeBuffer(sceneLights_, lightData.data(), lightData.size() * sizeof(float));
+    // M-LTC0：LUT 一次性上传（后续不再写——数据静态，SRV 态由 draw 列表 require）。
+    upload->beginTrackingBufferState(ltcLutBuf_, nvrhi::ResourceStates::CopyDest);
+    upload->writeBuffer(ltcLutBuf_, kLtcLutRows, sizeof(kLtcLutRows));
     // M-ASG1 §1：objAttrs_ 零初始化（缺省全 0 = 全局行为；setObjectAttrs 后续
     // 经自身 upload 列表覆写）。tracking 模型与灯缓冲同款（不设 permanent）。
     {
@@ -13230,13 +14319,24 @@ bool Scene::updateLights(nvrhi::IDevice* device,
             const std::uint32_t g = (lights[i].group > 0) ? 1u : 0u;
             sumIntensity[g] += lights[i].intensity;
         }
-        else ++pointCount;
+        // M-LTC0：矩形面光（type=2）不计入 pointCount（[0].w 语义 = 点光数，
+        // 面光 type 判定在 shader 走专属分支，与该 uniform 判据无关）。
+        else if (lights[i].type == 1) ++pointCount;
     }
     lightData[2] = (sumIntensity[0] > 0.0f) ? (1.0f / sumIntensity[0]) : 0.0f;
     lightData[3] = static_cast<float>(pointCount);
     lightData[4] = (sumIntensity[1] > 0.0f) ? (1.0f / sumIntensity[1]) : 0.0f;
     sceneLightInvSumI_  = lightData[2];
     sceneLightInvSumI1_ = lightData[4];
+    // M-LTC0：updateLights 同步矩形面光 b3 快照（状态翻转打一次日志）。
+    {
+        const bool hadRect = hasRectLight_;
+        hasRectLight_ = packRectLightCB(lights, lightCount, rectCbData_);
+        if (hasRectLight_ != hadRect)
+            nl::core::log::infoCh("scene", "ltc: rect light ",
+                                  hasRectLight_ ? "active" : "removed",
+                                  " (updateLights)");
+    }
 
     // §2.8 铁律同 updateObjects：单 upload 命令列表一次 open/close/execute，
     // 帧内不开第二列表（viewer 帧首调用，renderFrame 随后才开 frameCmd_）。
@@ -13355,9 +14455,27 @@ bool Scene::drawNaniteStatic(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* swap
     // (5) 材质反解：全屏大三角，逐像素 vis → 顶点拉取 → 材质着色进 HDR；
     // 空 vis 像素 discard（天穹/clear 色透出）。
     writeResolveConstants(cmd, pull);
+    // M-ASG2：--gtao 走 MRT2 变体（gtaoFb_ = hdr + 法线 RT；gtao 关 = 原 fb
+    // 原 PSO 一字不动——bytes 保形闸）。法线 RT 每帧清零：全零 = 「无法线」
+    // 标记（VIS_EMPTY discard 不写 + ECS forward 叠画无 MRT2 → 深度 3-tap 回退）。
+    bool gtaoActive = false;
+    if (params.gtao) {
+        std::string gErr;
+        if (!ensureGtaoTargets(t0Device_, viewport.maxX - viewport.minX,
+                               viewport.maxY - viewport.minY, gErr)) {
+            nl::core::log::deviceError("gtao", gErr);
+        } else {
+            const nvrhi::TextureSubresourceSet allSub(0,
+                nvrhi::TextureSubresourceSet::AllMipLevels, 0,
+                nvrhi::TextureSubresourceSet::AllArraySlices);
+            cmd->setTextureState(gtaoNormal_, allSub, nvrhi::ResourceStates::RenderTarget);
+            cmd->clearTextureFloat(gtaoNormal_, nvrhi::AllSubresources, nvrhi::Color(0.f));
+            gtaoActive = true;
+        }
+    }
     nvrhi::GraphicsState mstate;
-    mstate.setPipeline(matResolvePSO_)
-          .setFramebuffer(sceneFb)
+    if (gtaoActive) mstate.setFramebuffer(gtaoFb_); else mstate.setFramebuffer(sceneFb);
+    mstate.setPipeline(gtaoActive ? matResolveGtaoPSO_ : matResolvePSO_)
           .addBindingSet(matResolveSet_);
     mstate.viewport.addViewportAndScissorRect(viewport);
     cmd->setGraphicsState(mstate);
@@ -13365,6 +14483,14 @@ bool Scene::drawNaniteStatic(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* swap
     margs.setVertexCount(3);
     noteDraw();
     cmd->draw(margs);
+    if (gtaoActive) {
+        // matResolve 写完 → 法线 RT 转回 SRV（drawGtao csGtao 的 t1 消费态；
+        // 帧末声明态与 keepInitialState 对齐）。
+        const nvrhi::TextureSubresourceSet allSub(0,
+            nvrhi::TextureSubresourceSet::AllMipLevels, 0,
+            nvrhi::TextureSubresourceSet::AllArraySlices);
+        cmd->setTextureState(gtaoNormal_, allSub, nvrhi::ResourceStates::ShaderResource);
+    }
     return true;
 }
 
@@ -13583,6 +14709,15 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                                          0, nvrhi::TextureSubresourceSet::AllArraySlices),
             nvrhi::ResourceStates::ShaderResource);
 
+        // M-TOOL2：热更置空 pipelineShadow_ 后此处懒建重建（失败只报一次，
+        // 本帧跳过阴影 pass，与 mirror/pip 失败锁存同款纪律）。
+        if (shadowCount_ > 0 && !pipelineShadow_ && !shadowPsoFailed_) {
+            std::string shErr;
+            if (!ensureShadowPipeline(t0Device_, shErr)) {
+                shadowPsoFailed_ = true;
+                nl::core::log::deviceError("shadow", shErr);
+            }
+        }
         // ---- shadow passes（先于主 pass；clear 在任何 setGraphicsState 之前——
         // 与 visbuf clearBufferUInt 同款 Vulkan render pass 纪律）。
         // 每阴影灯一层 R32F：clear=1.0（最远）→ 渲染深度 → 状态切回 SRV 供 psScene。
@@ -13697,6 +14832,22 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
         lc.toonP2[2] = static_cast<float>(toonRampWidth_);
         cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
+
+        // M-LTC0：b3 矩形面光 CB 每帧写一版（volatile 恒绑定纪律；无面光 =
+        // rectCbData_ 全 0 快照，shader 分支死码，输出与 E1b.3 逐字节一致）。
+        cmd->writeBuffer(rectLightCB_, rectCbData_, sizeof(rectCbData_));
+
+        // M-NL2 后续（拍板 B）：sceneLights_ 不设 permanent（E1b.5 instances 同款
+        // 教训）——跟踪态不跨命令列表，每个新列表在首次绑定前声明当前态。
+        cmd->beginTrackingBufferState(sceneLights_,
+            sceneLightsSRV_ ? nvrhi::ResourceStates::ShaderResource
+                            : nvrhi::ResourceStates::CopyDest);
+        // M-LTC0：LUT 同款声明——首个场景列表声明 CopyDest（init upload 末态），
+        // 绑定 require 转 SRV；ltcLutSRV_ 置位后恒 SRV（零转换）。
+        cmd->beginTrackingBufferState(ltcLutBuf_,
+            ltcLutSRV_ ? nvrhi::ResourceStates::ShaderResource
+                       : nvrhi::ResourceStates::CopyDest);
+        ltcLutSRV_ = true;   // 本列表 batch set 绑定 require(SRV) 后末态 = SRV
 
         nvrhi::GraphicsPipelineHandle pipeline = params.wireframe
             ? (params.cullBack ? pipelineSceneWireBack_ : pipelineSceneWireNone_)
@@ -13944,6 +15095,21 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 if (!pipErr.empty()) nl::core::log::deviceError("pip", pipErr);
             }
         }
+        // M-ASG2：GTAO 全链（--gtao；ECS forward 叠画/cityGi 之后、tonemap 之前，
+        // 深度瞬态拷贝含本帧全部几何）。仅 nanite deferred 链（visbuf_ && pulling_）
+        // 消费；非 pulling 组合一次性报错（不做 forward GTAO——用户拍板口径）。
+        // 关（缺省）= 一行不执行 = 冻结基线 bytes。
+        if (params.gtao && !(visbuf_ && pulling_)) {
+            if (!gtaoFailed_) {
+                nl::core::log::deviceError("gtao",
+                    "requires nanite deferred chain (--scene-nanite in viewer / --nanite-city in game)");
+                gtaoFailed_ = true;
+            }
+        } else if (params.gtao && t0Active) {
+            std::string gtaoErr;
+            if (!drawGtao(cmd, params, viewport, gtaoErr))
+                nl::core::log::deviceError("gtao", gtaoErr);
+        }
         // T0 T2：HDR 场景色 → swapchain 直通合成（HUD/overlay 在其后叠加）。
         if (t0Active) {
             std::string tmErr;
@@ -14007,18 +15173,64 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 // (4) 簇光栅：PS 对 u64 做 InterlockedMin，深度测试照旧。
                 // M-PERF1：visRaster pass 计时（--pass-timing 关 = begin 直返 false）。
                 const bool ptVisRaster = passTimers_.begin(cmd, PassTimers::kPassVisRaster);
-                nvrhi::GraphicsState rstate;
-                rstate.setPipeline(visRasterPSO_)
-                      .setFramebuffer(framebuffer)
-                      .addBindingSet(visRasterSet_)
-                      .setIndexBuffer(nvrhi::IndexBufferBinding()
-                          .setBuffer(identityIndex_).setFormat(nvrhi::Format::R32_UINT)
-                          .setOffset(0));
-                rstate.viewport.addViewportAndScissorRect(viewport);
-                rstate.setIndirectParams(indirectArgs_);
-                cmd->setGraphicsState(rstate);
-                noteDraw();  // M-TR0 K1: draw-call counter
-                cmd->drawIndexedIndirect(0, 1);
+                // M-MS0：--mesh-raster 开 = 硬件 mesh shader 光栅分支（与软件路径
+                // 同帧同 vis buffer，对拍口径见 visbuf_ms.slang 头注）。特性不支持
+                // / 管线建败 → visMeshFailed_ 一次锁存回落软件光栅（工具语义，
+                // 不 fatal）。缺省关 = 本分支整块不进，软件路径逐字节保形。
+                bool meshRasterActive = false;
+                if (params.meshRaster && !visMeshFailed_) {
+                    if (!visbufDevice_->queryFeatureSupport(nvrhi::Feature::Meshlets)) {
+                        nl::core::log::deviceError("vis-mesh",
+                            "Feature::Meshlets unsupported on this device; falling back to software raster");
+                        visMeshFailed_ = true;
+                    } else {
+                        std::string meshErr;
+                        if (!ensureVisMeshRaster(framebuffer, viewport.maxX - viewport.minX,
+                                                 viewport.maxY - viewport.minY, meshErr)) {
+                            nl::core::log::deviceError("vis-mesh", meshErr);
+                            visMeshFailed_ = true;
+                        } else {
+                            nvrhi::MeshletState mstate;
+                            mstate.setPipeline(meshVisPipeline_)
+                                  .setFramebuffer(framebuffer)
+                                  .addBindingSet(visRasterSet_);
+                            mstate.viewport.addViewportAndScissorRect(viewport);
+                            cmd->setMeshletState(mstate);
+                            noteDraw();  // M-TR0 K1: draw-call counter
+                            // 每 group = 1 簇（visibleList 身份表，visbuf 路径 frustum
+                            // 恒关 = 全簇全画）。DX12 DispatchMesh 单维上限 65535；
+                            // 簇数超限截断并报警（对拍场景均在限内）。
+                            const std::uint32_t meshGroups =
+                                std::min<std::uint32_t>(clusterCount_, 65535u);
+                            if (clusterCount_ > meshGroups)
+                                nl::core::log::deviceError("vis-mesh",
+                                    "cluster count exceeds 65535 dispatch limit; clamped");
+                            cmd->dispatchMesh(meshGroups, 1, 1);
+                            meshRasterActive = true;
+                            // 正向证据锚（首帧一次）：对拍卡 expectLog 依赖本行。
+                            if (!visMeshLogged_) {
+                                nl::core::log::infoCh("scene", "vis-mesh: hardware mesh raster active (",
+                                                      meshGroups, " groups, ",
+                                                      clusterCount_, " clusters)");
+                                visMeshLogged_ = true;
+                            }
+                        }
+                    }
+                }
+                if (!meshRasterActive) {
+                    nvrhi::GraphicsState rstate;
+                    rstate.setPipeline(visRasterPSO_)
+                          .setFramebuffer(framebuffer)
+                          .addBindingSet(visRasterSet_)
+                          .setIndexBuffer(nvrhi::IndexBufferBinding()
+                              .setBuffer(identityIndex_).setFormat(nvrhi::Format::R32_UINT)
+                              .setOffset(0));
+                    rstate.viewport.addViewportAndScissorRect(viewport);
+                    rstate.setIndirectParams(indirectArgs_);
+                    cmd->setGraphicsState(rstate);
+                    noteDraw();  // M-TR0 K1: draw-call counter
+                    cmd->drawIndexedIndirect(0, 1);
+                }
                 if (ptVisRaster) passTimers_.end(cmd, PassTimers::kPassVisRaster);
 
                 // (5) reference ? 离线参考 : shadow ? compute 直光 : pulling ? 材质反解 : 全屏 viz。
@@ -14032,12 +15244,34 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 } else if (pulling_) {
                     writeResolveConstants(cmd, params);
 
+                    // M-ASG2：--gtao 走 MRT2 变体（gtaoFb_ = hdr + 法线 RT；
+                    // gtao 关 = 原 fb 原 PSO 一字不动——bytes 保形闸）。法线 RT
+                    // 每帧清零（全零 = 无法线标记，深度 3-tap 回退）。
+                    bool gtaoActive = false;
+                    if (params.gtao) {
+                        std::string gErr;
+                        if (!ensureGtaoTargets(t0Device_, viewport.maxX - viewport.minX,
+                                               viewport.maxY - viewport.minY, gErr)) {
+                            nl::core::log::deviceError("gtao", gErr);
+                        } else {
+                            const nvrhi::TextureSubresourceSet allSub(0,
+                                nvrhi::TextureSubresourceSet::AllMipLevels, 0,
+                                nvrhi::TextureSubresourceSet::AllArraySlices);
+                            cmd->setTextureState(gtaoNormal_, allSub,
+                                                 nvrhi::ResourceStates::RenderTarget);
+                            cmd->clearTextureFloat(gtaoNormal_, nvrhi::AllSubresources,
+                                                   nvrhi::Color(0.f));
+                            gtaoActive = true;
+                        }
+                    }
+
                     // 全屏三角形覆盖整屏：每像素反解 vis → 顶点拉取 → 材质着色。
                     // M-PERF1：matResolve pass 计时。
                     const bool ptMat = passTimers_.begin(cmd, PassTimers::kPassMaterial);
                     nvrhi::GraphicsState mstate;
-                    mstate.setPipeline(matResolvePSO_)
-                          .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
+                    if (gtaoActive) mstate.setFramebuffer(gtaoFb_);
+                    else mstate.setFramebuffer(sceneFb);   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
+                    mstate.setPipeline(gtaoActive ? matResolveGtaoPSO_ : matResolvePSO_)
                           .addBindingSet(matResolveSet_);
                     mstate.viewport.addViewportAndScissorRect(viewport);
                     cmd->setGraphicsState(mstate);
@@ -14046,6 +15280,14 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     noteDraw();  // M-TR0 K1: draw-call counter
                     cmd->draw(margs);
                     if (ptMat) passTimers_.end(cmd, PassTimers::kPassMaterial);
+                    if (gtaoActive) {
+                        // matResolve 写完 → 法线 RT 转回 SRV（drawGtao t1 消费态）。
+                        const nvrhi::TextureSubresourceSet allSub(0,
+                            nvrhi::TextureSubresourceSet::AllMipLevels, 0,
+                            nvrhi::TextureSubresourceSet::AllArraySlices);
+                        cmd->setTextureState(gtaoNormal_, allSub,
+                                             nvrhi::ResourceStates::ShaderResource);
+                    }
                     // M10.0：probe-place 的 velocity prepass + cascade 布点
                     //（matResolve 之后——布点读的是本帧几何已经画完的状态；
                     // tonemap 之前——布点与本帧 HDR 输出同帧）。
@@ -14094,6 +15336,13 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         std::string sErr;
                         if (!drawSSR(cmd, viewport, params, sErr))
                             nl::core::log::deviceError("ssr", sErr);
+                    }
+                    // M-ASG2：GTAO 全链（SSR 之后、tonemap 之前；深度含本帧
+                    // 全部几何）。关（缺省）= 一行不执行 = 冻结基线 bytes。
+                    if (params.gtao) {
+                        std::string gErr;
+                        if (!drawGtao(cmd, params, viewport, gErr))
+                            nl::core::log::deviceError("gtao", gErr);
                     }
                     // T0 T2：HDR → swapchain 直通合成（reference/shadow 走自己的
                     // 呈现路径，tonemap 只挂在本分支，避免双重呈现）。
@@ -15315,18 +16564,34 @@ void Particles::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     cmd->draw(args);
 }
 
-// M-PT1：.nfx v1 加载端。JSON → 模拟参数折算；运行时零 Effekseer 依赖
-// （转换期已把 Effekseer 参数面折进 NFX1 子集，子集外根本到不了这里）。
-// 成功后清空模拟状态重启时间线（spawnSeq 归零 = 确定性流重新出发）。
+// M-PT1：.nfx v1 加载端。M-TOOL1 拆分：文件读取/命名留本函数，JSON→Params
+// 折算进 parseNfxJson_（与编辑器 setParamsNfxJson 共用同一校验面，保证面板
+// 调参与文件加载行为逐字段一致）。运行时零 Effekseer 依赖。
 bool Particles::loadNfx(const char* path, std::string& outError) {
     std::vector<std::uint8_t> buf;
     if (!readFileBytes(path, buf)) {
         outError = std::string("cannot open .nfx: ") + path;
         return false;
     }
+    buf.push_back(0);   // parseNfxJson_ 收 C 文本（nlohmann const char* 重载按 '\0' 截断）
+    if (!parseNfxJson_(reinterpret_cast<const char*>(buf.data()), outError)) return false;
+    nfxName_ = path;
+    const std::size_t slash = nfxName_.find_last_of("/\\");
+    if (slash != std::string::npos) nfxName_ = nfxName_.substr(slash + 1);
+    return true;
+}
+
+// M-TOOL1：编辑器调参入口。JSON 文本 → Params（nfxName_ 保持不变；成功后
+// 模拟状态归零重启，与文件加载同口径）。
+bool Particles::setParamsNfxJson(const char* jsonText, std::string& outError) {
+    return parseNfxJson_(jsonText, outError);
+}
+
+// M-TOOL1：NFX1 JSON 文本 → Params 折算共用体。
+bool Particles::parseNfxJson_(const char* text, std::string& outError) {
     nlohmann::json j;
     try {
-        j = nlohmann::json::parse(buf.data(), buf.data() + buf.size());
+        j = nlohmann::json::parse(text);
     } catch (const std::exception& e) {
         outError = std::string(".nfx json parse failed: ") + e.what();
         return false;
@@ -15524,9 +16789,8 @@ bool Particles::loadNfx(const char* path, std::string& outError) {
 
     params_ = p;
     nfxActive_ = true;
-    nfxName_ = path;
-    const std::size_t slash = nfxName_.find_last_of("/\\");
-    if (slash != std::string::npos) nfxName_ = nfxName_.substr(slash + 1);
+    // nfxName_ 不动：parseNfxJson_ 无路径语义（loadNfx 事后按 path 设，
+    // setParamsNfxJson 保持当前名——编辑器调参不改名）。
 
     // 模拟状态归零重启：粒子时间线从加载帧出发（spawnSeq=0 → pcg 流确定性重启）。
     pool_.clear();
@@ -15535,6 +16799,76 @@ bool Particles::loadNfx(const char* path, std::string& outError) {
     spawnAccum_ = 0.0f;
     spawnSeq_ = 0;
     rateSeq_ = 0;   // M-PT4 E1：rate 采样序列随时间线归零
+    return true;
+}
+
+// M-TOOL1：当前 Params → NFX1 JSON 文本（编辑器 getState/saveNfx 数据源）。
+// 与 loadNfx 读取面镜像：可选段（ang/sizeYRange/colorCurve/flipbook）仅启用
+// 时写出；颜色 0..255 浮点（loadNfx get<float> 全兼容，round-trip 不经 int
+// 截断丢精度）；texture 空 = JSON null（M-PT1 转换器口径）。
+std::string Particles::paramsNfxJson() const {
+    nlohmann::json j;
+    j["magic"]  = "NFX1";
+    j["source"] = "nl editor (M-TOOL1 RPC)";
+    auto& e = j["emitter"];
+    e["rate"]  = {params_.rateMin, params_.rateMin + params_.rateSpan};
+    e["life"]  = {params_.lifeMin, params_.lifeMin + params_.lifeSpan};
+    e["spawnPoint"]   = {params_.spawn[0],  params_.spawn[1],  params_.spawn[2]};
+    e["velocityMin"]  = {params_.velMin[0], params_.velMin[1], params_.velMin[2]};
+    e["velocityMax"]  = {params_.velMax[0], params_.velMax[1], params_.velMax[2]};
+    e["accel"]        = {params_.accel[0],  params_.accel[1],  params_.accel[2]};
+    // loadNfx 侧 ang/angVel 成对出现（有任一必须两者齐），序列化同口径成对。
+    if (params_.angMin != 0.0f || params_.angSpan > 0.0f ||
+        params_.angVelMin != 0.0f || params_.angVelSpan > 0.0f) {
+        e["ang"]    = {params_.angMin,    params_.angMin + params_.angSpan};
+        e["angVel"] = {params_.angVelMin, params_.angVelMin + params_.angVelSpan};
+    }
+    auto& r = j["render"];
+    r["blend"] = params_.additive ? "additive" : "alpha";
+    for (int c = 0; c < 4; ++c) {
+        r["colorStart"].push_back(params_.colorStart[c] * 255.0f);
+        r["colorEnd"].push_back(params_.colorEnd[c] * 255.0f);
+    }
+    r["size"] = {params_.sizeMin,
+                 params_.sizeYRangeEnabled ? params_.sizeMin
+                                           : params_.sizeMin * params_.ratioY};
+    if (params_.sizeYRangeEnabled)
+        r["sizeYRange"] = {params_.sizeYAbsMin, params_.sizeYAbsMin + params_.sizeYAbsSpan};
+    if (params_.colorCurve.enabled) {
+        auto& cc = r["colorCurve"];
+        for (const auto& k : params_.colorCurve.colorKeys)
+            cc["colorKeys"].push_back({k[0], k[1] * 255.0f, k[2] * 255.0f, k[3] * 255.0f});
+        for (const auto& k : params_.colorCurve.alphaKeys)
+            cc["alphaKeys"].push_back({k[0], k[1] * 255.0f});
+    }
+    r["fadeIn"]  = params_.fadeIn;
+    r["fadeOut"] = params_.fadeOut;
+    if (params_.flipbook.enabled) {
+        auto& fb = r["flipbook"];
+        fb["frameLength"] = params_.flipbook.frameLength;
+        fb["countX"] = params_.flipbook.countX;
+        fb["countY"] = params_.flipbook.countY;
+        fb["loop"]   = params_.flipbook.loopType;
+        fb["offset"] = {params_.flipbook.offsetU, params_.flipbook.offsetV};
+        fb["cell"]   = {params_.flipbook.cellW,   params_.flipbook.cellH};
+    }
+    if (textureBasename_.empty()) r["texture"] = nullptr;
+    else                          r["texture"] = textureBasename_;
+    return j.dump(2);
+}
+
+// M-TOOL1：序列化当前参数写盘（编辑器 Save 按钮）。
+bool Particles::saveNfx(const char* path, std::string& outError) const {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        outError = std::string("cannot write .nfx: ") + path;
+        return false;
+    }
+    f << paramsNfxJson();
+    if (!f.good()) {
+        outError = std::string("write failed: ") + path;
+        return false;
+    }
     return true;
 }
 
@@ -15572,6 +16906,21 @@ void Particles::shutdown() {
     rateSeq_    = 0;   // M-PT4 E1：rate 采样序列同步归零
 }
 
+// M-TOOL1：编辑器 getState 数据源（状态 + NFX1 doc 一体 JSON）。
+// doc 包在 "nfx" 键下（setParams 只回传该子对象），状态键平级。
+std::string Scene::particlesStateJson() const {
+    nlohmann::json j;
+    try {
+        j["nfx"] = nlohmann::json::parse(particles_.paramsNfxJson());
+    } catch (...) {
+        j["nfx"] = nlohmann::json::object();   // 自产文本，理论到不了；兜底空 doc
+    }
+    j["active"] = particles_.nfxActive() ? 1 : 0;
+    j["name"]   = particles_.nfxName();
+    j["alive"]  = static_cast<int>(particles_.aliveCount());
+    return j.dump();
+}
+
 void Scene::drawParticles(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                           const nvrhi::Viewport& viewport, const FrameParams& params) {
     // M-PT0：仅当显式开启才步进 + 绘制（缺省零开销，既有模式基线一像素不动）。
@@ -15591,6 +16940,11 @@ void Scene::shutdownEcsScene() {
     psScene_ = nullptr;
     psSceneBlend_ = nullptr;   // G8：blend 专用像素入口（shutdown 清单纪律）
     sceneLights_ = nullptr;
+    // M-LTC0：矩形面光 CB + LTC LUT（shutdown 清单纪律：Scene 新增 GPU 对象必进，
+    // 漏 = Vulkan 退出 139）。
+    rectLightCB_ = nullptr;
+    ltcLutBuf_ = nullptr;
+    ltcLutSRV_ = false;
     sceneInputLayout_ = nullptr;
     sceneBindingLayout_ = nullptr;
     // M-NL2-C：天穹背景资源（set 引用 layout+CB，按声明逆序 = set 先置空）。
@@ -15804,12 +17158,18 @@ void Scene::shutdown() {
     csReferenceGI_ = nullptr;
     refGICB_ = nullptr;
     refGIPSO_ = nullptr;
+    // M-PTR0：路径追踪 shader + 管线（shutdown 清单纪律）。
+    csPathTrace_ = nullptr;
+    refPTPSO_ = nullptr;
     psCompare_ = nullptr;
     compareTex_ = nullptr;
     compareSampler_ = nullptr;
     comparePSO_ = nullptr;
     compareLayout_ = nullptr;
     compareSet_ = nullptr;
+    for (auto& s : compareCubeSets_) s = nullptr;   // M-TOOL2：cube 逐面 set（shutdown 清单纪律）
+    for (auto& t : compareCubeTex_) t = nullptr;    // M-TOOL2：cube 逐面纹理（同上）
+    compareIsCube_ = false;
     psRefPresent_ = nullptr;
     refPSO_ = nullptr;
     refPresentPSO_ = nullptr;
@@ -16191,6 +17551,14 @@ void Scene::shutdown() {
     visW_ = visH_ = 0;
     visRasterPSO_ = nullptr;
     visVizPSO_ = nullptr;
+    // M-MS0：mesh 光栅分支句柄（Scene 新增 GPU 资源必须同步 shutdown 清单——
+    // 漏项 = VK 退出 139 既有实锤）。
+    meshVisPipeline_ = nullptr;
+    msVisRaster_ = nullptr;
+    psVisRasterMs_ = nullptr;
+    visMeshFailed_ = false;
+    visMeshLogged_ = false;
+    meshVisW_ = meshVisH_ = 0;
     visRasterSet_ = nullptr;
     visVizSet_ = nullptr;
     visRasterLayout_ = nullptr;
@@ -16267,6 +17635,32 @@ void Scene::shutdown() {
     ssrPyrMips_ = 0;
     ssrFailed_ = false;
     ssrLogged_ = false;
+    // M-ASG2：GTAO 资源 shutdown 清单同步（铁律：Scene 新增 GPU 资源必须进
+    // shutdown——S15 UAF 教训，~Scene 时 device 已死）。
+    gtaoNormal_ = nullptr;
+    gtaoDepth_ = nullptr;
+    gtaoAoA_ = nullptr;
+    gtaoAoB_ = nullptr;
+    gtaoFb_ = nullptr;
+    gtaoFbHdr_ = nullptr;
+    psMatResolveGtao_ = nullptr;
+    matResolveGtaoPSO_ = nullptr;
+    csGtao_ = nullptr;
+    csGtaoDenoise_ = nullptr;
+    csGtaoCompose_ = nullptr;
+    gtaoLayout_ = nullptr;
+    gtaoDenoiseLayout_ = nullptr;
+    gtaoComposeLayout_ = nullptr;
+    gtaoPSO_ = nullptr;
+    gtaoDenoisePSO_ = nullptr;
+    gtaoComposePSO_ = nullptr;
+    gtaoSet_ = nullptr;
+    gtaoDenoiseSet_ = nullptr;
+    gtaoComposeSet_ = nullptr;
+    gtaoCB_ = nullptr;
+    gtaoW_ = 0;
+    gtaoH_ = 0;
+    gtaoFailed_ = false;
     for (auto& b : modelBatches_) {
         b.set = nullptr;
         b.lightConstants = nullptr;

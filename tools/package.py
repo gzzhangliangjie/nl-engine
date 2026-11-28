@@ -217,6 +217,7 @@ def write_readme(pkg_dir: Path, backends: list, with_assets: bool,
 SDK_BASE_LIBS = [
     "nl_renderer.lib",
     "nl_core.lib",
+    "thirdparty/mimalloc/mimalloc.lib",     # M-EFF0：nl_core allocator.cpp 引 mi_* 符号，漏了 gz-drive 链接必断
     "thirdparty/nvrhi/nvrhi.lib",
     "thirdparty/nvrhi/nvrhi_d3d12.lib",     # VULKAN 后端经 vulkan_replace 换 nvrhi_vk
     "nl_spdlog.lib",

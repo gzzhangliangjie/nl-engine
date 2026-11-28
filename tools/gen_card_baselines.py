@@ -2,7 +2,7 @@
 """M-WEA2: 按卡重生成基线（逐 case × 后端跑 viewer --screenshot 基线路径）。
 
 用法: python tools/gen_card_baselines.py <version>
-读 example/cases.json 该版本的 cases，逐条以 args 跑 exe（{out} = baseline 路径），
+读 modules/test-framework/cases.json 该版本的 cases，逐条以 args 跑 exe（{out} = baseline 路径），
 直接覆写 example/ 基线 PNG。重拍后必须接 regression --only <version> bytes 复验。
 """
 import json
@@ -22,7 +22,7 @@ def main() -> int:
         print("usage: gen_card_baselines.py <version>")
         return 2
     version = sys.argv[1]
-    data = json.load(io.open("example/cases.json", encoding="utf-8"))
+    data = json.load(io.open("modules/test-framework/cases.json", encoding="utf-8"))
     ver = next((v for v in data["versions"] if v["id"] == version), None)
     if ver is None:
         print(f"version not found: {version}")

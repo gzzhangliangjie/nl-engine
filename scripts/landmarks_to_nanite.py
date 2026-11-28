@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """把三座精细地标以 nanite 方式并入 city_gz_full.glb（第 7 个共享材质槽）。
 
-背景（2026-11-20 用户拍板）
+背景（2026-11-20 用户拍板；2026-11-22 修正源与缩放）
 --------------------------
 bbbike 给三座地标生成的是灰盒（广州塔被标 37 层→111m、东塔 4 层→12m，
 真高 600m/530m），精细模型来了以后同一地标出现两个。灰盒已从 scene 删除
 （real_city.py LANDMARK_GREYBOX_WAYS 源头抑制），三座精细模型改走 nanite：
 
-  广州塔 = MAX 抠模 facade 版（canton_tower_facade.glb, 8 prim）
-  东塔   = UE 高模 facade 版（dongta_facade.glb,       31 prim）
-  西塔   = UE 高模 facade 版（xita_facade.glb,         49 prim）
+  广州塔 = MAX 抠模版（canton_tower.glb, 1 prim, 620.3m, 白模无 UV 无贴图）
+  东塔   = UE 高模 facade 版（dongta_facade.glb, 31 prim, 765k tri, 211.8m
+           ×2.5 = 529m —— 与 ECS 实体 lm_1 的 scale.y 同口径）
+  西塔   = UE 高模 facade 版（xita_facade.glb, 49 prim, 457k tri, 172.3m
+           ×2.55 = 439m —— 对齐真高 440m；ECS 无西塔精模实体）
 
-三座的 facade glb 都内嵌同一张幕墙贴图（49175B PNG），所以合并成**一个
-primitive / 一个材质槽**（第 7 槽），不按地标数量加槽（kMaxVisMaterials=8，
-city_gz_full 已占 6 槽）。
+踩坑（2026-11-22）：旧版三塔全按 scale 1.0 摆放，东塔/西塔丢了 ECS 的 y 补偿
+（529/439 → 212/172），广州塔又误用 245m 的 facade 重建版——nanite 城里三塔
+全部缩水 40%，600m 广州塔比 CBD 500m 楼还矮。y-scale 现按上表内嵌。
+
+东塔/西塔 facade 版 UV 已重映射到内嵌共用幕墙贴图（49175B PNG），合并成
+**一个 primitive / 一个材质槽**（第 7 槽），不按地标数量加槽（kMaxVisMaterials=8，
+city_gz_full 已占 6 槽）。广州塔是白模：UV 填 0（恒采样贴图 (0,0) 一个纹素，
+等效纯色染色），不额外加槽。
 
 空间口径
 --------
@@ -27,6 +34,17 @@ z∈[521,549], y 是海拔 0..242），必须先把水平 bbox 中心归零，�
 踩坑（2026-11-20）：第一版漏减 naniteOrigin(12485.9,-5423.5)，地标被画到
 ECS 空间 +(12486,-5424) ≈ 12km 外，截图任何机位都看不到。修正后按 scene
 实时算 origin（不硬编码），与 game loadCity 同口径。
+
+帧修正（2026-11-23，方案 A 用户拍板；2026-11-20 的结论基于错误帧模型）
+--------------------------
+实测（游戏侧「飞越珠江新城看不到路」破案）：city glb 的 tier 顶点与 scene
+city_box 实体位置 2km 格逐格吻合（相关性 58593 vs 平移假设 ~7500），
+road_slab bbox 与 roadnet JSON 逐位一致——**glb 本体就在 scene/roadnet 帧，
+从未 recentre**；sidecar 的 (12485.89,-5423.455) 是全域 min-max 中点统计量，
+不对应任何实际平移。因此 LANDMARKS 的 wx/wz 本来就是 glb 帧坐标，塔位
+**原样落入**（不再减 origin）。此前「塔正确」是游戏 offset 公式
+（naniteOrigin−cityCenter）的同值错误对消；游戏侧同步改为 offset=−cityCenter
+后，城/路/塔三方在 roadnet 帧对齐，塔 ECS 落点 (−912.7,1607.5) 不变。
 
   lm_0 广州塔 pos=(-356.50, 0, -1831.99)  (= 真实经纬度投影, 残差 0.01)
   lm_1 东塔   pos=(25.50,   0, -710.60)   (scene 摆位)
@@ -64,11 +82,14 @@ ARRAY_BUFFER = 34962
 ELEMENT_ARRAY_BUFFER = 34963
 TRIANGLES = 4
 
-# 三座地标：(facade glb, 世界落点 x/z in scene roadnet)。落点来自 scene 精细实体 / 真实经纬度投影。
+# 三座地标：(glb, 世界落点 x/z in scene roadnet, y-scale)。落点来自 scene 精细
+# 实体 / 真实经纬度投影；y-scale 与 ECS 实体同口径（东塔 lm_1 scale.y=2.5）。
+# 广州塔 MAX 版 620.3m 不缩放；东/西塔 facade 几何 = UE 高模同款（211.8m/172.3m），
+# 乘 ECS 补偿后 529.5m/439.4m（真高 530m/440m）。
 LANDMARKS = [
-    ("canton_tower_facade.glb", -356.50, -1831.99),
-    ("dongta_facade.glb",         25.50,  -710.60),
-    ("xita_facade.glb",         -520.33,  -660.26),
+    ("canton_tower.glb",    -356.50, -1831.99, 1.0),
+    ("dongta_facade.glb",     25.50,  -710.60, 2.5),
+    ("xita_facade.glb",     -520.33,  -660.26, 2.55),
 ]
 
 
@@ -142,11 +163,11 @@ def merge_landmarks(models_dir, origin=(0.0, 0.0), landmarks=LANDMARKS, verbose=
     stats = []
     ox, oz = origin
 
-    for fname, wx, wz in landmarks:
+    for fname, wx, wz, yscale in landmarks:
         path = Path(models_dir) / fname
         js, binb = read_glb(path)
         prims = [p for m in js["meshes"] for p in m["primitives"]]
-        # 本 glb 顶点水平中心（所有 prim 合起来算 bbox）
+        # 本 glb 顶点水平中心（所有 prim 合起来算 bbox；y 缩放不改水平中心）
         xs, zs = [], []
         for p in prims:
             a = read_accessor(js, binb, p["attributes"]["POSITION"])
@@ -156,34 +177,49 @@ def merge_landmarks(models_dir, origin=(0.0, 0.0), landmarks=LANDMARKS, verbose=
         dx, dz = (wx - ox) - cx, (wz - oz) - cz
         voff = len(pos_out) // 3
         ntri_before = len(idx_out) // 3
+        ymin, ymax = 1e30, -1e30
 
         for p in prims:
             ap = read_accessor(js, binb, p["attributes"]["POSITION"])
             an = read_accessor(js, binb, p["attributes"]["NORMAL"])
-            au = read_accessor(js, binb, p["attributes"]["TEXCOORD_0"])
             ai = read_accessor(js, binb, p["indices"])
+            au = (read_accessor(js, binb, p["attributes"]["TEXCOORD_0"])
+                  if "TEXCOORD_0" in p["attributes"] else
+                  array.array("f", [0.0, 0.0]) * (len(ap) // 3))
             n = len(ap) // 3
             for i in range(n):
                 pos_out.append(ap[3 * i] + dx)
-                pos_out.append(ap[3 * i + 1])
+                y = ap[3 * i + 1] * yscale
+                pos_out.append(y)
                 pos_out.append(ap[3 * i + 2] + dz)
-            nor_out.extend(an)
+                ymin = min(ymin, y); ymax = max(ymax, y)
+            # 法线按逆转置 diag(1,1/s,1) 变换后归一（s=1 时原样拷贝）
+            if yscale == 1.0:
+                nor_out.extend(an)
+            else:
+                for i in range(n):
+                    nx, ny, nz = an[3 * i], an[3 * i + 1] / yscale, an[3 * i + 2]
+                    L = (nx * nx + ny * ny + nz * nz) ** 0.5 or 1.0
+                    nor_out.extend((nx / L, ny / L, nz / L))
             uv_out.extend(au)
             idx_out.extend(int(v) + voff for v in ai)
             voff += n
 
-        # 贴图（三座同一张，取第一张即可）
-        if png is None:
+        # 贴图（东/西塔共用同一张，取第一张有贴图的即可；广州塔白模无贴图）
+        if png is None and js.get("images"):
             bv = js["bufferViews"][js["images"][0]["bufferView"]]
             st = bv.get("byteOffset", 0)
             png = bytes(binb[st:st + bv["byteLength"]])
 
         ntri = len(idx_out) // 3 - ntri_before
         stats.append((fname, len(prims), ntri, round(cx, 1), round(cz, 1),
-                      round(dx, 1), round(dz, 1)))
+                      round(dx, 1), round(dz, 1), yscale,
+                      round(ymax - ymin, 1)))
         if verbose:
-            print("  %-24s prim=%-3d tri=%-7d localCenter=(%8.1f,%8.1f) "
-                  "shift=(%9.1f,%9.1f)" % (fname, len(prims), ntri, cx, cz, dx, dz))
+            print("  %-24s prim=%-3d tri=%-7d yscale=%.2f height=%6.1fm "
+                  "localCenter=(%8.1f,%8.1f) shift=(%9.1f,%9.1f)"
+                  % (fname, len(prims), ntri, yscale, ymax - ymin,
+                     cx, cz, dx, dz))
 
     # 绕序一致性（meshlet 锥剔除按几何法线）
     if winding_disagrees(pos_out, nor_out, idx_out):
@@ -250,17 +286,23 @@ def append_landmarks(city_glb, out_glb, models_dir, scene_path):
         return 2
 
     print("merging 3 landmark facades ...")
-    # 契约修复（2026-11-21，方案 B）：origin 优先读 city glb 的 sidecar
-    # （city2nanite.py 写出，烘焙侧唯一权威），fallback 才复算 scene。
-    origin = None
+    # 帧修正（2026-11-23，方案 A 用户拍板）：LANDMARKS 的 wx/wz 本来就是
+    # scene/roadnet 帧坐标，而 city glb 的 tier/road/terrain 顶点实测与 scene
+    # 实体位置逐格吻合（2km 格相关性 58593 vs 平移假设 ~7500）——glb 本体就在
+    # scene 帧，从未 recentre。塔位必须原样落 wx/wz（减 facade 局部中心即可）；
+    # 再减 naniteOrigin 会把塔推到 13km 外（旧 bug：塔渲染位全靠游戏 offset
+    # 公式的同值错误对消才「看起来正确」，城+路则被推走 13km）。
+    # sidecar 仍读出并透传给 lm 资产（check_city_assets.py 校验 lm-m0 拍板值），
+    # 但不再参与塔位计算。
+    origin = (0.0, 0.0)
     sidecar = Path(city_glb).with_suffix(".origin.json")
     if sidecar.exists():
         d = json.loads(sidecar.read_text(encoding="utf-8"))
-        origin = (float(d["x"]), float(d["z"]))
-        print("nanite origin (from sidecar %s) = (%.1f, %.1f)"
-              % (sidecar.name, origin[0], origin[1]))
+        passthrough = (float(d["x"]), float(d["z"]))
+        print("origin sidecar passthrough (%s) = (%.1f, %.1f)（不参与塔位）"
+              % (sidecar.name, passthrough[0], passthrough[1]))
     else:
-        origin = compute_nanite_origin(scene_path)
+        passthrough = compute_nanite_origin(scene_path)
     pos, nor, uv, idx, png, stats = merge_landmarks(models_dir, origin)
     if png is None:
         print("ERROR: no embedded facade texture found")
@@ -336,9 +378,10 @@ def append_landmarks(city_glb, out_glb, models_dir, scene_path):
           % (out, len(js["meshes"][0]["primitives"]), n_old_prims,
              len(idx) // 3, total))
     # origin sidecar 透传给 lm 资产（game 读 assets/meshlets/<stem>.origin.json，
-    # 与 nmesh 同名同目录）。
+    # 与 nmesh 同名同目录）。2026-11-23 起游戏 offset 不再消费此值（改为
+    # −cityCenter），保留只为 check_city_assets.py 的 lm-m0 拍板值闸。
     Path(out_glb).with_suffix(".origin.json").write_text(
-        '{\n  "x": %.4f,\n  "z": %.4f\n}\n' % (origin[0], origin[1]),
+        '{\n  "x": %.4f,\n  "z": %.4f\n}\n' % (passthrough[0], passthrough[1]),
         encoding="utf-8")
     print("wrote %s.origin.json (origin sidecar passthrough)" % Path(out_glb).stem)
     return 0
@@ -359,7 +402,13 @@ def selftest():
     idx2, dropped = filter_degenerate_tris(pos, idx2)
     assert len(idx2) == 6 and dropped == 0, (len(idx2), dropped)
     assert not winding_disagrees(pos, nor, idx2), "winding fix failed"
-    print("PASS (winding=%s, degenerate=%d)" % (flipped, dropped))
+    # y-scale：法线按逆转置 diag(1,1/s,1) 变换——(1,1,0)/s=2 -> (1,0.5,0) 归一
+    s = 2.5
+    nx, ny, nz = 1.0, 1.0, 0.0
+    ny /= s
+    L = (nx * nx + ny * ny + nz * nz) ** 0.5 or 1.0
+    assert abs(ny / L - 0.3713907) < 1e-6, ny / L
+    print("PASS (winding=%s, degenerate=%d, yscale-normal OK)" % (flipped, dropped))
     return 0
 
 

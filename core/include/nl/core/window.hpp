@@ -101,6 +101,11 @@ public:
     // 无法自动化对拍；注入与窗口路径同一消费端）。
     void feedDroppedPath(const std::string& path);
 
+    // M-ABS2：IME 开关。默认关（M-C1 反引号热键不被中文输入法抢走）；
+    // 仅当 RmlUi 输入框聚焦时由 viewer 逐帧置 true，失焦立刻置 false。
+    // 幂等：重复同值零开销；非 Windows 平台空实现。
+    void setImeEnabled(bool enabled);
+
     // M0.2：渲染器拿它创建原生 surface / swapchain
     void* nativeHandle() const;
 

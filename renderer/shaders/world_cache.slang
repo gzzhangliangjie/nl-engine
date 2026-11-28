@@ -74,8 +74,10 @@ RaytracingAccelerationStructure g_tlas : register(t7);    // update 的 shadow/G
 RWStructuredBuffer<float4> g_newRadianceW : register(u4); // update 写新样本（w=1 标记）
 RWStructuredBuffer<float4> g_radianceW    : register(u5); // blend 写收敛值（rgb=C, a=samples）
 
-// viz set
-RWTexture2D<float4>    g_hdrOut     : register(u0);       // hdrSceneColor_ 全替换
+// viz set（u6：u0~u5 已被 fill/decay/update/blend 占用；同号不同入口在 DXIL
+// 无冲突，但 slang SPIR-V 全局 binding 校验 E39001 报 overlap——2026-11-27
+// 全新 VULKAN 树全量编译首次暴露的历史遗留，viz 改 u6 + CPU 侧同步 UAV(6)）
+RWTexture2D<float4>    g_hdrOut     : register(u6);       // hdrSceneColor_ 全替换
 
 // ---- 双哈希（与 gi-tools 逐字同构；pcg/iqint 为公开通用算法）----
 uint wcPcg(uint input) {

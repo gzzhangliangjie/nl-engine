@@ -267,11 +267,11 @@ class GlbBuilder:
         self.doc["materials"].append({"name": name, "pbrMetallicRoughness": pbr})
         return len(self.doc["materials"]) - 1
 
-    def add_material(self, name, base_color, texture_path, normal_path=None):
+    def add_material(self, name, base_color, texture_path, roughness=0.9, normal_path=None):
         pbr = {
             "baseColorFactor": base_color,
             "metallicFactor": 0.0,
-            "roughnessFactor": 0.9,
+            "roughnessFactor": roughness,
         }
         if normal_path is not None:
             # nl-football G6.5：法线贴图（engine mesh_io normalTexture→texNormal→
@@ -347,6 +347,11 @@ def main(argv=None):
                     help="directory containing map_Kd textures (default: obj dir)")
     ap.add_argument("--no-flip-v", action="store_true",
                     help="keep OBJ V as-is instead of flipping to glTF convention")
+    ap.add_argument("--merge-materials", action="store_true",
+                    help="merge ALL usemtl groups into one white-material "
+                         "primitive (untextured white-model ingest, M-REF2 "
+                         "Bistro: 66/2381 组远超 kMaxVisMaterials，白模口径 "
+                         "单材质即可；绕开 MAX_MATERIALS 硬闸)")
     args = ap.parse_args(argv)
 
     if not args.obj.exists():
@@ -356,6 +361,14 @@ def main(argv=None):
     mtl_path = args.obj.parent / (args.obj.stem + ".mtl")
 
     verts, normals, uvs, groups, mtllib = parse_obj(args.obj)
+    if args.merge_materials:
+        # M-REF2：白模口径——全部 usemtl 组并成一个 primitive/材质（白 Kd），
+        # 贴图解析整段跳过（casual-effects Bistro OBJ 无任何 map 引用）。
+        merged = {"name": "merged", "faces": []}
+        for g in groups:
+            merged["faces"].extend(g["faces"])
+        groups = [merged]
+        mtllib = None
     if len(groups) > MAX_MATERIALS:
         print("ERROR: %d usemtl groups > kMaxVisMaterials(%d): %s"
               % (len(groups), MAX_MATERIALS,
@@ -373,7 +386,13 @@ def main(argv=None):
         tex_path = find_texture(mat.get("map_Kd"), maps_dir)
         bump_path = find_texture(mat.get("map_Bump"), maps_dir)
         kd = mat.get("Kd", [1.0, 1.0, 1.0])
-        material = builder.add_material(group["name"], kd + [1.0], tex_path, bump_path)
+        # 【M-ASG2 收口闸排障 2026-11-25】G6.5 引入 map_Bump 时 bump_path 被误传
+        # 进 roughness 形参槽（第 4 位）——城市 MTL 无 map_Bump → bump_path=None
+        # → roughnessFactor 变 null（glTF 缺省 1.0 ≠ 旧 0.9）→ drive 产物逐字节
+        # 漂移 → 全城渲染 78k px 差。改 keyword 传参：roughness 回 0.9 缺省，
+        # map_Bump 正确落 normal_path（G6.5 意图）。
+        material = builder.add_material(group["name"], kd + [1.0], tex_path,
+                                        normal_path=bump_path)
         pos, nor, tex, idx = build_primitive(
             group, verts, normals, uvs, not args.no_flip_v)
         primitives.append(builder.add_primitive(pos, nor, tex, idx, material))

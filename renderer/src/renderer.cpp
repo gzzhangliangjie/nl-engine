@@ -1,13 +1,16 @@
 #include "nl/renderer/renderer.hpp"
+#include "nl/renderer/render_graph.hpp"  // M-RG0：薄图纯 CPU selftest
 #include "nl/core/log.hpp"
 
 #include "nl/scene/AssetName.hpp"  // M-SC7：白名单单源（本文件委托实现）
 #include "backend.hpp"
 #include "nl/core/profiler.hpp"   // M-TR0：renderer 帧提交 zone（OFF 空转）
 #include "nl/core/paths.hpp"  // 发版打包：路径双层解析（B1 拍板 2026-11-15）
+#include "nl/core/hotwatch.hpp"  // M-EFF1：资产热重载监听基建（watcher 在 Impl）
 
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -35,35 +38,9 @@ bool validModelFileName(const char* name) {
 bool validNMeshFileName(const char* name) {
     return validAssetFileName(name, ".nmesh");
 }
-} // namespace
-
-Status status() {
-    return Status{ kBackend, kStage, false };
-}
-
-bool shaderArtifactsSelfTest(std::string& report) {
-// 产物名共 148 个（每项 = 1 个文件，spv/dxil 由 bool 选）：model 16（8 入口）+
-// cull.cs/dag.cs 4 + hiz 12 + hud 4（M0.5）+ debug_line 4（M-P3 单管线 vs/ps）+
-// visbuf 8（M7.0）+ material 4（M7.1，此前漏登）+ tlas_probe.cs 2（M8.1）+
-// rt.cs/vsrtpresent/psrtpresent 6（M8.2）+ psrefpresent/blit/tonemap 8 +
-// particles 4（M-PT0）+ direct.cs/csref 4（M9.0/M9.2）+
-// velocity/probe/probe_viz 10（M10.0）+ probe_trace.cstrace 2（M10.1）+
-// probe adaptive Mark/Spawn 4（M14C1）+
-// probe_gather 4（M10.2）+ direct.csrefgi + rt.pscompare 4（M10.3）+
-// world_cache 6（S11 M11.0）+ world_cache 4（M11.1 update/blend）+
-// vsm 10（S15 M15.0 vs/ps 4 + M15.1 vsclear/psclear 4 + cs 2；M15.1 补登，
-// M15.0 漏登是 M7.1/M8.1 同款教训第三犯）+ ssr 10（M-WAT0 五 compute）。
-// （M10.2 收口注释误写 78，实测 90——2026-11-11 数表勘误；总数随 S12/S15 增至 118，
-// M-WAT0 ssr 五入口 ×2 → 128，M-NL0 bloom 三入口 ×2 → 134，M-NL1 godrays 五入口
-// ×2 → 144，M-NL2-C sky_bg 双入口 ×2 增至 148，M14B1 restir 双入口 ×2 → 152，
-// M14C1 adaptive Mark/Spawn 双入口 ×2 → 156，M14C3 csAdaptiveSkyFixup 单入口
-// ×2 增至 158（merge 补登——M14C3 漏登，M8.1 教训第四犯）。M-UI0 rmlui 单对
-// 入口 ×2 增至 162（A 类缺省关，产物仍登记——M8.1 口径：新入口必须同步登记）。
-// M-SP0 sprite2d 单对入口 ×2 增至 166（B 类穿插，缺省不 draw，产物照常登记）。
-// toon 描边壳 vsOutline/psOutline ×2 登记于 2026-11-22；历史计数注释与实数有
-// 出入（实际清单 180 项，以 selftest [180/180 ok] 输出为准）。）
-// 清单只查列出项：新增入口必须同步登记，
-// 否则产物丢失时 selftest 仍全绿（M8.1 已踩过一次）。
+// M-EFF1：kArtifacts 提升到文件级匿名 ns（原为 shaderArtifactsSelfTest 函数内
+// 局部 static——enableHotReload 遍历同一清单注册热更监听，双消费点收编、不漂移）。
+// 清单语义不变：新增入口必须同步登记，否则产物丢失时 selftest 仍全绿（M8.1 教训）。
 struct Artifact { const char* name; bool spv; };
 static const Artifact kArtifacts[] = {
     {"model.vs", true}, {"model.vs", false},
@@ -106,10 +83,19 @@ static const Artifact kArtifacts[] = {
     {"visbuf.psvisraster", true}, {"visbuf.psvisraster", false},
     {"visbuf.vsvisviz", true}, {"visbuf.vsvisviz", false},
     {"visbuf.psvisviz", true}, {"visbuf.psvisviz", false},
+    // M-MS0：visbuf_ms.slang 双入口（mesh shader 硬件光栅分支）× 双目标 = 4。
+    {"visbuf_ms.msvis", true}, {"visbuf_ms.msvis", false},
+    {"visbuf_ms.psvisms", true}, {"visbuf_ms.psvisms", false},
     // M7.1：material.slang 双入口 × 双目标 = 4（M8.1 补登——此前清单漏收，
     // selftest 只查列出项所以一直绿；kStage bump 纪律同理，新入口必须登记）。
     {"material.vsmatresolve", true}, {"material.vsmatresolve", false},
     {"material.psmatresolve", true}, {"material.psmatresolve", false},
+    // M-ASG2：material.psmatresolvegtao（--gtao MRT2 变体入口）+ gtao.slang 三
+    // compute（AO/降噪/compose）× 双目标 = 8。
+    {"material.psmatresolvegtao", true}, {"material.psmatresolvegtao", false},
+    {"gtao.csgtao", true}, {"gtao.csgtao", false},
+    {"gtao.csgtaodenoise", true}, {"gtao.csgtaodenoise", false},
+    {"gtao.csgtaocompose", true}, {"gtao.csgtaocompose", false},
     // M8.1：tlas_probe.slang 单 compute 入口（RayQuery 探针）× 双目标 = 2。
     {"tlas_probe.cs", true}, {"tlas_probe.cs", false},
     // M8.2：rt.slang 三入口（RayQuery 每像素射线 compute + 呈现 vs/ps）× 双目标 = 6。
@@ -160,6 +146,8 @@ static const Artifact kArtifacts[] = {
     // rt.pscompare（Q14-2 --compare 右半参考图贴片）× 双目标 = 2。
     {"direct.csrefgi", true}, {"direct.csrefgi", false},
     {"rt.pscompare", true}, {"rt.pscompare", false},
+    // M-PTR0：direct.csrefpt（路径追踪参考实现 compute，多弹射 + RR）× 双目标 = 2。
+    {"direct.csrefpt", true}, {"direct.csrefpt", false},
     // M-RT0：rt.psmirror（--mirror 后视镜 RT 角落贴片）× 双目标 = 2。
     {"rt.psmirror", true}, {"rt.psmirror", false},
     // S11 M11.0：world_cache.slang 三 compute 入口（fill/decay/viz，Q11-0 方案 A）
@@ -229,6 +217,42 @@ static const Artifact kArtifacts[] = {
     {"gpf_shadow.vsgpfshadow", true}, {"gpf_shadow.vsgpfshadow", false},
     {"gpf_shadow.psgpfshadow", true}, {"gpf_shadow.psgpfshadow", false},
 };
+
+
+} // namespace
+
+Status status() {
+    return Status{ kBackend, kStage, false };
+}
+
+// M-RG0：薄图纯 CPU 自检（头内 Impl，这里只做转发，避免 viewer 依赖内部头）。
+bool renderGraphSelfTest() {
+    return nl::renderer::renderGraphSelfTestImpl();
+}
+
+bool shaderArtifactsSelfTest(std::string& report) {
+// 产物名共 148 个（每项 = 1 个文件，spv/dxil 由 bool 选）：model 16（8 入口）+
+// cull.cs/dag.cs 4 + hiz 12 + hud 4（M0.5）+ debug_line 4（M-P3 单管线 vs/ps）+
+// visbuf 8（M7.0）+ material 4（M7.1，此前漏登）+ tlas_probe.cs 2（M8.1）+
+// rt.cs/vsrtpresent/psrtpresent 6（M8.2）+ psrefpresent/blit/tonemap 8 +
+// particles 4（M-PT0）+ direct.cs/csref 4（M9.0/M9.2）+
+// velocity/probe/probe_viz 10（M10.0）+ probe_trace.cstrace 2（M10.1）+
+// probe adaptive Mark/Spawn 4（M14C1）+
+// probe_gather 4（M10.2）+ direct.csrefgi + rt.pscompare 4（M10.3）+
+// world_cache 6（S11 M11.0）+ world_cache 4（M11.1 update/blend）+
+// vsm 10（S15 M15.0 vs/ps 4 + M15.1 vsclear/psclear 4 + cs 2；M15.1 补登，
+// M15.0 漏登是 M7.1/M8.1 同款教训第三犯）+ ssr 10（M-WAT0 五 compute）。
+// （M10.2 收口注释误写 78，实测 90——2026-11-11 数表勘误；总数随 S12/S15 增至 118，
+// M-WAT0 ssr 五入口 ×2 → 128，M-NL0 bloom 三入口 ×2 → 134，M-NL1 godrays 五入口
+// ×2 → 144，M-NL2-C sky_bg 双入口 ×2 增至 148，M14B1 restir 双入口 ×2 → 152，
+// M14C1 adaptive Mark/Spawn 双入口 ×2 → 156，M14C3 csAdaptiveSkyFixup 单入口
+// ×2 增至 158（merge 补登——M14C3 漏登，M8.1 教训第四犯）。M-UI0 rmlui 单对
+// 入口 ×2 增至 162（A 类缺省关，产物仍登记——M8.1 口径：新入口必须同步登记）。
+// M-SP0 sprite2d 单对入口 ×2 增至 166（B 类穿插，缺省不 draw，产物照常登记）。
+// toon 描边壳 vsOutline/psOutline ×2 登记于 2026-11-22；历史计数注释与实数有
+// 出入（实际清单 180 项，以 selftest [180/180 ok] 输出为准）。）
+// 清单只查列出项：新增入口必须同步登记，
+// 否则产物丢失时 selftest 仍全绿（M8.1 已踩过一次）。
     constexpr int kArtifactCount =
         static_cast<int>(sizeof(kArtifacts) / sizeof(kArtifacts[0]));
     constexpr std::uint32_t kSpirvMagic = 0x07230203u;
@@ -261,7 +285,102 @@ struct Renderer::Impl {
     std::unique_ptr<detail::Backend> backend;
     std::string error;
     DeviceInfo  info;
+
+    // M-EFF1：资产热重载（--hot-reload 默认关；enableHotReload 后才有实例）。
+    std::unique_ptr<nl::core::hotwatch::Watcher> hotWatcher;
+    bool hotSceneDirty = false;   // M-EFF1.3：Scene 事件 → viewer 帧边界消费
+    void (*hotSceneCb)(void* user) = nullptr;
+    void* hotSceneUser = nullptr;
 };
+
+// ---- M-EFF1：资产热重载 wire（watcher 注册 + tick 分发；重载动作随里程碑
+// 后续步接入 Scene）。Shader 字节码变化只 log（Scene::reloadShader 后续步）；
+// Scene 事件经回调转发 viewer（World 重载在 viewer 层）。----
+bool Renderer::enableHotReload(const char* scenePath) {
+    if (!impl_->backend) return false;
+    if (impl_->hotWatcher) return true;   // 幂等
+    auto w = std::make_unique<nl::core::hotwatch::Watcher>();
+    // 注册全部 kArtifacts 字节码产物（本后端目标）。缺一个不阻塞热更——
+    // 存在的照常监听（shaderArtifactsSelfTest 才做全量存在性闸）。
+    for (const Artifact& a : kArtifacts) {
+        const std::string name = std::string(a.name) + (a.spv ? ".spv" : ".dxil");
+        const std::string path = nl::core::paths::shaderDir() + "/" + name;
+        (void)w->add(path.c_str(), nl::core::hotwatch::Kind::Shader, 0);
+    }
+    if (scenePath != nullptr && scenePath[0] != '\0') {
+        (void)w->add(scenePath, nl::core::hotwatch::Kind::Scene, 0);
+    }
+    // M-EFF1.2：注册粒子贴图目录全部 png（loadNfx 运行期可换 basename，目录级
+    // 监听免去动态追加；scene 侧按当前 basename 匹配，miss 即「未登记」提示）。
+    {
+        const std::string efxDir = nl::core::paths::assetDir() + "/../efx/textures";
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(efxDir, ec), end; !ec && it != end;
+             it.increment(ec)) {
+            if (it->is_regular_file() && it->path().extension() == ".png") {
+                (void)w->add(it->path().string().c_str(), nl::core::hotwatch::Kind::Texture, 0);
+            }
+        }
+    }
+    if (w->size() == 0) return false;
+    impl_->hotWatcher = std::move(w);
+    nl::core::log::infoCh("renderer", "hot reload enabled: watching ",
+                          impl_->hotWatcher->size(), " file(s)");
+    return true;
+}
+
+bool Renderer::consumeHotSceneReload() {
+    // M-EFF1.3：取走场景重载请求（帧边界一次消费；未 enableHotReload 恒 false）。
+    if (!impl_->hotSceneDirty) return false;
+    impl_->hotSceneDirty = false;
+    return true;
+}
+
+void Renderer::addHotWatchTexture(const char* path) {
+    // M-EFF1.2：追加纹理监听（--ktx2 参考图等 enableHotReload 时未知路径的注册口）。
+    if (impl_->hotWatcher && path && *path) {
+        (void)impl_->hotWatcher->add(path, nl::core::hotwatch::Kind::Texture, 0);
+    }
+}
+
+void Renderer::setHotReloadSceneChanged(void (*cb)(void* user), void* user) {
+    impl_->hotSceneCb = cb;
+    impl_->hotSceneUser = user;
+}
+
+void Renderer::hotReloadTick(double nowMs) {
+    if (!impl_->hotWatcher) return;
+    std::vector<nl::core::hotwatch::Event> events;
+    impl_->hotWatcher->tick(events, nowMs);
+    for (const nl::core::hotwatch::Event& ev : events) {
+        switch (ev.kind) {
+        case nl::core::hotwatch::Kind::Shader: {
+            // M-EFF1：转发 Scene::hotReloadShader（失败保旧——旧 PSO/画面停在旧态）。
+            const std::string stem = std::filesystem::path(ev.path).stem().string();
+            std::string err;
+            if (!impl_->backend->hotReloadShader(stem.c_str(), err)) {
+                nl::core::log::errorCh("renderer", "hot reload failed: ", err);
+            }
+            break;
+        }
+        case nl::core::hotwatch::Kind::Scene:
+            impl_->hotSceneDirty = true;   // M-EFF1.3：viewer 帧边界消费（consumeHotSceneReload）
+            if (impl_->hotSceneCb) impl_->hotSceneCb(impl_->hotSceneUser);
+            break;
+        case nl::core::hotwatch::Kind::Texture: {
+            // M-EFF1.2：png/ktx2 纹理热重载（粒子贴图 / compare 参考图；未登记提示）。
+            std::string err;
+            if (!impl_->backend->hotReloadTexture(ev.path.c_str(), err)) {
+                nl::core::log::errorCh("renderer", "hot reload failed: ", err);
+            }
+            break;
+        }
+        default:
+            nl::core::log::infoCh("renderer", "hot reload: ", ev.path);
+            break;
+        }
+    }
+}
 
 Renderer::Renderer() : impl_(std::make_unique<Impl>()) {}
 Renderer::~Renderer() = default;
@@ -287,7 +406,12 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
                                            // M-UI0：--rmlui-demo（RmlUi UI 层，缺省关）。
                                            bool rmluiMode,
                                            // M-ASG0：--toon-ramp raw LUT 路径（缺省空）。
-                                           const char* toonRampFile) {
+                                           const char* toonRampFile,
+                                           // 真拆多资产（2026-11-23）：并列注册
+                                           // 多条独立烘链，非空时 sceneMode+pulling
+                                           // 链按列表加载（modelFile 仅过白名单）。
+                                           const NaniteAssetDesc* naniteAssets,
+                                           std::uint32_t naniteAssetCount) {
     std::unique_ptr<Renderer> r(new Renderer());
     // cull 模式（M4.0 GPU vertex pulling）、dag 模式（M5.1 多层遍历）与 hiz 模式
     // （M6.0 = dag + Hi-Z 金字塔）资产同样是 assets/meshlets/ 下的 .nmesh。
@@ -337,6 +461,10 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
     // 绑定面时已含 t5 纹理；非法文件在 init 期 outError 报错）。
     if (toonRampFile && *toonRampFile)
         r->impl_->backend->setToonRampFile(toonRampFile);
+    // 真拆多资产（2026-11-23）：列表在 init 之前存进 Scene，initCull/initVisbuf/
+    // initDag 按列表并列注册；非法资产名在 init 期 outError 报错。
+    if (naniteAssets && naniteAssetCount > 0)
+        r->impl_->backend->setNaniteAssets(naniteAssets, naniteAssetCount);
     { std::fprintf(stderr, "[renderer-create] calling backend->init sceneMode=%d pulling=%d model=%s\n", (int)sceneMode, (int)pullingMode, modelFile ? modelFile : "<null>"); fflush(stderr); }
     if (!r->impl_->backend->init(nativeWindow, extent, enableDebugLayer, modelFile,
                                  clusterMode, cullMode, frustumCull, dagMode, skinMode,
@@ -528,12 +656,51 @@ bool Renderer::loadParticlesNfx(const char* path) {
     return true;
 }
 
+// M-TOOL1：编辑器粒子调参 RPC 三件套（转发 backend；失败原因进 lastError()）。
+bool Renderer::particlesSetParamsJson(const char* jsonText) {
+    if (!impl_->backend) return false;
+    std::string err;
+    if (!impl_->backend->particlesSetParamsJson(jsonText, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
+bool Renderer::particlesGetStateJson(std::string& outJson) const {
+    if (!impl_->backend) return false;
+    std::string err;
+    return impl_->backend->particlesGetStateJson(outJson, err);
+}
+
+bool Renderer::particlesSaveNfx(const char* path) {
+    if (!impl_->backend) return false;
+    std::string err;
+    if (!impl_->backend->particlesSaveNfx(path, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
 // M10.3：--compare 参考图加载端（Q14-2）。转发 backend 的 scene_.loadCompareImage；
 // 失败原因进 lastError()，画面保持全 live。
 bool Renderer::loadCompareImage(const char* path) {
     if (!impl_->backend) return false;
     std::string err;
     if (!impl_->backend->loadCompareImage(path, err)) {
+        impl_->error = err;
+        return false;
+    }
+    return true;
+}
+
+// M-RG1：--ktx2 加载端。转发 backend 的 scene_.loadKtx2Image；
+// KTX2 解析失败 / BC7 纹理创建失败都进 lastError()，画面保持全 live。
+bool Renderer::loadKtx2Image(const char* path) {
+    if (!impl_->backend) return false;
+    std::string err;
+    if (!impl_->backend->loadKtx2Image(path, err)) {
         impl_->error = err;
         return false;
     }

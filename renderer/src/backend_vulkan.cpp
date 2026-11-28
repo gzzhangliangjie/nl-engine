@@ -4,6 +4,7 @@
 #include "rmlui_backend.hpp"
 #include "sprite2d.hpp"     // M-SP0：世界空间 2D 精灵批渲染 pass
 #include "gpu_timer.hpp"
+#include "nl/renderer/render_graph.hpp"  // M-RG0：声明式 pass 编排（薄图，barrier 仍归 NVRHI）
 
 #if defined(NL_BACKEND_VULKAN)
 
@@ -177,6 +178,8 @@ public:
             sceneOk = scene_.init(nvrhiDevice_, "spv", "main", "main", modelFile, outError);
         ;
         if (!sceneOk) return false;
+        // M-TOOL0：compare 贴片链 device 注入（同 backend_dx12 注释）。
+        scene_.setCompareDevice(nvrhiDevice_);
         if (!hud_.init(nvrhiDevice_, "spv", "main", "main", outError)) return false;
         // M-UI0：RmlUi 层（--rmlui-demo 才建 context / 字体 / demo 文档；缺省关 =
         // 零开销零扰动，rmlLoadDocument 走空实现回失败码）。
@@ -221,6 +224,10 @@ public:
     // M-ASG0：toon ramp LUT 路径转发（init 前调用，Scene 只存字符串）。
     void setToonRampFile(const char* path) override {
         scene_.setToonRampFile(path ? path : "");
+    }
+    // 真拆多资产（2026-11-23）：列表转发（init 前调用，Scene 只存资产规格）。
+    void setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count) override {
+        scene_.setNaniteAssets(assets, count);
     }
     void resize(Extent extent) override {
         if (extent.width == 0 || extent.height == 0) return;
@@ -359,9 +366,36 @@ public:
     bool loadParticlesNfx(const char* path, std::string& outError) override {
         return scene_.loadParticlesNfx(path, outError);
     }
+
+    // M-TOOL1：编辑器粒子调参 RPC 三件套（转发 scene_；NFX1 JSON 文本口径）。
+    bool particlesSetParamsJson(const char* jsonText, std::string& outError) override {
+        return scene_.particlesSetParamsJson(jsonText, outError);
+    }
+    bool particlesGetStateJson(std::string& outJson, std::string& outError) override {
+        (void)outError;   // 序列化恒成功（params_ 为值语义，无失败路径）
+        outJson = scene_.particlesStateJson();
+        return true;
+    }
+    bool particlesSaveNfx(const char* path, std::string& outError) override {
+        return scene_.particlesSaveNfx(path, outError);
+    }
+
     // M10.3：--compare 参考图加载（转发 scene_.loadCompareImage）。
     bool loadCompareImage(const char* path, std::string& outError) override {
         return scene_.loadCompareImage(path, outError);
+    }
+    // M-RG1：--ktx2 参考图加载（转发 scene_.loadKtx2Image）。
+    bool loadKtx2Image(const char* path, std::string& outError) override {
+        return scene_.loadKtx2Image(path, outError);
+    }
+
+    // M-EFF1：shader 热重载（转发 scene_.hotReloadShader，失败保旧）。
+    bool hotReloadShader(const char* fileStem, std::string& outError) override {
+        return scene_.hotReloadShader(nvrhiDevice_, fileStem, outError);
+    }
+
+    bool hotReloadTexture(const char* path, std::string& outError) override {
+        return scene_.hotReloadTexture(nvrhiDevice_, path, outError);
     }
 
     bool renderFrame(ClearColor color, const FrameParams& frame,
@@ -515,97 +549,110 @@ private:
         nvrhi::CommandListHandle cmd = nvrhiDevice_->createCommandList();
         cmd->open();
         scene_.resetDrawCalls();   // M-TR0 K1：帧开始清零，之后所有 scene draw 累加
-        // M0.6：timer query 包住整帧 GPU 命令（clear + scene + hud）；
-        // 找不到空闲 slot 时 begin 返回 false，本帧不计时、不报错。
-        const bool gpuTiming = gpuTimer_.begin(cmd);
-        // M8.1：TLAS 每帧全量 rebuild + 探针 dispatch（进帧命令列表——§2.8 帧内
-        // 禁第二 cmd list，正好满足 0x87d 同列表纪律；BLAS 未就位时内部直接返回）。
-        scene_.buildTlasFrame(cmd, frame);
-        cmd->clearTextureFloat(rhiTargets_[vulkanImageIndex_], nvrhi::TextureSubresourceSet(),
-                               nvrhi::Color(color.r, color.g, color.b, color.a));
+        // M0.6：timer query 包住整帧 GPU 命令；begin 失败则本帧不计时、不报错。
+        bool gpuTiming = false;
+        nvrhi::StagingTextureHandle staging;
 
-        // ---- M0.4：清深度 + 画带贴图的 Suzanne（MVP / 剔除开关来自 FrameParams）----
-        if (depth_) {
-            cmd->clearDepthStencilTexture(depth_, nvrhi::TextureSubresourceSet(),
-                                          true, 1.0f, false, 0);
-        }
-        if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]
-            && scene_.ready() && depth_) {
-            scene_.draw(cmd, framebuffers_[vulkanImageIndex_],
-                        nvrhi::Viewport(float(extent_.width), float(extent_.height)), frame);
-        }
-        // M-P3：物理调试线框叠加层（LINE_LIST）。仅当 frame.debugLines 且数据非空才绘制，
-        // 缺省零开销；画在主场景之后、HUD 之前（尊重已有深度，不写深度）。
-        if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]
-            && depth_) {
-            scene_.drawDebugLines(cmd, framebuffers_[vulkanImageIndex_],
-                                 nvrhi::Viewport(float(extent_.width), float(extent_.height)), frame);
-        }
-        // M-PT0：粒子叠加层（instanced billboard，alpha blend、深度测试开写入关）。
-        // 画在调试线框之后、HUD 之前；仅 frame.particles 开启时步进 + 绘制（缺省零开销）。
-        if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_] && depth_) {
-            scene_.drawParticles(cmd, framebuffers_[vulkanImageIndex_],
-                                 nvrhi::Viewport(float(extent_.width), float(extent_.height)), frame);
-        }
-        // M10.3：--compare 参考图右半贴片（Q14-2）。加载成功即画（HUD 之下）。
-        if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]) {
-            scene_.drawCompareImage(cmd, framebuffers_[vulkanImageIndex_],
-                                    nvrhi::Viewport(float(extent_.width), float(extent_.height)));
-        }
-        // M-RT0：后视镜角落贴片（presentTonemap 之后、overlay/HUD 之前）。仅
-        // --mirror 旗标开时调；mirror pass 本体在 Scene::draw 主 pass 内已画到 RT。
-        if (frame.mirrorEnable && scene_.mirrorReady()) {
-            nvrhi::Viewport fullView(float(extent_.width), float(extent_.height));
-            scene_.presentMirror(cmd, framebuffers_[vulkanImageIndex_], fullView);
-        }
-        // M-GAME2：固定机位画中画右上角贴片（同 mirror 契约，DX12 平行段）。
-        if (frame.pipEnable && scene_.pipReady()) {
-            nvrhi::Viewport fullView(float(extent_.width), float(extent_.height));
-            scene_.presentPip(cmd, framebuffers_[vulkanImageIndex_], fullView);
-        }
-        // M-UI0：RmlUi 叠加（画在 compare 之后、ImGui HUD 之前——ImGui 调试面板
-        // 永远压顶；仅 rml 非空且 enabled 时生效，缺省零开销）。
-        if (rml && rml->enabled && vulkanImageIndex_ < framebuffers_.size()
-            && framebuffers_[vulkanImageIndex_]) {
-            std::string rmlErr;
-            if (rmlui_.ensurePipeline(nvrhiDevice_,
-                                      framebuffers_[vulkanImageIndex_]->getFramebufferInfo(), rmlErr)) {
-                rmlui_.draw(cmd, framebuffers_[vulkanImageIndex_],
-                            nvrhi::Viewport(float(extent_.width), float(extent_.height)));
-            } else {
-                nl::core::log::errorCh("renderer", "RmlUi pipeline: ", rmlErr);
+        // ---- M-RG0：声明式 pass 图（Vulkan 各自注册，次序与 DX12 不统一）----
+        // Vulkan 既有次序：compare → mirror → pip → RmlUi → sprite → HUD（与
+        // DX12 的 compare → RmlUi → mirror 相反，是历史基线，逐字节保住）。
+        RenderGraph graph;
+        std::string graphErr;
+        const auto viewport = nvrhi::Viewport(float(extent_.width), float(extent_.height));
+        const auto fullView = viewport;
+
+        graph.addPass({"timer.begin", {}, {}, {}, [&] { gpuTiming = gpuTimer_.begin(cmd); }}, graphErr);
+        graph.addPass({"tlas.build", {}, {"tlas"}, {}, [&] { scene_.buildTlasFrame(cmd, frame); }}, graphErr);
+        graph.addPass({"rt.clear", {}, {"colorRT", "depth"}, {}, [&] {
+            cmd->clearTextureFloat(rhiTargets_[vulkanImageIndex_], nvrhi::TextureSubresourceSet(),
+                                   nvrhi::Color(color.r, color.g, color.b, color.a));
+            if (depth_) {
+                cmd->clearDepthStencilTexture(depth_, nvrhi::TextureSubresourceSet(),
+                                              true, 1.0f, false, 0);
             }
+        }}, graphErr);
+        graph.addPass({"scene.draw", {"tlas", "colorRT", "depth"},
+                       {"colorRT", "depth"}, {"rt.clear"}, [&] {
+            if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]
+                && scene_.ready() && depth_) {
+                scene_.draw(cmd, framebuffers_[vulkanImageIndex_], viewport, frame);
+            }
+        }}, graphErr);
+        graph.addPass({"scene.debugLines", {"colorRT", "depth"}, {"colorRT"}, {"scene.draw"}, [&] {
+            if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]
+                && depth_) {
+                scene_.drawDebugLines(cmd, framebuffers_[vulkanImageIndex_], viewport, frame);
+            }
+        }}, graphErr);
+        graph.addPass({"scene.particles", {"colorRT", "depth"}, {"colorRT"}, {"scene.debugLines"}, [&] {
+            if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_] && depth_) {
+                scene_.drawParticles(cmd, framebuffers_[vulkanImageIndex_], viewport, frame);
+            }
+        }}, graphErr);
+        graph.addPass({"scene.compare", {"colorRT"}, {"colorRT"}, {"scene.particles"}, [&] {
+            if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]) {
+                scene_.drawCompareImage(cmd, framebuffers_[vulkanImageIndex_], viewport);
+            }
+        }}, graphErr);
+        graph.addPass({"mirror.present", {"colorRT"}, {"colorRT"}, {"scene.compare"}, [&] {
+            if (frame.mirrorEnable && scene_.mirrorReady()) {
+                scene_.presentMirror(cmd, framebuffers_[vulkanImageIndex_], fullView);
+            }
+        }}, graphErr);
+        graph.addPass({"pip.present", {"colorRT"}, {"colorRT"}, {"mirror.present"}, [&] {
+            if (frame.pipEnable && scene_.pipReady()) {
+                scene_.presentPip(cmd, framebuffers_[vulkanImageIndex_], fullView);
+            }
+        }}, graphErr);
+        graph.addPass({"ui.rml", {"colorRT"}, {"colorRT"}, {"pip.present"}, [&] {
+            if (rml && rml->enabled && vulkanImageIndex_ < framebuffers_.size()
+                && framebuffers_[vulkanImageIndex_]) {
+                std::string rmlErr;
+                if (rmlui_.ensurePipeline(nvrhiDevice_,
+                        framebuffers_[vulkanImageIndex_]->getFramebufferInfo(), rmlErr)) {
+                    rmlui_.draw(cmd, framebuffers_[vulkanImageIndex_], viewport);
+                } else {
+                    nl::core::log::errorCh("renderer", "RmlUi pipeline: ", rmlErr);
+                }
+            }
+        }}, graphErr);
+        graph.addPass({"sprite2d.draw", {"colorRT"}, {"colorRT"}, {"ui.rml"}, [&] {
+            if (sprite2d && sprite2d->enabled && sprite2dInited_ &&
+                vulkanImageIndex_ < framebuffers_.size() &&
+                framebuffers_[vulkanImageIndex_]) {
+                sprite2d_.draw(cmd, framebuffers_[vulkanImageIndex_], viewport);
+            }
+        }}, graphErr);
+        graph.addPass({"hud.draw", {"colorRT"}, {"colorRT"}, {"sprite2d.draw"}, [&] {
+            if (hud && vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]) {
+                hud_.draw(cmd, framebuffers_[vulkanImageIndex_], viewport);
+            }
+        }}, graphErr);
+        graph.addPass({"screenshot.copy", {"colorRT"}, {"staging"}, {"hud.draw"}, [&] {
+            if (screenshotPath) {
+                const auto stagingDesc = nvrhi::TextureDesc()
+                    .setWidth(extent_.width)
+                    .setHeight(extent_.height)
+                    .setFormat(vulkanSwapFormat_)
+                    .setDebugName("ScreenshotReadback");
+                staging = nvrhiDevice_->createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read);
+                if (staging) {
+                    cmd->copyTexture(staging, nvrhi::TextureSlice(),
+                                     rhiTargets_[vulkanImageIndex_], nvrhi::TextureSlice());
+                }
+            }
+        }}, graphErr);
+        graph.addPass({"timer.end", {}, {}, {"screenshot.copy"}, [&] {
+            if (gpuTiming) gpuTimer_.end(cmd);
+        }}, graphErr);
+
+        if (!graph.compile(graphErr) || !graphErr.empty()) {
+            nl::core::log::errorCh("renderer", "render graph: ", graphErr);
         }
-        // M-SP0：2D 精灵画在 compare/RmlUi 之后、ImGui HUD 之前。Vulkan 帧列表
-        // 每帧新建（M8.1 两后端不对称，勿顺手统一），draw 只吃裸 ICommandList*。
-        if (sprite2d && sprite2d->enabled && sprite2dInited_ &&
-            vulkanImageIndex_ < framebuffers_.size() &&
-            framebuffers_[vulkanImageIndex_]) {
-            sprite2d_.draw(cmd, framebuffers_[vulkanImageIndex_],
-                           nvrhi::Viewport(float(extent_.width), float(extent_.height)));
-        }
-        // M0.5：HUD 叠在模型之后、截图回读之前——PNG 里能看到的就是用户看到的画面。
-        if (hud && vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]) {
-            hud_.draw(cmd, framebuffers_[vulkanImageIndex_],
-                      nvrhi::Viewport(float(extent_.width), float(extent_.height)));
-        }
+        graph.cacheNames();
+        graph.execute();
         info_.drawCalls = scene_.drawCalls();   // M-TR0 K1：本帧所有 scene draw 已记录
 
-        nvrhi::StagingTextureHandle staging;
-        if (screenshotPath) {
-            const auto stagingDesc = nvrhi::TextureDesc()
-                .setWidth(extent_.width)
-                .setHeight(extent_.height)
-                .setFormat(vulkanSwapFormat_)
-                .setDebugName("ScreenshotReadback");
-            staging = nvrhiDevice_->createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read);
-            if (staging) {
-                cmd->copyTexture(staging, nvrhi::TextureSlice(),
-                                 rhiTargets_[vulkanImageIndex_], nvrhi::TextureSlice());
-            }
-        }
-        // M0.6：结束整帧计时（clear + scene + hud 都已记录）。
-        if (gpuTiming) gpuTimer_.end(cmd);
         cmd->close();
         nvrhiDevice_->executeCommandList(cmd);
         return staging;
@@ -852,6 +899,32 @@ private:
                 if (std::strcmp(e.extensionName, name) == 0) return true;
             return false;
         };
+
+        // ---- M-MS0：mesh shader 扩展 + feature（--mesh-raster 硬件分支）----
+        // 与 atom64 同款条件挂法：驱动支持才开（RTX 4060 实测有 VK_EXT_mesh_shader）。
+        // NVRHI 从 DeviceDesc.deviceExtensions 映射 EXT_mesh_shader 内部标志（
+        // vulkan-device.cpp extensionStringMap），启用名单已在 deviceExts 里同步；
+        // Feature::Meshlets 查询 = 该标志。缺省不开时 --mesh-raster 走软回落。
+        bool meshShaderEnabled = false;
+        VkPhysicalDeviceMeshShaderFeaturesEXT meshEnable{};
+        meshEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+        if (hasExt(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+            // 特性位查询（同 atom64 先例，Features2 pNext 逐个挂）。
+            VkPhysicalDeviceFeatures2 f2q{};
+            f2q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            VkPhysicalDeviceMeshShaderFeaturesEXT mq{};
+            mq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+            f2q.pNext = &mq;
+            vkGetPhysicalDeviceFeatures2_(vulkanPhysicalDevice_, &f2q);
+            if (mq.meshShader == VK_TRUE) {
+                meshEnable.meshShader = VK_TRUE;
+                deviceExts.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+                meshShaderEnabled = true;
+            }
+        }
+        if (!meshShaderEnabled)
+            nl::core::log::warnCh("renderer", "VK_EXT_mesh_shader unavailable; --mesh-raster falls back to software raster");
+
         const bool rtAccel = hasExt(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
         const bool rtQuery = hasExt(VK_KHR_RAY_QUERY_EXTENSION_NAME);
         bool bdaEnabled = false, rtEnabled = false;
@@ -890,10 +963,12 @@ private:
         dci.enabledExtensionCount = static_cast<uint32_t>(deviceExts.size());
         dci.ppEnabledExtensionNames = deviceExts.data();
         dci.pEnabledFeatures = &features;
-        // pNext 链：atom64（M7.0，条件挂）→ RT 三兄弟（M8.0，条件挂）。
+        // pNext 链：atom64（M7.0，条件挂）→ RT 三兄弟（M8.0，条件挂）
+        // → meshShader（M-MS0，条件挂）。
         void* featureChain = nullptr;
         if (atom64Enabled) { atom64Enable.pNext = featureChain; featureChain = &atom64Enable; }
         if (bdaEnabled)    { bdaEnable.pNext = featureChain;    featureChain = &bdaEnable; }
+        if (meshShaderEnabled) { meshEnable.pNext = featureChain; featureChain = &meshEnable; }
         dci.pNext = featureChain;
 
         const VkResult r = vkCreateDevice_(vulkanPhysicalDevice_, &dci, nullptr, &vulkanDevice_);

@@ -434,6 +434,94 @@ TRACKS = {
                 "(no debugLines visualization). Plan docs/game3/STEP7-PLAN.md. "
                 "kStage S8.3 unchanged, renderer/viewer source untouched.",
     },
+    "absorb": {
+        "wt": "",
+        "branch": "feat/absorb", "state": "closed",
+        "note": "Capability absorption P0 (docs/ABSORB-PLAN.md), opened 2026-11-26 "
+                "by user instruction ('推进 P0，整个 wt 开整'): (1) native file "
+                "dialog via nativefiledialog-extended, (2) gamepad rumble via "
+                "XInput, (3) Chinese IME via RmlUi 6.3 Win32 backend, "
+                "(4) HUD/console CJK via ImGui MergeMode. Platform/tooling layer "
+                "only - zero rendering mainline change, kStage not bumped. M-ABS0/1/2/4 "
+                "merged to master 1af5ee25 (docs cf085c08), tag absorb-p0 @ ae459397; "
+                "close gate + release --done passed 2026-11-26. wt torn down same day "
+                "(2 junctions removed via native API + worktree prune; branch + tag "
+                "kept per PARALLEL-TRACKS 7.6). Not pushed (separate decision). "
+                "KTX2/BC7 deferred to P1. Reopen via 7.1b.",
+    },
+    "rendergraph": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-rendergraph",
+        "branch": "feat/rendergraph", "state": "active",
+        "note": "Capability absorption P1 first item (docs/ABSORB-PLAN.md §3/Q4), "
+                "opened 2026-11-26 by user decision ('走 A' = thin declarative "
+                "graph: pass registration + resource read/write declaration + "
+                "topological order + auto execution; barriers stay with NVRHI). "
+                "Barriers are NOT hand-written in this repo - acceptance reads "
+                "scene.cpp require-based state tracking. Zero pixel change, no "
+                "baseline reshoot, kStage not bumped. B/C tiers rejected: B buys "
+                "what NVRHI already does; C does not solve pass-add cost.",
+    },
+    "render-p1": {
+        "wt": "",
+        "branch": "feat/render-p1", "state": "closed",
+        "note": "Render track P1 three-in-a-row (user task brief 2026-11-26, one wt "
+                "one track, three tasks then single merge): M-MS0 mesh shader "
+                "hardware raster branch (ABSORB P1 item 7; NVRHI MeshletPipeline + "
+                "Slang mesh stage verified; flag default off, side-by-side vs "
+                "software raster visbuf u64), M-LTC0 LTC rect area light (ABSORB P3 "
+                "pulled forward; g_lights type id extension + self-generated Heitz "
+                "2016 LUT + --rect-light), M-PTR0 path tracer reference (Q6 decided "
+                "early; multi-bounce + per-pixel accumulation, --pathtrace <samples>, "
+                "GI acceptance ruler for follow-up Solari world cache milestone). "
+                "Frozen: software raster main path, clustered lighting, kStage S8.3, "
+                "default flags all off zero pixel drift.",
+    },
+    "efficiency": {
+        "wt": "",
+        "branch": "feat/efficiency", "state": "closed",
+        "note": "Engineering efficiency track (docs/ABSORB-PLAN.md §4 items 9/10/11), "
+                "opened 2026-11-26 by user instruction ('工程效率轨开工：mimalloc + "
+                "资产热重载 + C++ 热重载调研，一个 wt 一条轨，连续做、最后一次性 merge'). "
+                "M-EFF0 mimalloc (vendored upstream, global operator new/delete in "
+                "single TU, mixed-heap/dotnet/SDK-overflow risk review), M-EFF1 "
+                "asset hot reload (--hot-reload, scene json + textures; .nmesh "
+                "excluded; rml already has F8 manual reload from M-UI0), M-EFF2 "
+                "C++ hot reload RESEARCH ONLY - report then user decision, no "
+                "code until approved. One wt, sequential, single no-ff merge at "
+                "the end. kStage not bumped, renderer shader behavior frozen.",
+    },
+    "gi-vol": {
+        "wt": "E:/UE_STUDY_2026/nl-engine-gi-vol",
+        "branch": "feat/gi-vol", "state": "active",
+        "note": "GI/volumetric track (user task brief 2026-11-27, three-in-a-row, "
+                "one wt one track): M-GIV0 froxel volumetric fog base (ABSORB P3 "
+                "volumetric fog pulled forward, UE VolumetricFog shape + bevy "
+                "volumetric_fog simplified route; analytical height fog stays, "
+                "resolve-time blend), M-GIV1 volumetric light shafts (froxel light "
+                "injection with shadow map, free byproduct; NL1 screen-space "
+                "godrays kept), M-GIV2 Solari world cache + denoiser (ABSORB P1 "
+                "item 8; bevy_solari world_cache_{query,update,compact} route; "
+                "multi-bounce world cache; spatiotemporal denoiser; quantitative "
+                "acceptance via M-PTR0 path tracer). Riskiest last. "
+                "Architecture decisions (froxel res/format/bindings, denoiser "
+                "structure/history pipeline) require user sign-off before coding.",
+    },
+    "tools": {
+        "wt": "", "branch": "feat/tools", "state": "closed",
+        "note": "Tool/debt track (user task brief 2026-11-27): M-TOOL0 BC7 "
+                "offline bake tool (vendor bc7enc_rdo MIT per Carrot thirdparty "
+                "precedent; CLI: PNG/TGA in -> mips -> BC7_SRGB -> .ktx2 "
+                "scheme=0, complements M-RG1 read-only consumer core/src/"
+                "ktx2.cpp), M-TOOL1 particle editor panel (ImGui, reads/writes "
+                "existing particle descriptor tables; on-disk format/panel "
+                "shape require user sign-off), M-TOOL2 debt paydown (KTX2 "
+                "supercompression+cubemap, M-EFF1 shadow/present hot-reload "
+                "ledger, MikkTSpace tangent status check). Not scheduled "
+                "(trigger-only): HRTF/reverb, assimp, googletest, editor "
+                "Dock/undo. CLOSED 2026-11-27 (user approved): merged to "
+                "master 4d1ca854, track tag 'tools' @ fd8af921, wt removed, "
+                "branch deleted.",
+    },
 }
 
 LOCK_NAME = ".wt_pool_busy.json"
@@ -724,7 +812,8 @@ def cmd_close(args):
                           % args.version)
         else:
             rck = subprocess.run(
-                [sys.executable, os.path.join(os.getcwd(), "tools", "showcase",
+                [sys.executable, os.path.join(os.getcwd(), "modules",
+                                              "test-framework", "showcase",
                                               "server.py"), "--check"],
                 capture_output=True, text=True)
             if rck.returncode != 0:

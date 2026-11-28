@@ -103,11 +103,11 @@
 1. **先验收再放行**：每阶段节奏是 `目标 → 亲眼可见用例 → 验收判据 → 放行`。用例必须是能亲眼看到 / 截图 / 演示的东西，不能是「我觉得写完了」。
    1b. **收口硬闸（2026-11-09 固化，机械强制）**：里程碑收口前必须跑 `python tools/wt_pool.py close --track <轨道> --milestone <编号> --tag <tag> [--version <example版本>]`——机械校验（tag annotated 且在 MILESTONES 台账、example 交付物齐 + `server.py --check`、`git show --stat` 原文机器生成）**任一失败 exit 1 = 不许宣布收口、不许打 tag 流程视为未完成**；通过后生成的报告（主树根 `.wt_pool_close/`）补齐「待填」格后**原样作为收口回复第一屏**；最后 `release --done`（校验报告无未填格才放行）。中途结束对话（里程碑没做完）仍用不带 `--done` 的 `release`。**例外（2026-11-10 M9.0 实读澄清）**：该闸只对**并行轨道**生效 —— `TRACKS` 未注册主线轨道、`release --done` 强制要求 active claim，`.wt_pool_close/` 全部报告来自 feat/* 轨道；S7 / S8 主线收口从未跑过。**主线（master）收口按既有口径执行**：annotated tag + `MILESTONES.md` 四栏台账 + 全量总闸 + `server.py --check`，不新增 track、不 claim，也不要为凑闸去改注册表。
 2. **必须有「交代」**（渲染版本 / 工具版本各一套）：
-   - **渲染版本** = `example/` 截图基线（基线 PNG + `run.bat` 进 `example/<版本>/`，登记唯一数据源 `example/cases.json`）。
+   - **渲染版本** = `example/` 截图基线（基线 PNG + `run.bat` 进 `example/<版本>/`，登记唯一数据源 `modules/test-framework/cases.json`）。
    - **工具版本** = 展示台网页 `kind:"tool"` 用例（点运行实跑、输出展开；usage / 正向 / 负向三条起步，`expectExit` 约定 0/1/2）+ `docs/s*/...-TOOLS-GUIDE.md` 式归档。工具不产 GPU 截图时，也要有从工具真实输出生成的证据图（cases.json `preview` 静态图，不许手绘示意）。
-3. **每轮迭代必须更新 `example/`**：基线 PNG + `run.bat` 进 `example/<版本>/`；验收 / tag 前跑 `python tools/showcase/server.py --check` 退出 0 才放行（以 `renderer/src/renderer.cpp` 的 `kStage` 判定阶段）。**覆盖边界（2026-11-10 M9.0 实读澄清）**：`--check` 只校验 `kStage` 对应的那一张版本卡；若本里程碑按拍板**不 bump `kStage`**（如 M9.0 保持 `S8.2`），新版本卡不在其覆盖范围内 —— 此时新卡齐备必须由 `example/<版本>/run.bat verify` + `regression.py --only <版本>` 双重机械校验，`--check` 只用来证明旧阶段没回归，不得当成新卡已验收的证据。
+3. **每轮迭代必须更新 `example/`**：基线 PNG + `run.bat` 进 `example/<版本>/`；验收 / tag 前跑 `python modules/test-framework/showcase/server.py --check` 退出 0 才放行（以 `renderer/src/renderer.cpp` 的 `kStage` 判定阶段）。**覆盖边界（2026-11-10 M9.0 实读澄清）**：`--check` 只校验 `kStage` 对应的那一张版本卡；若本里程碑按拍板**不 bump `kStage`**（如 M9.0 保持 `S8.2`），新版本卡不在其覆盖范围内 —— 此时新卡齐备必须由 `example/<版本>/run.bat verify` + `regression.py --only <版本>` 双重机械校验，`--check` 只用来证明旧阶段没回归，不得当成新卡已验收的证据。
 4. **回归按需跑，非必要不跑（2026-11-08 用户拍板，覆盖一切「顺手跑全量」的惯性）**：
-   - **默认不跑回归**。改了什么就只跑受影响的几条关键用例：`python tools/regression.py --only <版本>[/用例]`（可叠加 `--backend` 单后端）挑 2~3 条即可。**`--backend` 大小写不敏感**（2026-11-14 拍板，M15.2 事故：`--backend VULKAN` 炸 usage 浪费一次执行）——工具内已归一小写，DX12/VULKAN/Vulkan 均合法，无需再手工转小写。
+   - **默认不跑回归**。改了什么就只跑受影响的几条关键用例：`python modules/test-framework/regression.py --only <版本>[/用例]`（可叠加 `--backend` 单后端）挑 2~3 条即可。**`--backend` 大小写不敏感**（2026-11-14 拍板，M15.2 事故：`--backend VULKAN` 炸 usage 浪费一次执行）——工具内已归一小写，DX12/VULKAN/Vulkan 均合法，无需再手工转小写。
    - **全量总闸（双后端 × 全部历史用例）只在打 tag 收口放行时跑一次**（M0.9 起生效，用 `--jobs N` 默认 4 提速）。除此之外任何场景——包括「验证 regression 工具本身的改动」——**禁止起全量**，一律小子集验证。
    - 并行口径：用例间并行、同用例双后端串行（工具用例写共享路径，同用例并行会打架）。
 4b. **ctest 单测命令统一带 `--repeat until-pass:3`（2026-11-10 实锤固化）**：便携 cmake 3.31.6 的 ctest 对 0.07s 级快进程**随机丢全部 stdout**（竞态特征：`Required regular expression not found` + `<end of output>` + 时长正常），挂时**产物文件已写出**（进程实际跑完，纯 ctest 捕获竞态，python subprocess 直拉同命令 100/100 全过实锤）。凡 ctest 报 missing anchor / 空输出失败，先带 `--repeat until-pass:3` 重跑再定性——竞态重试即绿，**真回归稳定挂重试后仍挂，不会被此闸掩盖**。判别两族用 python 直拉对照：直拉也挂 = 真秒退（0xC0000409 族），直拉全过 = ctest 竞态。
@@ -117,7 +117,7 @@
 7. **收口必须报「提交版本 + 修改文件清单 + 固化内容」（2026-11-08 拍板；2026-11-09 用户点名扩充 ③）**：每段工作做完，收口回复里必须给出——①**提交版本**：commit 短哈希 + tag 列表（一行一个里程碑，写实不许漏）；②**固化内容**：本轮写进了哪些 canonical 文档 / 台账 / 注册表、各补/改了什么；③**修改文件清单**：按类别列出本次提交改动的**每一个文件**及一句话说明（用 `git show --stat` 核对，不许只报「N 个文件 +N 行」的数量糊弄——M6.0 收口就栽在只报数量没列清单上）。三项缺一即为失职；发现遗漏当场补齐再报。
 8. **交互纪律（2026-11-09 用户拍板固化，起因：动作系统 worktree 清理往返事故）**：①**确认类问题（有没有 / 是不是 / 在哪 / 什么时候）只回答状态，一个句号落地，禁止附带任何工具调用与执行**；②**删除 / 移除 / 恢复类操作（worktree、文件、分支、目录）必须先列影响面清单、等用户明确批准才动手——用户的疑问句一律不当作批准**；③用户说「打住 / 停 / 等」= 冻结一切操作；④命令被用户中断 = 停止，报告执行到哪一步，等指令，禁止自行进入「评估→修复→重建」连环动作；⑤修复自己造成的损坏属于例外（必须做），但修复前报告方案，修复后如实报告做了什么。
 9. **收口前四项自查清单（2026-11-09 用户拍板固化，起因：M6.0 收口漏交代物被连续点名）**：宣布收口 / 打 tag **之前**，逐项过下列清单，**任何一项没完成就不许宣布收口，更不许等用户点名**——用户已经点名过多次，再漏就是明知故犯：
-   - ① **渲染交代物**：`example/<版本>/` 基线 PNG（**肉眼核验过**，不是拍完就完）+ `run.bat`（含 verify 机器断言）+ `example/cases.json` 登记版本卡与用例卡 + `python tools/showcase/server.py --check` 退出 0；
+   - ① **渲染交代物**：`example/<版本>/` 基线 PNG（**肉眼核验过**，不是拍完就完）+ `run.bat`（含 verify 机器断言）+ `modules/test-framework/cases.json` 登记版本卡与用例卡 + `python modules/test-framework/showcase/server.py --check` 退出 0；
    - ② **工具交代物**：展示台 tool 卡（usage / 正向 / 负向）+ TOOLS-GUIDE 归档（纯研究轮次无工具产出时可免，但要在收口回复里写明「本轮无工具交代物」）；
    - ③ **`docs/MILESTONES.md` 四栏台账**：动作 / 提交版本 / 完成情况 / 踩坑，写实追加；
    - ④ **固化文档**：新约定 / 铁律写回 `SHADER-CONVENTIONS.md` / `S*-PLAN.md` / `UE-DIFFS.md` / `MEMORY.md` 等对应 canonical 文档。
@@ -167,7 +167,7 @@
    - 任何偏离官方口径的地方，必须**解释原因并留痕**（写进 `S*-PLAN.md` / `MILESTONES.md` 踩坑栏），不许静默偏离。
    - **偏离集中台账**（2026-11-08 固化）：所有与 UE5 官方做法的不一致，除上述散落留痕外，必须随手追加到 **`docs/s5/UE-DIFFS.md`**（一条 = UE 做法 + 出处、我们现状、定性〔有意简化/未实现/计划内待办〕、升级路径/触发条件）；每个里程碑收口 / review 前过一遍该文档，确认升级路径仍成立。
 
-> 双后端比对由 `python tools/regression.py`（全量历史用例 × 双后端比对基线）执行，提交 / tag 前必须全绿。完整口径见 `.workbuddy/memory/MEMORY.md`「架构」「S2/S3 约定」与 `docs/ROADMAP.md`。
+> 双后端比对由 `python modules/test-framework/regression.py`（全量历史用例 × 双后端比对基线）执行，提交 / tag 前必须全绿。完整口径见 `.workbuddy/memory/MEMORY.md`「架构」「S2/S3 约定」与 `docs/ROADMAP.md`。
 
 ---
 
@@ -227,7 +227,7 @@
 5. **工作线粘性**：同一轨道回同一 worktree，一条工作线**只 merge 一次**（验收 FAIL→补丁→复验全部在占坑内闭环，不中途 merge 又裸干）。任务收尾才 merge 回 master，下个任务回同一坑。
 6. **收尾即同步关联文档（2026-11-08 用户拍板固化）**：worktree 内每完成一个里程碑 / 阶段，除在 track 分支写本轨道验收纪要外，**必须同步更新 master 侧关联文档**——`AGENTS.md` 实例注册表状态、`docs/PARALLEL-TRACKS.md` §7 注册表、相关候选 / 计划文档（如 `NON-RENDER-ROADMAP.md`）——不许让 master 侧文档停在过时值。注册表 / 跨轨道文档的更新在**主 worktree 提交**（避免与 feature 分支双份冲突；教训：动作系统 M-A5.1 已落地，master 侧注册表仍写「候选」，下个会话即误判进度）。
 7. **对话归属登记 = wt_pool 占坑闸（2026-11-09 用户拍板，事故防复发）**：**任务号 = 里程碑编号**（如 M-C1、S4.2，里程碑编号天然关联轨道，不另设任务编号体系）。①**每个对话开场必须声明里程碑编号**；用户没给就先提示补充，补上后立即登记归属：`python tools/wt_pool.py claim --track <轨道> --milestone <编号> --note "本对话用途"`。②**动任何 worktree（编辑 / merge / 删除 / 清理）前先过闸**：`python tools/wt_pool.py check --track <轨道> --milestone <编号>`；CLOSED 轨道一律不碰（要重开按 §7.1b 重建）；被其他里程碑占用一律停手。③锁文件 `.wt_pool_busy.json` 在主树根，全部 worktree 共享一把锁（已 .gitignore）。④工具自测 `python tools/wt_pool.py selftest`（21 项），全表 `python tools/wt_pool.py status`。本条是对话轨道边界的机械可查实现——「这个对话只处理自己轨道的东西」不再只靠自觉。
-8. **树边界闸（2026-11-10 用户拍板，防占坑会话越界污染）**：占坑会话伸手改主树 / 别的 wt（跑错树的 regression、重拍错树的 example 基线）是错乱主因，两道机械闸：①**cwd 自查**：claim 后第一步、以及任何切换目录之后跑 `python tools/wt_pool.py scope [--milestone <编号>]`——在自己 wt 内 = exit 0；在主树且锁里有活跃 claim = exit 2 警告（主线会话核实后可忽略）；在别的 track 的 wt 内 = exit 1 拒绝。②**脚本树闸**：共享入口工具（`tools/regression.py`、`tools/showcase/server.py`、`tools/reshot-hud-s71.py`，后续同类入口照接）开头已接 `tools/tree_gate.py`——**脚本所在树 ≠ cwd 所在树 → exit 2 拒绝**，跑工具一律用自己的树的副本；刻意例外（CI 沙箱 cwd 无关等）设 `NL_TREE_GATE_ALLOW=1` 放行（输出 WARN）。③`wt_pool.py` 本身不受树闸限制（它就是跨树占坑工具，锁在共享 .git）。
+8. **树边界闸（2026-11-10 用户拍板，防占坑会话越界污染）**：占坑会话伸手改主树 / 别的 wt（跑错树的 regression、重拍错树的 example 基线）是错乱主因，两道机械闸：①**cwd 自查**：claim 后第一步、以及任何切换目录之后跑 `python tools/wt_pool.py scope [--milestone <编号>]`——在自己 wt 内 = exit 0；在主树且锁里有活跃 claim = exit 2 警告（主线会话核实后可忽略）；在别的 track 的 wt 内 = exit 1 拒绝。②**脚本树闸**：共享入口工具（`modules/test-framework/regression.py`、`modules/test-framework/showcase/server.py`、`tools/reshot-hud-s71.py`，后续同类入口照接）开头已接 `tools/tree_gate.py`——**脚本所在树 ≠ cwd 所在树 → exit 2 拒绝**，跑工具一律用自己的树的副本；刻意例外（CI 沙箱 cwd 无关等）设 `NL_TREE_GATE_ALLOW=1` 放行（输出 WARN）。③`wt_pool.py` 本身不受树闸限制（它就是跨树占坑工具，锁在共享 .git）。
 9. **会话级 PreToolUse 硬闸 = dev-expert hooks 框架（2026-11-14 用户拍板固化；+57 事故：cases.json 追加命令无 cd 前缀、cwd 重置回主树误落 +57 行，仓库级三闸拦不到裸 python 命令）**：会话级工具调用拦截用 **dev-expert 技能自带 hooks 框架**——`C:\Users\zlj10\.workbuddy\skills\dev-expert\hooks.json`（模板，`{{PYTHON_BIN}}`/`{{HOOKS_DIR}}` 占位符）+ `hooks\` 脚本目录。机制：PreToolUse/PostToolUse matcher 正则匹配工具名（Bash 族 = `Bash|execute_command|run_command|run_in_terminal|terminal`，写族 = `Write|Edit|write_to_file|replace_in_file`），命中即调脚本，stdin 收事件 JSON（`tool_input.command` / `tool_input.file_path`，多字段容错），**`exit 2` = 阻断**，打印文本回给 Agent 自纠。已挂 `hooks/wt_tree_gate.py`：命令/写路径含 `cases.json` 且无 nl-engine 树锚点（nl-engine 绝对路径或 `cd <nl-engine树>` 开头）→ exit 2 阻断并打印改法；逃生口 `NL_HOOK_ALLOW=1`。**维护铁律（2026-11-14 实测）**：①WorkBuddy 运行时真正加载的入口是 **`~/.workbuddy/settings.json` 的 `hooks` 字段**（或项目级 `.codebuddy/settings.json`），dev-expert 的 `hooks.json`/`hooks.installed.json` 是 CodeBuddy CN 侧入口——两处都要维护（脚本正本 `~/.workbuddy/hooks/`，dev-expert 侧用 `install_hooks.py` 同步；改完不用重启，下一次工具调用即生效）；②skill 内嵌 hook 默认不生效需手动信任，正本放中性目录 `~/.workbuddy/hooks/`；③Windows 管道下 Python 输出默认 GBK，hook 脚本必须 `sys.stdout.reconfigure(encoding='utf-8')` 否则拦截信息乱码；④新增硬闸流程：`~/.workbuddy/hooks/` 加脚本 → settings.json 登记 matcher → 用样例命令实测（阻断 exit 2 + 放行 0 + 中文信息无乱码）→ dev-expert 侧同步。已挂 `wt_tree_gate.py` 并实测生效（探针被拦 + cd 锚点/绝对路径/逃生口三路放行）。
 
 10. **A 档纪律闸 = nl_ops_gate.py（2026-11-14 用户拍板「A档全做」，口头规范升级硬闸省钱）**：同一 hooks 框架（`~/.workbuddy/hooks/nl_ops_gate.py`，settings.json Bash matcher），五条：
@@ -235,8 +235,9 @@
   ②**R2 ctest 必带 repeat**：裸 ctest 无 `until-pass:3` → 拦；`wt.bat <track> ctest` 入口放行（内部已注入）；逃生口 `NL_CTEST_ALLOW=1`；
   ③**R3 后台必写锚**：`run_in_background=true` 且命令无 `bg-last.log` → 拦（§9b；逃生口 `NL_HOOK_ALLOW=1`）；
   ④**R4 递归 rm 须锚点**：`rm -r/-rf` 无树锚 → 拦并引导走 `wt.bat clean`；非递归 `rm -f`（index.lock 例行）放行。
-  ⑤**R5 长命令禁前台（2026-11-14 晚拍板，起因：另一会话前台跑回归烧 120+）**：构建/ctest/regression 类（`wt.bat <track> build|ctest|regression|clean`、`cmake --build`、`tools/regression.py`、裸 ctest）在 `run_in_background=false` 下执行 → 拦并提示改后台 + 写锚；`git commit` 命令整体豁免（message 字样误伤）；逃生口 `NL_FG_ALLOW=1`。
-  探针离线实测生效（R1~R5 各正反例 + 豁免）。新增硬闸照第 9 条维护铁律四步流程；逃生口一览：`NL_REG_FULL` / `NL_CTEST_ALLOW` / `NL_HOOK_ALLOW` / `NL_FG_ALLOW`。
+  ⑤**R5 长命令禁前台（2026-11-14 晚拍板，2026-11-27 扩渲染类）**：构建/ctest/regression 类（`wt.bat <track> build|ctest|regression|clean`、`cmake --build`、`modules/test-framework/regression.py`、裸 ctest）**+ 渲染/出图/打包/起服务类（2026-11-27 扩，起因 ptr-m0 验收卡前台跑双后端路径追踪烧 400+ 积分：`example/*/run.bat`、`reshoot_cases.py`、裸 `viewer.exe`/`nanite-tools.exe`、`build-m0.2.bat`/`scripts/build.bat`、`package.py`、`server.py` 起服务——`--check` 秒级校验豁免）**在 `run_in_background=false` 下执行 → 拦并提示改后台 + 写锚；`git commit` 命令整体豁免（message 字样误伤）；`timeout N` 前缀 WARN 放行；逃生口 `NL_FG_ALLOW=1`。
+  ⑥**R6 前台看门狗强杀（2026-11-27 用户拍板「前台指令跑太久直接中断 + 两者结合限制」，上限 5 分钟）**：R5 放行的前台命令由闸写状态文件（`~/.workbuddy/hooks/fg-wd/<tag>.json`，指纹=按 `&&`/`;`/`||` 拆段剔 cd/pwd/环境变量前缀的工作段，**零进程派生**），全局**单例**收割进程 `fg_watchdog.py`（psutil 7.2.2 枚举主通道、空闲 180s 自杀、全链路 CREATE_NO_WINDOW）对**过截止（挂载后 300s，`NL_FG_KILL_SECS=N` 可调）仍存活**的本轮派生进程 `taskkill /T /F` 连树强杀，落账 `rule=R6-KILL`。兜底 120s 工具超时自动转后台后的弃养僵尸（M15.2 13 分钟 GPU 事故族）。分层防御：R5 提交拦截 → timeout 前缀自杀 → R6 看门狗强杀。豁免：后台命令不挂；全段纯只读快命令不挂；`NL_FG_NO_WATCH=1` 跳过。实现教训（勿重踩）：**活判禁 `os.kill(pid,0)`**（detached 进程抛 WinError 87 → 守护误判死重复拉起，potato M0-B8-09 同坑，用 psutil.pid_exists/OpenProcess）；**指纹必须按段提取**（Bash 工具 payload 文件机制，命令全文不在任何进程命令行，整串指纹永不命中）；**匹配用整段∨段尾 30 字符双探针**（`python.exe -c` vs `python -c` 可执行名差异）；**所有子进程必须 CREATE_NO_WINDOW**（弹窗轰炸案发）。机制对码成熟范式 `E:\potato_ue\Tools\gate_watchdog.py`。
+  探针离线实测生效（R1~R6 各正反例 + 豁免）。新增硬闸照第 9 条维护铁律四步流程；逃生口一览：`NL_REG_FULL` / `NL_CTEST_ALLOW` / `NL_HOOK_ALLOW` / `NL_FG_ALLOW` / `NL_FG_NO_WATCH`（R6 免挂）/ `NL_FG_KILL_SECS=N`（R6 截止秒数，默认 300）。
 > 完整版（含占用说明、M-J0 等里程碑衔接）见 `docs/PARALLEL-TRACKS.md` §7。
 
 ---
@@ -250,5 +251,5 @@
 - **双后端纪律（必须同时通过 / 画面一致分档 / 与官方对齐）**：见上方「代码开发与双后端纪律」节。
 - **构建 / 编译 / 运行期踩坑汇总**：见 `docs/DEV-PITFALLS.md`（NMake 必用、Vulkan 静态链接宏、139 段错误、SPIR-V 入口恒 `main`、NMake 时间戳陷阱、`SceneConstants` 160B 等）。
 - **里程碑必须有「交代」**：见上方「里程碑交付纪律」节（渲染版 = `example/` 基线、工具版 = 展示台用例 + 归档；tag 在验收后打、提交前 regression 全绿、四栏台账写实、约定写回 canonical 文档）。
-- **展示台网站（里程碑 review 入口，2026-11-09 固化）**：`tools/showcase/start.bat` 或 `python tools/showcase/server.py --port 8787` → http://127.0.0.1:8787/；侧栏按里程碑版本回放成功用例，数据源唯一 `example/cases.json`、基线图在 `example/<版本>/`；验收闸是 `--check` 退出 0；起服务前先 `netstat -ano | grep 8787` 查残留进程（详见 `docs/DEV-PITFALLS.md`）。
+- **展示台网站（里程碑 review 入口，2026-11-09 固化）**：`modules/test-framework/showcase/start.bat` 或 `python modules/test-framework/showcase/server.py --port 8787` → http://127.0.0.1:8787/；侧栏按里程碑版本回放成功用例，数据源唯一 `modules/test-framework/cases.json`、基线图在 `example/<版本>/`；验收闸是 `--check` 退出 0；起服务前先 `netstat -ano | grep 8787` 查残留进程（详见 `docs/DEV-PITFALLS.md`）。
 - **用户实测结论 > 任何网页 / 官方文档信息**。

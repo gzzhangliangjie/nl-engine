@@ -1,6 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
 project(nl-engine VERSION 0.0.1 LANGUAGES C CXX)
 
+# M-EFF0 诊断（2026-11-26）：NL_USE_ASAN=ON 时全仓 /fsanitize=address。
+# ⚠ ON 时必须位于所有 add_library/add_subdirectory 之前：注解元数据（annotate_vector/
+# annotate_string）按目录作用域落 obj，先定义的 target 拿不到旗标 → 链接 LNK2038
+# 0v1（r11/r12 实测：nvrhi=163 行、spdlog=111 行先后炸过）。
+if(NL_USE_ASAN)
+    add_compile_options(/fsanitize=address)
+endif()
+
 # S0 / M0.2：NVRHI device + swapchain + 程序内截图。
 # 搭建节奏参考 docs/s0/CARROT-BOOTSTRAP.md（Carrot 2020-11 从零起步的实况，仅作参考）。
 #
@@ -50,7 +58,7 @@ message(STATUS "nl-engine backend: ${NL_BACKEND_UPPER} (no vendor SDK, no networ
 # module 名 = modules/ 下目录名，一对一无映射。
 set(NL_MODULES "ALL" CACHE STRING "modules/<dir> build list: ALL (default) or semicolon list like anim-tools;nav-tools")
 set(NL_ALL_MODULES
-    anim-tools audio-tools cam-tools city-tools citygen football-tools gi-tools gl-tools input-tools
+    anim-tools audio-tools bake-bc7 cam-tools city-tools citygen football-tools gi-tools gl-tools input-tools
     log-tools material-graph-tools nav-tools net-tools phys-tools sprite-tools
     traffic-tools vfx-tools nanite-scene nl-script nanite-console nanite-tools)
 
@@ -175,6 +183,15 @@ set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
 add_subdirectory(thirdparty/glfw EXCLUDE_FROM_ALL)
+
+# ---- M-ABS0：NFDe v1.4.1（原生文件对话框，zlib，见 thirdparty/nativefiledialog-extended/VENDOR.md）----
+# 只编 Windows 实现 nfd_win.cpp（IFileDialog COM）；ole32/uuid/shell32 全是 Windows SDK 系统库。
+# 仅 nl_core 的 file_dialog.cpp 引 nfd.h，公开头不暴露任何 nfd 类型（PIMPL 纪律）。
+add_library(nl_nfd STATIC ${THIRDPARTY}/nativefiledialog-extended/src/nfd_win.cpp)
+target_include_directories(nl_nfd PUBLIC ${THIRDPARTY}/nativefiledialog-extended/src/include)
+target_compile_options(nl_nfd PRIVATE /utf-8)
+target_compile_definitions(nl_nfd PRIVATE NOMINMAX)
+target_link_libraries(nl_nfd PUBLIC ole32 uuid shell32)
 
 # ---- M0.5：ImGui 1.91.9 核心源码本地 vendored（零网络、零厂商 SDK） ----
 # 只用 core 文件；官方 D3D12/Vulkan 后端不用——HUD 由 renderer/src/hud.cpp 一份
@@ -392,8 +409,30 @@ endif()
 # 版本锁 / 子集 / 风险核查见 thirdparty/enet/VENDOR.md。
 add_subdirectory(thirdparty/enet EXCLUDE_FROM_ALL)
 
+# ---- M-EFF0：mimalloc v3.7.0 vendored（MIT，全局堆接管；thirdparty/mimalloc/VENDOR.md）----
+# 静态链 mimalloc-static；MI_OVERRIDE=OFF 不接管 CRT malloc 层，operator new/delete
+# 重载只在 core/src/allocator.cpp 单 TU（见该文件头注释与 VENDOR.md）。
+# ASAN 逃逸口：NL_USE_ASAN=ON 时不编 allocator TU、不链 mimalloc，整体回退默认堆。
+# 诊断实验（M-EFF0）：临时 FORCE ON = 跳过 allocator TU + 不链 mimalloc，定位 ma4b/ma5 崩因
+set(NL_USE_ASAN OFF CACHE BOOL "" FORCE) # ON=全仓 /fsanitize=address（含 thirdparty，闸见文件顶注释）；M-EFF0 ma4b/ma5 SEGV 诊断已用毕收闸
+set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
+set(MI_DEBUG_FULL OFF CACHE BOOL "" FORCE)
+set(MI_SECURE OFF CACHE BOOL "" FORCE)
+set(MI_SKIP_COLLECT_ON_EXIT ON CACHE BOOL "" FORCE) # 退出时不整堆回收，规避 VK 退出 139 族干扰
+if(NOT NL_USE_ASAN)
+    add_subdirectory(thirdparty/mimalloc EXCLUDE_FROM_ALL)
+endif()
+
 # ---- core：日志 / 断言 / 窗口 / 轨道相机 / 模式分发器 / glTF 读取 / 切簇。不依赖任何图形 API 头 ----
+set(NL_ALLOCATOR_TU "")
+if(NOT NL_USE_ASAN)
+    set(NL_ALLOCATOR_TU core/src/allocator.cpp) # M-EFF0：全局 operator new/delete 覆盖（唯一 TU）
+endif()
 add_library(nl_core STATIC
+    ${NL_ALLOCATOR_TU}
     core/src/log.cpp
     core/src/assert.cpp
     core/src/window.cpp
@@ -408,6 +447,8 @@ add_library(nl_core STATIC
     core/src/camera_smoother.cpp  # P8 M-CAM4：CameraSmoother / CameraTrauma（平滑/抖动，默认关）
     core/src/modes.cpp
     core/src/mesh_io.cpp       # M1.0：tinygltf 实现 TU 只在此展开（原在 scene.cpp）
+    core/src/ktx2.cpp          # M-RG1：KTX2 容器只读解析（原生 BC7，零运行时解码）
+    core/src/hotwatch.cpp      # M-EFF1：资产热重载监听基建（mtime 轮询+去抖，零线程零图形）
     core/src/meshlet.cpp       # M1.1：meshlet 贪心切簇（参考 meshoptimizer clusterizer）
     core/src/meshlet_io.cpp    # M1.2：.nmesh 二进制资产读写
     core/src/grouping.cpp      # M2.0：簇聚组（core 里唯一碰 METIS 符号的文件）
@@ -470,6 +511,8 @@ add_library(nl_core STATIC
     core/src/net/SnapshotCodec.cpp # NET M-NET1：快照位打包编解码（PIMPL，core 内唯一 bitsery 符号面）
     core/src/net/Sync.cpp      # NET M-NET2：同步层（控制消息严格解码 + 插值缓冲 + 会话）
     core/src/paths.cpp         # 发版打包：shader/asset/meshlet 目录双层解析（B1 拍板 2026-11-15）
+    core/src/file_dialog.cpp   # M-ABS0：原生文件/文件夹对话框（NFDe Windows 实现，UTF-8 进出）
+    core/src/gamepad_rumble.cpp # M-ABS1：手柄震动（XInput，槽位寻址；公开头零 windows.h）
 )
 # NET M-NET1：bitsery header-only 只进 SnapshotCodec.cpp 单 TU（PIMPL 纪律：
 # net/Snapshot.hpp 不暴露 bitsery 类型，故 PRIVATE）。
@@ -493,10 +536,24 @@ target_link_libraries(nl_core PUBLIC taskflow)
 # M-TR0：profiler 薄封装头（宏空转 / ON 时透传 Tracy）对 core/renderer/viewer 全部可见。
 target_link_libraries(nl_core PUBLIC nl_profiler)
 target_link_libraries(nl_core PRIVATE glfw nl_metis imm32 nl_miniaudio nl_sqlite3 Jolt nl_recast)  # FOOT M-F1: nl/db PIMPL
+# M-ABS0：文件对话框静态库只进 core（公开头仅 nl::core::fileDialog POD）。
+target_link_libraries(nl_core PRIVATE nl_nfd)
+# M-ABS1：XInput 震动（Windows SDK 系统库 xinput.lib，非厂商 SDK）。
+# 注意：Win8+ SDK 导入库名为 xinput.lib；xinput1_4.lib 是旧 DirectX SDK 的名字，本机不存在。
+target_link_libraries(nl_core PRIVATE xinput)
 # M-LOG0：spdlog 内核只进 log.cpp（PIMPL 纪律：log.hpp 不暴露 spdlog 类型，故 PRIVATE）。
 target_link_libraries(nl_core PRIVATE nl_spdlog)
 # NET M-NET0：ENet 只进 net/Net.cpp（PIMPL 纪律：net/Net.hpp 不暴露 enet_ 类型，故 PRIVATE）。
 target_link_libraries(nl_core PRIVATE nl_enet)
+# M-TOOL2：zstd decode-only 单文件库只进 ktx2.cpp（PIMPL 纪律：ktx2.hpp 零第三方
+# 类型，zstd.h 只进 core/src/ktx2.cpp；压缩面符号不存在，误用即链接期报错）。
+add_subdirectory(thirdparty/zstd EXCLUDE_FROM_ALL)
+target_link_libraries(nl_core PRIVATE nl_zstd)
+# M-EFF0：mimalloc 静态库只进 allocator.cpp 单 TU；nl_core 全体 TU 经链接期符号覆盖换堆。
+# ASAN 模式下不链（allocator TU 未编，回退默认堆）。
+if(NOT NL_USE_ASAN)
+    target_link_libraries(nl_core PRIVATE mimalloc-static)
+endif()
 # M-LOG0：文件落盘命名 `<exe>-<backend>-<时间戳>.log`（Q-L2 拍板）——backend 以编译期
 # 字符串宏注入 nl_core（与 viewer 的 NL_BACKEND_NAME 同源，core 不碰任何图形 API 头）。
 target_compile_definitions(nl_core PRIVATE NL_LOG_BACKEND_NAME="${NL_BACKEND_UPPER}")
@@ -625,10 +682,19 @@ set(_ENTRIES_DAG "csDag|cs|compute")
 # 与全屏可视化（解包 → 簇/三角颜色）。
 set(_ENTRIES_VISBUF "vsVisRaster|vsvisraster|vertex" "psVisRaster|psvisraster|fragment"
                     "vsVisViz|vsvisviz|vertex" "psVisViz|psvisviz|fragment")
+# M-MS0：visbuf_ms.slang 双入口——mesh shader 硬件光栅分支（--mesh-raster，缺省关）。
+# msVisRaster 是全仓首个 mesh stage 入口：DXIL 目标必须 lib profile（foreach 对
+# stage=mesh 特判注入 -profile lib_6_6；普通 stage 的 sm_6_6 白名单机制对 mesh
+# 不适用——lib_6_6 才能带 [shader("mesh")] 导出）；SPIR-V 走 VK_EXT_mesh_shader。
+# psVisRasterMs 与 psVisRaster 逐字同式（u64 atomicMin → SM6.6 白名单）。
+set(_ENTRIES_VISBUF_MS "msVisRaster|msvis|mesh" "psVisRasterMs|psvisms|fragment")
 # M7.1（S7）：material.slang 单全屏 pass——vis 反解 + 材质着色。与 visbuf.slang 同源
 # visbuf_common.slangh，故也吃 _SHADER_EXTRA_DEPS（见下方 STREQUAL 条件）。
 # M7.2：NonUniformResourceIndex 选槽（材质 id 逐像素非一致）进白名单 sm_6_6。
-set(_ENTRIES_MATERIAL "vsMatResolve|vsmatresolve|vertex" "psMatResolve|psmatresolve|fragment")
+# M-ASG2：+psMatResolveGtao（--gtao 专用 MRT2 变体入口——SV_Target1 八面体法线
+# + mrFactor 打包；gtao 关 = 本入口不进任何管线，bytes 保形）。
+set(_ENTRIES_MATERIAL "vsMatResolve|vsmatresolve|vertex" "psMatResolve|psmatresolve|fragment"
+                      "psMatResolveGtao|psmatresolvegtao|fragment")
 # M15.0/M15.1（S15）：vsm.slang 五入口——深度 pass vs/ps（M15.0）+ 清页 quad
 # vs/ps（M15.1，blend 关覆写 1.0）+ 页请求标页 compute（M15.1，UE PageMarking 对位）。
 # M15.2：+剔除 4 compute（csHzb 12 级 min 链 + count/scan/fill 三段剔除，拍板 B）。
@@ -642,7 +708,8 @@ set(_ENTRIES_VSM "vsMain|vs|vertex" "psMain|ps|fragment"
 # M15.1：+csDirectVsm（--vsm 直光 pass，b6/t14/t15）——拆双入口（拍板 B）：
 # 纯净 csDirect blob 回 s9 冻结基线 bytes，VSM 代码隔离进 csvsm 产物。
 set(_ENTRIES_DIRECT "csDirect|cs|compute" "csDirectVsm|csvsm|compute"
-                    "csReference|csref|compute" "csReferenceGI|csrefgi|compute")
+                    "csReference|csref|compute" "csReferenceGI|csrefgi|compute"
+                    "csPathTrace|csrefpt|compute")
 # 公共头用 .slangh 后缀避免被上面的 GLOB 当成独立 shader 源；它只被 #include。
 set(_VISBUF_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/visbuf_common.slangh")
 # M9.0 (S9): GBuffer 反解公共头（material.slang include；S9.1/S10/S12 复用）
@@ -657,6 +724,7 @@ set(_VSM_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/vsm_common.slangh"
 # DXIL 需要 SM6.6 的产物白名单（SPIR-V 不需要，spike 实测直通）。
 set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "visbuf.vsvisviz" "visbuf.psvisviz"
+                    "visbuf_ms.psvisms"
                     "material.vsmatresolve" "material.psmatresolve"
                     "tlas_probe.cs"
                     "rt.cs"
@@ -664,6 +732,7 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "direct.csvsm"
                     "direct.csref"
                     "direct.csrefgi"
+                    "direct.csrefpt"
                     "probe_trace.cstrace"
                     "world_cache.cscacheupdate"
                     "ssr.csssr"
@@ -746,6 +815,11 @@ set(_ENTRIES_SSR "csSSRDepth|csssrdepth|compute" "csSSRDown|csssrdown|compute"
                  "csSSRCompose|csssrcompose|compute"
                  "csWaterCopy|cswatercopy|compute"
                  "csWaterComposite|cswatercomposite|compute")
+# M-ASG2（GTAO 轨）：gtao.slang 三 compute 入口——半分辨率 horizon AO / 空间
+# 降噪 / compose RMW 乘进 hdrSceneColor_（详见 gtao.slang 文件头；纯纹理读写
+# 无 RayQuery → 默认 profile，不入 _SM66 白名单）。
+set(_ENTRIES_GTAO "csGtao|csgtao|compute" "csGtaoDenoise|csgtaodenoise|compute"
+                  "csGtaoCompose|csgtaocompose|compute")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
     if(_SRC_NAME STREQUAL "model")
@@ -758,6 +832,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_HIZ}")
     elseif(_SRC_NAME STREQUAL "visbuf")
         set(_ENTRIES "${_ENTRIES_VISBUF}")
+    elseif(_SRC_NAME STREQUAL "visbuf_ms")
+        set(_ENTRIES "${_ENTRIES_VISBUF_MS}")
     elseif(_SRC_NAME STREQUAL "material")
         set(_ENTRIES "${_ENTRIES_MATERIAL}")
     elseif(_SRC_NAME STREQUAL "vsm")
@@ -804,6 +880,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_FILTER_SPATIAL}")
     elseif(_SRC_NAME STREQUAL "ssr")
         set(_ENTRIES "${_ENTRIES_SSR}")
+    elseif(_SRC_NAME STREQUAL "gtao")
+        set(_ENTRIES "${_ENTRIES_GTAO}")
     else()
         set(_ENTRIES "${_ENTRIES_DEFAULT}")
     endif()
@@ -818,6 +896,12 @@ foreach(_SRC ${NL_SHADER_SRCS})
         else()
             set(_DXIL_PROFILE "")
         endif()
+        # M-MS0：mesh stage 入口的 DXIL 必须用 lib profile（[shader("mesh")] 导出
+        # 进库字节码，NVRHI DX12 侧直接把该 blob 塞进 PSO MS 子对象）。sm_6_6 白名单
+        # 机制只对普通 stage 有意义，mesh 一律覆盖为 lib_6_6。
+        if(_stage STREQUAL "mesh")
+            set(_DXIL_PROFILE -profile lib_6_6)
+        endif()
         # M-ASG0（--shadow-hw）：硬件比较 PCF 只编进 DX12 树的 model.pscene DXIL
         #（SPIR-V 树无该符号 → 无 SampleCmp 指令 → 无 s1 槽；Vulkan 深度比较
         # 仅限 depth 格式视图，R32F MIN 混合图回落手工 3×3——ASG-PLAN Q2 拍板）。
@@ -828,6 +912,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
         # 原样（DEPENDS 列表一变，NMake 会把它们全部判为过期重编）。
         if(_SRC_NAME STREQUAL "visbuf")
+            set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
+        elseif(_SRC_NAME STREQUAL "visbuf_ms")
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
         elseif(_SRC_NAME STREQUAL "material" OR _SRC_NAME STREQUAL "direct"
                OR _SRC_NAME STREQUAL "probe")

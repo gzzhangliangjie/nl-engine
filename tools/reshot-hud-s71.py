@@ -56,7 +56,7 @@ def main() -> int:
         if hasattr(show, "CASES") else None
     # server 模块加载 cases.json 的入口名可能是模块级变量，直接重新解析
     import json
-    data = json.loads((ROOT / "example" / "cases.json").read_text(encoding="utf-8"))
+    data = json.loads((ROOT / "modules" / "test-framework" / "cases.json").read_text(encoding="utf-8"))
     versions = {v["id"]: v for v in data["versions"]}
 
     copied, skipped, failed = 0, 0, 0

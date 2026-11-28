@@ -36,7 +36,7 @@ BACKENDS = ("dx12", "vulkan")
 def select_cases() -> list[tuple[dict, dict]]:
     """args 含 --hud 且 exe=current（双后端都非 showcase tag exe）且有基线。"""
     import json
-    data = json.loads((ROOT / "example" / "cases.json").read_text(encoding="utf-8"))
+    data = json.loads((ROOT / "modules" / "test-framework" / "cases.json").read_text(encoding="utf-8"))
     out = []
     for v in data["versions"]:
         exes = v.get("exe", {})

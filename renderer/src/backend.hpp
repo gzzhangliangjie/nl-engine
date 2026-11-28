@@ -62,6 +62,13 @@ public:
     // M-ASG0：toon ramp LUT 路径（init 之前调用——Scene 只存字符串，
     // init/initSkin 建 t5 绑定面时一次性建纹理）。
     virtual void setToonRampFile(const char* path) = 0;
+
+    // 真拆多资产（2026-11-23）：init 之前调用——Scene 只存资产列表，
+    // initCull/initVisbuf(pulling)/initDag 按列表并列注册（见 renderer.hpp
+    // NaniteAssetDesc 注释）。nullptr/count=0 = 清空，回单资产老路径。
+    virtual void setNaniteAssets(const NaniteAssetDesc* assets,
+                                 std::uint32_t count) = 0;
+
     virtual void resize(Extent extent) = 0;
 
     // M2.3：切 LOD 层（仅 cluster 场景）。读 <stem>.lod<level>.nmesh 重建 VB/IB，
@@ -104,8 +111,22 @@ public:
     // 成功后模拟走 nfx 参数面（fp.particles 仍由 viewer 控制）。
     virtual bool loadParticlesNfx(const char* path, std::string& outError) = 0;
 
+    // M-TOOL1：编辑器粒子调参 RPC 三件套（转发 scene_.particles*）。get 返回
+    // 状态+doc 一体 JSON（scene_.particlesStateJson：{active,name,alive,nfx}）。
+    virtual bool particlesSetParamsJson(const char* jsonText, std::string& outError) = 0;
+    virtual bool particlesGetStateJson(std::string& outJson, std::string& outError) = 0;
+    virtual bool particlesSaveNfx(const char* path, std::string& outError) = 0;
+
     // M10.3：--compare <png> 参考图加载（转发 scene_.loadCompareImage）。
     virtual bool loadCompareImage(const char* path, std::string& outError) = 0;
+
+    // M-RG1：--ktx2 <file> 参考图加载（转发 scene_.loadKtx2Image，GPU 原生 BC7）。
+    virtual bool loadKtx2Image(const char* path, std::string& outError) = 0;
+
+    // M-EFF1：shader 热重载（转发 scene_.hotReloadShader；fileStem = 字节码 stem）。
+    virtual bool hotReloadShader(const char* fileStem, std::string& outError) = 0;
+    // M-EFF1.2：png/ktx2 纹理热重载（转发 scene_.hotReloadTexture）。
+    virtual bool hotReloadTexture(const char* path, std::string& outError) = 0;
 
     // 一帧：clear → 模型绘制（MVP / cull）→（可选）RmlUi 叠加（M-UI0，rml 非空
     // 且 enabled 时生效）→（可选）ImGui HUD 叠加 →（可选）回读 GPU 像素写 PNG →

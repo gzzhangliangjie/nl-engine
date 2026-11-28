@@ -1,0 +1,811 @@
+{
+ "version": 1,
+ "nextID": 20,
+ "ambient": 0.05,
+ "entities": [
+  {
+   "id": 1,
+   "name": "floor",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.0,
+      -1.025,
+      0.0
+     ],
+     "scale": [
+      2.2,
+      0.05,
+      2.2
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Cube.glb",
+     "tint": [
+      0.725,
+      0.71,
+      0.68
+     ],
+     "roughness": 0.9,
+     "metallic": 0.0
+    }
+   }
+  },
+  {
+   "id": 2,
+   "name": "ceiling",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.0,
+      1.025,
+      0.0
+     ],
+     "scale": [
+      2.2,
+      0.05,
+      2.2
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Cube.glb",
+     "tint": [
+      0.725,
+      0.71,
+      0.68
+     ],
+     "roughness": 0.9,
+     "metallic": 0.0
+    }
+   }
+  },
+  {
+   "id": 3,
+   "name": "back-wall",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.0,
+      0.0,
+      -1.025
+     ],
+     "scale": [
+      2.2,
+      2.2,
+      0.05
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Cube.glb",
+     "tint": [
+      0.725,
+      0.71,
+      0.68
+     ],
+     "roughness": 0.9,
+     "metallic": 0.0
+    }
+   }
+  },
+  {
+   "id": 4,
+   "name": "left-wall-red",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -1.025,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.05,
+      2.2,
+      2.2
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Cube.glb",
+     "tint": [
+      0.63,
+      0.065,
+      0.05
+     ],
+     "roughness": 0.9,
+     "metallic": 0.0
+    }
+   }
+  },
+  {
+   "id": 5,
+   "name": "right-wall-green",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      1.025,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      0.05,
+      2.2,
+      2.2
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Model": {
+     "mesh": "Cube.glb",
+     "tint": [
+      0.14,
+      0.45,
+      0.091
+     ],
+     "roughness": 0.9,
+     "metallic": 0.0
+    }
+   }
+  },
+  {
+   "id": 6,
+   "name": "short-box",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.328,
+      -0.7,
+      0.375
+     ],
+     "scale": [
+      0.75,
+      0.6,
+      0.72
+     ],
+     "rotation": [
+      0.0,
+      0.0697564737441253,
+      0.0,
+      0.9975640502598242
+     ]
+    },
+    "Model": {
+     "mesh": "Cube.glb",
+     "tint": [
+      0.725,
+      0.71,
+      0.68
+     ],
+     "roughness": 0.9,
+     "metallic": 0.0
+    }
+   }
+  },
+  {
+   "id": 7,
+   "name": "tall-box",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -0.335,
+      -0.4,
+      -0.291
+     ],
+     "scale": [
+      0.6,
+      1.2,
+      0.72
+     ],
+     "rotation": [
+      0.0,
+      -0.16418684656886293,
+      0.0,
+      0.9864292571764954
+     ]
+    },
+    "Model": {
+     "mesh": "Cube.glb",
+     "tint": [
+      0.725,
+      0.71,
+      0.68
+     ],
+     "roughness": 0.9,
+     "metallic": 0.0
+    }
+   }
+  },
+  {
+   "id": 8,
+   "name": "light--0.15--0.15",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -0.15,
+      0.96,
+      -0.15
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      -0.15,
+      0.96,
+      -0.15
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 9,
+   "name": "light--0.15--0.05",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -0.15,
+      0.96,
+      -0.05
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      -0.15,
+      0.96,
+      -0.05
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 10,
+   "name": "light--0.15-+0.05",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -0.15,
+      0.96,
+      0.05
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      -0.15,
+      0.96,
+      0.05
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 11,
+   "name": "light--0.15-+0.15",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      -0.15,
+      0.96,
+      0.15
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      -0.15,
+      0.96,
+      0.15
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 12,
+   "name": "light-+0.00--0.15",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.0,
+      0.96,
+      -0.15
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      0.0,
+      0.96,
+      -0.15
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 13,
+   "name": "light-+0.00--0.05",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.0,
+      0.96,
+      -0.05
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      0.0,
+      0.96,
+      -0.05
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 14,
+   "name": "light-+0.00-+0.05",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.0,
+      0.96,
+      0.05
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      0.0,
+      0.96,
+      0.05
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 15,
+   "name": "light-+0.00-+0.15",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.0,
+      0.96,
+      0.15
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      0.0,
+      0.96,
+      0.15
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 16,
+   "name": "light-+0.15--0.15",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.15,
+      0.96,
+      -0.15
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      0.15,
+      0.96,
+      -0.15
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 17,
+   "name": "light-+0.15--0.05",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.15,
+      0.96,
+      -0.05
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      0.15,
+      0.96,
+      -0.05
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 18,
+   "name": "light-+0.15-+0.05",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.15,
+      0.96,
+      0.05
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      0.15,
+      0.96,
+      0.05
+     ],
+     "range": 6.0
+    }
+   }
+  },
+  {
+   "id": 19,
+   "name": "light-+0.15-+0.15",
+   "flags": 0,
+   "parent": 0,
+   "components": {
+    "Transform": {
+     "position": [
+      0.15,
+      0.96,
+      0.15
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "direction": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "color": [
+      1.0,
+      0.7059,
+      0.2353
+     ],
+     "intensity": 1.0,
+     "position": [
+      0.15,
+      0.96,
+      0.15
+     ],
+     "range": 6.0
+    }
+   }
+  }
+ ]
+}

@@ -31,7 +31,7 @@ def main() -> int:
     data = show.load_cases() if hasattr(show, "load_cases") else None
     if data is None:
         import io
-        data = json.load(io.open(ROOT / "example" / "cases.json", encoding="utf-8"))
+        data = json.load(io.open(ROOT / "modules" / "test-framework" / "cases.json", encoding="utf-8"))
     failed = 0
     total = 0
     for ver_id in sys.argv[1:]:

@@ -254,16 +254,34 @@ public:
     // 原样保留，M-PT0 基线零回归）。失败返回 false 且不清 legacy 参数。
     bool loadNfx(const char* path, std::string& outError);
     bool nfxActive() const { return nfxActive_; }
+    const std::string& textureBasename() const { return textureBasename_; }   // M-EFF1.2
     const std::string& nfxName() const { return nfxName_; }
+
+    // ---- M-TOOL1：编辑器调参 RPC 三件套（与 loadNfx 同一 NFX1 解析路径）----
+    // JSON 文本 → Params（不复带文件路径语义；nfxName_ 保持不变）。成功后
+    // 模拟状态归零重启（与 loadNfx 同口径：spawnSeq=0 确定性流重新出发）。
+    bool setParamsNfxJson(const char* jsonText, std::string& outError);
+    // 当前 Params（含 texture basename）→ NFX1 JSON 文本。可选段（ang/sizeYRange/
+    // colorCurve/flipbook）仅启用时写出；颜色按 .nfx 口径 0..255 浮点。round-trip
+    // 保真：getState→setParams→getState 逐字段等值（float 精度内）。
+    std::string paramsNfxJson() const;
+    // 序列化当前参数写盘（编辑器 Save 按钮）。
+    bool saveNfx(const char* path, std::string& outError) const;
+
+    // M-PT2：nfx 贴图惰性建（textureDirty_ 门控；读 assets/efx/textures/<basename>
+    // → stbi 解码 RGBA → RGBA8_UNORM。失败返回 false，调用方回退软圆盘）。
+    // M-EFF1.2 起提升 public：热重载通道（Scene::hotReloadTexture）重跑本函数
+    // = 重读 png → CPU 缓存更新 → pendingUpload 置位 → 下一帧 draw 原位上传。
+    bool ensureTexture(nvrhi::IDevice* device, std::string& outError);
 
 private:
     // CPU 固定步长模拟（喷泉发射器：发射率/初速锥/重力/寿命曲线全部常数，
     // RNG = pcg(序列号) 确定性流——run-to-run 与跨后端逐位一致）。
     void step(float dt);
 
-    // M-PT2：nfx 贴图惰性建（textureDirty_ 门控；读 assets/efx/textures/<basename>
-    // → stbi 解码 RGBA → RGBA8_UNORM。失败返回 false，调用方回退软圆盘）。
-    bool ensureTexture(nvrhi::IDevice* device, std::string& outError);
+    // M-TOOL1：NFX1 JSON 文本 → Params 折算 + 状态重启（loadNfx/
+    // setParamsNfxJson 共用体；不含文件读取与 nfxName_ 路径语义）。
+    bool parseNfxJson_(const char* text, std::string& outError);
 
     static constexpr std::uint32_t kMaxParticles = 4096;
 
@@ -409,6 +427,12 @@ public:
     // 只存路径，init 期 ensureToonRampTexture 一次性建纹理。缺省空 = 旧三段 ramp
     // 复刻内容。文件非法（非 4 整除 / >4096 项 / 读失败）→ init 报 outError。
     void setToonRampFile(const std::string& path) { toonRampFile_ = path; }
+
+    // 真拆多资产（2026-11-23 用户拍板「不搞中间方案」）：init 之前调用，只存
+    // 资产规格列表；initCull / initVisbuf(pulling) / initDag 检测到列表非空时
+    // 并列注册全部链（材质槽全局重映射、cluster 号跨链连续），不再走单资产路径。
+    // nullptr/count=0 = 清空回单资产老路径。消费条件 = sceneMode+pulling 组合。
+    void setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count);
 
     // M1.3：cluster 场景——加载 assets/meshlets/ 下的 .nmesh（上层白名单校验），
     // 每簇随机着色（CPU pcg hash 烘进 CLUSTERCOLOR 顶点属性），簇窗口展开成
@@ -651,8 +675,54 @@ public:
     // direct.slang csReferenceGI 注释）。
     // M10.3（Q14-2）：--compare <png> 右半屏参考图贴片（present 层 quad）。
     bool loadCompareImage(const char* path, std::string& outError);
+    // M-RG1：--ktx2 <file> 右半屏参考图贴片，走 GPU 原生 BC7 上传（零运行时解码）。
+    // 复用 compare 呈现通道（同一 shader/PSO/set），只把纹理格式与上传字节换掉；
+    // 与 --compare 互斥，后调用者覆盖前者。失败返回 false + outError，画面全 live。
+    bool loadKtx2Image(const char* path, std::string& outError);
     void drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                           const nvrhi::Viewport& viewport);
+
+    // ---- M-EFF1：shader 热更（真热更 = 增量依赖 + 原位替换，不重启进程）----
+    // 机制（slangpy HotReload 分工 + w-slang 失败保旧铁律）：
+    //   1. initXxx 建 shader 时 hotShaderRegister 登记（文件 stem <-> 成员槽位），
+    //      同处 hotPsoLink/hotPsoLinkC 挂上依赖 PSO 槽位（地址引用，PSO 可尚未建）。
+    //   2. hotReloadShader(fileStem)：重读字节码 -> createShader（任一步失败 =
+    //      保旧：不动槽位、不动 PSO）-> 覆盖 shader 槽位 -> 依赖 PSO 槽位置 nullptr
+    //      -> 下一帧 ensurePipelines 的 null 懒建段用新 shader 自动重建（与 resize
+    //      重建同一条路径，无需专用 rebuild 闭包）。
+    //   3. 覆盖后被替换的旧 shader 句柄引用计数由仍在用的 PSO 保活（NVRHI 延迟 GC）。
+    //   首批登记 = 有懒建重建路径的链（scene 主链 + visbuf/material resolve）；
+    //   M-TOOL2 扩全 shadow/present 链：rt.* 全族 + vsshadow/psshadow +
+    //   godrays.* 全族（blit/tonemap/bloom/ref/mirror/pip/compare/god 各 PSO
+    //   均为 draw 位点懒建；shadow 主 PSO 懒建化见 ensureShadowPipeline）。
+    //   VSM 链（pipelineVsm_ 等）shader 为 init 局部句柄，接账本需先成员化，挂账继续。
+    struct HotShaderEntry {
+        std::string  file;      // 字节码 stem（不含 .spv/.dxil），如 "model.vsscene"
+        nvrhi::ShaderType type = nvrhi::ShaderType::Vertex;
+        const char*  entry = nullptr;            // DXIL 入口名（SPIR-V 忽略）
+        nvrhi::ShaderHandle* slot = nullptr;     // shader 成员槽位
+        std::vector<nvrhi::GraphicsPipelineHandle*> gPsoSlots;  // 依赖 PSO（置 null 触发懒建）
+        std::vector<nvrhi::ComputePipelineHandle*>  cPsoSlots;
+    };
+    void hotShaderRegister(const char* file, nvrhi::ShaderType type, const char* entry,
+                           nvrhi::ShaderHandle& slot);
+    // M-TOOL2：shadow 主 PSO 懒建化（initScene 首建 + 热更置空后 draw 位点重建）。
+    bool ensureShadowPipeline(nvrhi::IDevice* device, std::string& outError);
+    // M-TOOL2：shadow/present 链账本登记（幂等；initScene + drawCompareImage 双入口）。
+    void ensureHotLedger();
+    void hotPsoLink(const char* file, nvrhi::GraphicsPipelineHandle& pso);
+    void hotPsoLinkC(const char* file, nvrhi::ComputePipelineHandle& pso);
+    // 热重载入口（viewer 经 Renderer::hotReloadTick -> backend 转发）。fileStem 为
+    // 空时遍历重载全部已登记且字节码 mtime 变化的项（watcher 逐文件事件也可）。
+    // 未登记的文件返回 false（outError 说明）——登记面外 = 提示重启（无懒建路径）。
+    bool hotReloadShader(nvrhi::IDevice* device, const char* fileStem, std::string& outError);
+    // M-EFF1.2：png/ktx2 纹理热重载。命中范围（png/ktx2 独立文件加载点全仓仅 2 处）：
+    //   粒子贴图（assets/efx/textures/<basename>，重跑 ensureTexture——CPU 缓存 +
+    //   pendingUpload 模式天然支持原位替换）与 --ktx2 参考图（重跑 loadCompareImage +
+    //   compareSet_ 置 null 触发懒建重建）。glb 内嵌贴图 / sprite builtin atlas 不走
+    //   独立文件，不在监听面。未命中 = 未登记提示。
+    bool hotReloadTexture(nvrhi::IDevice* device, const char* path, std::string& outError);
+    std::vector<HotShaderEntry> hotShaders_;
     // ---- M-RT0（后视镜，--mirror）：sceneMode 下独立半分辨率 RT 二次绘制 + 角落呈现 ----
     // drawMirror：把 sceneBatches_ 用 params.mirrorMvp 再画一遍到 mirrorFb_；在
     // Scene::draw 主 pass 完成后、presentTonemap 之前、同一 cmd list 内调用（§2.8
@@ -808,6 +878,12 @@ public:
     // presentTonemap 之前）；关 = 一行不执行 = 冻结基线 bytes。
     bool drawSSR(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
                  const FrameParams& params, std::string& outError);
+    // drawGtao（M-ASG2）：GTAO 全链——t0Depth_ 瞬态拷贝（ECS 叠画后全场景深度）
+    // → 半分辨率 horizon AO（bevy/XeGTAO 思路，vis 反投影+MRT2 八面体法线）
+    // → 空间降噪 → compose RMW 乘进 hdrSceneColor_。仅 pulling 链、params.gtao
+    // 开时调用（ECS forward 叠画之后、presentTonemap 之前）；关 = 一行不执行。
+    bool drawGtao(nvrhi::ICommandList* cmd, const FrameParams& params,
+                  const nvrhi::Viewport& viewport, std::string& outError);
   private:
     // 懒建 cache sets（依赖 probeDepth_ / hdrSceneColor_，句柄变了就重建——
     // set 是不可变对象，纹理重建后必须换新 set）。
@@ -821,6 +897,13 @@ public:
     // 懒建 SSR 管线（shader/PSO/CB/布局；尺寸无关不随视口重建）。
     bool ensureSsrPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
                             std::string& outError);
+    // 懒建 GTAO 目标（法线 RT/深度拷贝/AO ping-pong/gtaoFb_，随视口尺寸懒建重建；
+    // 依赖 hdrSceneColor_——draw 时 ensureRtTargets 之后调用）。
+    bool ensureGtaoTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                           std::string& outError);
+    // 懒建 GTAO 管线（三 compute shader/PSO/布局/CB；尺寸无关不随视口重建）。
+    bool ensureGtaoPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                             std::string& outError);
   public:
     // 懒建 probe 资源（D32 自建深度 / velocityFb_ / atlas×2 parity / prevDelta /
     // sets / PSO）。baseRes 变化（ImGui）→ 参数入闸 → 纹理与 set 整组重建。
@@ -904,6 +987,13 @@ public:
     // resize 重建 depth_ 后须重调（内部置空 hdrSceneFb_ 触发整组重建）。
     void setSharedDepth(nvrhi::ITexture* depth);
 
+    // M-TOOL0（2026-11-27）：--compare/--ktx2 贴片链的 device 注入。normal/RG
+    // 缺省模式不走 initRt/initProbe（probeDevice_/rtDevice_ 皆空），compare
+    // 贴片懒建拿不到 device 静默不画 → 后端 init 段统一注入（存 probeDevice_，
+    // 即 drawCompareImage 的 `probeDevice_ ? : rtDevice_` 回退链首位；probe 链
+    // 随后设同值无冲突）。
+    void setCompareDevice(nvrhi::IDevice* dev) { probeDevice_ = dev; }
+
     // M-P3：物理调试线框叠加层绘制入口。后端在 scene_.draw 之后、HUD 之前调用。
     // 仅当 params.debugLines 且数据非空才绘制（缺省零开销）。
     void drawDebugLines(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
@@ -922,6 +1012,16 @@ public:
     }
     bool particlesNfxActive() const { return particles_.nfxActive(); }
     const std::string& particlesNfxName() const { return particles_.nfxName(); }
+    // M-TOOL1：编辑器调参 RPC 三件套（转发 Particles；见彼处注释）。
+    bool particlesSetParamsJson(const char* jsonText, std::string& outError) {
+        return particles_.setParamsNfxJson(jsonText, outError);
+    }
+    // 状态+文档一体：{"active":..,"name":..,"alive":..,"nfx":{NFX1 doc}}。
+    // setParams 只吃其中 nfx 子对象（纯 NFX1 doc）。实现在 scene.cpp。
+    std::string particlesStateJson() const;
+    bool particlesSaveNfx(const char* path, std::string& outError) const {
+        return particles_.saveNfx(path, outError);
+    }
     // M-TR0：draw call 计数（K1）。只统计 Scene::draw 主路径里提交的图形 draw，
     // 含 initCluster 单批兜底；不含 compute dispatch 与 ImGui UI。
     void noteDraw() { ++drawCalls_; }
@@ -1035,6 +1135,19 @@ private:
     // M-ASG0：toon ramp LUT 纹理懒建（init/initSkin 各调一次，二者共用）。
     // 文件路径由 setToonRampFile 预先存好；缺省 = 旧三段 ramp 复刻（256×1）。
     bool ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError);
+
+    // 真拆多资产（2026-11-23）：并列注册的独立烘链规格（setNaniteAssets 存入）。
+    // initCull 按列表加载各链 L0 nmesh 并拼接 vis 资源；initVisbuf(pulling) 按
+    // 同序加载各链 glb 并把材质槽重映射为全局槽（基址 = 前面链的 submesh 总和）。
+    struct NaniteAssetSpec {
+        std::string nmeshFile;    // assets/meshlets/ 下文件名（.nmesh）
+        std::string glbFile;      // assets/models/ 下文件名（.glb）
+    };
+    std::vector<NaniteAssetSpec> naniteAssets_;
+    // 与 naniteAssets_ 同序的各链 NSUB 数（initCull 加载时填，单资产 = 1 条；
+    // pulling 段多资产路径对账直接消费，避免重读 100MB+ nmesh）。
+    std::vector<std::uint32_t> naniteSubmeshCounts_;
+
     // M7.2：传统直画路径多材质对照组（D-M7.2-1）。每 prim 一套绑定（t0/t1 贴图
     // + b1 因子独立），几何共享 VB/IB、按区间 drawIndexed(startIndex)。单 prim
     // 资产 = 1 批，行为与 M0.4 逐字节一致；model.slang 因此零改动。
@@ -1111,6 +1224,15 @@ private:
     nvrhi::ShaderHandle        psSceneBlend_;
     nvrhi::BufferHandle        sceneLights_;      // StructuredBuffer<float4>，1+2/灯
                                                   //（[0]=(lightCount,ambient,1/ΣI,0)）
+    // M-LTC0：矩形面光（type=2，--rect-light）。b3 volatile CB（4 float4，恒
+    // 绑定，无面光时写全 0 = 分支死码）+ t10 LTC LUT（initScene 一次性上传，
+    // 4096 表项 × 3 float4 = 192KB，renderer/src/ltc_lut_data.hpp 生成物）。
+    // 恒建恒绑（t7/t8 恒绑定纪律）；GPU 对象进 shutdown 清单（VK 退出 139 纪律）。
+    nvrhi::BufferHandle        rectLightCB_;
+    nvrhi::BufferHandle        ltcLutBuf_;
+    bool                       hasRectLight_ = false;
+    float                      rectCbData_[16] = {};   // b3 内容快照（updateLights 重填）
+    bool                       ltcLutSRV_ = false;     // 跟踪态跨列表不持久（sceneLightsSRV_ 同款）
     nvrhi::InputLayoutHandle   sceneInputLayout_;
     nvrhi::BindingLayoutHandle sceneBindingLayout_;   // 单 layout：t0+s0+b0+t5+t6（§2.7）
     // 每 mesh 一个批次（同一 meshFile 的所有实例共享 VB/IB/贴图/BindingSet）。
@@ -1297,6 +1419,8 @@ private:
     nvrhi::TextureHandle       shadowMap_;               // R32F 1024x1024 arraySize=4（POT，§2.8 精神）
     nvrhi::FramebufferHandle   shadowFb_[kMaxShadowLights];  // 每层一个（无 depth）
     nvrhi::GraphicsPipelineHandle pipelineShadow_;       // cull=None + 无深度测试
+    bool shadowPsoFailed_ = false;   // M-TOOL2：热更懒建重建失败只报一次
+    bool hotLedgerDone_ = false;     // M-TOOL2：ensureHotLedger 幂等闸
     std::uint32_t shadowCount_ = 0;
     float shadowViewProj_[kMaxShadowLights][16];         // CPU 预算，每帧写 b2
     float shadowBias_[kMaxShadowLights] = {};
@@ -1474,6 +1598,18 @@ private:
     nvrhi::BindingSetHandle      visVizSet_;
     nvrhi::GraphicsPipelineHandle visRasterPSO_;
     nvrhi::GraphicsPipelineHandle visVizPSO_;
+    // M-MS0：mesh shader 硬件光栅分支（--mesh-raster，缺省关）。管线懒建于首次
+    // 开旗标的帧（要 swapchain fbinfo；尺寸变了重建，ensureVisbufTargets 同款
+    // 纪律）。NVRHI MeshletPipeline：DX12 DispatchMesh / VK VK_EXT_mesh_shader。
+    // 特性不支持（queryFeatureSupport(Feature::Meshlets)=false）→ visMeshFailed_
+    // 锁存 + 回落软件光栅（不报 fatal，对拍工具语义）。
+    nvrhi::ShaderHandle          msVisRaster_, psVisRasterMs_;
+    nvrhi::MeshletPipelineHandle meshVisPipeline_;
+    std::uint32_t                meshVisW_ = 0, meshVisH_ = 0;   // 建管线时 fb 尺寸
+    bool                         visMeshFailed_ = false;         // 失败只报一次
+    bool                         visMeshLogged_ = false;         // 首帧正向证据锚（一次）
+    bool ensureVisMeshRaster(nvrhi::IFramebuffer* framebuffer, float viewportW, float viewportH,
+                             std::string& outError);
     // M7.1（S7.1）：材质反解 pass（pulling）。复用 vis 簇资源 + PBR 贴图。
     // M7.2：贴图升级为每材质数组（baseColor t4..t7 / MR t8..t11）+ 材质间接表
     // t12（GPUMaterial[kMaxVisMaterials]）；texture_/mrTexture_ 仍指材质 0 的
@@ -1844,9 +1980,11 @@ private:
     std::uint32_t                refW_ = 0, refH_ = 0;        // 计算 set 尺寸版本
     nvrhi::ShaderHandle          csReference_;               // direct.csref（compute）
     nvrhi::ShaderHandle          csReferenceGI_;             // direct.csrefgi（M10.3 GI 参考）
+    nvrhi::ShaderHandle          csPathTrace_;               // direct.csrefpt（M-PTR0 路径追踪参考）
     nvrhi::ShaderHandle          psRefPresent_;              // rt.psrefpresent（fragment）
     nvrhi::ComputePipelineHandle refPSO_;
     nvrhi::ComputePipelineHandle refGIPSO_;                  // M10.3 GI 参考 compute 管线
+    nvrhi::ComputePipelineHandle refPTPSO_;                  // M-PTR0 路径追踪 compute 管线
     nvrhi::GraphicsPipelineHandle refPresentPSO_;            // 随 framebuffer 信息建
     nvrhi::BindingLayoutHandle   refComputeLayout_;          // resolve + b3 + b4 + u0 + t13 TLAS
     nvrhi::BindingSetHandle      refComputeSet_;
@@ -1860,17 +1998,32 @@ private:
 
     // ---- M10.3：--compare 右半参考图（Q14-2）----
     nvrhi::TextureHandle         compareTex_;                // stb_image 解码 RGBA8
+    std::string                  comparePath_;               // M-EFF1.2：热重载匹配用
     nvrhi::ShaderHandle          psCompare_;                 // rt.pscompare（fragment）
     nvrhi::SamplerHandle         compareSampler_;            // 独立懒建（不依赖各 init 链）
     nvrhi::GraphicsPipelineHandle comparePSO_;               // 随 framebuffer 信息建
     nvrhi::BindingLayoutHandle   compareLayout_;             // t0 SRV + s0 sampler
     nvrhi::BindingSetHandle      compareSet_;
+    // M-TOOL2：cubemap 参考图（--ktx2 faceCount=6）：每面一张独立 2D 纹理 + 逐面
+    // set，右半屏 3×2 网格呈现。**不用 isCubeMap 纹理**——DX12 TEXTURECUBE SRV
+    // 无逐面选择能力、Vulkan view type 只随 texture dimension（NVRHI 不按子资源
+    // 调 view type），逐面采样必须 2D 纹理；真 TextureCube 采样链（天空盒消费）
+    // 另立项。两数组**必须进 shutdown 清单**（VK 退出 139 铁律）。
+    std::array<nvrhi::TextureHandle, 6>    compareCubeTex_ {};
+    std::array<nvrhi::BindingSetHandle, 6> compareCubeSets_ {};
+    bool                         compareIsCube_ = false;   // ktx2 faceCount=6
     bool                         compareFailed_ = false;     // 懒建失败只报一次
+    // M-TOOL0 修复（2026-11-27）：device 惰性化后（normal 模式首帧才建），
+    // load 段 createTexture 会撞 device not ready → 纹理创建也懒建：load 只
+    // 存 CPU 侧 desc（格式/尺寸/像素/rowPitch），首帧 drawCompareImage 里建。
+    bool                         compareTexPendingCreate_ = false;
+    nvrhi::Format                compareFormat_ = nvrhi::Format::RGBA8_UNORM;
     bool                         comparePendingUpload_ = false; // 建纹无 cmd list → 帧内
                                                             //  writeTexture+setTextureState
                                                             //  同列表（0x87d 第一坑同款纪律）
     std::vector<std::uint8_t>    comparePixels_;             // CPU 侧像素（首帧上传后清）
     std::uint32_t                compareW_ = 0, compareH_ = 0;
+    std::size_t                  compareRowPitch_ = 0;       // M-RG1：RGBA8=w*4 / BC7=ceil(w/4)*16
 
     // ---- M10.1：probe 探针追踪（Q12-1/Q12-2/Q12-3 拍板 UE 口径）----
     // 每探针每八面体 texel 1 条方向射线（8×8 core + 1 texel border = 10×10 存储
@@ -2069,6 +2222,28 @@ private:
     nvrhi::BufferHandle          ssrComposeCB_;          // volatile 16B（compose dims b5）
     bool                         ssrFailed_ = false;     // 懒建失败只报一次，后续帧跳过
     bool                         ssrLogged_ = false;     // SSR 首跑日志锚
+
+    // ---- M-ASG2：GTAO 本体资源（懒建，详见 scene.cpp ensureGtaoTargets）----
+    // gtaoNormal_ = matResolve MRT2 输出（R16G16B16A16F：RG 八面体法线+rough/metal，
+    // 每帧清零——全零 = 「无法线」标记，ECS forward 叠画像素走深度 3-tap 回退）；
+    // gtaoDepth_ = t0Depth_ 瞬态 CopySource 拷贝（D32，ECS 叠画后 = 全场景深度）；
+    // gtaoAoA_/gtaoAoB_ = 半分辨率 R32F ping-pong（typed UAV load 核心保证格式）；
+    // gtaoFb_ = matResolve MRT2 fb（hdrSceneColor_ + gtaoNormal_，无深度——
+    // matResolve 无深度态既有口径，M-RD-RENDER 勘误）。
+    nvrhi::TextureHandle         gtaoNormal_;
+    nvrhi::TextureHandle         gtaoDepth_;
+    nvrhi::TextureHandle         gtaoAoA_, gtaoAoB_;
+    nvrhi::FramebufferHandle     gtaoFb_;
+    nvrhi::TextureHandle         gtaoFbHdr_;    // fb 依赖登记（hdr 句柄换新 → fb 重建）
+    std::uint32_t                gtaoW_ = 0, gtaoH_ = 0;         // 懒建判据（视口尺寸）
+    nvrhi::ShaderHandle          psMatResolveGtao_;              // MRT2 变体入口（initVisbuf 加载）
+    nvrhi::GraphicsPipelineHandle matResolveGtaoPSO_;            // 按 gtao fb info（双 color）锁定
+    nvrhi::ShaderHandle          csGtao_, csGtaoDenoise_, csGtaoCompose_;
+    nvrhi::BindingLayoutHandle   gtaoLayout_, gtaoDenoiseLayout_, gtaoComposeLayout_;
+    nvrhi::ComputePipelineHandle gtaoPSO_, gtaoDenoisePSO_, gtaoComposePSO_;
+    nvrhi::BindingSetHandle      gtaoSet_, gtaoDenoiseSet_, gtaoComposeSet_;
+    nvrhi::BufferHandle          gtaoCB_;               // volatile 224B（GtaoConstants b0；view 槽位保留不消费）
+    bool                         gtaoFailed_ = false;   // 懒建失败只报一次
 };
 
 } // namespace nl::renderer::detail

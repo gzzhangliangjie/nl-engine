@@ -51,12 +51,18 @@ void printUsage() {
         "usage:\n"
         "  nanite-tools stat <model>                 summary (.glb/.gltf 或 .nmesh)\n"
         "  nanite-tools cluster <model> [-v] [-o out.nmesh]   meshlet build + save\n"
+        "  nanite-tools merge <a.nmesh> <b.nmesh> ... -o <out.nmesh>\n"
+        "                        merge independent nmeshes into one multi-submesh (NSUB)\n"
+        "                        nmesh for single-pass visbuf render (split-bake chain)\n"
         "  nanite-tools selftest cluster|nmesh|group|qem|loop  deterministic unit tests\n"
         "  nanite-tools simplify <model.nmesh> [-v] [-r 0.5] [--obj prefix]\n"
         "                        group QEM + boundary lock; --obj dumps before/after OBJ + locked pts\n"
-        "  nanite-tools lod <model.nmesh> [-o prefix] [--max-levels 8] [-v]\n"
+        "  nanite-tools lod <model.nmesh> [-o prefix] [--max-levels 8] [-v] [--fresh]\n"
         "                        group/simplify/recluster loop; writes <prefix>.lodN.nmesh\n"
         "                        (v2 + DAG lineage; lod0 gains v3 fallback tail from top level)\n"
+        "                        M-LOD-RESUME: each layer flushed immediately; a rolling\n"
+        "                        <prefix>.resume.nmesh checkpoints next-layer geometry.\n"
+        "                        Re-run auto-resumes from checkpoint; --fresh forces restart.\n"
         "  nanite-tools check-orient <ref.nmesh> <target.nmesh>...\n"
         "                        orientation audit vs ref normals; exit 1 if any face inward\n"
         "  nanite-tools dag <prefix> [--export out.json]\n"
@@ -76,6 +82,7 @@ void printNMeshStats(const nl::core::NMeshData& nm);
 
 // stat：<path> 的顶点 / 三角 / 子网格汇总 + 每子网格明细 + 世界空间包围盒。
 // M1.2 起：也直接吃 .nmesh（簇统计 + 误差直方图）。
+
 int cmdStat(int argc, char** argv) {
     if (argc < 1) {
         std::fprintf(stderr, "stat: missing <model.gltf|.glb|.nmesh>\n");
@@ -1094,6 +1101,45 @@ int cmdSimplify(int argc, char** argv) {
     return bad == 0 ? 0 : 1;
 }
 
+// ---- M-LOD-RESUME 2026-11-23：逐层落盘 + 断点续跑辅助 ----
+// 产物：正式层 <prefix>.lodN.nmesh（version 2，最终 lod0 加 fallback 尾段变 v3），
+// 每层算完立即落盘 = 中间结果全程可见；另写一个滚动检查点 <prefix>.resume.nmesh
+// 存"下一层几何"（含 v2 meta 的 level/maxError，DAG 血缘未填——续跑首轮重算填齐）。
+// 中断后重跑自动发现 resume.nmesh → 从其 meta.level 续算，不重复已落盘层。
+namespace {
+
+std::string lodLayerPath(const std::string& prefix, std::uint32_t level) {
+    return prefix + ".lod" + std::to_string(level) + ".nmesh";
+}
+
+std::string lodResumePath(const std::string& prefix) {
+    return prefix + ".resume.nmesh";
+}
+
+// 仅 stat 不 load（避免反复读几百 MB）：找最高连续完整层。
+std::uint32_t scanHighestLodLayer(const std::string& prefix, bool& hasAny) {
+    hasAny = false;
+    std::uint32_t n = 0;
+    for (; n < 64; ++n) {
+        std::error_code ec;
+        if (!std::filesystem::exists(lodLayerPath(prefix, n), ec) || ec) break;
+        hasAny = true;
+    }
+    return hasAny ? n - 1 : 0u;
+}
+
+// 收敛层判据：dagGroups 全 genCount=0（terminal group，无下一层）。
+bool lodLayerIsTerminal(const nl::core::NMeshData& m) {
+    return m.lodMeta.present && m.lodMeta.dagPresent &&
+           !m.lodMeta.dagGroups.empty() &&
+           std::all_of(m.lodMeta.dagGroups.begin(), m.lodMeta.dagGroups.end(),
+                       [](const nl::core::NMeshLodMeta::DagGroup& dg) {
+                           return dg.genCount == 0;
+                       });
+}
+
+} // namespace
+
 // ---- M2.2：逐层 LOD 循环（聚组→组内 QEM 简化→重切→分层落盘）----
 int cmdLod(int argc, char** argv) {
     if (argc < 1) {
@@ -1104,10 +1150,12 @@ int cmdLod(int argc, char** argv) {
     std::string outPrefix;
     nl::core::LodOptions opt;
     bool verbose = false;
+    bool forceFresh = false;       // --fresh：忽略已有产物/检查点，强制从头重算
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a.empty()) continue;  // 展示台 select 空选项展开成空 arg
         if (a == "-v") verbose = true;
+        else if (a == "--fresh") forceFresh = true;
         else if (a == "-o" || a == "--out") {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "lod: -o needs a path prefix\n");
@@ -1144,28 +1192,155 @@ int cmdLod(int argc, char** argv) {
         outPrefix = p + ".lod";
     }
 
+    const auto parent = std::filesystem::path(outPrefix).parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(parent, ec);
+    }
+
     std::string error;
     nl::core::NMeshData nm;
-    if (!nl::core::loadNMesh(path, nm, error)) {
+    std::uint32_t startLevel = 0;
+    bool resumed = false;
+
+    // ---- M-LOD-RESUME：断点发现 ----
+    // 规则：有 .resume.nmesh → 从它的 meta.level 精确续算（优先）；
+    //       无 resume 但有完整层 → 看最高层是否 terminal：
+    //         terminal = 已跑完，直接重建 fallback 收尾；
+    //         非 terminal = 老产物（旧版无逐层落盘）→ 强制从头。
+    //       --fresh 跳过以上全部。
+    const std::string resumePath = lodResumePath(outPrefix);
+    if (!forceFresh) {
+        bool hasLayers = false;
+        const std::uint32_t highest = scanHighestLodLayer(outPrefix, hasLayers);
+        std::error_code ec;
+        if (std::filesystem::exists(resumePath, ec) && !ec) {
+            if (!nl::core::loadNMesh(resumePath.c_str(), nm, error)) {
+                std::fprintf(stderr, "lod: resume checkpoint corrupt (%s): %s\n",
+                             resumePath.c_str(), error.c_str());
+                return 1;
+            }
+            if (!nm.lodMeta.present || nm.lodMeta.level == 0) {
+                std::fprintf(stderr, "lod: resume checkpoint has no valid level\n");
+                return 1;
+            }
+            startLevel = nm.lodMeta.level;
+            resumed = true;
+            std::fprintf(stderr,
+                         "lod: RESUME from .resume.nmesh level=%u (existing L0..L%u kept)\n",
+                         startLevel, startLevel - 1);
+        } else if (hasLayers) {
+            nl::core::NMeshData top;
+            if (nl::core::loadNMesh(lodLayerPath(outPrefix, highest).c_str(), top, error) &&
+                lodLayerIsTerminal(top)) {
+                // 已完整：拼出 h.levels 供 fallback 重建，不重算任何层。
+                bool allLoaded = true;
+                nl::core::LodHierarchy done;
+                for (std::uint32_t l = 0; l <= highest; ++l) {
+                    nl::core::NMeshData layer;
+                    if (!nl::core::loadNMesh(lodLayerPath(outPrefix, l).c_str(), layer, error)) {
+                        allLoaded = false;
+                        break;
+                    }
+                    nl::core::LodLevel lv;
+                    lv.level = l;
+                    lv.mesh = std::move(layer);
+                    lv.triangles = lv.mesh.vertices.empty() ? 0u
+                                   : std::uint32_t(lv.mesh.triangles.size() / 3);
+                    lv.clusters = std::uint32_t(lv.mesh.meshlets.size());
+                    lv.groups = std::uint32_t(lv.mesh.lodMeta.dagGroups.size());
+                    lv.maxError = lv.mesh.lodMeta.maxError;
+                    done.levels.push_back(std::move(lv));
+                }
+                if (allLoaded && !done.levels.empty()) {
+                    nl::core::FallbackMesh fb;
+                    if (!nl::core::buildFallbackMesh(done.levels.back().mesh, fb, error)) {
+                        std::fprintf(stderr, "lod: fallback: %s\n", error.c_str());
+                        return 1;
+                    }
+                    nl::core::NMeshData& l0 = done.levels.front().mesh;
+                    l0.fallbackPresent = true;
+                    l0.fallbackSourceLevel = fb.sourceLevel;
+                    l0.fallbackMaxError = fb.maxError;
+                    l0.fallbackVertices = std::move(fb.vertices);
+                    l0.fallbackIndices = std::move(fb.indices);
+                    if (!nl::core::saveNMesh(lodLayerPath(outPrefix, 0).c_str(), l0, error)) {
+                        std::fprintf(stderr, "lod: %s\n", error.c_str());
+                        return 1;
+                    }
+                    std::printf("lod: ALREADY COMPLETE (L0..L%u terminal); "
+                                "fallback rebuilt, no layers recomputed.\n", highest);
+                    return 0;
+                }
+                std::fprintf(stderr, "lod: complete-chain reload failed (%s), forcing fresh\n",
+                             error.c_str());
+            }
+            // 非 terminal 老产物：从头重算，避免版本混杂。
+            std::fprintf(stderr,
+                         "lod: existing layers L0..L%u are non-terminal legacy "
+                         "(no resume checkpoint); recomputing from L0.\n", highest);
+        }
+    }
+
+    if (!resumed && !nl::core::loadNMesh(path, nm, error)) {
         std::fprintf(stderr, "lod: %s\n", error.c_str());
         return 1;
     }
+    opt.startLevel = startLevel;
+
+    // ---- M-LOD-RESUME：逐层落盘回调 ----
+    // completed = 本层完整网格（写正式 .lodN.nmesh，= 中间结果）；
+    // next = 下一层几何（写滚动 .resume.nmesh，供中断续跑），收敛层为 nullptr。
+    bool writeFailed = false;
+    std::string writeError;
+    std::uint32_t levelsWritten = 0;
+    const double writeT0 = wallClockSeconds();
+    opt.onLevel = [&](std::uint32_t level, const nl::core::NMeshData& completed,
+                      const nl::core::NMeshData* next) {
+        const std::string file = lodLayerPath(outPrefix, level);
+        if (!nl::core::saveNMesh(file.c_str(), completed, writeError)) {
+            writeFailed = true;
+            return;
+        }
+        ++levelsWritten;
+        std::fprintf(stderr, "lod:   [layer] L%-2u saved (%llu bytes, %.1fs)\n", level,
+                     (unsigned long long)std::filesystem::file_size(file),
+                     wallClockSeconds() - writeT0);
+        if (next) {
+            if (!nl::core::saveNMesh(resumePath.c_str(), *next, writeError)) {
+                writeFailed = true;
+                return;
+            }
+        } else {
+            // 收敛层：清掉检查点，标记整链完成。
+            std::error_code ec;
+            std::filesystem::remove(resumePath, ec);
+        }
+    };
+
     const double lodT0 = wallClockSeconds();
     nl::core::LodHierarchy h;
     if (!nl::core::buildLodHierarchy(nm, h, error, opt)) {
         std::fprintf(stderr, "lod: %s\n", error.c_str());
         return 1;
     }
+    if (writeFailed) {
+        std::fprintf(stderr, "lod: layer write failed: %s\n", writeError.c_str());
+        return 1;
+    }
     const double lodSecs = wallClockSeconds() - lodT0;
 
     std::printf("file        : %s\n", path);
     std::printf("out prefix  : %s\n", outPrefix.c_str());
+    std::printf("mode        : %s (startLevel=%u)\n", resumed ? "RESUME" : "FRESH", startLevel);
     std::printf("qem ratio   : %.0f%% (per-group hard target)  maxLevels %u  minTris %u\n",
                 double(opt.ratio) * 100.0, opt.maxLevels, opt.minTriangles);
     std::printf("jobs        : parallel per-group qem/recluster (threads=%u, %.3fs)\n",
                 opt.threads == 0 ? std::thread::hardware_concurrency() : opt.threads,
                 lodSecs);
-    std::printf("levels      : %zu (L0..L%zu)\n", h.levels.size(), h.levels.size() - 1);
+    std::printf("levels      : %zu (L%u..L%u), layers written this run %u\n",
+                h.levels.size(), startLevel,
+                startLevel + static_cast<std::uint32_t>(h.levels.size()) - 1, levelsWritten);
     for (const auto& lv : h.levels) {
         std::printf("  L%-2u clusters=%-5u tris=%-7u groups=%-4u locked=%-6u "
                     "collapses=%-6u maxErr=%.4f (parent, world)\n",
@@ -1174,8 +1349,8 @@ int cmdLod(int argc, char** argv) {
     }
 
     // ---- M3.1：fallback = 链顶层拼成普通 indexed mesh，写进 lod0 尾段 ----
-    // 输入文件不动（展示台实跑 -o build/... 不会碰入仓资产）；S8 读
-    // <model>.lod0.nmesh 的 fallback，不追 DAG。
+    // 续跑时 h.levels.front() 是 L(startLevel)；fallback 目标是 lod0 文件，
+    // 需单独 load → 加尾段 → 写回（不动其它已落盘层）。
     nl::core::FallbackMesh fb;
     if (!nl::core::buildFallbackMesh(h.levels.back().mesh, fb, error)) {
         std::fprintf(stderr, "lod: fallback: %s\n", error.c_str());
@@ -1186,31 +1361,27 @@ int cmdLod(int argc, char** argv) {
     const std::uint32_t fbLevel = fb.sourceLevel;
     const float fbMaxError = fb.maxError;
     {
-        nl::core::NMeshData& lod0 = h.levels.front().mesh;
-        lod0.fallbackPresent = true;
-        lod0.fallbackSourceLevel = fb.sourceLevel;
-        lod0.fallbackMaxError = fb.maxError;
-        lod0.fallbackVertices = std::move(fb.vertices);
-        lod0.fallbackIndices = std::move(fb.indices);
-    }
-
-    const auto parent = std::filesystem::path(outPrefix).parent_path();
-    if (!parent.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(parent, ec);
-    }
-    std::uint32_t written = 0;
-    for (const auto& lv : h.levels) {
-        const std::string file = outPrefix + ".lod" + std::to_string(lv.level) + ".nmesh";
-        if (!nl::core::saveNMesh(file.c_str(), lv.mesh, error)) {
-            std::fprintf(stderr, "lod: %s\n", error.c_str());
+        nl::core::NMeshData l0;
+        const std::string l0path = lodLayerPath(outPrefix, 0);
+        if (!nl::core::loadNMesh(l0path.c_str(), l0, error)) {
+            std::fprintf(stderr, "lod: fallback load L0: %s\n", error.c_str());
             return 1;
         }
-        ++written;
-        if (verbose) std::printf("  wrote     : %s\n", file.c_str());
+        l0.fallbackPresent = true;
+        l0.fallbackSourceLevel = fb.sourceLevel;
+        l0.fallbackMaxError = fb.maxError;
+        l0.fallbackVertices = std::move(fb.vertices);
+        l0.fallbackIndices = std::move(fb.indices);
+        if (!nl::core::saveNMesh(l0path.c_str(), l0, error)) {
+            std::fprintf(stderr, "lod: fallback save L0: %s\n", error.c_str());
+            return 1;
+        }
     }
-    std::printf("lod files   : %u written (%s.lod0.nmesh [v3+fallback] .. %s.lod%zu.nmesh [v2])\n",
-                written, outPrefix.c_str(), outPrefix.c_str(), h.levels.size() - 1);
+
+    std::printf("lod files   : L%u..L%u present (v3+fallback L0, v2 others); "
+                "%u written this run\n",
+                startLevel, startLevel + static_cast<std::uint32_t>(h.levels.size()) - 1,
+                levelsWritten);
     std::printf("fallback    : %zu tris %zu verts (from L%u, maxErr %.4f) -> %s.lod0.nmesh tail\n",
                 fbTris, fbVerts, fbLevel, double(fbMaxError), outPrefix.c_str());
     return 0;
@@ -2554,6 +2725,52 @@ int selftestLoop() {
                         deterministic = false;
                 }
             check(deterministic, "deterministic (rerun identical)");
+
+            // M-LOD-RESUME 验收：从第 K 层续跑，后续层必须与一次算完逐字段一致。
+            // 模拟真实中断恢复路径：第 K 层完整网格落盘→读回→startLevel=K 续算。
+            {
+                const std::uint32_t K = std::uint32_t(h.levels.size() / 2);
+                const char* ckpt = "lod-selftest-resume.tmp.nmesh";
+                bool ok = nl::core::saveNMesh(ckpt, h.levels[K].mesh, reason);
+                nl::core::NMeshData resumedInput;
+                if (ok) ok = nl::core::loadNMesh(ckpt, resumedInput, reason);
+                nl::core::LodOptions ropt = opt;
+                ropt.startLevel = K;
+                std::uint32_t cbCount = 0;
+                bool cbOk = true;
+                ropt.onLevel = [&](std::uint32_t lv, const nl::core::NMeshData&,
+                                   const nl::core::NMeshData*) {
+                    // 本 selftest 走「完整副本入口」(输入 = L(K) 完整网格, startLevel=K)：
+                    // core 循环首轮 level=K 会重报并覆写本层（内容确定性一致，无害）。
+                    // 真实 cmdLod 走「半成品检查点入口」(输入 = L(K+1) 几何,
+                    // startLevel=K+1)，首轮即 level=K+1，不重报。两种入口都合法。
+                    if (lv < K) cbOk = false;
+                    ++cbCount;
+                };
+                nl::core::LodHierarchy rh;
+                if (ok) ok = nl::core::buildLodHierarchy(resumedInput, rh, reason, ropt);
+                bool resumeOk = ok && cbOk && rh.levels.size() == h.levels.size() - K;
+                if (resumeOk)
+                    for (std::size_t j = 0; j < rh.levels.size(); ++j) {
+                        const auto& a = h.levels[K + j];
+                        const auto& b = rh.levels[j];
+                        if (b.level != a.level || b.triangles != a.triangles ||
+                            b.clusters != a.clusters || b.lockedPoints != a.lockedPoints ||
+                            b.collapses != a.collapses ||
+                            a.mesh.name != b.mesh.name ||   // name 不得跨续跑累加后缀
+                            a.mesh.lodMeta.lockedPositions != b.mesh.lodMeta.lockedPositions ||
+                            a.mesh.lodMeta.clusterGroup != b.mesh.lodMeta.clusterGroup ||
+                            a.mesh.lodMeta.dagGroups.size() != b.mesh.lodMeta.dagGroups.size() ||
+                            std::abs(a.maxError - b.maxError) > 1e-6f)
+                            resumeOk = false;
+                    }
+                check(resumeOk, "resume from L[K] == full run (byte-equivalent fields)", reason);
+                // buildLodHierarchy 从 K 层起每层（含收敛层）都触发一次回调，
+                // 故回调次数 == 生成层数 == h.levels.size()-K。
+                check(cbCount == int(h.levels.size() - K),
+                      "onLevel fires once per generated layer (top terminal included)");
+                std::remove(ckpt);
+            }
 
             // version 2 落盘读回 + version 1 向后兼容
             const char* tmp2 = "lod-selftest-v2.tmp.nmesh";
@@ -4078,7 +4295,7 @@ int selftestWeather() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int runMain(int argc, char** argv) {
     nl::crash::install();   // M-CRASH0：进程级崩溃捕获（第一行，幂等）
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--crash-test") == 0) nl::crash::trigger_test_crash();
@@ -4086,6 +4303,12 @@ int main(int argc, char** argv) {
     if (argc < 2) { printUsage(); return 1; }
     const std::string cmd = argv[1];
     if (cmd == "stat") return cmdStat(argc - 2, argv + 2);
+    if (cmd == "merge") {
+        std::fprintf(stderr,
+            "merge: removed (2026-11-23 user decision: no intermediate merge; "
+            "renderer registers chains natively via NaniteAssetDesc)\n");
+        return 2;
+    }
     if (cmd == "cluster") return cmdCluster(argc - 2, argv + 2);
     if (cmd == "selftest") {
         if (argc >= 3 && std::string(argv[2]) == "cluster") return selftestCluster();
@@ -4111,4 +4334,15 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "unknown subcommand: %s\n", cmd.c_str());
     printUsage();
     return 1;
+}
+
+// M-ASG2 收口闸排障（2026-11-24）：ThreadPool 路径（cluster 多子网格 / lod）
+// 偶发 exit=0 但 stdout 全丢（实测对照：串行单子网格 0/20 空、池路径 cluster
+// 5/20、lod 18/20、无池 dag 0/20）。exit 期 flush 被跳过 → main 收尾显式
+// fflush 兜底，不动任何命令逻辑。
+int main(int argc, char** argv) {
+    const int rc = runMain(argc, argv);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    return rc;
 }

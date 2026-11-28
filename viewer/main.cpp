@@ -3,6 +3,7 @@
 #define NOMINMAX           // min/max 宏会撕碎本文件既有 std::max 调用（2469 等处）
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "json.hpp"                // M-TOOL1：NFX1 doc ↔ msgpack Value 桥（nl_core PUBLIC tinygltf 链）
 #include "nl/core/assert.hpp"
 #include "nl/core/camera.hpp"
 #include "nl/core/console.hpp"
@@ -10,7 +11,11 @@
 #include "nl/core/lod_error.hpp"
 #include "nl/core/log.hpp"
 #include "nl/core/paths.hpp"  // 发版打包：路径双层解析（B1 拍板 2026-11-15）
+#include "nl/core/file_dialog.hpp"  // M-ABS0：原生文件/文件夹对话框（NFDe）
+#include "nl/core/gamepad.hpp"      // M-ABS1：手柄震动（XInput 槽位寻址）
 #include "nl/core/modes.hpp"
+#include "nl/core/ktx2.hpp"  // M-RG1：KTX2 只读解析自检
+#include "nl/core/hotwatch.hpp"  // M-EFF1：资产热重载监听自检
 #include "nl/core/profiler.hpp"    // M-TR0：NL_PROFILE_* 薄封装（OFF 空转）
 #include "nl/core/weather.hpp"     // M-WEA1：天气链（evaluateWeather 纯函数消费）
 #include "nl/core/profiler_memory.hpp"  // M-TR1 K2：进程内存查询（始终可用）
@@ -313,6 +318,12 @@ struct Options {
     float toonSoft = 0.0f;       // toon 全做：色阶软过渡半宽 e（--toon-soft <e>，0 = 硬阶梯保形）
     // M-ASG0：toon 三小项 + 阴影硬件 PCF（全部旗标门控，缺省 = tag toon 旧行为）
     std::string toonRampFile;    // --toon-ramp <path>（raw N×RGBA8；空 = 缺省复刻）
+    bool gtao = false;           // M-ASG2：--gtao（nanite deferred 链 GTAO；缺省关零扰动）
+    float gtaoRadius = 2.0f;     // M-ASG2：--gtao-radius（AO 世界半径，米；
+                                 //  2600m 航拍需 30~100 级，2m 投影 <1px 会 NaN 条纹）
+    std::string sceneNanite;     // --scene-nanite <nmesh1,glb1;nmesh2,glb2;...>
+                                 //（场景模式显式 nanite pulling 链，gz-drive 三链接线同款；
+                                 //  空 = 既有 forward ECS 路径，bytes 保形）
     float toonTint[3] = {1.0f, 1.0f, 1.0f};   // --toon-tint r,g,b（暗部偏色；白 = 恒等）
     float toonTintStrength = 0.0f;               // --toon-tint 第 4 段（0 = 恒等）
     float outlineColor[3] = {0.05f, 0.05f, 0.05f}; // --outline-color（缺省 = 旧写死近黑）
@@ -340,6 +351,10 @@ struct Options {
     bool probeGather = false; // M10.2：--probe-gather（probe-viz gather 态，Q13-3；
                               // 默认关保 M10.1 probe-viz 点色行为与 s10-probe 基线保形）
     std::string comparePath;  // M10.3：--compare <png>（Q14-2 右半参考图同屏贴片）
+    std::string ktx2Path;     // M-RG1：--ktx2 <file>（BC7 原生上传，右半屏同类贴片）
+    bool meshRaster  = false; // M-MS0：--mesh-raster（mesh shader 硬件光栅分支，缺省关）
+    bool rectLight   = false; // M-LTC0：--rect-light（ECS 场景追加测试矩形面光，缺省关）
+    int  pathtraceSpp = 0;    // M-PTR0：--pathtrace <spp>（路径追踪参考图总样本数，0=关）
     bool skyBg       = false; // M10.3：--sky-bg（Q14-4 背景 = 解析天穹，probe 链生效）
     bool cacheVizRadiance = false; // M11.1：--cache-viz-radiance（viz 亮度=出射辐照度）
     bool ssr = false;              // M-WAT0（water 轨）：--ssr（pulling 模式 SSR 反射，
@@ -388,6 +403,7 @@ struct Options {
     std::string pickAt;        // M-I4：--pick-at <px,py>（确定性注入拾取，首帧执行；不依赖真实鼠标）
     std::string dropSim;       // M-I5：--drop-sim <path>（模拟文件拖拽，首帧注入同一消费队列）
     bool rmluiDemo  = false;  // M-UI0：--rmlui-demo（RmlUi UI 层，默认关 = 零扰动）
+    bool hotReload  = false;  // M-EFF1：--hot-reload（资产热重载监听，默认关 = 零监听零扰动）
     bool spriteDemo = false;  // M-SP1：--sprite-demo（世界空间 2D 精灵 demo，默认关 = 零扰动）
     // M-UI0 验收：无头合成点击（A 类旗标缺省关）。--rmlui-click <frame>,<x>,<y>
     // = 第 frame 帧在 (x,y) 按下、frame+1 释放——走 RmlUi 完整 ProcessMouseButton
@@ -545,6 +561,18 @@ static void maybeTriggerRenderDocCapture(std::uint64_t frameOneBased, int wantFr
 
 Options parseArgs(int argc, char** argv) {
     Options o;
+    // M-RG1：--ktx2 独立预扫（主梯子 + 输入预扫环均已贴 MSVC C1061 嵌套上限，
+    // 新旗标用单独循环取参，不碰任何既有 else-if 链）。
+    // M-EFF1：--hot-reload 同款独立预扫（两次实测并入链内即爆 C1061(1136)）。
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--ktx2") == 0 && i + 1 < argc) o.ktx2Path = argv[++i];
+        if (std::strcmp(argv[i], "--hot-reload") == 0) o.hotReload = true;  // M-EFF1（默认关）
+        if (std::strcmp(argv[i], "--mesh-raster") == 0) o.meshRaster = true;   // M-MS0
+        if (std::strcmp(argv[i], "--rect-light") == 0) o.rectLight = true;     // M-LTC0
+        // M-PTR0：--pathtrace <spp>（>=1；隐含 --mode reference，见 parseArgs 尾）
+        if (std::strcmp(argv[i], "--pathtrace") == 0 && i + 1 < argc)
+            o.pathtraceSpp = std::max(1, std::atoi(argv[++i]));
+    }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
     // 主梯子保持 master 原样不动）。
@@ -592,6 +620,23 @@ Options parseArgs(int argc, char** argv) {
             o.toonRampFile = argv[++i];
             if (o.toonRampFile.empty()) {
                 std::cerr << "invalid --toon-ramp: empty path\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--gtao") {                                          // M-ASG2：GTAO（nanite deferred 链，缺省关）
+            o.gtao = true;
+        }
+        else if (a == "--gtao-radius" && i + 1 < argc) {                    // M-ASG2：AO 世界半径（米）
+            o.gtaoRadius = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.gtaoRadius > 0.0f) || !std::isfinite(o.gtaoRadius)) {
+                std::cerr << "invalid --gtao-radius: expect positive number\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--scene-nanite" && i + 1 < argc) {                  // M-ASG2：场景模式显式 nanite pulling 链
+            o.sceneNanite = argv[++i];
+            if (o.sceneNanite.empty()) {
+                std::cerr << "invalid --scene-nanite: empty spec\n";
                 std::exit(1);
             }
         }
@@ -1124,6 +1169,17 @@ Options parseArgs(int argc, char** argv) {
     }
     // 截图模式默认小窗口：两后端 PNG 逐像素对照，跑得快、文件小。
     if (o.screenshot && !o.sizeSet) { o.width = 640; o.height = 360; }
+    // M-PTR0：--pathtrace <spp> 隐含 --mode reference；spp 总量换算帧数
+    //（64 spp/frame = samplesPerFrame_ 设计常量，scene.hpp 同源注释）。
+    // 显式 --frames 优先（可跑更多帧继续收敛）；否则按 spp 换算。
+    if (o.pathtraceSpp > 0) {
+        // 注意：main 流程会用 --mode 文本重新 parseViewMode 覆写 o.mode（7826 行），
+        // 所以这里必须覆写 modeText 而非只改 o.mode——否则覆写被洗掉（M-PTR0 实测坑）。
+        o.mode     = nl::core::ViewMode::Reference;
+        o.modeText = "reference";
+        if (!o.framesExplicit)
+            o.frames = (o.pathtraceSpp + 63) / 64;
+    }
     if (o.frames < 1) o.frames = 1;
     if (!o.hudSet) o.hudEnabled = !o.screenshot;
     // M-N3 补充：未显式 --nav-model 时沿用 --model（M-N2 零回归）。
@@ -1162,6 +1218,10 @@ int runSelfTest() {
     check(nl::core::cameraSelfTest(), "orbit camera matrices, zoom clamps, reset");
     check(nl::core::lodErrorSelfTest(), "M5.0 screen-error projection, hand-computed cases");
     check(nl::core::modeSelfTest(), "view mode dispatcher (normal + cluster + lod + dag-top)");
+    check(nl::core::ktx2::selfTest(),
+          "M-RG1 KTX2: BC7 header + level index + negative cases");
+    check(nl::core::hotwatch::Watcher::selfTest(),
+          "M-EFF1 hotwatch: register/poll/debounce/remove lifecycle");
 
     const auto st = nl::renderer::status();
     std::cout << "  backend: " << st.backend << " (configured, no vendor SDK)\n"
@@ -1178,6 +1238,8 @@ int runSelfTest() {
     check(fp.shading == 0 && !fp.wireframe,
           "M0.8 debug shading / wireframe POD defaults (= M0.7 behavior)");
     check(nl::renderer::hudSelfTest(), "HUD POD + projection arithmetic");
+    check(nl::renderer::renderGraphSelfTest(),
+          "M-RG0 render graph: hazards + stable topo + cycle rejection");
     std::string shaderReport;
     check(nl::renderer::shaderArtifactsSelfTest(shaderReport),
           "Slang single-source -> SPIR-V + DXIL (all registered entries)");
@@ -1288,10 +1350,70 @@ static bool applyLightCvars(nl::renderer::FrameParams& fp) {
     return true;
 }
 
-std::function<void()> registerViewerConsole(nl::viewer::ViewerCamera* camera, bool* hudEnabled) {
+std::function<void()> registerViewerConsole(nl::viewer::ViewerCamera* camera, bool* hudEnabled,
+                                           void* parentWindow = nullptr) {
     using namespace nl::core::console;
     Console& c = Console::get();
     c.installBuiltins();
+
+    // ---- M-ABS0：原生文件/文件夹对话框（真模态窗，只做手动验收，不进截图基线）----
+    // 用法：dialog.open [ext,ext] / dialog.save [默认文件名] / dialog.folder
+    // 路径全程 UTF-8（NFDe U8 变体），中文路径/中文标题直接可用；取消不算错误。
+    auto dialogOutcome = [](const char* name, const std::optional<std::string>& path) {
+        if (path) return CommandResult{true, std::string(name) + " -> " + *path};
+        const char* err = nl::core::fileDialogLastError();
+        return err ? CommandResult{false, std::string(name) + " failed: " + err}
+                   : CommandResult{false, std::string(name) + ": cancelled"};
+    };
+    c.registerCommand("dialog.open",
+        "M-ABS0：原生打开对话框；可选扩展名过滤（逗号分隔，如 glb,gltf；缺省=全部）",
+        [parentWindow, dialogOutcome](const std::vector<std::string>& args) {
+            nl::core::FileDialogFilter filter{"选中文件", args.empty() ? "*" : args[0].c_str()};
+            nl::core::FileDialogOptions opts;
+            opts.title        = "打开文件";
+            opts.filters      = &filter;
+            opts.filterCount  = 1;
+            opts.parentWindow = parentWindow;
+            return dialogOutcome("dialog.open", nl::core::openFileDialog(opts));
+        });
+    c.registerCommand("dialog.save", "M-ABS0：原生保存对话框；可选默认文件名",
+        [parentWindow, dialogOutcome](const std::vector<std::string>& args) {
+            nl::core::FileDialogFilter filter{"选中文件", "*"};
+            nl::core::FileDialogOptions opts;
+            opts.title        = "保存文件";
+            opts.filters      = &filter;
+            opts.filterCount  = 1;
+            opts.defaultName  = args.empty() ? nullptr : args[0].c_str();
+            opts.parentWindow = parentWindow;
+            return dialogOutcome("dialog.save", nl::core::saveFileDialog(opts));
+        });
+    c.registerCommand("dialog.folder", "M-ABS0：原生选择文件夹对话框",
+        [parentWindow, dialogOutcome](const std::vector<std::string>&) {
+            nl::core::FileDialogOptions opts;
+            opts.title        = "选择文件夹";
+            opts.parentWindow = parentWindow;
+            return dialogOutcome("dialog.folder", nl::core::pickFolderDialog(opts));
+        });
+
+    // ---- M-ABS1：手柄震动（XInput）。槽位寻址 0..3（GLFW jid ≠ XInput 槽位，见 gamepad.hpp）----
+    c.registerCommand("pad.rumble", "M-ABS1：手柄震动 pad.rumble <low 0..1> <high 0..1> [slot 0..3]",
+        [](const std::vector<std::string>& args) {
+            if (args.size() < 2) return CommandResult{false, "usage: pad.rumble <low 0..1> <high 0..1> [slot]"};
+            const float lo = static_cast<float>(std::strtod(args[0].c_str(), nullptr));
+            const float hi = static_cast<float>(std::strtod(args[1].c_str(), nullptr));
+            const int   slot = args.size() >= 3 ? static_cast<int>(std::strtol(args[2].c_str(), nullptr, 10)) : 0;
+            const bool ok = nl::core::gamepad::setRumble(slot, lo, hi);
+            return CommandResult{ok,
+                std::string("pad.rumble slot=") + std::to_string(slot) + " low=" + std::to_string(lo) +
+                " high=" + std::to_string(hi) + (ok ? "" : "  (no pad in slot / call failed)")};
+        });
+    c.registerCommand("pad.stop", "M-ABS1：停止震动（全槽位，或指定 slot）",
+        [](const std::vector<std::string>& args) {
+            if (args.empty()) { nl::core::gamepad::stopAllRumble(); return CommandResult{true, "pad.stop -> all slots"}; }
+            const int slot = static_cast<int>(std::strtol(args[0].c_str(), nullptr, 10));
+            nl::core::gamepad::stopRumble(slot);
+            return CommandResult{true, "pad.stop -> slot " + std::to_string(slot)};
+        });
 
     // cvar 初值取当前实际状态（相机可能被 --dist/--fov 类 CLI 预置过，别写死 45/4.2）
     CVar* const fov  = &c.registerFloat("cam.fov", camera->fovYDegrees(), "vertical fov in degrees (20..120)");
@@ -2920,6 +3042,127 @@ struct EditorEmbed {
             return nl::editor::RpcValue(std::move(m));
         });
     }
+
+    // ---- M-TOOL1：粒子调参 RPC（编辑器 Particle Tuner 面板通路）。----
+    // normal/scene 两模式都 bind（只依赖 editRenderer，不依赖 World）；在
+    // renderer 创建后由调用方显式 bindParticles(renderer.get())。
+    // NFX1 JSON（nlohmann）↔ msgpack Value 递归桥：RPC 载荷结构化，编辑器
+    // 直接吃 Value 无需 JSON 库；序列化/校验单一真源在 Particles::paramsNfxJson
+    // /setParamsNfxJson（编辑器与文件加载同一校验面）。
+    void bindParticles(nl::renderer::Renderer* renderer) {
+        editRenderer = renderer;
+        if (!renderer) return;
+        auto j2v = [](const nlohmann::json& j, auto&& self) -> nl::editor::RpcValue {
+            if (j.is_null()) return nl::editor::RpcValue();
+            if (j.is_boolean()) return nl::editor::RpcValue(j.get<bool>());
+            if (j.is_number_integer()) return nl::editor::RpcValue((std::int64_t)j.get<std::int64_t>());
+            if (j.is_number()) return nl::editor::RpcValue(j.get<double>());
+            if (j.is_string()) return nl::editor::RpcValue(j.get<std::string>());
+            if (j.is_array()) {
+                nl::editor::msgpack::Array a;
+                for (const auto& el : j) a.push_back(self(el, self));
+                return nl::editor::RpcValue(std::move(a));
+            }
+            nl::editor::msgpack::Map m;
+            for (auto it = j.begin(); it != j.end(); ++it) m[it.key()] = self(it.value(), self);
+            return nl::editor::RpcValue(std::move(m));
+        };
+        auto v2j = [](const nl::editor::RpcValue& v, auto&& self) -> nlohmann::json {
+            if (v.isNil()) return nullptr;
+            if (v.isBool()) return v.asBool();
+            if (v.isInt()) return v.asInt();
+            if (v.isDouble()) return v.asDouble();
+            if (v.isStr()) return v.asStr();
+            if (v.isArray()) {
+                nlohmann::json j = nlohmann::json::array();
+                for (const auto& el : v.asArray()) j.push_back(self(el, self));
+                return j;
+            }
+            nlohmann::json j = nlohmann::json::object();
+            for (const auto& kv : v.asMap()) j[kv.first] = self(kv.second, self);
+            return j;
+        };
+
+        // getState → {active, name, alive, nfx:{NFX1 doc}}
+        bridge.registerHandler("particles.getState",
+                               [this, j2v](const nl::editor::RpcValue&) -> nl::editor::RpcResult {
+            if (!editRenderer)
+                return nl::editor::RpcError{100, "particles.getState: no renderer"};
+            std::string json;
+            if (!editRenderer->particlesGetStateJson(json))
+                return nl::editor::RpcError{102, "particles.getState: serialize failed"};
+            nl::editor::msgpack::Map m;
+            try {
+                const nlohmann::json j = nlohmann::json::parse(json);
+                m["active"] = j.value("active", (std::int64_t)0);
+                m["name"]   = j.value("name", "");
+                m["alive"]  = j.value("alive", (std::int64_t)0);
+                if (j.contains("nfx")) m["nfx"] = j2v(j["nfx"], j2v);
+            } catch (const std::exception& e) {
+                return nl::editor::RpcError{102, std::string("particles.getState: ") + e.what()};
+            }
+            return nl::editor::RpcValue(std::move(m));
+        });
+
+        // setParams {nfx: NFX1 doc} → 即时生效（模拟状态归零重启，同 loadNfx 口径）
+        bridge.registerHandler("particles.setParams",
+                               [this, v2j](const nl::editor::RpcValue& p) -> nl::editor::RpcResult {
+            if (!editRenderer)
+                return nl::editor::RpcError{100, "particles.setParams: no renderer"};
+            if (!p.isMap())
+                return nl::editor::RpcError{101, "particles.setParams: params must be a map"};
+            auto it = p.asMap().find("nfx");
+            if (it == p.asMap().end() || !it->second.isMap())
+                return nl::editor::RpcError{101, "particles.setParams: missing map field 'nfx' (NFX1 doc)"};
+            try {
+                const std::string text = v2j(it->second, v2j).dump();
+                if (!editRenderer->particlesSetParamsJson(text.c_str()))
+                    return nl::editor::RpcError{102, editRenderer->lastError()};
+            } catch (const std::exception& e) {
+                return nl::editor::RpcError{102, std::string("particles.setParams: ") + e.what()};
+            }
+            nl::editor::msgpack::Map m;
+            m["ok"] = std::int64_t(1);
+            return nl::editor::RpcValue(std::move(m));
+        });
+
+        // saveNfx {path} → 当前参数序列化写盘
+        bridge.registerHandler("particles.saveNfx",
+                               [this](const nl::editor::RpcValue& p) -> nl::editor::RpcResult {
+            if (!editRenderer)
+                return nl::editor::RpcError{100, "particles.saveNfx: no renderer"};
+            if (!p.isMap())
+                return nl::editor::RpcError{101, "particles.saveNfx: params must be a map"};
+            auto it = p.asMap().find("path");
+            if (it == p.asMap().end() || !it->second.isStr() || it->second.asStr().empty())
+                return nl::editor::RpcError{101, "particles.saveNfx: missing string field 'path'"};
+            if (!editRenderer->particlesSaveNfx(it->second.asStr().c_str()))
+                return nl::editor::RpcError{102, "particles.saveNfx: " + editRenderer->lastError()};
+            nl::editor::msgpack::Map m;
+            m["ok"] = std::int64_t(1);
+            m["path"] = it->second.asStr();
+            return nl::editor::RpcValue(std::move(m));
+        });
+
+        // loadNfx {path} → 加载 .nfx（编辑器 Load 按钮；同 --nfx 旗标语义）
+        bridge.registerHandler("particles.loadNfx",
+                               [this](const nl::editor::RpcValue& p) -> nl::editor::RpcResult {
+            if (!editRenderer)
+                return nl::editor::RpcError{100, "particles.loadNfx: no renderer"};
+            if (!p.isMap())
+                return nl::editor::RpcError{101, "particles.loadNfx: params must be a map"};
+            auto it = p.asMap().find("path");
+            if (it == p.asMap().end() || !it->second.isStr() || it->second.asStr().empty())
+                return nl::editor::RpcError{101, "particles.loadNfx: missing string field 'path'"};
+            // 注意：loadParticlesNfx 走 Renderer::loadParticlesNfx（lastError 通道）。
+            if (!editRenderer->loadParticlesNfx(it->second.asStr().c_str()))
+                return nl::editor::RpcError{102, "particles.loadNfx: " + editRenderer->lastError()};
+            nl::editor::msgpack::Map m;
+            m["ok"] = std::int64_t(1);
+            m["path"] = it->second.asStr();
+            return nl::editor::RpcValue(std::move(m));
+        });
+    }
 };
 
 // ---- P8 M-SC10：属性面板同步（runScene/runNormal 共用；prop_panel.hpp 口径）----
@@ -3127,6 +3370,11 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
     }
+    // M-EFF1：--hot-reload（默认关）。监听 shader 字节码 + scene json（若有值）。
+    if (o.hotReload) renderer->enableHotReload(o.scenePath.c_str());
+    if (o.hotReload && !o.ktx2Path.empty()) {
+        renderer->addHotWatchTexture(o.ktx2Path.c_str());   // M-EFF1.2：参考图热更
+    }
 
     // M-ASG1 §1：--prim-mode idx:mode 逐 prim 着色模式覆盖（模型加载后一次下发；
     // 下标 = prim 批次序，未列出的 prim 跟随全局 --shading）。
@@ -3144,6 +3392,11 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     // M10.3（Q14-2）：--compare <png> 右半参考图。失败只告警不断言——画面保持全 live。
     if (!o.comparePath.empty() && !renderer->loadCompareImage(o.comparePath.c_str())) {
         nl::core::log::errorCh("viewer", "compare load failed: ", renderer->lastError());
+    }
+    // M-RG1：--ktx2 <file>（GPU 原生 BC7 上传）。失败只告警不断言。加载次序
+    // 在 --compare 之后 → 两者同传时 KTX2 覆盖 compare 贴片（同一 compareTex_）。
+    if (!o.ktx2Path.empty() && !renderer->loadKtx2Image(o.ktx2Path.c_str())) {
+        nl::core::log::errorCh("viewer", "ktx2 load failed: ", renderer->lastError());
     }
 
     // M-PT1：--nfx <path> 加载 .nfx v1（成功后模拟走 nfx 参数面；失败退 legacy 喷泉）。
@@ -3849,8 +4102,27 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     float camDist = o.distance;
     if (o.mode == nl::core::ViewMode::Skin && !o.distSet) {
         camDist = std::max(camDist, renderer->info().skinRadius * 2.4f);
+    } else if (o.mode == nl::core::ViewMode::Normal && !o.distSet) {
+        // M-REF0 挂账回收：glb assetSphere 自适应取景（Scene::init 填球心/半径，
+        // 后端 create 时拷进 info）。与 runScene/skin 同 2.4 系数；max() 兜底：
+        // 小球资产（Suzanne r≈1.3 → 3.1 < 4.2）维持既有缺省取景。仅 Normal 模式
+        // 生效——cluster/dag/rt 等 .nmesh 模式的 assetSphere 口径未拍板，显式
+        // --dist 用例（现网全部 glb 基线卡）逐位零漂。
+        const float* sph = renderer->info().assetSphere;
+        if (sph[3] > 0.0f) camDist = std::max(camDist, sph[3] * 2.4f);
     }
     camera.setOrbit(o.yawDeg, o.pitchDeg, camDist);
+    // M-REF0 挂账回收：轨道 pivot 落 asset 球心 XZ（模型不在原点时盯原点永远
+    // 取不到景，ToyCar 类资产即此坑）。仅 Normal 无 --dist 无 --pivot 时生效，
+    // 球心在原点附近（|x|,|z| ≤ 1e-4）不触发——缺省行为逐位兼容。
+    if (o.mode == nl::core::ViewMode::Normal && !o.distSet && !o.pivotSet) {
+        const float* sph = renderer->info().assetSphere;
+        if (sph[3] > 0.0f &&
+            (std::fabs(sph[0]) > 1e-4f || std::fabs(sph[2]) > 1e-4f)) {
+            camera.setPivot(sph[0], sph[2]);
+            nl::core::log::infoCh("viewer", "orbit pivot(auto): ", sph[0], ", ", sph[2]);
+        }
+    }
     // M-NG1 跟进：--pivot x,z（nmesh 局部空间）把轨道中心挪到建成区。
     if (o.pivotSet) {
         camera.setPivot(o.pivotX, o.pivotZ);
@@ -4077,10 +4349,12 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             }
         });
     }
-    const auto syncCameraToCVar = registerViewerConsole(&camera, &hudEnabled);
+    const auto syncCameraToCVar = registerViewerConsole(&camera, &hudEnabled, window.nativeHandle());
     edEmbed.bindCamera(&camera);   // M-E3：相机 RPC handler（normal 模式）
     edEmbed.bindScene(nullptr);           // M-E4d：model 模式（无实例表，getState 返回 mode=model）
     edEmbed.bindMaterials(o.modelFile.c_str());   // M-E5：材质查询（model 模式 .nmesh NSUB 表）
+    // M-TOOL1：粒子调参 RPC（编辑器 Particle Tuner 面板；renderer 已建，late-bind editRenderer）
+    edEmbed.bindParticles(renderer.get());
     // M-D3: drive CVars + gates. Registered BEFORE --console-exec so
     // "vehicle.throttleScale 0.5" / "vehicle.debug true" work at startup.
     bool driveHudOn = o.driveHud;
@@ -4151,6 +4425,12 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         NL_PROFILE_ZONE("viewer.frame");   // M-TR0：整帧 zone
         window.pollEvents();
         edEmbed.pump();   // M-E2：编辑器 RPC 泵（未连接时空操作）
+        // M-EFF1：资产热重载轮询（--hot-reload 默认关 = 空操作）。
+        if (o.hotReload) {
+            renderer->hotReloadTick(
+                std::chrono::duration<double, std::milli>(
+                    clock::now().time_since_epoch()).count());
+        }
         syncCameraToCVar();   // M-C2：相机实际值回写 cam.fov/cam.dist（滚轮 zoom / reset 后不陈旧）
         // M-C1：` 边沿切换控制台；ESC 开着控制台时先收控制台，再退出
         if (window.keyPressed(nl::core::Key::Grave)) {
@@ -4530,6 +4810,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.outlineColor[1] = o.outlineColor[1];
         fp.outlineColor[2] = o.outlineColor[2];
         fp.shadowHw = o.shadowHw;
+        fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
+        fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
+        fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
         fp.bloomThreshold = static_cast<float>(o.bloomThreshold);
@@ -4620,6 +4903,10 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.sceneSkyBg = probeSkyBgLocal;
         std::memcpy(fp.probeLevels, probeLevels, sizeof(probeLevels));
         fp.referenceGI = (o.mode == nl::core::ViewMode::ReferenceGI);  // Q14-1
+        // M-PTR0：--pathtrace <spp> → 路径追踪参考实现（mode 已在参数处理期强制
+        // Reference；spp 总量在预扫期换算成 frames = ceil(spp/64)，64 =
+        // samplesPerFrame_ 设计常量，scene.hpp 同源注释）。
+        fp.pathTrace = (o.pathtraceSpp > 0);
         // S11 M11.0：cache-viz（probe 链基建复用；gather/dots 关，伪彩即最终画面）。
         fp.cacheViz = (o.mode == nl::core::ViewMode::CacheViz);
         fp.cacheVizRadiance = o.cacheVizRadiance;   // M11.1：viz 亮度模式
@@ -5209,6 +5496,12 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             break;
         }
         renderer->drainMessages();
+        // M-ABS2/4：IME 统一开关——RmlUi 输入框聚焦 或 console 输入行激活才开，
+        // 其余帧一律关（反引号等热键不被中文输入法抢走）。逐帧幂等调用。
+        if (o.rmluiDemo || (hudEnabled && hud.wantCaptureKeyboard))
+            window.setImeEnabled(rmlFrame.imeActive || (hudEnabled && hud.wantCaptureKeyboard));
+        else
+            window.setImeEnabled(false);
         if (hud.propPanel) propPanelState = hud.propPanelState;   // M-SC10：编辑拷回
         NL_PROFILE_FRAME();   // M-TR0：present 完成处，对齐 RenderDoc 帧边界
         // M-PT0：稳态机械证据——最终帧的活粒子数（固定步长下 = 帧号的纯函数；
@@ -5339,7 +5632,8 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             else
                 jsonPath += ".json";
             nlohmann::json side;
-            side["mode"] = fp.referenceGI ? "reference-gi" : "reference";
+            side["mode"] = fp.pathTrace ? "pathtrace"
+                                        : (fp.referenceGI ? "reference-gi" : "reference");
             side["model"] = o.modelFile;
             side["size"] = {static_cast<int>(o.width), static_cast<int>(o.height)};
             side["yaw"] = camera.yawDegrees();
@@ -6097,13 +6391,51 @@ int runScene(const Options& o) {
         static_cast<std::uint32_t>(nativeSize.width),
         static_cast<std::uint32_t>(nativeSize.height)
     };
+    // M-ASG2 步①：--scene-nanite "nmesh1,glb1;nmesh2,glb2;..." → 场景模式显式
+    // nanite pulling 链（gz-drive 三链接线同款，renderer.hpp NaniteAssetDesc 约定：
+    // 各链材质槽求和 ≤ kMaxVisMaterials(8)，首链 nmesh 名须过白名单）。
+    // 缺省空 = 既有 forward ECS 路径，bytes 保形。
+    // ⚠️ Desc 持 const char*——先建 string 保活容器再取 c_str()（substr 临时串
+    // 与 vector 重分配的 SSO 搬移都会悬垂）。
+    std::vector<std::string> sceneChainStrs;
+    std::vector<nl::renderer::NaniteAssetDesc> sceneChains;
+    if (!o.sceneNanite.empty()) {
+        size_t pos = 0;
+        while (pos < o.sceneNanite.size()) {
+            const size_t segEnd = o.sceneNanite.find(';', pos);
+            const std::string seg = (segEnd == std::string::npos)
+                ? o.sceneNanite.substr(pos)
+                : o.sceneNanite.substr(pos, segEnd - pos);
+            const size_t comma = seg.find(',');
+            if (comma == std::string::npos || comma == 0 || comma + 1 >= seg.size()) {
+                nl::core::log::errorCh("viewer",
+                    "invalid --scene-nanite segment (expect nmesh,glb): ", seg);
+                return 1;
+            }
+            sceneChainStrs.push_back(seg.substr(0, comma));
+            sceneChainStrs.push_back(seg.substr(comma + 1));
+            if (segEnd == std::string::npos) break;
+            pos = segEnd + 1;
+        }
+        for (size_t k = 0; k + 1 < sceneChainStrs.size(); k += 2)
+            sceneChains.push_back({sceneChainStrs[k].c_str(),
+                                   sceneChainStrs[k + 1].c_str()});
+        if (sceneChains.empty()) {
+            nl::core::log::errorCh("viewer", "--scene-nanite: no chain parsed");
+            return 1;
+        }
+        nl::core::log::infoCh("viewer", "scene nanite chains: ", sceneChains.size());
+    }
     auto renderer = nl::renderer::Renderer::create(window.nativeHandle(), extent, o.debug,
-                                                   /*modelFile=*/nullptr,
+                                                   /*modelFile=*/sceneChains.empty()
+                                                       ? nullptr
+                                                       : sceneChains.front().nmeshFile,
                                                    /*cluster=*/false, /*cullMode=*/false,
                                                    /*frustumCull=*/false, /*dagMode=*/false,
                                                    /*skinMode=*/false, /*hizMode=*/false,
                                                    /*sceneMode=*/true, /*visbufMode=*/false,
-                                                   /*pullingMode=*/false, /*rtMode=*/false,
+                                                   /*pullingMode=*/!sceneChains.empty(),
+                                                   /*rtMode=*/false,
                                                    /*shadowMode=*/false, /*referenceMode=*/false,
                                                    /*probeMode=*/false, /*clusterBlas=*/false,
                                                    /*waterEnable=*/false, /*restirMode=*/false,
@@ -6112,10 +6444,21 @@ int runScene(const Options& o) {
                                                    // M-ASG1 §0：ramp 文件透传（--toon-ramp，
                                                    // shadeToonScene 场景链 t8 消费；缺省空 =
                                                    // 旧三段复刻纹理，逐字节保形）。
-                                                   o.toonRampFile.c_str());
+                                                   o.toonRampFile.c_str(),
+                                                   // M-ASG2 步①：多链 nanite pulling
+                                                   //（sceneMode+pulling 组合；空 = 不走，
+                                                   // 既有 ECS forward 基线零扰动）。
+                                                   sceneChains.empty() ? nullptr
+                                                                       : sceneChains.data(),
+                                                   static_cast<std::uint32_t>(sceneChains.size()));
     if (!renderer->valid()) {
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
+    }
+    // M-EFF1：--hot-reload（默认关）。监听 shader 字节码 + 当前场景文件。
+    if (o.hotReload) renderer->enableHotReload(scenePath.c_str());
+    if (o.hotReload && !o.ktx2Path.empty()) {
+        renderer->addHotWatchTexture(o.ktx2Path.c_str());   // M-EFF1.2：参考图热更
     }
     const std::string sceneName =
         std::filesystem::path(scenePath).filename().string();
@@ -6132,6 +6475,23 @@ int runScene(const Options& o) {
         lights.push_back(key);
         lightIds.push_back(nl::scene::kInvalidEntity);   // M-E9：key 非实体灯
         nl::core::log::infoCh("viewer", "preview: built-in key light injected (light.* cvar driven)");
+    }
+    // M-LTC0：--rect-light 测试矩形面光（type=2）——追加到灯集尾（不覆盖场景灯）。
+    // 缺省口径：原点上方 4m、2×2 面、朝下（right×up = -Y 被照侧）、暖白 8 强度。
+    // 仅 shadeScenePBR 消费（toon 场景忽略）；updateEcsLights 每帧重打包会经
+    // updateLights 同步 b3 快照（scene.cpp packRectLightCB）。
+    if (o.rectLight) {
+        nl::renderer::SceneLightDesc rect{};
+        rect.type = 2;
+        rect.position[0] = 0.0f; rect.position[1] = 4.0f; rect.position[2] = 0.0f;
+        rect.color[0] = 1.0f; rect.color[1] = 0.95f; rect.color[2] = 0.85f;
+        rect.intensity = 8.0f;
+        rect.rectRight[0] = 1.0f; rect.rectRight[1] = 0.0f; rect.rectRight[2] = 0.0f;
+        rect.rectUp[0] = 0.0f; rect.rectUp[1] = 0.0f; rect.rectUp[2] = 1.0f;
+        rect.rectHalfW = 2.0f; rect.rectHalfH = 2.0f;
+        lights.push_back(rect);
+        lightIds.push_back(nl::scene::kInvalidEntity);
+        nl::core::log::infoCh("viewer", "--rect-light: test rect light injected (type=2)");
     }
     // 机器出口（run.bat findstr 断言）：对象数 / 灯数（含点光计数）/ ambient 一行。
     std::uint32_t pointLights = 0;
@@ -6277,6 +6637,20 @@ int runScene(const Options& o) {
             lights.push_back(key);
             lightIds.push_back(nl::scene::kInvalidEntity);
         }
+        // M-LTC0：rebuild 路径同步 --rect-light 注入（语义同初始收集段尾，
+        // 否则编辑 RPC 触发灯集重建会静默丢测试面光）。
+        if (o.rectLight) {
+            nl::renderer::SceneLightDesc rect{};
+            rect.type = 2;
+            rect.position[0] = 0.0f; rect.position[1] = 4.0f; rect.position[2] = 0.0f;
+            rect.color[0] = 1.0f; rect.color[1] = 0.95f; rect.color[2] = 0.85f;
+            rect.intensity = 8.0f;
+            rect.rectRight[0] = 1.0f; rect.rectRight[1] = 0.0f; rect.rectRight[2] = 0.0f;
+            rect.rectUp[0] = 0.0f; rect.rectUp[1] = 0.0f; rect.rectUp[2] = 1.0f;
+            rect.rectHalfW = 2.0f; rect.rectHalfH = 2.0f;
+            lights.push_back(rect);
+            lightIds.push_back(nl::scene::kInvalidEntity);
+        }
     };
     rebuildLightsFromWorld();   // M-E9：初建灯集（实体序与初始收集一致，幂等）
     // M-E9：灯实体签名从 World 现算（lightIds 只在 rebuild 更新，不能当签名源）。
@@ -6360,6 +6734,76 @@ int runScene(const Options& o) {
         return true;
     };
 
+    // ---- M-EFF1.3：场景 json 热重载（Scene 事件帧边界消费，主循环调 consumeHotSceneReload）----
+    // World::deserialise 内部 = 结构校验 + 清空重建：version/nextID 校验失败发生在
+    // 清空**之前**（保旧）；语法错误在解析 doc 时拦截（保旧）。已知限制：语义错
+    // 中途失败 = 半新（可接受——改坏 json 本就是要修的状态，log 显式报错）。
+    // traffic-city 场景不重建（路网/交通系统重挂不在本轮范围，提示重启）。
+    // 灯/模型重收集 + loadEcsScene（M-SC7 可重入）+ interp 重置走 rebuild* 现成通道。
+    auto reloadWorldFromJson = [&]() -> bool {
+        if (trafficCity) {
+            nl::core::log::warnCh("viewer",
+                                 "hot reload: traffic-city scene change needs restart (not supported)");
+            return false;
+        }
+        std::ifstream f(scenePath, std::ios::binary);
+        if (!f) {
+            nl::core::log::errorCh("viewer", "hot reload: cannot open ", scenePath);
+            return false;
+        }
+        nlohmann::json doc;
+        try {
+            f >> doc;
+        } catch (const nlohmann::json::exception& ex) {
+            nl::core::log::errorCh("viewer", "hot reload: malformed json (kept old scene): ",
+                                 ex.what());
+            return false;
+        }
+        std::string derr;
+        bool ok = false;
+        try {
+            ok = world.deserialise(doc, derr);
+        } catch (const std::exception& ex) {
+            nl::core::log::errorCh("viewer", "hot reload: deserialise threw: ", ex.what());
+            return false;
+        }
+        if (!ok) {
+            nl::core::log::errorCh("viewer", "hot reload: deserialise rejected: ", derr);
+            return false;
+        }
+        if (doc.contains("ambient") && doc["ambient"].is_number())
+            ambient = doc["ambient"].get<float>();
+        // --preview-model 覆写重跑（与初始段同口径；失败不终止热更，仅报错）。
+        if (!o.previewModel.empty()) {
+            const std::string want = o.previewModel;
+            auto ent = world.findEntityByName("preview-model");
+            if (!ent) {
+                nl::core::log::errorCh("viewer",
+                                     "hot reload: --preview-model entity missing");
+            } else {
+                auto* model = world.getComponent<nl::scene::ModelComponent>(ent->id);
+                if (!model) {
+                    nl::core::log::errorCh("viewer",
+                                         "hot reload: preview-model has no Model component");
+                } else if (want.size() < 5 ||
+                           want.compare(want.size() - 4, 4, ".glb") != 0) {
+                    nl::core::log::errorCh("viewer", "hot reload: preview-model '",
+                                         want.c_str(), "' rejected by whitelist (.glb)");
+                } else {
+                    model->meshFile = want;
+                }
+            }
+        }
+        // demo 系统重注册（deserialise 清空 systems_；SpinSystem/ReadCountSystem
+        // 为函数局部类，同作用域可见）。
+        if (ticking && !trafficCity) {
+            world.registerSystem(std::make_unique<SpinSystem>(world));
+            world.registerSystem(std::make_unique<ReadCountSystem>(world));
+        }
+        rebuildLightsFromWorld();
+        return rebuildSceneObjects();
+    };
+
 
     const bool hudOn = o.hudEnabled || o.profilingHud || o.propPanelOn;   // M-TR0 + M-SC10 additive
     // 相机：用 assetSphere 自动取景（未显式 --dist 时；skin 模式 skinRadius 同款
@@ -6395,6 +6839,7 @@ int runScene(const Options& o) {
     // M-E9/M-E10：场景编辑通道（编辑 RPC + 泛化描述表；灯缓冲/ambient/renderer
     // 指针供 setProp 灯同步与集合重建联动）。
     edEmbed.bindSceneEdit(&world, &lights, &lightIds, &ambient, o.preview, renderer.get());
+    edEmbed.bindParticles(renderer.get());   // M-TOOL1：粒子调参 RPC（与 scene edit 同 renderer）
 
     // M-E8：sceneChanged 指纹——每渲染帧对 World 全集算 FNV1a（id/name/parent/
     // Model 参数/Light 参数），变化才 notify editor.sceneChanged（编辑器置 dirty
@@ -6455,7 +6900,7 @@ int runScene(const Options& o) {
     nl::audio::registerAudioConsole(sceneConsole);
     // P8 M-CAM b-segment：相机 cvars（cam.mode/cam.smooth.*/cam.shake.*/cam.chase.*/cam.free.*）
     bool viewerHudEnabled = o.hudEnabled;
-    registerViewerConsole(&camera, &viewerHudEnabled);
+    registerViewerConsole(&camera, &viewerHudEnabled, window.nativeHandle());
     // M-S3：AudioWorld（realtime；设备不可用降级 offline——位置读回同步不依赖设备，
     // 截图自动化无扬声器也能跑）。声源绑定实体（按名），每个逻辑帧同步位置。
     nl::audio::AudioConfig audioCfg{};
@@ -6709,6 +7154,16 @@ int runScene(const Options& o) {
         NL_PROFILE_ZONE("viewer.frame");   // M-TR0：整帧 zone
         window.pollEvents();
         edEmbed.pump();   // M-E2：编辑器 RPC 泵（未连接时空操作）
+        // M-EFF1：资产热重载轮询（--hot-reload 默认关 = 空操作）。
+        if (o.hotReload) {
+            renderer->hotReloadTick(
+                std::chrono::duration<double, std::milli>(
+                    clock::now().time_since_epoch()).count());
+        }
+        // M-EFF1.3：场景 json 热重载消费（帧边界；失败保旧，log 显式报错）。
+        if (renderer->consumeHotSceneReload()) {
+            (void)reloadWorldFromJson();
+        }
         if (window.keyPressed(nl::core::Key::F10)) {   // M-I3：指针锁定切换（Esc=退出约定让位，§7.3 留痕）
             const bool nowCap = !window.mouseCaptured();
             window.setMouseCaptured(nowCap);
@@ -7203,6 +7658,9 @@ int runScene(const Options& o) {
         fp.outlineColor[0] = o.outlineColor[0];
         fp.outlineColor[1] = o.outlineColor[1];
         fp.outlineColor[2] = o.outlineColor[2];
+        fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
+        fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
+        fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
         camera.eyePosition(eye3);
@@ -7319,6 +7777,12 @@ int runScene(const Options& o) {
             break;
         }
         renderer->drainMessages();
+        // M-ABS2/4：IME 统一开关——RmlUi 输入框聚焦 或 console 输入行激活才开，
+        // 其余帧一律关（反引号等热键不被中文输入法抢走）。逐帧幂等调用。
+        if (o.rmluiDemo || (viewerHudEnabled && hud.wantCaptureKeyboard))
+            window.setImeEnabled(rmlFrame.imeActive || (viewerHudEnabled && hud.wantCaptureKeyboard));
+        else
+            window.setImeEnabled(false);
         if (hud.propPanel) propPanelState = hud.propPanelState;   // M-SC10：编辑拷回
         NL_PROFILE_FRAME();   // M-TR0：present 完成处，对齐 RenderDoc 帧边界
         if (capturePath) {
@@ -7491,6 +7955,8 @@ void printUsage() {
               << "  viewer.exe                         textured Suzanne + ImGui HUD; drag=orbit, wheel=zoom\n"
               << "                                     C=culling, V=wireframe, N=shading, R=reset, SPACE=clear, F12=PNG, ESC=quit\n"
               << "  viewer.exe --selftest              headless checks\n"
+              << "  viewer.exe --hot-reload            M-EFF1: asset hot-reload watching (shader bytecode +\n"
+              << "                                     scene json; default off = zero watching)\n"
               << "  viewer.exe --editor-bridge         connect external editor at 127.0.0.1:29110;\n"
               << "                                     window gets embedded via SetParent (M-E2);\n"
               << "                                     no editor running -> standalone (graceful)\n"
@@ -7548,6 +8014,13 @@ void printUsage() {
               << "  viewer.exe --tod <hour>            M-ASG1: time-of-day lighting ([0,24); drives sun dir/\n"
               << "                                     color/intensity/ambient/fog/sky from curve)\n"
               << "  viewer.exe --tod-curve <json>      M-ASG1: TOD curve file (default = built-in day cycle)\n"
+              << "  viewer.exe --scene-nanite <spec>   M-ASG2: scene-mode nanite pulling chains\n"
+              << "                                     (spec = \"nmesh1,glb1;nmesh2,glb2;...\",\n"
+              << "                                      material slots sum <= 8; empty = forward ECS)\n"
+              << "  viewer.exe --gtao                  M-ASG2: GTAO on the nanite deferred chain\n"
+              << "                                     (half-res horizon AO; requires --scene-nanite)\n"
+              << "  viewer.exe --gtao-radius <m>       M-ASG2: AO world radius in meters (default 2.0;\n"
+              << "                                      aerial views need 30~100)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"
@@ -7639,6 +8112,10 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--crash-test") == 0) nl::crash::trigger_test_crash();
     }
     Options o = parseArgs(argc, argv);
+    // M-PTR0：路径追踪模式播报（sink 已就绪；锚给机器断言用）。
+    if (o.pathtraceSpp > 0)
+        nl::core::log::infoCh("viewer", "--pathtrace: total spp=", o.pathtraceSpp,
+                            " (frames=", o.frames, " x 64 spp/frame, mode=reference)");
     initRenderDocCapture();   // M-TR2：拾取 RenderDoc in-app API（无 RenderDoc 时 no-op）
     if (o.selftest) return runSelfTest();
     if (o.help) { printUsage(); return 0; }

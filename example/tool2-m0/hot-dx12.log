@@ -1,0 +1,11 @@
+[drv] [nl:info|scene] hot reload: rt.pstonemap -> 1 PSO invalidated #13
+[drv] [nl:info|scene] hot reload: rt.vsrtpresent -> 9 PSO invalidated #34
+[viewer] [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value. #64
+[viewer] [nl:debug|renderer] D3D12 info queue messages: 1 #65
+[viewer] [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value. #65
+[viewer] [nl:debug|renderer] D3D12 info queue messages: 1 #66
+[viewer] [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value. #66
+[viewer] [nl:debug|renderer] D3D12 info queue messages: 1 #67
+[viewer] [nl:debug|renderer] D3D12: ID3D12CommandList::ClearRenderTargetView: The clear values do not match those passed to resource creation. The clear operation is typically slower as a result; but will still clear to the desired value. #67
+[viewer] [nl:debug|renderer] D3D12 info queue messages: 1 #68
+hot reload ledger E2E: 0 failures
