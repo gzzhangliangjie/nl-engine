@@ -550,6 +550,7 @@ private:
         // M8.1：TLAS 探针 readback（--tlas-probe 才有数据；同样开列表前消费）。
         scene_.pollTlasProbe(device_);
         scene_.pollPlaceReadback(device_);   // M14C1 诊断：place atlas 回读轮询
+        scene_.pollCacheEvidence(device_);   // M-GIV2a：缓存新链执行证据回读
         info_.visibleClusters = scene_.visibleClusters();
         info_.visibleTriangles = scene_.visibleTriangles();   // M5.2
         info_.hizMipCount = scene_.hizMipCount();             // M6.0：hiz 模式非零

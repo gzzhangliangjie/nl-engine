@@ -164,6 +164,10 @@ static const Artifact kArtifacts[] = {
     // S11 M11.1：cell 更新（update 需 SM6.6 RayQuery；blend 纯 buffer）×2 = 4。
     {"world_cache.cscacheupdate", true}, {"world_cache.cscacheupdate", false},
     {"world_cache.cscacheblend", true}, {"world_cache.cscacheblend", false},
+    // M-GIV2a：active-cell compact + DI/GI 入口分离（DI/GI 需 RayQuery）× 双目标 = 6。
+    {"world_cache.cscachecompact", true}, {"world_cache.cscachecompact", false},
+    {"world_cache.cscachesampledi", true}, {"world_cache.cscachesampledi", false},
+    {"world_cache.cscachesamplegi", true}, {"world_cache.cscachesamplegi", false},
     // S12 M12.0：filter_temporal.slang 单 compute 入口（Q12-A GI 分量独立时域累积）
     // × 双目标 = 2。
     {"filter_temporal.csfiltertemporal", true}, {"filter_temporal.csfiltertemporal", false},

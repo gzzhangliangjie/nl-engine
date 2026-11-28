@@ -32,6 +32,13 @@
 static const uint kCacheCapacity  = 1u << 18;   // 262144 槽（bevy 2^20 的 1/4，场景尺度小）
 static const uint kMaxProbeSteps  = 3;          // Q11-0：bevy 探测上限
 static const float kCellSize      = 0.5f;       // 计划缺省（S11-PLAN M11.0）
+// M-GIV2a 终止门阈值：√3·cellSize（bevy 终止门——射线未穿出当前 cell 对角，
+// 命中点缓存不可信，防 cell 跨遮挡漏光；GI-RESEARCH-NOTES §结论背书）。
+static const float kGateTMin      = 1.7320508f * kCellSize;   // ≈0.866
+// M-GIV2a blend 样本数上限（bevy world_cache_max_temporal_samples 同位）。
+static const float kBlendCapSamples = 64.0f;
+// 线性亮度（bevy tonemapping_luminance 同款系数）。
+float wcLum(float3 rgb) { return dot(rgb, float3(0.2126f, 0.7152f, 0.0722f)); }
 
 cbuffer CacheConstants : register(b0)
 {
@@ -73,6 +80,16 @@ RaytracingAccelerationStructure g_tlas : register(t7);    // update 的 shadow/G
 
 RWStructuredBuffer<float4> g_newRadianceW : register(u4); // update 写新样本（w=1 标记）
 RWStructuredBuffer<float4> g_radianceW    : register(u5); // blend 写收敛值（rgb=C, a=samples）
+// M-GIV2a（bevy luminance_deltas 同构）：自适应混合的亮度差历史（每槽 1 float）。
+// decay 清槽清零（旗标门控）；blend RMW（读旧 delta → 写递推值）。
+RWStructuredBuffer<float>  g_lumDeltaW    : register(u7);
+// M-GIV2a active-cell list（bevy world_cache_compact 结构）：compact 原子追加
+// 构建（append 序不影响语义——逐 cell 独立采样、读旧写新、输出确定性不变），
+// sampleDI/sampleGI 以「固定容量 dispatch + 读 count 早退」消费（不走 indirect）。
+StructuredBuffer<uint>     g_activeCountR : register(t8);  // [0] = 本帧活跃 cell 数
+StructuredBuffer<uint>     g_activeListR  : register(t9);  // 活跃槽号表
+RWStructuredBuffer<uint>   g_activeListW  : register(u8);
+RWStructuredBuffer<uint>   g_activeCountW : register(u9);  // [0] = 原子追加计数
 
 // viz set（u6：u0~u5 已被 fill/decay/update/blend 占用；同号不同入口在 DXIL
 // 无冲突，但 slang SPIR-V 全局 binding 校验 E39001 报 overlap——2026-11-27
@@ -177,6 +194,9 @@ void csCacheFill(uint3 dtid : SV_DispatchThreadID)
 }
 
 // ---- (2) 全表衰减：life-1，到 0 清 checksum 立即重用（bevy 同语义）----
+// M-GIV2a（g_updateCtl.z 旗标门控）：清槽同步清 lumDelta + radiance/samples
+// ——bevy decay_world_cache 清四字段；旧实现只清 checksum，槽重用时新 cell
+// 继承上一任残留 rad/samples（漏光/闪烁候选根因之一）。旗标关 = 旧字节零漂。
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void csCacheDecay(uint idx : SV_DispatchThreadID)
@@ -186,8 +206,37 @@ void csCacheDecay(uint idx : SV_DispatchThreadID)
     if (life > 0u) {
         life -= 1u;
         g_lifeW[idx] = life;
-        if (life == 0u) g_checksumsW[idx] = 0u;
+        if (life == 0u) {
+            g_checksumsW[idx] = 0u;
+            if (g_updateCtl.z > 0.5f) {
+                g_lumDeltaW[idx] = 0.0f;
+                g_radianceW[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+        }
     }
+}
+
+// ---- (2b) M-GIV2a active-cell list 构建（bevy compact 结构，原子追加版）----
+// 每帧 CPU 先把 count 清 0（4B writeBuffer），本入口把 checksum!=0 的槽号
+// 原子追加进 activeList。append 顺序跨实现不稳定，但逐 cell 采样读旧写新、
+// 互不交互 → 输出与顺序无关（确定性保持）。
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void csCacheCompact(uint idx : SV_DispatchThreadID)
+{
+    if (idx >= kCacheCapacity) return;
+    if (g_checksumsR[idx] == 0u) return;
+    uint slot;
+    InterlockedAdd(g_activeCountW[0], 1u, slot);
+    g_activeListW[slot] = idx;
+}
+
+// M-GIV2a 软目标（sampleDI/sampleGI 共用）：bevy target/count 口径的 per-cell
+// 门（rand < p，p 由 CPU 传——第一版保持 0.25 语义与旧路径一致；
+// target/activeCount 归一化列 GIV2b 候选，避免 CPU 侧 unknown activeCount）。
+bool wcSoftTarget(uint idx, uint frame)
+{
+    return wcPcg(idx ^ frame) * (1.0f / 4294967296.0f) < g_updateCtl.x;
 }
 
 // ---- (3) M11.1 cell 更新：DI shadow ray + cosine 邻居射线查缓存 ----
@@ -281,7 +330,121 @@ void csCacheUpdate(uint idx : SV_DispatchThreadID)
     g_newRadianceW[idx] = float4(eDir + eInd, 1.0f);   // w=1 = 本轮已选中标记
 }
 
-// ---- (4) M11.1 blend：线性时域混合，样本数 cap 64（自适应混合归 M11.3）----
+// ---- (3b) M-GIV2a DI/GI 入口分离（bevy sample_di/sample_gi 结构，旗标：
+//      g_updateCtl.z 开时 CPU 走 compact→DI→GI→blend 新链，本入口退役）----
+// sampleDI：对光源 shadow ray，写新样本 DI 分量（w=1 标记）。
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void csCacheSampleDI(uint ai : SV_DispatchThreadID)
+{
+    if (ai >= g_activeCountR[0]) return;
+    const uint idx = g_activeListR[ai];
+    if (!wcSoftTarget(idx, uint(g_params.w))) return;
+
+    const float3 cp = g_geoPosR[idx].xyz;
+    const float3 cn = g_geoNrmR[idx].xyz;
+    const float3 origin = cp + cn * g_updateCol.w;
+    float3 eDir = float3(0.0f, 0.0f, 0.0f);
+    const float ndl = dot(cn, g_updateLight.xyz);
+    if (ndl > 0.0f) {
+        RayDesc sray;
+        sray.Origin    = origin;
+        sray.Direction = g_updateLight.xyz;
+        sray.TMin      = 0.0f;
+        sray.TMax      = g_updateMat.w;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sq;
+        sq.TraceRayInline(g_tlas, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, sray);
+        sq.Proceed();
+        if (sq.CommittedStatus() == COMMITTED_NOTHING)
+            eDir = g_updateCol.rgb * g_updateLight.w * ndl;
+    }
+    g_newRadianceW[idx] = float4(eDir, 1.0f);          // DI 先落，GI 段 RMW 叠加
+}
+
+// sampleGI：cosine 邻居射线（Malley disk，与 csCacheUpdate GI 段同口径）+
+// M-GIV2a 两件新语义：查询点 jitter（bevy 切平面 ±0.5·cellSize）+
+// 终止门（命中 t ≤ √3·cellSize 不信缓存）。RMW 叠加进 DI 样本。
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void csCacheSampleGI(uint ai : SV_DispatchThreadID)
+{
+    if (ai >= g_activeCountR[0]) return;
+    const uint idx = g_activeListR[ai];
+    if (!wcSoftTarget(idx, uint(g_params.w))) return;
+
+    const float3 cp = g_geoPosR[idx].xyz;
+    const float3 cn = g_geoNrmR[idx].xyz;
+    const float3 origin = cp + cn * g_updateCol.w;
+
+    uint rs = wcPcg(idx) ^ uint(g_params.w);
+    const float u1 = wcRand(rs), u2 = wcRand(rs);
+    const float r = sqrt(u1), phi = 6.2831853f * u2;
+    const float3 t1 = normalize(abs(cn.y) < 0.9f
+                        ? cross(float3(0, 1, 0), cn) : cross(float3(1, 0, 0), cn));
+    const float3 t2 = cross(cn, t1);
+    const float3 d = normalize(t1 * (r * cos(phi)) + t2 * (r * sin(phi))
+                               + cn * sqrt(max(1.0f - u1, 0.0f)));
+
+    float3 eInd = float3(0.0f, 0.0f, 0.0f);
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = d;
+    ray.TMin      = 0.001f;
+    ray.TMax      = 1.0e4f;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(g_tlas, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, ray);
+    q.Proceed();
+    if (q.CommittedStatus() == COMMITTED_NOTHING) {
+        const float3 foggedSky = applyHeightFog(
+            skyGradientParams(d, g_cacheZenith.rgb, g_cacheHorizon.rgb),
+            origin.y, d, 1.0e4f, g_cacheFog.x, g_cacheFog.y,
+            g_cacheHorizon.rgb, 500.0f);
+        eInd = g_updateMat.rgb * foggedSky;
+    } else {
+        const float3 hitP = origin + d * q.CommittedRayT();
+        const float hitT = q.CommittedRayT();
+        const float3 hn = -d;
+        float3 hq = hitP + hn * g_updateCol.w;
+        // 查询点 jitter（bevy jitter_world_position_tangent_plane 同构）：
+        // 命中面朝向一阶估计 hn 的切平面 ±0.5·cellSize 均匀偏移，模糊格子感。
+        {
+            const float o1 = wcRand(rs) * 2.0f - 1.0f;
+            const float o2 = wcRand(rs) * 2.0f - 1.0f;
+            const float3 j1 = normalize(abs(hn.y) < 0.9f
+                                ? cross(float3(0, 1, 0), hn) : cross(float3(1, 0, 0), hn));
+            const float3 j2 = cross(hn, j1);
+            hq += (j1 * o1 + j2 * o2) * (kCellSize * 0.5f);
+        }
+        uint key, checksum;
+        wcMakeKey(hq, hn, key, checksum);
+        [loop]
+        for (uint i = 0u; i < kMaxProbeSteps; ++i) {
+            const uint existing = g_checksumsR[key];
+            if (existing == 0u) break;
+            if (existing == checksum) {
+                // 终止门：射线未穿出当前 cell 对角 → 命中点缓存不可信（门拒 = 0，
+                // 多帧收敛自然填充）。
+                if (hitT > kGateTMin)
+                    eInd = g_updateMat.rgb * g_radianceR[key].xyz;
+                break;
+            }
+            key = (key + 1u) & (kCacheCapacity - 1u);
+        }
+    }
+
+    // RMW：DI 已落 u4（w=1 标记），叠加 GI 分量。
+    const float4 di = g_newRadianceW[idx];
+    g_newRadianceW[idx] = float4(di.xyz + eInd, 1.0f);
+}
+
+// ---- (4) M11.1 blend：线性时域混合，样本数 cap 64 ----
+// M-GIV2a（g_updateCtl.z 旗标门控）：bevy blend_new_samples 自适应混合——
+//   sampleCount   = min(a+1, 64)
+//   alpha         = |lumDelta| / max(lum(old), 0.001)
+//   maxSampleCnt  = mix(64, 1, pow(saturate(alpha), 1/8))
+//   amt           = 1 / min(sampleCount, maxSampleCnt)
+//   lumDelta 递推 = lerp(lumDelta, lum(blended)-lum(old), 1/8)
+// 亮度突变步长放大（闪烁快速抑制）、稳态退回 1/64；旗标关 = 旧式逐字节零漂。
 // ⚠️ 必须消费后清 newRadiance 的 w 标记（CPU 版 simCacheBlend 同款）——
 // 否则下帧 update 后未选中 cell 的旧标记残留，blend 会重复混合旧样本。
 [shader("compute")]
@@ -292,9 +455,26 @@ void csCacheBlend(uint idx : SV_DispatchThreadID)
     const float4 newRad = g_newRadianceR[idx];
     if (newRad.w <= 0.0f) return;                      // 本轮未选中：旧值原样保留
     const float4 old = g_radianceR[idx];
-    const float samples = min(old.w, 63.0f);
-    const float amt = 1.0f / (samples + 1.0f);         // 1/min(a+1, 64)
-    g_radianceW[idx] = float4(lerp(old.xyz, newRad.xyz, amt), samples + 1.0f);
+    float amt;
+    float deltaNext = 0.0f;
+    const bool giv2 = g_updateCtl.z > 0.5f;
+    if (giv2) {
+        const float sampleCount = min(old.w + 1.0f, kBlendCapSamples);
+        const float delta = g_lumDeltaW[idx];
+        const float alpha = abs(delta) / max(wcLum(old.xyz), 0.001f);
+        const float maxSampleCount = lerp(kBlendCapSamples, 1.0f,
+                                          pow(saturate(alpha), 1.0f / 8.0f));
+        amt = 1.0f / min(sampleCount, maxSampleCount);
+        deltaNext = delta;                             // 下方按递推式覆写
+    } else {
+        amt = 1.0f / (min(old.w, 63.0f) + 1.0f);       // 1/min(a+1, 64)
+    }
+    const float3 blended = lerp(old.xyz, newRad.xyz, amt);
+    if (giv2) {
+        deltaNext = lerp(deltaNext, wcLum(blended) - wcLum(old.xyz), 1.0f / 8.0f);
+        g_lumDeltaW[idx] = deltaNext;
+    }
+    g_radianceW[idx] = float4(blended, min(old.w, kBlendCapSamples - 1.0f) + 1.0f);
     g_newRadianceW[idx] = float4(newRad.xyz, 0.0f);    // 清标记（下帧 update 重写）
 }
 

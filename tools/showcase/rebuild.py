@@ -58,6 +58,12 @@ def checkout(tag: str, dest: Path) -> None:
     if not script.is_file():
         shutil.copy2(ROOT / "scripts" / "build-m0.2.bat", script)
         log("  injected scripts/build-m0.2.bat (tag predates it)")
+    # the current build script calls tools/wt_gate.py; old tags don't ship it.
+    gate = dest / "tools" / "wt_gate.py"
+    if not gate.is_file():
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "tools" / "wt_gate.py", gate)
+        log("  injected tools/wt_gate.py (tag predates it)")
 
     # Slang dist is gitignored. Link the main worktree's copy instead of
     # duplicating ~180 MB per tag. cmd's mklink avoids MSYS path mangling.
@@ -153,7 +159,7 @@ def main() -> int:
 
     backends = list(BACKENDS) if args.backend == "all" else [args.backend]
     versions = [v for v in DATA["versions"]
-                if "showcase" in v["exe"]["dx12"]]  # skip M0.4 (built from HEAD)
+                if "exe" in v and "showcase" in v["exe"]["dx12"]]  # skip M0.4 (built from HEAD)
     if args.tags:
         versions = [v for v in versions if v["tag"] in args.tags]
 

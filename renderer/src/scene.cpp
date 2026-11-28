@@ -3200,6 +3200,43 @@ void Scene::pollTlasProbe(nvrhi::IDevice* device) {
         nl::core::log::infoCh("scene", "tlas probe: seq=", ready, " t=", t);
 }
 
+// M-GIV2a 验收证据：copy 提交两帧后一次性 map（pollTlasProbe 同窗口纪律）。
+//   activeCount > 0 = compact 原子追加真跑（GPU 执行实锤）；
+//   lumDeltaMax > 0 = 自适应 blend 分支真写（首帧 blend old=0/amt=1 →
+//   delta = lum(new) > 0，1/8 lerp 递推非零）。
+// 任一为零 = deviceError（进 regression deviceErrors 断账）。像素阶梯在收敛
+// 稳态下原理性不分辨新旧链（四件套是收敛动力学优化，固定点不变）→ 执行
+// 证据走回读，语义正确性走 gi-tools CPU selftest。
+void Scene::pollCacheEvidence(nvrhi::IDevice* device) {
+    if (!wcEvidenceCopied_ || wcEvidenceLogged_) return;
+    if (cacheFrame_ < wcEvidenceCopyFrame_ + 2) return;   // 两帧延迟窗口未满
+    const void* cp = device->mapBuffer(wcCountRB_, nvrhi::CpuAccessMode::Read);
+    if (!cp) return;                                      // GPU 未完成，下帧再试
+    std::uint32_t activeCount = 0;
+    std::memcpy(&activeCount, cp, sizeof(activeCount));
+    device->unmapBuffer(wcCountRB_);
+    float lumMax = 0.0f;
+    if (const void* lp = device->mapBuffer(wcLumDeltaRB_, nvrhi::CpuAccessMode::Read)) {
+        const float* f = static_cast<const float*>(lp);
+        for (std::uint32_t i = 0; i < kWcCapacity; ++i) {
+            const float a = std::fabs(f[i]);
+            if (a > lumMax) lumMax = a;
+        }
+        device->unmapBuffer(wcLumDeltaRB_);
+    }
+    wcEvidenceLogged_ = true;
+    if (activeCount == 0)
+        nl::core::log::deviceError("cache",
+            "M-GIV2a evidence: activeCount==0 (compact chain did not run)");
+    else if (lumMax <= 0.0f)
+        nl::core::log::deviceError("cache",
+            "M-GIV2a evidence: lumDeltaMax==0 (adaptive blend branch did not write)");
+    else
+        nl::core::log::infoCh("scene", "cache: M-GIV2a chain evidence activeCount=",
+                              activeCount, " lumDeltaMax=", lumMax,
+                              " (copyFrame=", wcEvidenceCopyFrame_, ")");
+}
+
 // M14C1 诊断：place atlas 全 4 级 staging 回读轮询（--probe-place-readback）。
 // 同 pollTlasProbe 两帧延迟窗口；slot = parity（copy 帧 N parity p → 轮询帧
 // N+2 parity p 读回帧 N 数据）。每次成功 map 覆写落盘：uint32 levels(4) 头 +
@@ -5653,8 +5690,9 @@ bool Scene::initProbe(nvrhi::IDevice* device, const char* shaderSuffix,
     //  M-WEA1（Q-WE5 实验版）：80B → 112B（+2×float4 天穹 zenith/horizon，
     //  CPU 填 M10.1 同值；改 .slang 后删两棵 exe 强制重链）。
     //  M-WEA2（Q-W2-2=C1）：112B → 128B（+1×float4 高度雾：density/height/zw 预留）。
+    //  M-GIV2a：128B → 144B（+1×float4 g_traceGiv2：x = 终止门总开关，yzw 预留）。
     nvrhi::BufferDesc tcbDesc;
-    tcbDesc.byteSize = 128;
+    tcbDesc.byteSize = 144;
     tcbDesc.isConstantBuffer = true;
     tcbDesc.isVolatile = true;
     tcbDesc.maxVersions = 16;
@@ -6324,7 +6362,8 @@ void Scene::drawProbeFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
     // csTraceProbe 抖动分支整块不执行，s10-*/s11-* 冻结基线 bytes 零漂。
     {
         const float ls = params.probeLightScale;
-        const float tcb[32] = {
+        // M-GIV2a：CB 128B→144B（[32..35] 终止门），与 probe_trace.slang 144B 对齐。
+        const float tcb[36] = {
             params.lightDir[0], params.lightDir[1], params.lightDir[2], 0.0f,
             params.weatherSunCol[0], params.weatherSunCol[1], params.weatherSunCol[2],
             2.5f * ls * params.weatherSunIntensity,
@@ -6341,13 +6380,15 @@ void Scene::drawProbeFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
             params.weatherHorizon[0], params.weatherHorizon[1], params.weatherHorizon[2], 0.0f,
             // M-WEA2：[28..31] 高度雾（density/height/zw 预留；缺省 0 保形）
             params.weatherFogDensity, params.weatherFogHeight, 0.0f, 0.0f,
+            // M-GIV2a：[32..35] 终止门（x = 总开关；yzw 预留；缺省 0 = 旧语义零漂）
+            params.wcGiv2a ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f,
         };
         cmd->writeBuffer(traceCB_, tcb, sizeof(tcb));
         ++s12Frame_;
         static bool s12JitterLogged = false;
         if (!s12JitterLogged && tcb[18] > 0.5f) {
             nl::core::log::infoCh("scene", "s12: trace jitter enabled (frame seed=",
-                                  tcb[19], ", traceCB=80B unchanged)");
+                                  tcb[19], ", traceCB=144B M-GIV2a)");
             s12JitterLogged = true;
         }
         // M11.2 一次性日志锚：实读 CB 开关与 cacheFrame_（诊断 + 验收锚）。
@@ -6949,10 +6990,11 @@ bool Scene::runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
     }
     cmd->writeBuffer(probeCB_, pcb, sizeof(pcb));
 
-    // ---- (4) traceCB_ 全量覆写（128B = 32 floats，initProbe 同布局）：灯 =
-    // 城市天气太阳（weatherSunCol/weatherSunIntensity）；bounce/DIAG/抖动全 0。
+    // ---- (4) traceCB_ 全量覆写（144B = 36 floats，initProbe 同布局）：灯 =
+    // 城市天气太阳（weatherSunCol/weatherSunIntensity）；bounce/DIAG/抖动全 0；
+    // M-GIV2a [32..35] 终止门 = 0（旧语义，城市路径不启用缓存跨越终止）。
     {
-        float tcb[32] = {};
+        float tcb[36] = {};
         tcb[0] = params.lightDir[0]; tcb[1] = params.lightDir[1]; tcb[2] = params.lightDir[2];
         tcb[4] = params.weatherSunCol[0]; tcb[5] = params.weatherSunCol[1];
         tcb[6] = params.weatherSunCol[2];
@@ -7567,6 +7609,11 @@ bool Scene::ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffi
         !loadCacheShader("world_cache.cscacheupdate", csCacheUpdate_) ||
         !loadCacheShader("world_cache.cscacheblend", csCacheBlend_))
         return false;
+    // M-GIV2a：active-cell list + DI/GI 入口分离（bevy compact 结构，判定 2=A）。
+    if (!loadCacheShader("world_cache.cscachecompact", csCacheCompact_) ||
+        !loadCacheShader("world_cache.cscachesampledi", csCacheSampleDI_) ||
+        !loadCacheShader("world_cache.cscachesamplegi", csCacheSampleGI_))
+        return false;
     // M11.2 验收：atlas 直出 shader（独立 loadCacheShader 风格：同 dist 目录）。
     if (!loadCacheShader("probe_atlas_dump.csirraddump", csIrradDump_))
         return false;
@@ -7605,11 +7652,42 @@ bool Scene::ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffi
         !makeTableBuffer(wcGeoPos_, 16, "WcGeoPos") ||
         !makeTableBuffer(wcGeoNrm_, 16, "WcGeoNrm") ||
         !makeTableBuffer(wcRadiance_, 16, "WcRadiance") ||
-        !makeTableBuffer(wcNewRadiance_, 16, "WcNewRadiance"))
+        !makeTableBuffer(wcNewRadiance_, 16, "WcNewRadiance") ||
+        !makeTableBuffer(wcLumDelta_, 4, "WcLumDelta") ||
+        !makeTableBuffer(wcActiveList_, 4, "WcActiveList"))
         return false;
+    // M-GIV2a 原子计数器（单元素，每帧 CPU 清 0 后 compact 原子追加）。
+    {
+        nvrhi::BufferDesc d;
+        d.byteSize = 4;
+        d.structStride = 4;
+        d.canHaveUAVs = true;
+        d.initialState = nvrhi::ResourceStates::CopyDest;
+        d.keepInitialState = true;
+        d.debugName = "WcActiveCount";
+        wcActiveCount_ = device->createBuffer(d);
+        if (!wcActiveCount_) { outError = "createBuffer failed for WcActiveCount"; return false; }
+    }
+    // M-GIV2a 验收证据 readback（tlas_probe Readback 同口径：cpuAccess Read 不做
+    // 状态检查；像素阶梯在收敛稳态下原理性不分辨 → GPU 执行实锤走回读）。
+    {
+        nvrhi::BufferDesc r;
+        r.byteSize = 4;
+        r.cpuAccess = nvrhi::CpuAccessMode::Read;
+        r.debugName = "WcEvidenceCountRB";
+        wcCountRB_ = device->createBuffer(r);
+        r.byteSize = kWcCapacity * 4;
+        r.debugName = "WcEvidenceLumDeltaRB";
+        wcLumDeltaRB_ = device->createBuffer(r);
+        if (!wcCountRB_ || !wcLumDeltaRB_) {
+            outError = "createBuffer failed for WcEvidence readback";
+            return false;
+        }
+    }
 
-    // fill/decay 共用布局：b0 + t0 probeDepth + u0..u3（decay 只碰 u0/u1，§2.7
-    // 单一 BindingSet 服务多条管线）。
+    // fill 布局：b0 + t0 probeDepth + u0..u3 + M-GIV2a u5(uav radiance 清槽残留)
+    // + u7(uav lumDelta 清槽)——decay 旗标清槽用（§2.7 单一 BindingSet 服务多条
+    // 管线；fill 不消费 u5/u7，layout 超集合法）。
     nvrhi::BindingLayoutDesc fDesc;
     fDesc.setVisibility(nvrhi::ShaderType::All)
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
@@ -7617,7 +7695,9 @@ bool Scene::ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffi
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(0))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(1))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(2))
-        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(3));
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(3))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(5))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(7));
     cacheFillLayout_ = device->createBindingLayout(fDesc);
     if (!cacheFillLayout_) { outError = "createBindingLayout failed for cache fill"; return false; }
 
@@ -7656,16 +7736,57 @@ bool Scene::ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffi
     if (!cacheUpdateLayout_) { outError = "createBindingLayout failed for cache update"; return false; }
 
     // blend 布局：b0 + t5 radiance（旧值读）+ t6 newRadiance + u5 radiance 写
-    // + u4 newRadiance 清标记（消费后置 0，SSC M11.1 同 CPU 版语义）。
+    // + u4 newRadiance 清标记（消费后置 0，SSC M11.1 同 CPU 版语义）
+    // + M-GIV2a u7 lumDelta（RMW：读旧 delta → 写递推值）。
     nvrhi::BindingLayoutDesc bDesc;
     bDesc.setVisibility(nvrhi::ShaderType::All)
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(5))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(6))
         .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(4))
-        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(5));
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(5))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(7));
     cacheBlendLayout_ = device->createBindingLayout(bDesc);
     if (!cacheBlendLayout_) { outError = "createBindingLayout failed for cache blend"; return false; }
+
+    // M-GIV2a compact 布局：b0 + t1 checksums（活跃判定）+ u8 list + u9 count。
+    nvrhi::BindingLayoutDesc cDesc;
+    cDesc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(1))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(8))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(9));
+    cacheCompactLayout_ = device->createBindingLayout(cDesc);
+    if (!cacheCompactLayout_) { outError = "createBindingLayout failed for cache compact"; return false; }
+
+    // M-GIV2a sampleDI 布局：b0 + t3/t4 geo + t7 TLAS + t8 count + t9 list + u4。
+    nvrhi::BindingLayoutDesc sdDesc;
+    sdDesc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(4))
+        .addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(7))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(8))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(4));
+    cacheSampleDILayout_ = device->createBindingLayout(sdDesc);
+    if (!cacheSampleDILayout_) { outError = "createBindingLayout failed for cache sampleDI"; return false; }
+
+    // M-GIV2a sampleGI 布局：b0 + t1 checksums（缓存探测）+ t3/t4 geo + t5 radiance
+    // + t7 TLAS + t8 count + t9 list + u4（RMW 叠加 GI 分量）。
+    nvrhi::BindingLayoutDesc sgDesc;
+    sgDesc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(1))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(4))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(5))
+        .addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(7))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(8))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(9))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(4));
+    cacheSampleGILayout_ = device->createBindingLayout(sgDesc);
+    if (!cacheSampleGILayout_) { outError = "createBindingLayout failed for cache sampleGI"; return false; }
 
     { nvrhi::ComputePipelineDesc p; p.setComputeShader(csCacheFill_).addBindingLayout(cacheFillLayout_);
       cacheFillPSO_ = device->createComputePipeline(p); }
@@ -7679,6 +7800,15 @@ bool Scene::ensureCachePipelines(nvrhi::IDevice* device, const char* shaderSuffi
     { nvrhi::ComputePipelineDesc p; p.setComputeShader(csCacheBlend_).addBindingLayout(cacheBlendLayout_);
       cacheBlendPSO_ = device->createComputePipeline(p);
       if (!cacheBlendPSO_) nl::core::log::infoCh("scene", "cache: blend PSO failed"); }
+    { nvrhi::ComputePipelineDesc p; p.setComputeShader(csCacheCompact_).addBindingLayout(cacheCompactLayout_);
+      cacheCompactPSO_ = device->createComputePipeline(p);
+      if (!cacheCompactPSO_) nl::core::log::infoCh("scene", "cache: compact PSO failed"); }
+    { nvrhi::ComputePipelineDesc p; p.setComputeShader(csCacheSampleDI_).addBindingLayout(cacheSampleDILayout_);
+      cacheSampleDIPSO_ = device->createComputePipeline(p);
+      if (!cacheSampleDIPSO_) nl::core::log::infoCh("scene", "cache: sampleDI PSO failed"); }
+    { nvrhi::ComputePipelineDesc p; p.setComputeShader(csCacheSampleGI_).addBindingLayout(cacheSampleGILayout_);
+      cacheSampleGIPSO_ = device->createComputePipeline(p);
+      if (!cacheSampleGIPSO_) nl::core::log::infoCh("scene", "cache: sampleGI PSO failed"); }
     { nvrhi::ComputePipelineDesc p; p.setComputeShader(csIrradDump_).addBindingLayout(irradDumpLayout_);
       irradDumpPSO_ = device->createComputePipeline(p);
       if (!irradDumpPSO_) nl::core::log::infoCh("scene", "irrad-dump: PSO failed"); }
@@ -7702,6 +7832,9 @@ bool Scene::ensureCacheSets(nvrhi::IDevice* device, std::string& outError) {
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(1, wcLife_));
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(2, wcGeoPos_));
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(3, wcGeoNrm_));
+        // M-GIV2a：decay 旗标清槽残留（u5 radiance / u7 lumDelta）；fill 不消费。
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(5, wcRadiance_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(7, wcLumDelta_));
         cacheFillSet_ = device->createBindingSet(d, cacheFillLayout_);
         if (!cacheFillSet_) { outError = "createBindingSet failed for cache fill"; return false; }
         cacheFillSetDepth_ = probeDepth_;
@@ -7729,8 +7862,46 @@ bool Scene::ensureCacheSets(nvrhi::IDevice* device, std::string& outError) {
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(6, wcNewRadiance_));
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(4, wcNewRadiance_));
         d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(5, wcRadiance_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(7, wcLumDelta_));
         cacheBlendSet_ = device->createBindingSet(d, cacheBlendLayout_);
         if (!cacheBlendSet_) { outError = "createBindingSet failed for cache blend"; return false; }
+    }
+    // M-GIV2a 三 set：compact / sampleDI / sampleGI（TLAS 门控懒建，update set
+    // 同口径——sampleDI/GI 的射线打 M8.1 每帧 rebuild 的同一 TLAS）。
+    if (!cacheCompactSet_ && tlasReady_) {
+        nvrhi::BindingSetDesc d;
+        d.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, cacheCB_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(1, wcChecksums_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(8, wcActiveList_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(9, wcActiveCount_));
+        cacheCompactSet_ = device->createBindingSet(d, cacheCompactLayout_);
+        if (!cacheCompactSet_) { outError = "createBindingSet failed for cache compact"; return false; }
+    }
+    if (!cacheSampleDISet_ && tlasReady_) {
+        nvrhi::BindingSetDesc d;
+        d.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, cacheCB_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, wcGeoPos_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(4, wcGeoNrm_));
+        d.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(7, tlas_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(8, wcActiveCount_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, wcActiveList_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(4, wcNewRadiance_));
+        cacheSampleDISet_ = device->createBindingSet(d, cacheSampleDILayout_);
+        if (!cacheSampleDISet_) { outError = "createBindingSet failed for cache sampleDI"; return false; }
+    }
+    if (!cacheSampleGISet_ && tlasReady_) {
+        nvrhi::BindingSetDesc d;
+        d.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, cacheCB_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(1, wcChecksums_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, wcGeoPos_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(4, wcGeoNrm_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(5, wcRadiance_));
+        d.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(7, tlas_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(8, wcActiveCount_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(9, wcActiveList_));
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(4, wcNewRadiance_));
+        cacheSampleGISet_ = device->createBindingSet(d, cacheSampleGILayout_);
+        if (!cacheSampleGISet_) { outError = "createBindingSet failed for cache sampleGI"; return false; }
     }
     return true;
 }
@@ -7763,12 +7934,18 @@ void Scene::drawCacheFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
         cmd->beginTrackingBufferState(wcGeoNrm_, nvrhi::ResourceStates::CopyDest);
         cmd->beginTrackingBufferState(wcRadiance_, nvrhi::ResourceStates::CopyDest);
         cmd->beginTrackingBufferState(wcNewRadiance_, nvrhi::ResourceStates::CopyDest);
+        cmd->beginTrackingBufferState(wcLumDelta_, nvrhi::ResourceStates::CopyDest);
+        cmd->beginTrackingBufferState(wcActiveList_, nvrhi::ResourceStates::CopyDest);
+        cmd->beginTrackingBufferState(wcActiveCount_, nvrhi::ResourceStates::CopyDest);
         cmd->writeBuffer(wcChecksums_, zeros.data(), zeros.size() * 4);
         cmd->writeBuffer(wcLife_, zeros.data(), zeros.size() * 4);
         cmd->writeBuffer(wcGeoPos_, zeros.data(), zeros.size() * 4);
         cmd->writeBuffer(wcGeoNrm_, zeros.data(), zeros.size() * 4);
         cmd->writeBuffer(wcRadiance_, zeros.data(), zeros.size() * 4);
         cmd->writeBuffer(wcNewRadiance_, zeros.data(), zeros.size() * 4);
+        cmd->writeBuffer(wcLumDelta_, zeros.data(), zeros.size() * 4);
+        cmd->writeBuffer(wcActiveList_, zeros.data(), zeros.size() * 4);
+        cmd->writeBuffer(wcActiveCount_, zeros.data(), 4);
     }
 
     // cacheCB_ 每帧全量覆写（192B）：invViewProj / eye+cellSize / 尺寸+lifetime+
@@ -7795,6 +7972,7 @@ void Scene::drawCacheFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
         cb[35] = 50.0f;                      // shadow tMax
         cb[36] = 0.25f;                      // 软目标 p（每 cell 4 帧一轮）
         cb[37] = params.cacheVizRadiance ? 1.0f : 0.0f;// viz 亮度模式
+        cb[38] = params.wcGiv2a ? 1.0f : 0.0f;// M-GIV2a 总开关（decay 清槽/blend 自适应）
         // M-WEA1：[40..47] 天穹 zenith/horizon（FrameParams 字段读，缺省保形）。
         cb[40] = params.weatherZenith[0]; cb[41] = params.weatherZenith[1]; cb[42] = params.weatherZenith[2]; cb[43] = 0.0f;
         cb[44] = params.weatherHorizon[0]; cb[45] = params.weatherHorizon[1]; cb[46] = params.weatherHorizon[2]; cb[47] = 0.0f;
@@ -7820,7 +7998,34 @@ void Scene::drawCacheFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
     }
     // (3) M11.1 cell 更新：DI shadow ray + 邻居射线查缓存（tlasReady_ 门控——
     // set 未建（TLAS 未就绪）时跳过，cell 靠 fill 查询即插入维持存活）。
-    if (cacheUpdateSet_) {
+    // M-GIV2a 旗标分流：开 = compact→clear count→sampleDI→sampleGI 新链
+    // （bevy compact 结构 + DI/GI 入口分离）；关 = 旧 csCacheUpdate 全表扫
+    // （s11-* 冻结基线 bytes 零漂）。
+    bool giv2aRan = false;
+    if (params.wcGiv2a && cacheSampleDISet_) {
+        giv2aRan = true;
+        const std::uint32_t zeroCount = 0u;
+        cmd->beginTrackingBufferState(wcActiveCount_, nvrhi::ResourceStates::CopyDest);
+        cmd->writeBuffer(wcActiveCount_, &zeroCount, 4);
+        {
+            nvrhi::ComputeState cstate;
+            cstate.setPipeline(cacheCompactPSO_).addBindingSet(cacheCompactSet_);
+            cmd->setComputeState(cstate);
+            cmd->dispatch((kWcCapacity + 63u) / 64u, 1u, 1u);
+        }
+        {
+            nvrhi::ComputeState cstate;
+            cstate.setPipeline(cacheSampleDIPSO_).addBindingSet(cacheSampleDISet_);
+            cmd->setComputeState(cstate);
+            cmd->dispatch((kWcCapacity + 63u) / 64u, 1u, 1u);
+        }
+        {
+            nvrhi::ComputeState cstate;
+            cstate.setPipeline(cacheSampleGIPSO_).addBindingSet(cacheSampleGISet_);
+            cmd->setComputeState(cstate);
+            cmd->dispatch((kWcCapacity + 63u) / 64u, 1u, 1u);
+        }
+    } else if (cacheUpdateSet_) {
         nvrhi::ComputeState cstate;
         cstate.setPipeline(cacheUpdatePSO_).addBindingSet(cacheUpdateSet_);
         cmd->setComputeState(cstate);
@@ -7832,6 +8037,15 @@ void Scene::drawCacheFrame(nvrhi::ICommandList* cmd, const nvrhi::Viewport& view
         cstate.setPipeline(cacheBlendPSO_).addBindingSet(cacheBlendSet_);
         cmd->setComputeState(cstate);
         cmd->dispatch((kWcCapacity + 63u) / 64u, 1u, 1u);
+    }
+    // M-GIV2a 验收证据：新链 + blend 跑完后一次性拷 count / lumDelta 全表到
+    // staging（UAV 末态 → CopySource 由 NVRHI 跟踪插转换，cull readback 同款）；
+    // pollCacheEvidence 两帧后 map。放 blend 之后——lumDelta 由 blend 写入。
+    if (giv2aRan && !wcEvidenceCopied_) {
+        wcEvidenceCopied_ = true;
+        wcEvidenceCopyFrame_ = static_cast<std::uint32_t>(cacheFrame_);
+        cmd->copyBuffer(wcCountRB_, 0, wcActiveCount_, 0, 4);
+        cmd->copyBuffer(wcLumDeltaRB_, 0, wcLumDelta_, 0, kWcCapacity * 4u);
     }
     ++cacheFrame_;
     // cache-viz 跳过 dots/gather → place/trace 产物的 UAV→SRV 收尾转换（原来靠
@@ -15672,6 +15886,9 @@ void Scene::shutdown() {
     csCacheViz_ = nullptr;
     csCacheUpdate_ = nullptr;
     csCacheBlend_ = nullptr;
+    csCacheCompact_ = nullptr;
+    csCacheSampleDI_ = nullptr;
+    csCacheSampleGI_ = nullptr;
     csIrradDump_ = nullptr;
     cacheCB_ = nullptr;
     wcChecksums_ = nullptr;
@@ -15680,15 +15897,26 @@ void Scene::shutdown() {
     wcGeoNrm_ = nullptr;
     wcRadiance_ = nullptr;
     wcNewRadiance_ = nullptr;
+    wcLumDelta_ = nullptr;
+    wcActiveList_ = nullptr;
+    wcActiveCount_ = nullptr;
+    wcCountRB_ = nullptr;          // M-GIV2a 证据 readback（漏 = VK 退出段错误先例）
+    wcLumDeltaRB_ = nullptr;
     cacheFillLayout_ = nullptr;
     cacheVizLayout_ = nullptr;
     cacheUpdateLayout_ = nullptr;
     cacheBlendLayout_ = nullptr;
+    cacheCompactLayout_ = nullptr;
+    cacheSampleDILayout_ = nullptr;
+    cacheSampleGILayout_ = nullptr;
     irradDumpLayout_ = nullptr;
     cacheFillSet_ = nullptr;
     cacheVizSet_ = nullptr;
     cacheUpdateSet_ = nullptr;
     cacheBlendSet_ = nullptr;
+    cacheCompactSet_ = nullptr;
+    cacheSampleDISet_ = nullptr;
+    cacheSampleGISet_ = nullptr;
     irradDumpSet_ = nullptr;
     giDumpSet_ = nullptr;                 // S12 验收 set（随 gatherLinear_/hdr 重建）
     giDumpSrc_ = nullptr;
@@ -15701,6 +15929,9 @@ void Scene::shutdown() {
     cacheVizPSO_ = nullptr;
     cacheUpdatePSO_ = nullptr;
     cacheBlendPSO_ = nullptr;
+    cacheCompactPSO_ = nullptr;
+    cacheSampleDIPSO_ = nullptr;
+    cacheSampleGIPSO_ = nullptr;
     irradDumpPSO_ = nullptr;
     cacheFrame_ = 0;
     cacheFirstClear_ = true;

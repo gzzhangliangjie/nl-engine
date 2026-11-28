@@ -326,6 +326,7 @@ struct Options {
     float froxeFar     = 150.0f; // --froxel-far（froxel 远平面，米）
     float froxePhase   = 0.3f;   // --froxel-phase（HG 相位 g；0=各向同性）
     float froxeShadow  = 0.0f;   // --froxel-shadow（M-GIV1 键灯阴影注入 0/1；缺省 0）
+    bool  wcGiv2a      = false;  // --wc-giv2a（M-GIV2a 世界缓存升级；缺省关）
     std::string sceneNanite;     // --scene-nanite <nmesh1,glb1;nmesh2,glb2;...>
                                  //（场景模式显式 nanite pulling 链，gz-drive 三链接线同款；
                                  //  空 = 既有 forward ECS 路径，bytes 保形）
@@ -572,6 +573,11 @@ Options parseArgs(int argc, char** argv) {
         // M-PTR0：--pathtrace <spp>（>=1；隐含 --mode reference，见 parseArgs 尾）
         if (std::strcmp(argv[i], "--pathtrace") == 0 && i + 1 < argc)
             o.pathtraceSpp = std::max(1, std::atoi(argv[++i]));
+        // M-GIV2a：--wc-giv2a <0|1>（世界缓存升级总开关：查询 jitter/终止门/
+        // 自适应 blend/active-list；缺省 0 = s11-* 冻结基线零漂）
+        if (std::strcmp(argv[i], "--wc-giv2a") == 0 && i + 1 < argc) {
+            o.wcGiv2a = std::atoi(argv[++i]) != 0;
+        }
     }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
@@ -4698,6 +4704,7 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.froxeFar = o.froxeFar;
         fp.froxePhase = o.froxePhase;
         fp.froxeShadow = o.froxeShadow;   // M-GIV1：键灯阴影注入（缺省 0）
+        fp.wcGiv2a = o.wcGiv2a;           // M-GIV2a：世界缓存升级（缺省关）
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
@@ -7518,6 +7525,7 @@ int runScene(const Options& o) {
         fp.froxeFar = o.froxeFar;
         fp.froxePhase = o.froxePhase;
         fp.froxeShadow = o.froxeShadow;   // M-GIV1：键灯阴影注入（缺省 0）
+        fp.wcGiv2a = o.wcGiv2a;           // M-GIV2a：世界缓存升级（缺省关）
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
@@ -7881,6 +7889,9 @@ void printUsage() {
               << "                                      0 = isotropic)\n"
               << "  viewer.exe --froxel-shadow <0|1>   M-GIV1: key-light shadowed injection via classic\n"
               << "                                      shadow map (default 0 = uniform field)\n"
+              << "  viewer.exe --wc-giv2a <0|1>        M-GIV2a: world-cache upgrade (query jitter,\n"
+              << "                                      cell-crossing gate, adaptive blend, active\n"
+              << "                                      list; default 0 = legacy path)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"

@@ -54,7 +54,12 @@ cbuffer TraceConstants : register(b0)
     // M-WEA2（Q-W2-2=C1）：+1×float4 高度雾（x = fogDensity 1/m / y = fogHeight m /
     // zw 预留）。雾色不另发（D22 ②修正：取 g_traceHorizon.rgb 同源）。
     float4 g_traceFog;
-    // ⚠️ CB 尺寸 128B（8×float4）：CPU 分配 128B（M11.0 铁律照旧）。
+    // M-GIV2a（判定 2=A 终止门）：x = 门控总开关（--wc-giv2a，CPU tcb[32]）；
+    // yzw 预留。开 = 命中距离 ≤ √3·cellSize 的方向不信缓存（走 M10.1 兜底）——
+    // 探针原点 cell 的 radiance 对被近距遮挡的方向不可信（防 cell 跨遮挡漏光）。
+    // 关 = 旧语义逐字节零漂（s10-*/s11-* 冻结基线保形）。
+    float4 g_traceGiv2;
+    // ⚠️ CB 尺寸 144B（9×float4）：CPU 分配 128B → 144B 同步扩（M11.0 铁律照旧）。
 }
 
 Texture2D<float4> g_placeAtlas0 : register(t0);   // 布点 atlas（RGBA32F cur parity）
@@ -73,6 +78,9 @@ RWTexture2D<float4> g_irrad2 : register(u2);
 RWTexture2D<float4> g_irrad3 : register(u3);
 
 static const float kInvPi = 0.31830988f;
+// M-GIV2a 终止门阈值：√3·cellSize（与 world_cache.slang kGateTMin 同源；
+// cellSize 0.5 与 ptMakeKey 量化 floor(pos*2) 同口径）。
+static const float kPtGateTMin = 1.7320508f * 0.5f;   // ≈0.866
 
 // ---- M11.2 世界缓存查询（与 world_cache.slang wcPcg/wcIqint/wcMakeKey
 // 逐字同构，只改前缀避免链接期重名）。⚠️ 两处必须同步维护：改任一处
@@ -217,7 +225,12 @@ void csTraceProbe(uint3 tid : SV_DispatchThreadID)
             // 线性探测吸收。
             float3 bounced = float3(0.0f);
             bool cacheHit = false;
-            if (g_traceBounce.x > 0.5f)
+            // M-GIV2a 终止门（g_traceGiv2.x 旗标）：探针射线命中距离 ≤ √3·cellSize
+            // 的方向不信缓存——命中点就在原点 cell 邻近，该方向被近距几何主导，
+            // 原点 cell 的 radiance（无方向分辨）对它不可信 → 走 M10.1 兜底。
+            const bool gateReject = g_traceGiv2.x > 0.5f
+                                 && q.CommittedRayT() <= kPtGateTMin;
+            if (g_traceBounce.x > 0.5f && !gateReject)
             {
                 // M11.2 层② 2b 根因修复：查询点用探针原点 probe.xyz（必为可见已填
                 // cell），不用命中点 hitP。本测试场景仅 Suzanne 凸体、无地面、

@@ -17389,6 +17389,89 @@
      }
     }
    ]
+  },
+  {
+   "id": "giv-m2a",
+   "label": "GI-VOL M-GIV2a",
+   "name": "世界缓存升级（bevy 四件套：查询 jitter / cell 跨越终止门 / luminance-delta 自适应 blend / active-list+DI/GI 分离；判定 0=A 拆分 1=A S12栈演进 2=A 四件套 3=A 新多物体场景）",
+   "tag": "giv-m2a",
+   "date": "2026-11-27",
+   "summary": "GI-VOL 轨道第三步前半（M-GIV2a，GIV2b 降噪器对拍另立项）：世界缓存升级旗标 --wc-giv2a（缺省 0 = 旧路径 bytes 零漂）。①查询点 jitter（bevy jitter_world_position_tangent_plane 同构：切平面 ±0.5·cellSize，sampleGI 命中点查询）；②cell 跨越终止门（命中 t ≤ √3·cellSize 不信缓存：sampleGI + probe_trace 双侧，probe_trace 侧走 M10.1 兜底）；③luminance-delta 自适应 blend（bevy blend_new_samples 逐式同构：alpha=|Δlum|/lum(old)，maxSampleCnt=mix(64,1,pow(sat(alpha),1/8))，Δlum 1/8 lerp 递推；旗标关=旧式线性逐字节零漂）；④active-cell list（bevy compact 结构：原子追加构建，逐 cell 读旧写新输出确定性不变）+ DI/GI 入口分离（csCacheSampleDI/csCacheSampleGI，RMW 叠加）；⑤decay 旗标清槽清 lumDelta+radiance/samples（bevy 清四字段，修槽重用残留）；⑥新多物体验收场景 giv2a-scene（两片墙+三色 Suzanne+阴影键灯，遮挡关系可测漏光）。CPU 先行：gi-tools selftest 43 断言全绿（giv2-adaptive 加速 0.747 vs 线性 0.543 / 终止门同帧差分 / jitter 自命中率 0.266≈理论 0.25）。CB：cacheCB 208B 不变（g_updateCtl.z=旗标）；traceCB 128→144B（+g_traceGiv2）。验收 = cache-viz radiance 模式四基线（legacy/giv2a × 双后端）+ 阶梯断言 on≠off + 全冻结基线零漂。",
+   "acceptance": [
+    "wc-legacy 双后端基线 bytes：旗标关 = 旧路径逐字节（s11 语义保形）",
+    "wc-giv2a 双后端基线 bytes：新链确定性输出",
+    "阶梯（证据锚）：giv2a run 必打 readback 锚 chain evidence activeCount>0+lumDeltaMax>0（引擎内 deviceError 断账）；legacy run 无 M-GIV2a 输出——像素 fc 阶梯退役（收敛稳态原理性同图，四件套=收敛动力学优化）",
+    "run.bat verify 全绿（bytes 对拍 + 阶梯断言）",
+    "保形：giv-m0/giv-m1/weather-w2/s11/s12 冻结基线零漂 + gi-tools selftest 全绿"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "wc-legacy",
+     "name": "旗标关：旧路径（全表 update + 线性 blend）",
+     "kind": "pair",
+     "note": "对照基线：模型态 cache-viz（s11 口径）——cache-viz 与 --scene ECS 互斥（M-E1b.0 强制 mode=Scene），scene+bounce 方案作废（probe_ 闸门只在模型态为真）；测试场景改两墙三方块 nmesh（make_giv2a_glb.py + nanite-tools cluster）。",
+     "args": [
+      "--mode",
+      "cache-viz",
+      "--model",
+      "giv2a-scene.nmesh",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "16",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "18"
+     ],
+     "command": "viewer.exe --mode cache-viz --model giv2a-scene.nmesh --screenshot <out.png> --frames 16 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 18",
+     "baselines": {
+      "dx12": "example/giv-m2a/wc-legacy-dx12.png",
+      "vulkan": "example/giv-m2a/wc-legacy-vulkan.png"
+     }
+    },
+    {
+     "id": "wc-giv2a",
+     "name": "旗标开：四件套新链（compact→DI→GI→自适应 blend）",
+     "kind": "pair",
+     "note": "新语义：查询 jitter 模糊格子、终止门拒短距命中、Δlum 自适应混合、active-list 分离采样。模型态 cache-viz（s11 口径）。证据锚：giv2a run 必打 readback 锚 chain evidence（activeCount>0+lumDeltaMax>0）。",
+     "args": [
+      "--mode",
+      "cache-viz",
+      "--model",
+      "giv2a-scene.nmesh",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "16",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "18",
+      "--wc-giv2a",
+      "1"
+     ],
+     "command": "viewer.exe --mode cache-viz --model giv2a-scene.nmesh --screenshot <out.png> --frames 16 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 18 --wc-giv2a 1",
+     "baselines": {
+      "dx12": "example/giv-m2a/wc-giv2a-dx12.png",
+      "vulkan": "example/giv-m2a/wc-giv2a-vulkan.png"
+     }
+    }
+   ]
   }
  ]
 }

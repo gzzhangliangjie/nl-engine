@@ -333,6 +333,7 @@ struct FrameParams {
     float froxeFar            = 150.0f;// --froxel-far（froxel 远平面，米）
     float froxePhase          = 0.3f;  // --froxel-phase（HG 相位 g；0=各向同性）
     float froxeShadow         = 0.0f;  // --froxel-shadow（M-GIV1：键灯阴影注入 0/1；缺省 0 = M-GIV0 零扰动）
+    bool  wcGiv2a             = false; // --wc-giv2a（M-GIV2a：世界缓存升级=查询jitter/终止门/自适应blend/active-list；缺省关 = s11-* 零漂）
     // ---- M-MS0：mesh shader 硬件光栅分支（结构尾部追加，前置字段零扰动）----
     // --mesh-raster 开 = visbuf 光栅段走 NVRHI MeshletPipeline（DX12 DispatchMesh
     // / VK VK_EXT_mesh_shader），与软件光栅同帧同 vis buffer 对拍；缺省 false =

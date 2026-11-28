@@ -588,6 +588,9 @@ public:
     void pollClusterVisible(nvrhi::IDevice* device);
     // M14C1 诊断：place atlas level0 staging 回读轮询（--probe-place-readback）。
     void pollPlaceReadback(nvrhi::IDevice* device);
+    // M-GIV2a 验收证据回读（两帧延迟窗口；--wc-giv2a 一次性 map：activeCount +
+    // lumDeltaMax，GPU 新链执行实锤——像素阶梯在收敛稳态下原理性不分辨）。
+    void pollCacheEvidence(nvrhi::IDevice* device);
     bool tlasReady() const { return tlasReady_; }
     int  tlasInstanceCount() const { return tlasInstanceCount_; }
 
@@ -1979,19 +1982,33 @@ private:
     // 混合 cap 64）—— cell 更新 = 多跳反馈的机制本体（S11-PLAN M11.1）。
     nvrhi::ShaderHandle          csCacheFill_, csCacheDecay_, csCacheViz_;
     nvrhi::ShaderHandle          csCacheUpdate_, csCacheBlend_;
+    // M-GIV2a：active-cell list（bevy compact 结构）+ DI/GI 入口分离。
+    nvrhi::ShaderHandle          csCacheCompact_, csCacheSampleDI_, csCacheSampleGI_;
     nvrhi::ShaderHandle          csIrradDump_;          // M11.2 验收：atlas 直出
     nvrhi::BufferHandle          cacheCB_;               // volatile 160B（M11.1 扩）
     nvrhi::BufferHandle          wcChecksums_, wcLife_;  // 4B×2^18 each
     nvrhi::BufferHandle          wcGeoPos_, wcGeoNrm_;   // 16B×2^18 each
     nvrhi::BufferHandle          wcRadiance_, wcNewRadiance_; // M11.1：16B×2^18 each
+    nvrhi::BufferHandle          wcLumDelta_;            // M-GIV2a：4B×2^18（bevy luminance_deltas）
+    nvrhi::BufferHandle          wcActiveList_;          // M-GIV2a：4B×2^18（活跃槽号表）
+    nvrhi::BufferHandle          wcActiveCount_;         // M-GIV2a：4B（[0] 原子追加计数）
+    // M-GIV2a 验收证据（tlas_probe Readback 同口径：cpuAccess Read 不做状态检查）
+    nvrhi::BufferHandle          wcCountRB_;             // 4B staging（activeCount 回读）
+    nvrhi::BufferHandle          wcLumDeltaRB_;          // 4B×2^18 staging（lumDelta 全表回读）
+    bool                         wcEvidenceCopied_ = false;   // copy 已提交（等两帧 map）
+    bool                         wcEvidenceLogged_ = false;   // 一次性日志锚已打
+    std::uint32_t                wcEvidenceCopyFrame_ = 0;    // copy 提交时的 cacheFrame_
     nvrhi::BindingLayoutHandle   cacheFillLayout_, cacheVizLayout_;
     nvrhi::BindingLayoutHandle   cacheUpdateLayout_, cacheBlendLayout_;
+    nvrhi::BindingLayoutHandle   cacheCompactLayout_, cacheSampleDILayout_, cacheSampleGILayout_; // M-GIV2a
     nvrhi::BindingLayoutHandle   irradDumpLayout_;       // M11.2 验收
     nvrhi::BindingSetHandle      cacheFillSet_, cacheVizSet_;
     nvrhi::BindingSetHandle      cacheUpdateSet_, cacheBlendSet_;
+    nvrhi::BindingSetHandle      cacheCompactSet_, cacheSampleDISet_, cacheSampleGISet_; // M-GIV2a
     nvrhi::BindingSetHandle      irradDumpSet_;          // M11.2 验收
     nvrhi::ComputePipelineHandle cacheFillPSO_, cacheDecayPSO_, cacheVizPSO_;
     nvrhi::ComputePipelineHandle cacheUpdatePSO_, cacheBlendPSO_;
+    nvrhi::ComputePipelineHandle cacheCompactPSO_, cacheSampleDIPSO_, cacheSampleGIPSO_; // M-GIV2a
     nvrhi::ComputePipelineHandle irradDumpPSO_;          // M11.2 验收
     nvrhi::TextureHandle         cacheFillSetDepth_;     // set 依赖登记（probeDepth_ 重建则 set 重建）
     nvrhi::TextureHandle         cacheVizSetHdr_;        // set 依赖登记（hdrSceneColor_ 重建则 set 重建）

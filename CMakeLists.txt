@@ -731,6 +731,8 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "direct.csrefpt"
                     "probe_trace.cstrace"
                     "world_cache.cscacheupdate"
+                    # M-GIV2a：csCacheSampleDI/GI 内 RayQuery 追踪 TLAS → SM6.5+（同 update 口径）
+                    "world_cache.cscachesampledi" "world_cache.cscachesamplegi"
                     "ssr.csssr"
                     "ssr.csssrdepth"
                     "restir.cstemporal" "restir.csspatial")
@@ -775,7 +777,7 @@ set(_ENTRIES_PROBE_GATHER "csGather|csgather|compute" "csGatherCompose|csgatherc
 set(_ENTRIES_RESTIR "csRestirTemporal|cstemporal|compute" "csRestirSpatial|csspatial|compute")
 # S11 M11.0：world_cache.slang 三 compute 入口——世界缓存 flat hashmap（Q11-0 方案 A：
 # 无墓碑 + life 衰减清零立即重用 + 3 步探测）。半分辨率填充 / 全表衰减 / cache-viz 伪彩。
-set(_ENTRIES_WORLD_CACHE "csCacheFill|cscachefill|compute" "csCacheDecay|cscachedecay|compute" "csCacheViz|cscacheviz|compute" "csCacheUpdate|cscacheupdate|compute" "csCacheBlend|cscacheblend|compute")
+set(_ENTRIES_WORLD_CACHE "csCacheFill|cscachefill|compute" "csCacheDecay|cscachedecay|compute" "csCacheViz|cscacheviz|compute" "csCacheUpdate|cscacheupdate|compute" "csCacheBlend|cscacheblend|compute" "csCacheCompact|cscachecompact|compute" "csCacheSampleDI|cscachesampledi|compute" "csCacheSampleGI|cscachesamplegi|compute")
 # M11.2 验收：probe_atlas_dump.slang 单 compute 入口——irradAtlas_[0] 直出画面
 #（纯拷贝，无 RayQuery → 不入 _SM66 白名单，DXIL 用默认 profile）。
 set(_ENTRIES_PROBE_ATLAS_DUMP "csIrradDump|csirraddump|compute")
