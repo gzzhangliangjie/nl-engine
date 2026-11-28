@@ -4870,4 +4870,6 @@
 
 **完成情况**：双后端 BUILD OK；run.bat verify **ALL GREEN 双后端**（hf ratio 0.739 ✓≤0.90 / edgeGradRatio 0.575 ✓≥0.30 / MAER 5.069/5.071 ✓≤6.0，DX12/VK 数值几乎一致=双后端等价性实证）；三跑 deviceErrors=0；jitter 锚只在 filter 态（REF 零锚=基线零漂）；收敛证据：temporal hf 1.856@8f→1.675@64f 单调收敛，+spatial 较 off 基线 hf −41%。
 
-**挂账**：城市链无 velocity prepass（velocity 恒 0 → 时域重投影按静态画面，固定机位验收口径；移动相机会 ghost，velocity prepass 立卡后解）；feat/gi-vol 整轨 merge+push 待拍板。
+**挂账清偿（同日追补，\）**：城市 velocity prepass 落地——城市静态几何 → velocity=纯相机运动，\（csCityVelocity）compute 从 probeDepth_（t0Depth_ 拷贝=真实城市深度）按 gbReconstructWorldPos 约定反投 world → prevViewProj → velocity=curUV−prevUV（天空 deviceZ≥1 与相机后方写 0），probe raster prepass 消费契约逐字段同构、filter_temporal 零改动；velocity_ 补 isUAV（hdrSceneColor_ 同款 RT+UAV+keepInitialState 组合；NVRHI 对 UAV 绑定硬查 isUAV——DX12 缺 flag 即死、VK 静默放行，两后端差异实证）；cityPrevViewProj_ 帧间存续，首帧 prev=cur（probe 首帧契约同款）；runCityGi (2) filter 态 dispatch 替代清零、非 filter 态维持清零（基线零漂）。定量：静态 verify 双后端 ALL GREEN 且统计逐位同 velocity 前（hf 0.739/edgeGrad 0.575/MAER 5.069）=零漂；移动相机（orbit-speed 0.5、32 帧）ON hf 0.9391 vs OFF 1.5667（−40%，与静态 0.9206 同量级）、ON-vs-OFF MAE 0.702≈静态 0.667 → 无 ghost；DX12 vs VK ON MAE 0.000（逐位一致）。
+
+**挂账**：feat/gi-vol 整轨 merge+push 待拍板。
