@@ -758,6 +758,10 @@ set(_ENTRIES_SKY_BG "vsSkyBg|vsskybg|vertex" "psSkyBg|psskybg|fragment")
 # M10.0（S10）：velocity.slang 双入口——独立 velocity prepass（Q10-1 拍板 UE 口径：
 # 单独一条小 pass 重画几何写 velocity_，不碰 T2 场景 PSO）。
 set(_ENTRIES_VELOCITY "vsVelocity|vsvelocity|vertex" "psVelocity|psvelocity|fragment")
+# GIV2b 挂账清偿：city_velocity.slang 单 compute 入口——城市链 velocity（compute
+# 深度反投：城市静态几何 → 纯相机运动速度，probe raster prepass 消费契约同构；
+# 纯纹理读写无 RayQuery → 默认 profile，不入 _SM66 白名单）。
+set(_ENTRIES_CITY_VELOCITY "csCityVelocity|cscityvelocity|compute")
 # M10.0（S10）：probe.slang 单 compute 入口——cascade 探针布点（反投影+法线偏移）。
 set(_ENTRIES_PROBE "csPlace|csplace|compute"
                     "csAdaptiveMark|csadaptivemark|compute"
@@ -841,6 +845,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_DIRECT}")
     elseif(_SRC_NAME STREQUAL "velocity")
         set(_ENTRIES "${_ENTRIES_VELOCITY}")
+    elseif(_SRC_NAME STREQUAL "city_velocity")
+        set(_ENTRIES "${_ENTRIES_CITY_VELOCITY}")
     elseif(_SRC_NAME STREQUAL "probe")
         set(_ENTRIES "${_ENTRIES_PROBE}")
     elseif(_SRC_NAME STREQUAL "probe_viz")

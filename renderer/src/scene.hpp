@@ -1913,6 +1913,19 @@ private:
     nvrhi::ComputePipelineHandle filterSyncPSO_;
     bool                         filterSyncLogged_ = false;
 
+    // ---- GIV2b 挂账清偿：城市链 velocity prepass（compute 深度反投）----
+    // 城市静态几何 → velocity = 纯相机运动；city_velocity.cscityvelocity 从
+    // probeDepth_（= t0Depth_ 拷贝）反投世界 → prevViewProj 投影 → UV 速度，
+    // probe raster prepass 消费契约同构（velocity=curUV-prevUV、天空 0、首帧 0）。
+    // runCityGi (2) filter 态 dispatch 替代清零；非 filter 态维持清零。
+    nvrhi::ShaderHandle          csCityVelocity_;
+    nvrhi::BindingLayoutHandle   cityVelLayout_;
+    nvrhi::BindingSetHandle      cityVelSet_;
+    nvrhi::ComputePipelineHandle cityVelPSO_;
+    nvrhi::BufferHandle          cityVelCB_;                // 144B volatile
+    float                        cityPrevViewProj_[16] = {}; // 上一帧 viewProj（原样 memcpy）
+    bool                         cityVelHasPrev_ = false;
+
     // ---- M10.0：probe-place 资源（Q10-1/Q10-2 拍板 UE 口径）----
     // velocity prepass：独立小 pass（vsVelocity/psVelocity）自建 D32 深度
     //（probeDepth_，velocity 写入 + csPlace SRV 读——共享 backend depth_ 是

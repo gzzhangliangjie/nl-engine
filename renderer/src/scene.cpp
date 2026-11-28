@@ -4122,6 +4122,12 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         d.width = w; d.height = h;
         d.format = nvrhi::Format::RG16_FLOAT;     // 独立 velocity（bevy 口径，比 Carrot 打包省 4×）
         d.isRenderTarget = true;
+        // GIV2b velocity prepass：isUAV 开——csCityVelocity compute 以 UAV 写
+        // velocity（NVRHI validation 对 UAV 绑定硬查 isUAV flag，M10.2 同款实
+        // 锤）。hdrSceneColor_ 同款组合（RT+UAV+keepInitialState，每帧
+        // SRV→UAV→SRV 实跑过）：flag 只影响资源创建，格式/内容不变——probe
+        // raster prepass 与 filter 消费用例 bytes 保形。
+        d.isUAV = true;
         // 创建态 = SRV + keepInitialState（hdrSceneColor_ 同款）：与 probe 帧首
         // beginTracking 声明的「上一帧末态 SRV」对齐，否则首帧 DX12 ECL 校验
         // fail（barrier 起点 SRV ≠ 实际 COMMON）。clear value 同理必须匹配。
@@ -6746,6 +6752,10 @@ bool Scene::ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_
         giDumpSet_ = nullptr;
         giDumpSrc_ = nullptr;
         giDumpHdr_ = nullptr;
+        // GIV2b 挂账清偿：cityVelSet_ 绑定 probeDepth_/velocity_ 帧尺寸纹理，
+        // 同款防悬空；prev 矩阵随视口重建失效（新视口首帧 velocity=0）。
+        cityVelSet_ = nullptr;
+        cityVelHasPrev_ = false;
         cityGiActive_ = false;
         cityGiFirstFrame_ = true;
     }
@@ -7086,6 +7096,48 @@ bool Scene::ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_
                 if (!filterSyncSet_[spatialW]) { outError = "city gi: filter sync set failed"; return false; }
             }
         }
+        // GIV2b 挂账清偿：城市 velocity prepass（compute 深度反投）。probe 的
+        // raster prepass（vsVelocity/psVelocity 重画几何）依赖 visbuf 结构，
+        // 城市全城重画成本高且城市静态 → velocity = 纯相机运动，compute 从
+        // probeDepth_（= t0Depth_ 拷贝，runCityGi (1) 产物）反投即可；消费契约
+        // 逐字段同构（velocity=curUV-prevUV、天空 0、首帧 prev=cur）。
+        if (!loadCs("city_velocity.cscityvelocity", csCityVelocity_))
+            return false;
+        if (!cityVelLayout_) {
+            nvrhi::BindingLayoutDesc vDesc;
+            vDesc.setVisibility(nvrhi::ShaderType::All)
+                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
+            cityVelLayout_ = device->createBindingLayout(vDesc);
+            if (!cityVelLayout_) { outError = "city gi: velocity layout failed"; return false; }
+        }
+        if (!cityVelCB_) {
+            // 144B volatile：[0..15] cur invViewProj / [16..31] prev viewProj /
+            // [32..35] w,h（volatile CB 每帧全量铁律同款）。
+            nvrhi::BufferDesc vcbDesc;
+            vcbDesc.byteSize = 144;
+            vcbDesc.isConstantBuffer = true;
+            vcbDesc.isVolatile = true;
+            vcbDesc.maxVersions = 16;
+            vcbDesc.debugName = "CityVelocityConstants";
+            cityVelCB_ = device->createBuffer(vcbDesc);
+            if (!cityVelCB_) { outError = "city gi: velocity CB failed"; return false; }
+        }
+        if (!cityVelPSO_) {
+            nvrhi::ComputePipelineDesc vcpDesc;
+            vcpDesc.setComputeShader(csCityVelocity_).addBindingLayout(cityVelLayout_);
+            cityVelPSO_ = device->createComputePipeline(vcpDesc);
+            if (!cityVelPSO_) { outError = "city gi: velocity PSO failed"; return false; }
+        }
+        if (!cityVelSet_) {
+            nvrhi::BindingSetDesc vsDesc;
+            vsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, cityVelCB_))
+                  .addItem(nvrhi::BindingSetItem::Texture_SRV(0, probeDepth_))
+                  .addItem(nvrhi::BindingSetItem::Texture_UAV(0, velocity_));
+            cityVelSet_ = device->createBindingSet(vsDesc, cityVelLayout_);
+            if (!cityVelSet_) { outError = "city gi: velocity set failed"; return false; }
+        }
         if (!cityFilterLogged_) {
             nl::core::log::infoCh("scene", "city-gi: s12 filter chain wired (temporal->"
                                 "spatial->sync, city probeDepth/gatherLinear, shared "
@@ -7157,17 +7209,43 @@ bool Scene::runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
     cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
     cmd->setTextureState(probeDepth_, allSub, nvrhi::ResourceStates::ShaderResource);
 
-    // ---- (2) velocity 清零（probe 帧首同款三步：RT 态 → clear → 回 SRV）。
-    cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::RenderTarget);
-    cmd->clearTextureFloat(velocity_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 0.f));
-    cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::ShaderResource);
-
-    // ---- (3) probeCB_ 全量覆写（192B = 48 floats）：csPlace 只读 [0..23]。
-    float pcb[48] = {};
+    // ---- (2) velocity：filter 态 = compute 深度反投（GIV2b 挂账清偿——城市
+    // 静态几何 → 纯相机运动速度，probe raster prepass 消费契约同构，移动相机
+    // 时域重投影不再按静态画面 ghost）；非 filter 态维持清零（probe 帧首同款
+    // 三步：RT 态 → clear → 回 SRV）。首帧 prev=cur → velocity=0（probe
+    // probeFirstFrame_ 同款首帧契约）。
+    nl::math::Mat4 vp{}, invVP{};
     {
-        nl::math::Mat4 vp{}, invVP{};
         std::memcpy(vp.m, params.viewProj, sizeof(vp.m));
         invVP = nl::math::inverseMat4(vp);
+        if (params.filterTemporal && cityVelPSO_ && cityVelSet_ && cityVelCB_) {
+            float vcb[36] = {};
+            std::memcpy(vcb, invVP.m, sizeof(invVP.m));
+            std::memcpy(vcb + 16, cityVelHasPrev_ ? cityPrevViewProj_ : vp.m,
+                        sizeof(vp.m));
+            vcb[32] = vpW; vcb[33] = vpH;
+            cmd->writeBuffer(cityVelCB_, vcb, sizeof(vcb));
+            cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+            nvrhi::ComputeState vstate;
+            vstate.setPipeline(cityVelPSO_).addBindingSet(cityVelSet_);
+            cmd->setComputeState(vstate);
+            cmd->dispatch((std::uint32_t(vpW) + 7u) / 8u,
+                          (std::uint32_t(vpH) + 7u) / 8u, 1u);
+            cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::ShaderResource);
+            // 本帧矩阵转存为下帧 prev（须在本帧 CB 写完之后）。
+            std::memcpy(cityPrevViewProj_, params.viewProj, sizeof(cityPrevViewProj_));
+            cityVelHasPrev_ = true;
+        } else {
+            cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::RenderTarget);
+            cmd->clearTextureFloat(velocity_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+            cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::ShaderResource);
+        }
+    }
+
+    // ---- (3) probeCB_ 全量覆写（192B = 48 floats）：csPlace 只读 [0..23]。
+    // vp/invVP 已在 (2) 抬升计算（city velocity 反投同源，免重复求逆）。
+    float pcb[48] = {};
+    {
         std::memcpy(pcb, invVP.m, sizeof(invVP.m));
         pcb[16] = params.eye[0];
         pcb[17] = params.eye[1];
@@ -16123,6 +16201,12 @@ void Scene::shutdown() {
     // GIV2b（判定 1=A）：sync 链句柄同批释放（Scene 新增 GPU 对象必进 shutdown
     // 清单铁律——M12.2/M14C1 三犯教训，落码即登记）。
     csFilterSyncHistory_ = nullptr;
+    // GIV2b 挂账清偿：城市 velocity prepass 句柄同批释放（同上铁律）。
+    csCityVelocity_ = nullptr;
+    cityVelLayout_ = nullptr;
+    cityVelSet_ = nullptr;
+    cityVelPSO_ = nullptr;
+    cityVelCB_ = nullptr;
     filterSyncLayout_ = nullptr;
     filterSyncSet_[0] = nullptr;
     filterSyncSet_[1] = nullptr;

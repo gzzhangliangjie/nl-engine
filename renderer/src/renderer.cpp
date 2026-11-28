@@ -176,6 +176,9 @@ static const Artifact kArtifacts[] = {
     // GIV2b（M-GIV2 判定 1=A）：filter_spatial.slang 第二入口——history 并轨 +
     // lumDelta 自适应 × 双目标 = 2（2026-11-28 落码即登记，M15.0 漏登教训前置）。
     {"filter_spatial.csfiltersynchistory", true}, {"filter_spatial.csfiltersynchistory", false},
+    // GIV2b 挂账清偿：city_velocity.slang 单 compute 入口——城市链 velocity
+    //（compute 深度反投）× 双目标 = 2（落码即登记，M15.0 漏登教训前置）。
+    {"city_velocity.cscityvelocity", true}, {"city_velocity.cscityvelocity", false},
     // S15 M15.0：vsm.slang 深度 pass 双入口 × 双目标 = 4（M15.1 补登——M15.0 落码
     // 时漏登记，selftest 只查列出项所以一直绿；M8.1/M7.1 同款教训两犯，补上）。
     {"vsm.vs", true}, {"vsm.vs", false},
