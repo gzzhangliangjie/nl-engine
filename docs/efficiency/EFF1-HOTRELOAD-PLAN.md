@@ -3,6 +3,11 @@
 > 状态：落码中（2026-11-27 开工）。范围已拍板 = A 全量（场景 json + png + ktx2 + rml，
 > .nmesh 排除）+ shader 热更 + 增量编译两洞。**热更口径（2026-11-27 用户定）：
 > 真热更 = 增量依赖追踪 + 原位 GPU 资源替换，改了什么换什么，不推倒重来、不重启进程。**
+> **增补拍板（2026-11-29 用户「A B 补充一下」）**：三处参考实读（Carrot `.meta.json` 源监听+重编命令行 /
+> bevy notify watcher+依赖图精确失效 / UE `RecompileShadersOnSave`+源哈希逐 shader 判定；反面教材 =
+> Carrot `system()` 同步重编卡帧与静默失败）后，并入两项：**EFF1.6 = hotwatch 扩听 .slang 源文件 +
+> worker 线程直调 slangc，「保存即生效」单步（原两步：保存→slangc/增量构建→热更）**、
+> **EFF1.7 = 热更失败信息进 console 环形日志**。EFF1.6 排 EFF1 验收后增量；EFF1.7 可随验收轮顺带。
 
 ---
 
@@ -42,6 +47,8 @@ viewer（--hot-reload，默认关）    ← enableHotReload(scenePath) + 每帧 
 | EFF1.4 | rml 热重载扩全文档：DocRec 补 `src` 字段（loadDocument 入参原样）+ 热重载块循环化（全 documents mtime 比对，重建走 loadDocument(rec.src) 同通道；demoDocHandle 特判更新，其余 handle tombstone 失效安全） | 落码完成，VULKAN 构建验证中（DX12 补轮） |
 | EFF1.5 | 增量编译两洞。**洞①已消解**（核实 `add_dependencies(viewer nl_shaders)` 仅保证顺序，字节码非链接依赖——改 .slang 本就不触发 exe 重链；运行期字节码变化已被 EFF1.0 watcher 热更覆盖）。**洞②落码**：`wt.bat <track> cleanobjs DX12\|VULKAN`（只删 \*.obj 保留 CMake 配置状态，布局类头改动后全量重编零重新 configure） | 落码完成 |
 | 验收 | 默认关零像素（PNG bytes 基线不变）；开启后改 .slang→增量构建→热更生效（log + 画面）；双后端 BUILD+ctest 全绿；长跑稳定 | 待跑 |
+| EFF1.6（增补 A，2026-11-29） | hotwatch 扩听 `.slang` **源文件** → 变化后 **worker 线程直调便携 slangc**（不用 Carrot `system()` 卡帧式）出字节码 → 走既有 HotShaderEntry 账本热更。三个落码要点：① **编译参数必须与构建链逐字对齐**（DXIL 与 SPIR-V 两套，VK 侧 `-fvk-*-shift` 四参数在 CMakeLists.txt:927——参数漂移 = 运行期产物与构建期不一致，落码时以产物哈希与构建期一致做 selftest 锚）；② **双通道去重**：源驱动成功后同 stem 短窗口抑制字节码 watcher 重复触发（watcher 是 mtime 轮询，直调 slangc 更新产物后两通道都会看到变化），或统一源驱动，按去抖窗口实测定；③ 失败保旧沿用既有铁律 + stderr 回传 | 待落码（EFF1 验收后增量）。验收 = 改 .slang 保存不动构建链 ≤2s 画面更新；负向 = slangc 路径不可用 → 保旧 + 显式报错 |
+| EFF1.7（增补 B，2026-11-29） | hotReloadShader / hotReloadTexture / PSO rebuild 失败的 outError 经 Console 既有内建通道（`echo` 或等价）落环形日志——M-C1 滚动区直接消费，热更失败从「翻日志」变「画面里直接看到」（Carrot 静默失败反面教材的对立面；UE `r.ShaderDevelopmentMode` 全量警告口径的低配版） | 待落码（可随验收轮顺带）。验收 = 故意语法错保存 → console 滚动区出现错误行 + 画面保旧 |
 
 ## 3.1 实测踩坑（EFF1.0~1.3）
 

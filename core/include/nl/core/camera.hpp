@@ -42,6 +42,15 @@ public:
     // y≈0.49，lookAt 恒 y=0 导致球在画面里偏上出画）。缺省 0 逐位兼容。
     void setPivotY(float y) { pivotY_ = y; }
 
+    // 效果对齐（2026-11-28）：glTF 自带相机直读模式。官方 glTF-Sample-Renderer
+    // 用 glb 内 camera 节点的 eye/quaternion/yfov/znear/zfar 渲染，orbit 相机的
+    // kMinDist=0.45 硬下限（ToyCar 视距仅 0.043）+ 固定 near=0.1 无法表达。
+    // 本接口直接注入 eye/center/up + 投影参数，绕开 orbit clamp；direct_ 置位后
+    // view()/viewProjection()/eyePosition()/nearPlane()/projectionYScale() 全部
+    // 走 direct 值。非调用方（历史基线）direct_=false 逐位保形。
+    void setDirect(const float eye[3], const float center[3], const float up[3],
+                   float fovYRad, float nearZ, float farZ);
+
     Matrix4 viewProjection() const;
     Matrix4 view() const;                  // M6.1：world→view（hiz 遍历 Mara&Morgan
                                            //  球投影消费；与 viewProjection 的 lookAt 同源）
@@ -58,7 +67,7 @@ public:
     float projectionYScale() const;   // 投影 [1][1] = 1/tan(fovY/2)
     // M-DEPTH0：near 随取景距离自适应（远景门控），viewProjection() 每次调用刷新
     // nearZ_。门控内恒等 kNear，历史基线（dist ≤ kNearGate 的全部用例）零漂。
-    float nearPlane() const { return nearZ_; }
+    float nearPlane() const { return direct_ ? dNear_ : nearZ_; }
 
 private:
     float yaw_      = 0.21f;   // rad（约 12°），默认能看到 Suzanne 正脸
@@ -69,6 +78,9 @@ private:
     float pivotX_   = 0.0f;           // M-NG1 跟进：轨道 pivot（XZ 平面；缺省 0 逐位兼容）
     float pivotZ_   = 0.0f;
     float pivotY_   = 0.0f;           // 效果对齐：pivot Y（缺省 0 逐位兼容）
+    bool  direct_   = false;          // glTF 自带相机直读模式（见 setDirect）
+    float dEye_[3]  = {}, dCenter_[3] = {}, dUp_[3] = {0,1,0};
+    float dFovY_    = kFovY, dNear_ = kNear, dFar_ = kFar;
     mutable float nearZ_ = kNear;     // M-DEPTH0：viewProjection() 刷新（门控内恒 kNear）；const 视图函数内更新缓存
 
     static constexpr float kFovY      = 0.785398163f;  // 45°（fovY_ 缺省值；M-C2 起仅作初值）

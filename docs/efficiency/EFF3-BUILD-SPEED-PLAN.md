@@ -21,7 +21,7 @@
 |---|---|
 | Carrot | PCH 两级（core 标准库+glm / engine vulkan+Jolt）+ `/MP` + `/Z7`，**无 unity build**；目录模块 ≠ target 拆分（17 模块目录塞一个 STATIC，目录拆分的编译收益被 target 粒度吃掉） |
 | bevy | 65 crates + bevy_dylib（空壳 dylib 跳过最终全链，"make incremental builds compile much faster"）——细粒度编译单元 + 动态链接是 Rust 侧解法；C++ 侧对应物 = 多 TU 并行 |
-| UE5.8 | unity + adaptive unity + PCH 默认全开；但 `Renderer.Build.cs` 官方注释承认：Renderer 这类大模块**关 unity 增量更快**，关 unity 只拖慢无分布式编译的全量重建 |
+| UE5.8 | unity + adaptive unity + shared PCH 默认全开（引擎模块默认 unity，游戏模块须 ≥32 文件才开——小模块强制非 unity 保单文件迭代速度，`UEBuildModuleCPP.cs:939-953` / `TargetRules.cs:1930-1936`）；AdaptiveUnity 后台跑 `git status` 取工作集，自动把正在改的文件移出 unity 球并以 virtual file 占位防 blob 重排（`SourceFileWorkingSet.cs:120` / `Unity.cs:355-462`）——unity 对增量迭代不友好的官方机制自认；**`Renderer/Renderer.Build.cs:35-38` 注释原文承认 Renderer 大模块非 unity 增量更快（勘误：5.8.4 中 `bFasterWithoutUnity` 属性已删，该 4 行注释为残迹死代码，引用时须注明）** |
 
 ## 3. 拍板记录（2026-11-28，用户拍板）
 

@@ -193,6 +193,10 @@ public:
         info_.visibleTriangles = scene_.visibleTriangles();   // M5.2：-1 = 暂无数据
         // M5.0：屏幕误差投影球数据（cluster/dag 路径有效，normal 恒 0）。
         for (int i = 0; i < 4; ++i) info_.assetSphere[i] = scene_.assetSphere()[i];
+        for (int i = 0; i < 3; ++i) {
+            info_.assetBoundsMin[i] = scene_.assetBounds()[i];
+            info_.assetBoundsMax[i] = scene_.assetBounds()[3 + i];
+        }
         // M2.3：分层资产探测（与 DX12 同一份公共函数，规则不会漂移）。cull 模式不依赖分层资产。
         if (clusterMode) {
             lodStem_ = meshletStem(modelFile);
@@ -234,6 +238,9 @@ public:
             nl::core::log::deviceError("env", envErr);
     }
     void dumpEnvDebug() override { scene_.dumpEnvDebug(nvrhiDevice_); }
+    void setTonemap(int mode, float exposure) override { scene_.setTonemap(mode, exposure); }
+    void setEnvBackgroundVisible(bool visible) override { scene_.setEnvBackgroundVisible(visible); }
+    void setEnvRotation(float degrees) override { scene_.setEnvRotation(degrees); }
     // 真拆多资产（2026-11-23）：列表转发（init 前调用，Scene 只存资产规格）。
     void setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count) override {
         scene_.setNaniteAssets(assets, count);
@@ -286,6 +293,10 @@ public:
         info_.dagGroup = scene_.dagGroup();
         info_.dagGroupError = scene_.dagGroupError();
         for (int i = 0; i < 4; ++i) info_.assetSphere[i] = scene_.assetSphere()[i];
+        for (int i = 0; i < 3; ++i) {
+            info_.assetBoundsMin[i] = scene_.assetBounds()[i];
+            info_.assetBoundsMax[i] = scene_.assetBounds()[3 + i];
+        }
         nl::core::log::infoCh("renderer", "lod -> ", file, " | triangles=", info_.triangleCount,
                             " maxError=", info_.lodMaxError);
         return true;
@@ -326,6 +337,10 @@ public:
         info_.dagGroupError = scene_.dagGroupError();
         // M5.0：下钻后球数据两套都换（viewer 按 dagGroup 选组球 / 资产球）。
         for (int i = 0; i < 4; ++i) info_.assetSphere[i] = scene_.assetSphere()[i];
+        for (int i = 0; i < 3; ++i) {
+            info_.assetBoundsMin[i] = scene_.assetBounds()[i];
+            info_.assetBoundsMax[i] = scene_.assetBounds()[3 + i];
+        }
         for (int i = 0; i < 4; ++i) info_.dagGroupSphere[i] = scene_.dagGroupSphere()[i];
         return true;
     }
@@ -342,6 +357,10 @@ public:
         info_.triangleCount = scene_.triangleCount();
         info_.instanceCount = scene_.instanceCount();
         for (int i = 0; i < 4; ++i) info_.assetSphere[i] = scene_.assetSphere()[i];
+        for (int i = 0; i < 3; ++i) {
+            info_.assetBoundsMin[i] = scene_.assetBounds()[i];
+            info_.assetBoundsMax[i] = scene_.assetBounds()[3 + i];
+        }
         return true;
     }
 

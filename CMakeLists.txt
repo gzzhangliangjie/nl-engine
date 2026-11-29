@@ -811,6 +811,8 @@ set(_ENTRIES_GTAO "csGtao|csgtao|compute" "csGtaoDenoise|csgtaodenoise|compute"
 set(_ENTRIES_ENV "csPanoramaToCube|cspanoramap|compute" "csCubeDownsample|csboxdown|compute"
                  "csIblPrefilterGgx|csiblpreggx|compute" "csIblLambertian|csibllambert|compute"
                  "csIblBrdfLut|csiblbrdflut|compute"
+                 "csIblPrefilterCharlie|csiblprefiltercharlie|compute"   # P0-3 Charlie sheen PMREM
+                 "csIblCharlieLut|csiblcharlielut|compute"               # P0-3 Charlie LUT (.b)
                  "vsEnvBg|vsenvbg|vertex" "psEnvBg|psenvbg|fragment")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"

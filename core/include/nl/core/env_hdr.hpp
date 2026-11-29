@@ -15,6 +15,14 @@ struct EnvHDR {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::vector<float> rgb;   // size = width*height*3，线性，行主序自顶向下
+
+    // ---- IBL 链参数自描述（2026-11-29 Babylon 对齐拍板：参数跟资产走，禁 CLI 旗标）----
+    // 源头 = Babylon .env 头 JSON（specular.lodGenerationScale + mipmaps 数量），
+    // studioenv2hdr.py 转换时写进 HDR 头注释行：#?NL-IBL babylon lodGenScale=<f> mips=<n>
+    // 缺省（无此行）= glTF-Sample-Renderer 官方链（5 级 l/4，lod=r·4），全部既有资产保形。
+    bool           iblBabylon = false;     // true = Babylon PMREM 口径
+    float          iblLodGenScale = 0.8f;  // .env specular.lodGenerationScale（Babylon 缺省 0.8）
+    std::uint32_t  iblMipCount = 9;        // PMREM 级数（Babylon .env 9 级；gltf 官方 6 级）
 };
 
 // 解析 Radiance #?RADIANCE 文件（FORMAT=32-bit_rle_rgbe + -Y H +X W 头 +

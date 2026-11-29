@@ -355,6 +355,9 @@ struct Options {
     bool skyBg       = false; // M10.3：--sky-bg（Q14-4 背景 = 解析天穹，probe 链生效）
     std::string envFile;      // M-IBL0：--env <hdr>（IBL 环境光 + 天空盒背景，缺省空 = 保形）
     bool dumpEnv = false;     // M-IBL0 诊断：--dump-env（prefilter/LUT 回读统计）
+    // 效果对齐 P0-1：--tonemap none|aces|narkowicz（默认 aces=旧行为保形；none=官方默认）
+    int  toneMapMode = -1;    // -1=未指定（走旧行为 ACES_HILL=1）；0=NONE 1=ACES 2=NARKOWICZ
+    float exposure = 1.0f;    // --exposure（官方 u_Exposure 默认 1）
     bool cacheVizRadiance = false; // M11.1：--cache-viz-radiance（viz 亮度=出射辐照度）
     bool ssr = false;              // M-WAT0（water 轨）：--ssr（pulling 模式 SSR 反射，
                                    //  缺省关 = 冻结基线 bytes）
@@ -439,6 +442,19 @@ struct Options {
     float distance  = 4.2f;
     bool fovSet = false;                      // 用户显式给了 --fov（垂直 FOV 度数）
     float fovYDegrees = 60.0f;
+    // 效果对齐：--cam-official = 官方 UserCamera.fitViewToScene(AABB) 取景，
+    // 绕开 orbit 相机 dist>=0.45 硬下限（ToyCar 官方 dist≈0.089）。
+    bool camOfficial = false;
+    // 效果对齐：--cam-direct ex,ey,ez,tx,ty,tz[,fovDeg] 直给机位（glb 内嵌相机
+    // 复原用，如 ToyCar Camera002；与 --cam-official 同 setDirect 通道，后者优先级低）。
+    bool  camDirectSet = false;
+    float camDirect[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 45.0f};
+    // 效果对齐：--no-env-bg = IBL 环境照常生效但不画天空盒背景（官方样例缺省
+    // 画布是纯色 clear，HDR 只喂 IBL）。缺省 false 逐位兼容历史截图。
+    bool noEnvBg = false;
+    // 效果对齐探针：--env-rot <deg> 显式覆盖环境旋转（缺省走官方 +90°）。
+    bool envRotSet = false;
+    float envRotDeg = 90.0f;
     // M-NG1 跟进（lm-m0）：--pivot x,z（nmesh 局部空间）把轨道中心挪到建成区。
     // 全城 nmesh recentre 后原点在无楼区，pulling-city 机位需要 pivot 才有内容。
     bool  pivotSet = false;
@@ -579,6 +595,43 @@ Options parseArgs(int argc, char** argv) {
         // M-IBL0：--env <hdr>（Radiance RGBE；equirect IBL，拍板 docs/IBL-PLAN.md）
         if (std::strcmp(argv[i], "--env") == 0 && i + 1 < argc) o.envFile = argv[++i];
         if (std::strcmp(argv[i], "--dump-env") == 0) o.dumpEnv = true;
+        // P0-1：--tonemap <mode>（none|aces|narkowicz）+ --exposure <f>，链外前置环
+        if (std::strcmp(argv[i], "--tonemap") == 0 && i + 1 < argc) {
+            const std::string tm = argv[++i];
+            if      (tm == "none")      o.toneMapMode = 0;
+            else if (tm == "aces")      o.toneMapMode = 1;
+            else if (tm == "narkowicz") o.toneMapMode = 2;
+        }
+        if (std::strcmp(argv[i], "--exposure") == 0 && i + 1 < argc)
+            o.exposure = static_cast<float>(std::atof(argv[++i]));
+        if (std::strcmp(argv[i], "--cam-official") == 0) o.camOfficial = true;
+        if (std::strcmp(argv[i], "--cam-direct") == 0 && i + 1 < argc) {
+            // 效果对齐：逗号分隔 6~7 值 ex,ey,ez,tx,ty,tz[,fovDeg]（缺省 fov 45）。
+            const std::string v = argv[++i];
+            float vals[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 45.0f};
+            int n = 0;
+            size_t pos = 0;
+            while (n < 7) {
+                const size_t next = v.find(',', pos);
+                const std::string tok = v.substr(
+                    pos, next == std::string::npos ? std::string::npos : next - pos);
+                if (!tok.empty()) vals[n++] = static_cast<float>(std::atof(tok.c_str()));
+                if (next == std::string::npos) break;
+                pos = next + 1;
+            }
+            if (n >= 6) {
+                for (int k = 0; k < n; ++k) o.camDirect[k] = vals[k];
+                o.camDirectSet = true;
+            } else {
+                std::cerr << "invalid --cam-direct (expected ex,ey,ez,tx,ty,tz[,fovDeg])\n";
+                o.help = true;
+            }
+        }
+        if (std::strcmp(argv[i], "--no-env-bg") == 0) o.noEnvBg = true;
+        if (std::strcmp(argv[i], "--env-rot") == 0 && i + 1 < argc) {
+            o.envRotDeg = static_cast<float>(std::atof(argv[++i]));
+            o.envRotSet = true;
+        }
         // M-EXT0：--sun <f> 直射光强度倍率（<0 不覆写；0 = 官方纯 IBL 对照口径）。
         // 走预扫环（主梯子贴 C1061 上限，见下方注释）。
         if (std::strcmp(argv[i], "--sun") == 0 && i + 1 < argc)
@@ -3385,6 +3438,11 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         nl::core::log::errorCh("viewer", "renderer init failed: ", renderer->lastError());
         return 1;
     }
+    // 效果对齐 P0-1：tonemap 模式（未指定=-1→1 ACES 旧行为保形）+ exposure。
+    renderer->setTonemap(o.toneMapMode < 0 ? 1 : o.toneMapMode, o.exposure);
+    // 效果对齐：官方样例缺省不显示环境背景（HDR 只供 IBL）。缺省 true 保形。
+    renderer->setEnvBackgroundVisible(!o.noEnvBg);
+    if (o.envRotSet) renderer->setEnvRotation(o.envRotDeg);
     // M-EFF1：--hot-reload（默认关）。监听 shader 字节码 + scene json（若有值）。
     if (o.hotReload) renderer->enableHotReload(o.scenePath.c_str());
     if (o.hotReload && !o.ktx2Path.empty()) {
@@ -4158,6 +4216,64 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     if (o.physicsDebug && o.physicsScenario == 1 && !o.distSet) {
         camera.setOrbit(0.0f, 35.0f, 19.0f);
     }
+    // 效果对齐：1:1 复刻官方 UserCamera.fitViewToScene()（GltfSVApp.js:2512-2550）。
+    // 必须放在所有 setOrbit/setPivot 之后——否则会被轨道位姿覆盖。
+    // 官方用 AABB 最长边 + yfov=45° + xfov=yfov*aspect（线性相乘，官方原样），
+    // eye = bboxCenter + (0,0,distance)、look 向 -Z；orbit 相机 0.45 下限无法表达。
+    // ViewerCamera 没有 setDirect，直接给它的 orbit 源相机下 direct 位姿。
+    if (o.camOfficial) {
+        const float* mn = renderer->info().assetBoundsMin;
+        const float* mx = renderer->info().assetBoundsMax;
+        const float sx = mx[0] - mn[0], sy = mx[1] - mn[1], sz = mx[2] - mn[2];
+        const float maxAxis = std::max(sx, std::max(sy, sz));
+        if (maxAxis > 0.0f) {
+            constexpr float kPiF = 3.14159265358979323846f;
+            const float yfov = 45.0f * kPiF / 180.0f;
+            const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+            const float xfov = yfov * aspect;   // 官方 xfov 口径：乘而非 atan 反算
+            const float dist = std::max(maxAxis * 0.5f / std::tan(yfov * 0.5f),
+                                        maxAxis * 0.5f / std::tan(xfov * 0.5f));
+            const float center[3] = {(mn[0] + mx[0]) * 0.5f,
+                                     (mn[1] + mx[1]) * 0.5f,
+                                     (mn[2] + mx[2]) * 0.5f};
+            // 官方 UserCamera 原文口径（GltfSVApp.js:2437-2451 setRotation+setDistanceFromTarget）：
+            // setRotation(0,0) → transform=单位阵 → lookDirection = -transform[8..10] = (0,0,-1)；
+            // setDistanceFromTarget: pos = target - lookDirection*distance = target + (0,0,dist)。
+            // 即官方缺省相机在 +Z 侧看向 -Z（ToyCar 车头朝 +Z，官方基准正是车头正对）。
+            // 2026-11-28 勘误：此前改成 eye=center-(0,0,dist) 是把 yaw180 实验解读反了
+            // ——官方渲染能看到车头白大灯（gt-toycar-wide），+Z 侧才是官方方位。
+            const float eye[3] = {center[0], center[1], center[2] + dist};
+            const float diag = std::sqrt(sx * sx + sy * sy + sz * sz);
+            const float longest = 10.0f * diag;
+            const float zFar = dist + longest * 0.6f;
+            const float zNear = std::max(dist - longest * 0.6f, zFar / 10000.0f);
+            const float up[3] = {0.0f, 1.0f, 0.0f};
+            camera.setFovYDegrees(45.0f);   // ViewerCamera::projectionYScale 口径同步
+            camera.orbitCam.setDirect(eye, center, up, yfov, zNear, zFar);
+            nl::core::log::infoCh("viewer", "official camera: dist=", dist,
+                                  " center=", center[0], ",", center[1], ",", center[2],
+                                  " near=", zNear, " far=", zFar);
+        }
+    }
+    // 效果对齐：--cam-direct 直给机位（glb 内嵌相机复原；放在 orbit/camOfficial
+    // 之后保证最终位姿生效）。near/far 沿视线外推（官方 ToyCar glb 口径
+    // znear=0.001/zfar=2 属资产局部，此处按 eye→target 距离比例给）。
+    if (o.camDirectSet) {
+        constexpr float kPiF = 3.14159265358979323846f;
+        const float yfov = o.camDirect[6] * kPiF / 180.0f;
+        const float eye[3] = {o.camDirect[0], o.camDirect[1], o.camDirect[2]};
+        const float ctr[3] = {o.camDirect[3], o.camDirect[4], o.camDirect[5]};
+        const float dx = ctr[0] - eye[0], dy = ctr[1] - eye[1], dz = ctr[2] - eye[2];
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const float zNear = std::max(d * 1e-4f, 1e-6f);
+        const float zFar = d * 100.0f;
+        const float up[3] = {0.0f, 1.0f, 0.0f};   // glTF 相机无额外 roll 时 worldUp 正交化即可
+        camera.setFovYDegrees(o.camDirect[6]);
+        camera.orbitCam.setDirect(eye, ctr, up, yfov, zNear, zFar);
+        nl::core::log::infoCh("viewer", "direct camera: eye=", eye[0], ",", eye[1], ",", eye[2],
+                              " target=", ctr[0], ",", ctr[1], ",", ctr[2],
+                              " fov=", o.camDirect[6]);
+    }
     // P8 M-CAM b-segment：加载可选轨迹并按 CLI 选择相机模式（orbit 缺省 = 零回归）
     if (!o.cameraTrack.empty()) {
         if (!camera.loadTrack(o.cameraTrack.c_str()))
@@ -4807,6 +4923,15 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         const auto model = camera.model();
         std::memcpy(fp.mvp, vp.m, sizeof(fp.mvp));
         std::memcpy(fp.model, model.m, sizeof(fp.model));
+        // M-E1b.3 补链（2026-11-29 ToyCar 对齐）：runScene 7786 同源——普通
+        // --model 渲染此前只在 vsm/rt/probe/dag 分支填 fp.eye，缺省 {0,0,4.2}
+        // 直进 b1 → shader v=normalize(origin−worldPos) 全链歪（NdotV/掠射
+        // fresnel/eho/sheen LUT）。无条件填真实相机位（runNormal 全模式生效）。
+        {
+            float eyeN[3];
+            camera.eyePosition(eyeN);
+            fp.eye[0] = eyeN[0]; fp.eye[1] = eyeN[1]; fp.eye[2] = eyeN[2];
+        }
         // M-RT0：后向相机 mvp（--mirror 开才算；缺省关闭零开销）。
         if (o.mirrorEnable) {
             const auto mir = computeMirrorViewProjection(camera, camera.yawDegrees(),

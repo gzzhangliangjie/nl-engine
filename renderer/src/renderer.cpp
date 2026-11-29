@@ -102,6 +102,9 @@ static const Artifact kArtifacts[] = {
     {"env.csiblpreggx", true}, {"env.csiblpreggx", false},
     {"env.csibllambert", true}, {"env.csibllambert", false},
     {"env.csiblbrdflut", true}, {"env.csiblbrdflut", false},
+    // P0-3：Charlie sheen PMREM + LUT（官方布料绒面）
+    {"env.csiblprefiltercharlie", true}, {"env.csiblprefiltercharlie", false},
+    {"env.csiblcharlielut", true}, {"env.csiblcharlielut", false},
     {"env.vsenvbg", true}, {"env.vsenvbg", false},
     {"env.psenvbg", true}, {"env.psenvbg", false},
     // M8.1：tlas_probe.slang 单 compute 入口（RayQuery 探针）× 双目标 = 2。
@@ -479,6 +482,9 @@ std::unique_ptr<Renderer> Renderer::create(void* nativeWindow, Extent extent,
 
 bool Renderer::valid() const { return impl_ && impl_->backend != nullptr; }
 void Renderer::dumpEnvDebug() { if (impl_ && impl_->backend) impl_->backend->dumpEnvDebug(); }
+void Renderer::setTonemap(int mode, float exposure) { if (impl_ && impl_->backend) impl_->backend->setTonemap(mode, exposure); }
+void Renderer::setEnvBackgroundVisible(bool visible) { if (impl_ && impl_->backend) impl_->backend->setEnvBackgroundVisible(visible); }
+void Renderer::setEnvRotation(float degrees) { if (impl_ && impl_->backend) impl_->backend->setEnvRotation(degrees); }
 const std::string& Renderer::lastError() const { return impl_->error; }
 const DeviceInfo& Renderer::info() const { return impl_->info; }
 Extent Renderer::extent() const {

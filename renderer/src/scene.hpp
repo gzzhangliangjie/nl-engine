@@ -72,8 +72,18 @@ struct LightConstants {
                                // w = sheenRoughnessFactor。baseColorUVScale 复用 envP.z
                                //（原曝光槽恒 1 未消费，M-IBL1 改用途；曝光 tonemap 固定 1）。
                                // 144→160B（envP/ccP 先例同款尾部扩槽）
+    float tonemapP[4];         // 效果对齐 P0-1：x = toneMapMode（0=NONE 仅 gamma 官方默认，
+                               // 1=ACES_HILL 当前行为，2=ACES_NARKOWICZ），y = exposure（官方默认 1），
+                               // zw 预留。160→176B 尾部扩槽（先例同款；短声明 shader 合法）。
+    float emissiveP[4];        // 效果对齐 P0-4：rgb = emissiveFactor（glTF 缺省 0），
+                               // a = occlusionTexture.strength（缺省 1）。176→192B 尾部扩槽。
+    float iblChainP[4];        // IBL 链参数化（2026-11-29 Babylon 对齐拍板：参数跟资产走）。
+                               // x = 家族（0=glTF 官方链保形，1=Babylon .env 口径），
+                               // y = lodGenerationScale（Babylon .env 头 0.8），
+                               // z = GGX PMREM 最大 lod（= 级数-1：gltf 5 / babylon 8），
+                               // w = 折射 ior（KHR 缺省 1.5）。192→208B 尾部扩槽（先例同款）。
 };
-static_assert(sizeof(LightConstants) == 160, "cbuffer layout must match shader");
+static_assert(sizeof(LightConstants) == 208, "cbuffer layout must match shader");
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
 // visbuf_common.slangh——两处 static_assert 锁 32B，漂移编译期就爆）。
@@ -462,6 +472,23 @@ public:
     // 直调）。HDR 解码 + prefilter/LUT compute 一次性灌内容 + 背景通道建链。
     // 成功置 envOn_；失败报错不置（回落无 env 直光路径）。
     bool initEnvironment(nvrhi::IDevice* device, const char* hdrFile, std::string& outError);
+
+    // 效果对齐 P0-1：色调映射模式 + 曝光（renderModel 每批 LC 消费）。
+    // 默认 (0, 1) = 官方 NONE + exposure 1（旧行为 ACES_HILL 通过 mode=1 可选）。
+    void setTonemap(int mode, float exposure) {
+        toneMapMode_ = (mode >= 0 && mode <= 2) ? mode : 0;
+        exposure_ = (exposure > 0.0f && exposure < 1e6f) ? exposure : 1.0f;
+        // 效果对齐：mode=0（--tonemap none）= 官方口径 → 同步开启 IBL 1:1 链路
+        // + 默认环境旋转 90°（官方 renderingParameters.environmentRotation 缺省值）。
+        // mode=1/2（ACES 旧行为）保持 legacy IBL 合成，历史截图基线逐字节保形。
+        officialIbl_ = (toneMapMode_ == 0) ? 1.0f : 0.0f;
+        envRotRad_   = (toneMapMode_ == 0) ? 1.5707963267948966f : 0.0f;
+    }
+    // 效果对齐：显式覆盖 IBL 链路 / 环境旋转（供 --env-rot 等探针；不改 tonemap）。
+    void setEnvRotation(float degrees) { envRotRad_ = degrees * 0.017453292519943295f; }
+    void setOfficialIbl(bool on) { officialIbl_ = on ? 1.0f : 0.0f; }
+    // 效果对齐：环境背景显示开关（IBL 照常）。缺省 true 逐位兼容历史截图。
+    void setEnvBackgroundVisible(bool visible) { envBgVisible_ = visible; }
 
     // M-IBL0 诊断：--dump-env —— prefilter mip0/mip5 + LUT staging 回读，统计
     // min/max/NaN 计数打 info 日志（中间产物硬证据；纹理工夫不落盘）。
@@ -1061,6 +1088,8 @@ public:
     // dagGroupSphere = 下钻组记录球（dagGroup()>=0 时有效）。
     const float* assetSphere() const { return assetSphere_; }
     const float* dagGroupSphere() const { return dagGroupSphere_; }
+    // 效果对齐：glb 顶点烘节点变换后的 AABB（min3+max3），官方 fitViewToScene 用。
+    const float* assetBounds() const { return assetBounds_; }
     // M6.0：Hi-Z 金字塔状态（仅 hiz 模式非零；-1 = 暂无数据）。
     // M6.1：top 语义 = 全屏最远表面径向距离（金字塔 max 口径，hiz.slang 文件头）。
     // 三态：≥0 = 真实值；-2 = 背景像素主导（max 口径合法）；-1 = 暂无数据。
@@ -1135,9 +1164,16 @@ private:
     nvrhi::TextureHandle envEquirect_;      // RGBA16F 2048x1024（背景 t0 + panorama 源）
     nvrhi::TextureHandle envCubeAtlas_;     // RGBA16F 1536x512 ×10 mip（卷积源链）
     nvrhi::TextureHandle envGgxAtlas_;      // RGBA16F 1536x512 ×10 mip（写 0..5；t6）
+    nvrhi::TextureHandle envGgxCube_;       // 原生 .env 真 cube（TextureCube 256² ×10 mip；t13）
+                                            // 2026-11-29：atlas 模拟 cube 面边界渗色（官方硬件
+                                            // seamless 跨面取 texel，3×2 排布做不到）→ 正版
+                                            // TextureCube 硬件采样，family 2 专用
     nvrhi::TextureHandle envLambertAtlas_;  // RGBA16F 1536x512 单 mip（t8）
-    nvrhi::TextureHandle brdfLut_;          // RG32F 1024²（psMain t7）
-    nvrhi::BufferHandle  bakeCb_[1 + 9 + kIblMipLevels + 1]; // pan1+ds9+ggx6+lam1 各自静态 16B
+    nvrhi::TextureHandle envCharlieAtlas_;  // P0-3：Charlie sheen PMREM（写 mip0..5；t11）
+    nvrhi::TextureHandle brdfLut_;          // RGBA32F 1024²（psMain t7：.rg=GGX .b=Charlie）
+    nvrhi::TextureHandle babylonBrdfLut_;   // RGBA32F 256²（psMain t12：官方 correlatedMSBRDF
+                                            // 逐字节，height-correlated+MS，babylon 家族专用）
+    nvrhi::BufferHandle  bakeCb_[1 + 9 + kIblMipLevels + 1 + kIblMipLevels + 1]; // pan1+ds9+ggx6+lam1+charlie6+charlieLut1 各自静态 16B
                                                             // （2026-11-28：volatile 共享 CB 版本错位实锤——
                                                             // 18 次 writeBuffer 的 dispatch 读到别的级参数 →
                                                             // box 链毁 → IBL 爆 11×；改 per-dispatch 静态 CB）
@@ -1145,21 +1181,49 @@ private:
     nvrhi::BufferHandle  envBgCb_;          // volatile 96B（invVP/eye/size+强度）
     nvrhi::BindingLayoutHandle pfLayout_;   // t0+s0+b0+u0（pan/ggx/lambert 共用）
     nvrhi::BindingSetHandle    panSet_;
-    nvrhi::BindingSetHandle    pfSets_[kIblMipLevels];    // GGX per-mip（UAV 切片）
+    nvrhi::BindingSetHandle    pfSets_[kCubeAtlasMips];   // GGX per-mip（UAV 切片）。
+                                                          // 容量 = atlas 全链 10：Babylon 家族
+                                                          // 9 级（envIblMipCount_）> gltf 6 级
+                                                          //（kIblMipLevels），2026-11-29 参数化
+    nvrhi::BindingSetHandle    chSets_[kIblMipLevels];    // P0-3：Charlie per-mip（仅 glTF 家族烘焙）
     nvrhi::BindingSetHandle    lamSet_;
     nvrhi::BindingLayoutHandle dsLayout_;                  // t0+b0+u0（downsample）
     nvrhi::BindingSetHandle    dsSets_[kCubeAtlasMips - 1];
     nvrhi::BindingLayoutHandle lutLayout_;
     nvrhi::BindingSetHandle    lutSet_;
+    nvrhi::BindingSetHandle    chLutSet_;    // P0-3：Charlie LUT（复用 lutLayout_，写 .b）
     nvrhi::BindingLayoutHandle envBgLayout_;
     nvrhi::BindingSetHandle    envBgSet_;
     nvrhi::ComputePipelineHandle  panPSO_, pfPSO_, dsPSO_, lamPSO_, lutPSO_;
+    nvrhi::ComputePipelineHandle  chPSO_, chLutPSO_;   // P0-3
     nvrhi::ShaderHandle           csPan_, csDs_, csPf_, csLam_, csLut_;
+    nvrhi::ShaderHandle           csCharlie_, csCharlieLut_;  // P0-3
     nvrhi::ShaderHandle           vsEnvBg_, psEnvBg_;
     nvrhi::GraphicsPipelineHandle pipelineEnvBg_;
     float  envIntensity_ = 1.0f;
+    int    toneMapMode_ = 0;     // 效果对齐 P0-1：0=NONE（官方默认 gamma），1=ACES_HILL（旧行为），2=NARKOWICZ
+    float  exposure_    = 1.0f;  // 官方 u_Exposure 默认 1
+    // 2026-11-28 实锤修复：这两个缺省必须与 toneMapMode_=0（官方口径）一致——
+    // 此前 officialIbl_=0 / envRotRad_=0 且 setTonemap 无调用者 → 官方 1:1 IBL
+    // 分支从未运行、环境旋转恒 0，全部对齐工作一直在 legacy 路径上空转
+    //（diff 诊断 = legacy d1=(bc.r,irr.r,pre.r) 三通道拼色实锤）。
+    float  officialIbl_ = 1.0f;  // 效果对齐：>0.5 走官方 IBL 1:1 合成（随 mode=0 自动开）
+    float  envRotRad_   = 1.5707963267948966f;  // 官方 environmentRotation 缺省 90°
+    bool   envBgVisible_ = true; // 效果对齐：--no-env-bg 关背景 pass，IBL 不受影响
     bool   envOn_     = false;   // --env 落地成功（背景 + shadePbr IBL 项总闸）
     bool   envReady_  = false;   // 纹理/compute 资源就位（ensure 完成）
+
+    // IBL 链参数化（2026-11-29）：由 env HDR 头 #?NL-IBL 行驱动（env_hdr 解析），
+    // 缺省 = glTF 官方链，全部既有资产零变化。
+    bool          envIblBabylon_     = false;
+    bool          envIblNative_      = false;  // 原生 .env 直传（family=2，shader fromRGBD）
+    // .env JSON irradiance 单项式系数（x,y,z,xx,yy,zz,yz,zx,xy × rgb；线性、已含
+    // 1/π）。Babylon diffuse = monomial computeEnvironmentIrradiance 直解（9.38
+    // envTextureLoader → UploadEnvSpherical → 材质侧 polynomials 直喂）。
+    bool          envShValid_        = false;
+    float         envShPoly_[9][3]   = {};
+    float         envIblLodGenScale_ = 0.8f;
+    std::uint32_t envIblMipCount_    = 9;   // 仅 babylon 家族消费（gltf 恒 kIblMipLevels）
 
     bool ensureEnvResources(nvrhi::IDevice* device, std::string& outError);
 
@@ -1202,6 +1266,9 @@ private:
         float                   sheenRoughnessFactor = 0.0f;
         float                   transmissionFactor = 0.0f;  // REF-T10：KHR_materials_transmission
         bool                    hasCcTex = false;   // M-IBL1：clearcoatTexture 遮罩启用
+        // Babylon 对齐：doubleSided → backFaceCulling=false（本批画批时选
+        // cull=none pipeline）+ shader 背面法线翻向观察者（TWOSIDEDLIGHTING）。
+        bool                    doubleSided = false;
         // M-IBL0 修复：本批 SRV 句柄（initModel 跑在 setEnvFile 之前，绑定集
         // 里的 t6/t7 当时是 null——initEnvironment 建完 env 链后凭这些句柄
         // 重建绑定集，IBL 纹理才真正进采样器）。
@@ -1209,6 +1276,10 @@ private:
         nvrhi::TextureHandle    srvMr;
         nvrhi::TextureHandle    srvNormal;
         nvrhi::TextureHandle    srvCc;   // M-IBL1：clearcoatTexture 遮罩（t9）
+        nvrhi::TextureHandle    srvOccl;    // P0-4：occlusion（t3）
+        nvrhi::TextureHandle    srvEmissive; // P0-4：emissive（t4）
+        float                   emissiveFactor[3] = {0.f, 0.f, 0.f};
+        float                   occlStrength = 1.0f;
     };
     std::vector<ModelPrimBatch> modelBatches_;
     std::uint32_t                 indexCount_ = 0;
@@ -1459,6 +1530,7 @@ private:
     // ---- M5.0（S5.0）：屏幕误差投影球数据 ----
     float assetSphere_[4]    = {0.0f, 0.0f, 0.0f, 0.0f};
     float dagGroupSphere_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float assetBounds_[6]    = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
     // ---- M5.1（S5.1）：GPU DAG 遍历 ----
     bool                         dag_ = false;          // initDag 成功后置位

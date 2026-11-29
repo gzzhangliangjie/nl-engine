@@ -51,7 +51,7 @@ RWTexture2D<float4>   g_panTarget  : register(u0);   // csPanoramaToCube：atlas
 RWTexture2D<float4>   g_dsTarget   : register(u0);   // csCubeDownsample：atlas mip l
 RWTexture2D<float4>   g_ggxTarget  : register(u0);   // csIblPrefilterGgx：ggx atlas mip l
 RWTexture2D<float4>   g_lamTarget  : register(u0);   // csIblLambertian：lambert atlas mip0
-RWTexture2D<float2>   g_lutTarget : register(u0);    // csIblBrdfLut
+RWTexture2D<float4>   g_lutTarget : register(u0);    // csIblBrdfLut(.rg) + csIblCharlieLut(.b)
                                                     //（2026-11-27 实锤：u1 版 DXIL
                                                     // createHandle index=1 与 NVRHI
                                                     // DX12 descriptor table 错位，
@@ -475,7 +475,10 @@ void csIblBrdfLut(uint3 tid : SV_DispatchThreadID)
     for (uint i = 0; i < nSamples; ++i)
         sum += integrateBrdf(ndv, roughness, i, nSamples);
     // 官方：Jacobian 4 抽出循环外 → (4A, 4B)/N
-    g_lutTarget[tid.xy] = sum * 4.0f / float(nSamples);
+    float4 prev = g_lutTarget[tid.xy];
+    // sheen E LUT（官方 lut_sheen_E，VENDOR.md）占位上传灌在 .a——两条写出
+    // 都保留 prev.a，bake 链只覆盖 .rgb。
+    g_lutTarget[tid.xy] = float4(sum * 4.0f / float(nSamples), prev.b, prev.a);
 }
 
 // ---- vsEnvBg / psEnvBg（背景通道；骨架 = sky_bg.slang 全文复刻；不变）----
@@ -484,7 +487,7 @@ cbuffer EnvBgCB : register(b2)
 {
     float4x4 g_invVP;      // CPU invViewProj（Mesa 口径，skyBgCB 同源）
     float4   g_eye;        // xyz
-    float4   g_sizeIntensity; // xy = viewport，z = 背景强度
+    float4   g_sizeIntensity; // xy = viewport，z = 背景强度，w = 曝光（--exposure 对齐官方全帧作用）
 };
 
 struct EnvBgOut
@@ -506,7 +509,136 @@ float4 psEnvBg(EnvBgOut input) : SV_Target
     const uint2 pixel = uint2(input.position.xy);
     const float3 wpFar = gbReconstructWorldPos(pixel, 1.0f, size, g_invVP);
     const float3 vd = normalize(wpFar - g_eye.xyz);
-    const float3 env = sampleEquirect(g_bgEquirect, g_bgSampler, vd) * g_sizeIntensity.z;
-    // 显示变换与 model 链输出端一致（pow 1/2.2 直写 HDR 目标，tonemap 统一链）
-    return float4(pow(saturate(env), 1.0f / 2.2f), 1.0f);
+    const float3 env = sampleEquirect(g_bgEquirect, g_bgSampler, vd)
+                     * g_sizeIntensity.z * g_sizeIntensity.w;
+    // Babylon Sandbox：背景立方与模型同帧过 DefaultRenderingPipeline imageProcessing
+    // （exposure→ACES Hill 拟合→gamma；imageProcessingFunctions.glsl TONEMAPPING==2
+    // 原文抄入，与 model 链 tonemap 同常数）
+    float3 c = env;
+    c = mul(
+        float3x3( 0.59719,  0.35458,  0.04823,
+                0.07600,  0.90834,  0.01566,
+                0.02840,  0.13383,  0.83777),
+        c);
+    c = (c * (c + 0.0245786) - 0.000090537) /
+        (c * (0.983729 * c + 0.4329510) + 0.238081);
+    c = mul(
+        float3x3( 1.60475, -0.53108, -0.07367,
+               -0.10208,  1.10813, -0.00605,
+               -0.00327, -0.07276,  1.07602),
+        c);
+    return float4(pow(saturate(c), 1.0f / 2.2f), 1.0f);
+}
+
+// ============================================================================
+// 效果对齐 P0-3：Charlie sheen PMREM + Charlie LUT（官方 _ref_ibl_filtering.frag）
+// 官方 sheen IBL 用专门 Charlie 分布卷积（N=64），引擎此前用 GGX 低 lod 近似
+// → 布料绒面高光形状/能量都不对。Charlie NDF / 重要性采样 / LUT C 通道逐行抄
+// E:/UE_STUDY_2026/_ref_ibl_filtering.frag（D_Charlie L172 / Charlie L182 /
+// LUT cCharlie L408）。
+// ============================================================================
+
+float dCharlieEnv(float sheenRoughness, float ndh) {
+    const float r = max(sheenRoughness, 1e-6f);
+    const float invR = 1.0f / r;
+    const float sin2h = 1.0f - ndh * ndh;
+    return (2.0f + invR) * pow(sin2h, invR * 0.5f) / (2.0f * kPiEnv);
+}
+
+// Charlie 重要性采样（官方 L182-197）：alpha = roughness²，sinTheta =
+// pow(xi.y, alpha/(2alpha+1))，pdf = D_Charlie(alpha, cosTheta)/4。
+void importanceSampleCharlie(float2 xi, float roughness,
+                             out float3 hLocal, out float pdf) {
+    const float alpha = roughness * roughness;
+    const float sinTheta = pow(xi.y, alpha / (2.0f * alpha + 1.0f));
+    const float cosTheta = sqrt(max(0.0f, 1.0f - sinTheta * sinTheta));
+    const float phi = 2.0f * kPiEnv * xi.x;
+    hLocal = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+    pdf = dCharlieEnv(alpha, cosTheta) / 4.0f;
+}
+
+// Charlie PMREM：与 csIblPrefilterGgx 同结构，只换采样分布。N=64（官方
+// sheenSampleCount=64，Charlie 方差低无需 1024）。
+[numthreads(8, 8, 1)]
+void csIblPrefilterCharlie(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 size = uint2(g_pfSize.xy);
+    if (tid.x >= size.x || tid.y >= size.y) return;
+
+    const uint faceL = uint(g_pfSize.x) / 3u;
+    const uint face = tid.x / faceL + 3u * (tid.y / faceL);
+    const float2 fc = (float2(tid.x % faceL, tid.y % faceL) + 0.5f) / float(faceL);
+    const float2 uvc = fc * 2.0f - 1.0f;
+    float3 n;
+    if      (face == 0u) n = float3( 1.0f, uvc.y, -uvc.x);
+    else if (face == 1u) n = float3(-1.0f, uvc.y,  uvc.x);
+    else if (face == 2u) n = float3(uvc.x,  1.0f,  uvc.y);
+    else if (face == 3u) n = float3(uvc.x, -1.0f, -uvc.y);
+    else if (face == 4u) n = float3(uvc.x, uvc.y,  1.0f);
+    else                 n = float3(-uvc.x, uvc.y, -1.0f);
+    n = normalize(n);
+
+    const float roughness = g_pfRoughness;
+    const uint nSamples = uint(g_pfSamples);
+    float3 tangent, bitangent;
+    generateTBN(n, tangent, bitangent);
+
+    float3 color = float3(0.0f, 0.0f, 0.0f);
+    float weight = 0.0f;
+    for (uint i = 0; i < nSamples; ++i) {
+        const float2 xi = hammersley2d(i, nSamples);
+        float3 hLocal; float pdf;
+        importanceSampleCharlie(xi, roughness, hLocal, pdf);
+        const float3 h = normalize(
+            tangent * hLocal.x + bitangent * hLocal.y + n * hLocal.z);
+        float lod = computeLodOfficial(pdf, kCubeFaceF, float(nSamples));
+        const float3 l = normalize(reflect(-n, h));
+        const float ndl = dot(n, l);
+        if (ndl > 0.0f) {
+            if (roughness == 0.0f) lod = 0.0f;
+            color += sampleCubeAtlas(l, lod) * ndl;
+            weight += ndl;
+        }
+    }
+    if (weight != 0.0f) color /= weight;
+    else color /= float(nSamples);
+    g_ggxTarget[tid.xy] = float4(color, 1.0f);
+}
+
+// Charlie LUT：写入 g_lutTarget 的 B 通道（官方 LUT cCharlie：C +=
+// V_Ashikhmin·D_Charlie·NdotL·VdotH，返回 4·2π·C/N；A/B=0）。LUT 纹理从
+// RG32F 扩到 RGBA32F 后本 compute 与 GGX LUT 共用同一张（GGX 写 RG，Charlie
+// 写 B，互不覆盖——dispatch 顺序 GGX 先、Charlie 后，Charlie 只写 .b）。
+float vAshikhmin(float ndl, float ndv) {
+    return clamp(1.0f / (4.0f * (ndl + ndv - ndl * ndv)), 0.0f, 1.0f);
+}
+
+[numthreads(8, 8, 1)]
+void csIblCharlieLut(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 size = uint2(g_lutSize);
+    if (tid.x >= size.x || tid.y >= size.y) return;
+    const float2 uv = (float2(tid.xy) + 0.5f) / float2(size);
+    const float ndv = uv.x;
+    const float roughness = uv.y;
+    const uint nSamples = uint(g_lutSamples);
+    const float3 v = float3(sqrt(1.0f - ndv * ndv), 0.0f, ndv);
+    float c = 0.0f;
+    for (uint i = 0; i < nSamples; ++i) {
+        const float2 xi = hammersley2d(i, nSamples);
+        float3 hLocal; float pdf;
+        importanceSampleCharlie(xi, roughness, hLocal, pdf);
+        const float3 h = hLocal;
+        const float3 l = normalize(2.0f * dot(v, h) * h - v);
+        const float ndl = saturate(l.z);
+        const float ndh = saturate(h.z);
+        const float vdh = saturate(dot(v, h));
+        if (ndl > 0.0f)
+            c += vAshikhmin(ndl, ndv) * dCharlieEnv(roughness, ndh) * ndl * vdh;
+    }
+    // 官方：4·2π·C/N。PG 侧 g_lutTarget 是 RWTexture2D<float4>（扩槽后），
+    // 只写 .b 保留 GGX 已写的 .rg。
+    const float brdf = 4.0f * 2.0f * kPiEnv * c / float(nSamples);
+    float4 prev = g_lutTarget[tid.xy];
+    g_lutTarget[tid.xy] = float4(prev.rg, brdf, prev.a);
 }

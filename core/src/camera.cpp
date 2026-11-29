@@ -117,9 +117,31 @@ void OrbitCamera::setPivot(float x, float z) {
     pivotZ_ = z;
 }
 
+// 效果对齐（2026-11-28）：glTF 自带相机直读。非法值静默忽略，保留 orbit 模式。
+void OrbitCamera::setDirect(const float eye[3], const float center[3], const float up[3],
+                            float fovYRad, float nearZ, float farZ) {
+    if (!eye || !center || !up) return;
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(eye[i]) || !std::isfinite(center[i]) || !std::isfinite(up[i])) return;
+    }
+    if (!std::isfinite(fovYRad) || fovYRad <= 0.0f || fovYRad >= kPi ||
+        !std::isfinite(nearZ) || nearZ <= 0.0f ||
+        !std::isfinite(farZ) || farZ <= nearZ) return;
+    for (int i = 0; i < 3; ++i) {
+        dEye_[i] = eye[i]; dCenter_[i] = center[i]; dUp_[i] = up[i];
+    }
+    dFovY_ = fovYRad; dNear_ = nearZ; dFar_ = farZ;
+    direct_ = true;
+}
+
 float OrbitCamera::fovYDegrees() const { return fovY_ * 180.0f / kPi; }
 
 Matrix4 OrbitCamera::viewProjection() const {
+    if (direct_) {
+        nearZ_ = dNear_;
+        return multiply(perspectiveZO(dFovY_, aspect_, dNear_, dFar_),
+                        lookAt(dEye_, dCenter_, dUp_));
+    }
     const float cp = std::cos(pitch_);
     // M-NG1 跟进：eye = pivot + 轨道偏移（pivot=(0,0) 时数值逐位不变）。
     const float eye[3] = {
@@ -141,6 +163,7 @@ Matrix4 OrbitCamera::viewProjection() const {
 }
 
 Matrix4 OrbitCamera::view() const {
+    if (direct_) return lookAt(dEye_, dCenter_, dUp_);
     // M6.1：与 viewProjection() 的 lookAt 完全同源（同一组 eye/center/up），
     // hiz 遍历的 Mara&Morgan 球投影在 view space 进行（dag.slang g_dagView）。
     const float cp = std::cos(pitch_);
@@ -166,6 +189,7 @@ float OrbitCamera::distance() const     { return distance_; }
 
 // M5.0：与 viewProjection() 的 lookAt 完全同一组 eye 数值（公式同源，不另造一套）。
 void OrbitCamera::eyePosition(float out[3]) const {
+    if (direct_) { out[0] = dEye_[0]; out[1] = dEye_[1]; out[2] = dEye_[2]; return; }
     const float cp = std::cos(pitch_);
     out[0] = pivotX_ + distance_ * cp * std::sin(yaw_);
     out[1] = pivotY_ + distance_ * std::sin(pitch_);
@@ -173,7 +197,7 @@ void OrbitCamera::eyePosition(float out[3]) const {
 }
 
 float OrbitCamera::projectionYScale() const {
-    return 1.0f / std::tan(fovY_ * 0.5f);
+    return 1.0f / std::tan((direct_ ? dFovY_ : fovY_) * 0.5f);
 }
 
 bool cameraSelfTest() {

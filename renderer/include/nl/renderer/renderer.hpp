@@ -675,6 +675,10 @@ struct DeviceInfo {
     //（dagGroup>=0 时有效，来自 .nmesh meta 的组 sphere）。纯 normal 模式恒 0。
     float assetSphere[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
     float dagGroupSphere[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    // 效果对齐（2026-11-28）：glb 场景 AABB（min.xyz, max.xyz），供
+    // --cam-official 复刻官方 UserCamera.fitViewToScene() 的 AABB 取景。
+    float assetBoundsMin[3]  = {0.0f, 0.0f, 0.0f};
+    float assetBoundsMax[3]  = {0.0f, 0.0f, 0.0f};
 
     // M-A5.4：skin 模式 t=0 蒙皮输出半径（最大顶点到中心距离；非 skin 模式 0）。
     // viewer 据此对未显式 --dist 的 skin 模式做资产尺度自适应取景。
@@ -809,6 +813,12 @@ public:
     bool enableHotReload(const char* scenePath);
     // M-IBL0 诊断：--dump-env（prefilter mip0/mip5 + LUT staging 回读统计日志）。
     void dumpEnvDebug();
+    // 效果对齐 P0-1：色调映射模式（0=NONE 官方默认 / 1=ACES_HILL / 2=NARKOWICZ）+ exposure。
+    void setTonemap(int mode, float exposure);
+    // 效果对齐：环境背景显示开关（IBL 不受影响）。缺省 true；--no-env-bg 关闭。
+    void setEnvBackgroundVisible(bool visible);
+    // 效果对齐探针：显式覆盖环境旋转角度（度）。
+    void setEnvRotation(float degrees);
     // Scene json 变化回调（viewer 侧重载 World 用；cb==nullptr 清除）。
     void setHotReloadSceneChanged(void (*cb)(void* user), void* user);
     // M-EFF1.2：追加纹理监听（enableHotReload 之后调用；watcher 未启用时空操作）。

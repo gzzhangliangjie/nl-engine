@@ -70,6 +70,13 @@ public:
     // M-IBL0 诊断：--dump-env（scene 无 env 时 Scene::dumpEnvDebug 内部自检不炸）。
     virtual void dumpEnvDebug() {}
 
+    // 效果对齐 P0-1：色调映射模式 + exposure（转发 scene_.setTonemap）。
+    virtual void setTonemap(int mode, float exposure) = 0;
+    // 效果对齐：环境背景显示开关（转发 scene_.setEnvBackgroundVisible）。
+    virtual void setEnvBackgroundVisible(bool visible) = 0;
+    // 效果对齐探针：显式覆盖环境旋转角度（转发 scene_.setEnvRotation）。
+    virtual void setEnvRotation(float degrees) = 0;
+
     // 真拆多资产（2026-11-23）：init 之前调用——Scene 只存资产列表，
     // initCull/initVisbuf(pulling)/initDag 按列表并列注册（见 renderer.hpp
     // NaniteAssetDesc 注释）。nullptr/count=0 = 清空，回单资产老路径。

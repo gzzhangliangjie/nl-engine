@@ -153,3 +153,93 @@
   TransmissionRoughnessTest 完成。**volume + attenuation（IOR 体积吸收）未做**，
   gap #10 仅 thin-wall 部分闭合。
 - 日志：`.workbuddy/memory/2026-11-28.md`。
+
+### 第三轮集中 review 已自证事实（2026-11-28，对齐仍未收口）
+- **官方基准图 `gt-toycar-wide.png` 是 1200×720 整页截图**：右侧 x≥800 是 UI
+  控制面板，真实 3D 视口仅 x=0..800。此前把整图当渲染结果、用 x=340 等
+  坐标采样，采到 UI/背景，导致"官方车顶色/红布色"一系列错误数值结论。
+  正确口径：官方视口裁 `img[:, :800]`，与引擎 `--size 800x720` 对拍。
+- **必须显式 `--shading pbr`**：viewer 默认 shading=0(textured)，走老
+  `shade()`，所有 IBL 改动不生效。诊断/对拍漏传此旗标会得到"改了没变化"的
+  假阴性。
+- **HDR 逐像素同一张**：`build/gt-serve/wide_street_01_4k.hdr` 与
+  `assets/env/wide_street_01_4k.hdr` sha256 相同（`f1588af2…`）、OpenCV
+  maxdiff=0。环境数据源差异排除。
+- **官方 tonemap 默认 NONE**：`GltfState.ToneMaps.LINEAR` 不是枚举成员，
+  UI 初值 "None"；引擎 `--tonemap none` 对齐。`u_EnvIntensity` 默认 1。
+- **LUT / PMREM 数据正常**：`lut-dump.bin`（RGBA32F 16MB）定点值合理
+  （(0.5,1.0) 的 R≈0.448/B≈0.003）。dump 工具曾把 RGBA32F 当 RG32F/half
+  读，报出 NaN/±65504 假异常，已修 `scene.cpp` 格式判定。
+- **IG 采样函数口径**：`model.slang` 内 `dirToCubeAtlasUv` 带主轴透视
+  除法（`uv/=dir.x|y|z`），与 `csIblPrefilterGgx` 写入映射互逆；
+  `env.slang` 同名函数不带除法但未被 IBL 链调用。采样映射排除。
+- **textures 同口径**：ToyCar baseColor=image2（均值 G 主导 [98,125,81]），
+  MR=image3（G≈68 → rough≈0.27、B≈150 → metallic≈0.59），emissive=
+  image1（87% 黑），clearcoat 遮罩=image7（53% 黑/46% 白）。材质输入排除。
+- **相机距离口径**：官方 `fitDistanceToExtents` 用 `max(x,y)` 两轴，
+  当前实现用 `max(x,y,z)`；但 ToyCar AABB span=(0.0734,0.0288,0.0740)，
+  两口径距离差仅 0.7%（0.0887 vs 0.0893），**不是车大小 1.58× 差异根因**。
+- **~~最终根因 = 相机方位差 180°~~（2026-11-28 晚二轮勘误：该结论错了一半）**：
+  官方 UserCamera 原文（GltfSVApp.js:2437-2451）`setRotation(0,0)` → lookDirection=(0,0,-1)、
+  `setDistanceFromTarget` → **eye = target + (0,0,dist)，相机在 +Z 侧看 -Z**。
+  官方基准 `gt-viewport.png` 是车头正对（白大灯+镀铬格栅）→ ToyCar 车头朝 +Z。
+  此前把 eye 改到 -Z 的依据（toycar-back180.png「深绿车头」）是把**车尾看成车头**了
+  （尾灯红色误判为大灯）；fixres 系列图（+Z 侧，白大灯）才是与官方同方位。
+  **正确机位 = `eye = center+(0,0,dist)`（已回退落码）。**
+  车头视角下车身蓝黑≠方位错，而是 PMREM roughness 映射错（下条）+ 待查项；
+  「--yaw 180 变绿」的真正含义是 env 旋转总差 180°，与 rotateEnvDir 转置疑云叠加
+  （rotateEnvDir 现为官方 gl-matrix R_y 原文口径 `x'=c·x+s·z`，已逐行核对 bundle 417-456 行）。
+- **PMREM per-mip roughness 映射错一级（2026-11-28 晚实锤，布料高光硬边根因）**：
+  官方 IblSampler.js:263 `mipmapLevels = floor(log2(256))+1-4 = 5`，
+  :384 per-mip `roughness = l/(mipmapLevels-1) = l/4`（mip0..4 → 0/0.25/0.5/0.75/1.0）；
+  shader `lod = roughness*(u_MipCount-1) = roughness*4` 反解回来正好命中烘焙 mip。
+  引擎此前用 `l/(kIblMipLevels-1) = l/5` → 同一 lod 采样到的烘焙 roughness 系统性偏小
+  （最锐处 0.8 vs 官方 1.0）→ GGX/Charlie 环境反射全链偏锐，红布 satin 高光亮暗
+  过渡生硬（用户实测点名）、车漆同样受累。**修法：GGX+Charlie 烘焙 CB 分母改
+  `kIblMipLevels-2`（=官方 4）**。
+- **官方 sheen 底色缩放（albedoSheenScaling）**：pbr.frag 初值 1.0，只在
+  punctual 灯循环里用 SheenELUT 缩放（bundle 内嵌原文）；纯 IBL 场景恒 1.0。
+  legacy 分支的 `1-maxSheen*(0.5+0.5*nv5)` 近似是自创口径，official 分支已改回 1.0。
+- **诊断禁用固定坐标跨分辨率/跨版本比色**：官方基准 `gt-toycar-wide.png`
+  是 1200×720 整页（右 400px 为 UI），真视口 800×720；车漆 x≈316-456。
+  引擎车位置随相机方位/分辨率变，用官方坐标采引擎图会采到背景/玻璃，
+  得出"F0 蓝主导"等假结论。改用部件 mask（metallic>0.5 定位车漆、
+  R>1.3G 定位红布）配准才可靠。
+- mode 12/13/14 临时诊断（f0 / pre / (metallic,rough,NdotV)）为一次性
+  探针，收口前须从 `model.slang` 与 `main.cpp` kShadingCount/名字表移除。
+- **★★★ 终极根因 = `officialIbl_` 缺省 0，官方 1:1 IBL 分支从未运行（2026-11-28 23:25 实锤）**：
+  `scene.hpp` 缺省 `toneMapMode_=0`（官方口径）但 `officialIbl_=0.0f`/`envRotRad_=0.0f`，
+  且 `setTonemap()`（唯一会把 officialIbl_ 置 1 的地方）**无任何调用者** →
+  shadePbr 恒走 legacy 合成、环境旋转恒 0。此前三轮"对齐"全在 legacy 路径上空转。
+  实锤证据链：
+  1. diff 诊断图布面 (4,70,157) = **legacy d1=(baseColor.r, irr.r, pre.r) 三通道拼色**
+     （G=irr.r≈0.27、B=pre.r≈0.61 全吻合），不是 official fDiff；
+  2. final 布面 G/B≈0 且 F_diff 贡献不可见 = legacy `lerp(fDiffuse,pre,fresD)`；
+  3. 硬边光斑（用户"油画感"）= **缺省直射太阳 2.5×weatherSunIntensity 的 GGX 镜面斑**
+     ——官方 Sample-Viewer 缺省无 punctual 灯，引擎缺省却开着太阳；
+     官方对齐拍图必须 `--sun 0`。
+  修法（三处）：①`officialIbl_` 缺省改 1.0、`envRotRad_` 缺省改 +π/2（与 toneMapMode_=0 一致）；
+  ②对齐拍图统一 `--sun 0`；③顺带修 LUT 占位上传残留 RG32F rowPitch（W×8→W×16、缓冲 ×2→×4）。
+- **诊断方法论教训（本轮）**：diag 返回链阈值必须与 psMain 的 diagMode=1..8 映射
+  对齐（mode7..14 各减 6），阈值写错会让 diag 全家桶返回同一张图/错位分量——
+  改 diag 前先读 psMain 分发段原文。另有 LUT 数值健康≠链路健康：
+  lut-dump.bin RGBA32F 无 NaN/负值（A(1,0)=1.0、Charlie(0.5,0.5)=0.32 全对），
+  但 official 分支根本没跑，LUT 好坏与症状无关——先确认"跑的是哪条分支"再查数值。
+- **★★★ 终极根因（修正版，2026-11-28 23:45 shader 热更探针实锤）**：上一条
+  「officialIbl_ 缺省 0 + setTonemap 无调用者」的表述**有误**——真相是
+  `viewer/main.cpp:3416` **无条件** `renderer->setTonemap(o.toneMapMode<0 ? 1 : ...)`，
+  CLI `--tonemap` 缺省 -1 → 传 **mode=1（ACES_HILL 旧行为保形）** →
+  `setTonemap` 内部 `officialIbl_=(mode==0)?1:0`、`envRotRad_=(mode==0)?π/2:0`
+  把 hpp 缺省值**启动即覆盖为 0**。此前 grep 漏判「无调用者」是大小写之失
+  （搜 setToneMapMode，实际叫 setTonemap）。
+  **实证**：shader 临时探针 dm1 直出 CB 实况 → 布面像素 (0,255,127) 线性 =
+  (tonemapP.z=0, envP.x=1, envP.y=1.0)——official 闸运行期确为 0，
+  环境链路本身全健康。
+  **修法（零波及）**：对齐拍图统一追加 `--tonemap none`（mode=0 → 官方
+  Sample-Viewer 缺省口径：NONE tonemap + officialIbl 自动开 + envRot 90°）。
+  **遗留待用户拍板**：viewer 全局缺省要不要从「-1→1 ACES」改为官方
+  「-1→0 NONE」——改了 = 全部 example 基线重拍 + kStage bump 成本，本轮不动。
+- **方法论沉淀**：①静态推演全通但行为不符时，优先做运行期探针（shader 直出
+  CB 字段一张图定性，slang 改动 40s 重编即可验证）；②grep setter 名先 `grep -i`
+  或全变体，大小写漏配 = 「无调用者」误判本轮直接发生；③同字节数多图 =
+  多 mode 命中同一 return 分支（d2/d3 缺省黑），不是采样巧合。

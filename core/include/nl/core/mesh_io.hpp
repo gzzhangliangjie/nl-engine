@@ -63,6 +63,10 @@ struct PrimitiveMesh {
     // ToyCar Glass = transmissionFactor 1 / roughness 0 / ior 缺省 1.5 /
     // thickness 缺省 0（薄壁路径）。只取 factor，透射背景来自场景色 copy pass。
     float transmissionFactor = 0.0f;
+    // Babylon 对齐：doubleSided（spec 缺省 false）→ 渲染侧 backFaceCulling=
+    // !doubleSided + shader 背面法线翻转（TWOSIDEDLIGHTING 口径）。ToyCar
+    // 车身/Fabric = true、Glass = false。
+    bool doubleSided = false;
     // P9 V2 全 PBR：法线 / 遮挡 / 自发光贴图与对应因子。与 baseColor 同一
     // image 解码路径，均解码成 RGBA8 原样上传（法线是切线空间 RGB，遮挡在
     // R 通道，自发光为线性 RGB）。无对应贴图 has*=false，由渲染侧绑定中性

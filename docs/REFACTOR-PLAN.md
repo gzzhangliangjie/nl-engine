@@ -94,7 +94,9 @@ C（按链路拆多 .slang——产物 stem 变化波及面大一个量级）。
 
 M-IBL0 **补收口**（tag + MILESTONES 四栏 + 全量总闸；mesh_io +56 行在途归属确认）
 → **M-EFF3 编译提速**（Ninja + PCH，见 `docs/efficiency/EFF3-BUILD-SPEED-PLAN.md`；
-提速先行让 M-RF0 拆分全程受益）→ M-RF0（scene.cpp）→ M-RF1（viewer）→
+提速先行让 M-RF0 拆分全程受益）→ **M-FT0~3 渲染特性开关层**（2026-11-28 立项拍板，
+`docs/FEATURE-TOGGLES-PLAN.md`；cvar→FrameParams 纯加法正交，RF0 拆文件时 gate 随子系统走）
+→ M-RF0（scene.cpp）→ M-RF1（viewer）→
 M-RF3（shader 拆分，正交可穿插）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
 → M-RF2（宏）。EFF2 blink spike 暂缓，RF 收官后重评（EFF2 §6 已补拍板记录）。
 收口按主线口径：annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；

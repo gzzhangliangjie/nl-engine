@@ -216,11 +216,14 @@ void transformNormal(const Mat4& m, float n[3]) {
     const float c20 =  (a01 * a12 - a02 * a11) * inv;
     const float c21 = -(a00 * a12 - a02 * a10) * inv;
     const float c22 =  (a00 * a11 - a01 * a10) * inv;
-    // n' = transpose(inverse(M3)) * n：行用 c 的列索引。
+    // n' = transpose(inverse(M3)) * n = (cof / det) * n：行用 cof 的行索引。
+    // 2026-11-28 勘误：旧实现「行用 c 的列索引」实际套用 inv(M)·n（= cofᵀ·n），
+    // 旋转节点法线被 R⁻¹ 转反——ToyCar 绕 X 90° 节点整车法线背向（NdotV 全负、
+    // 绒布 sheen 错乱根因）；identity/小角度节点误差不可见故长期未暴露。
     const float x = n[0], y = n[1], z = n[2];
-    n[0] = c00 * x + c10 * y + c20 * z;
-    n[1] = c01 * x + c11 * y + c21 * z;
-    n[2] = c02 * x + c12 * y + c22 * z;
+    n[0] = c00 * x + c01 * y + c02 * z;
+    n[1] = c10 * x + c11 * y + c12 * z;
+    n[2] = c20 * x + c21 * y + c22 * z;
     const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
     if (len > 0.0f) { n[0] /= len; n[1] /= len; n[2] /= len; }
 }
@@ -514,6 +517,12 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
             if (!extractClearcoat(model, primGltf.material, prim, outError)) return false;
             if (!extractSheen(model, primGltf.material, prim, outError)) return false;
             if (!extractTransmission(model, primGltf.material, prim, outError)) return false;
+            // Babylon 对齐：doubleSided → backFaceCulling=false（PBRMaterial
+            // doubleSided setter 原文：_twoSidedLighting=e; backFaceCulling=!e）
+            // + TWOSIDEDLIGHTING define（背面法线翻向观察者）。spec 缺省 false。
+            if (primGltf.material >= 0 &&
+                primGltf.material < static_cast<int>(model.materials.size()))
+                prim.doubleSided = model.materials[primGltf.material].doubleSided;
             if (!extractOcclusion(model, primGltf.material, prim, outError)) return false;
             if (!extractEmissive(model, primGltf.material, prim, outError)) return false;
             out.meshes.push_back(std::move(prim));

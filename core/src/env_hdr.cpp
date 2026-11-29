@@ -63,6 +63,9 @@ bool nextLine(const std::uint8_t* data, size_t size, size_t& pos, std::string& l
 bool decodeHdrRGBE(const char* path, EnvHDR& out, std::string& outError) {
     out.width = out.height = 0;
     out.rgb.clear();
+    out.iblBabylon = false;
+    out.iblLodGenScale = 0.8f;
+    out.iblMipCount = 9;
 
     std::vector<std::uint8_t> data;
     if (!readFileBytesLocal(path, data)) {
@@ -83,6 +86,19 @@ bool decodeHdrRGBE(const char* path, EnvHDR& out, std::string& outError) {
     while (nextLine(data.data(), data.size(), pos, line)) {
         if (line.rfind("FORMAT=", 0) == 0) {
             formatOk = (line.find("32-bit_rle_rgbe") != std::string::npos);
+        } else if (line.rfind("#?NL-IBL", 0) == 0) {
+            // IBL 链参数自描述行（Babylon 对齐 2026-11-29）：
+            //   #?NL-IBL babylon lodGenScale=0.8 mips=9
+            // 家族名只认 babylon（其它/缺省 = glTF 官方链保形）。
+            char fam[16] = {};
+            float lgs = 0.0f;
+            unsigned mips = 0;
+            if (std::sscanf(line.c_str(), "#?NL-IBL %15s lodGenScale=%f mips=%u",
+                            fam, &lgs, &mips) == 3) {
+                if (std::strcmp(fam, "babylon") == 0) out.iblBabylon = true;
+                if (lgs > 0.0f && lgs <= 4.0f) out.iblLodGenScale = lgs;
+                if (mips >= 2 && mips <= 32) out.iblMipCount = mips;
+            }
         } else if (!line.empty() && (line[0] == '-' || line[0] == '+')) {
             int hh = 0, ww = 0;
             if (std::sscanf(line.c_str(), "-Y %d +X %d", &hh, &ww) == 2) {
