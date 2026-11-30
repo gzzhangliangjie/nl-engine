@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "note": "Babylon harness assets are NOT redistributed with this repo. prepare_assets.py copies local assets or downloads the pinned bundles; sha256 is the verified local copy.",
+  "files": {
+    "babylon.js": {
+      "sha256": "891cd2d2591bfc0234a119f40ef326eaae1a525cce023cc9619a45484181486e",
+      "url": "https://cdn.jsdelivr.net/npm/babylonjs@9.38.0/babylon.js",
+      "version": "9.38.0",
+      "license": "Apache-2.0"
+    },
+    "babylonjs.loaders.min.js": {
+      "sha256": "15c6bd08fe016340aed8ec32c856038564ebdac6f3f3cb06624af08f7faf4d19",
+      "url": "https://cdn.jsdelivr.net/npm/babylonjs-loaders@9.38.0/babylonjs.loaders.min.js",
+      "version": "9.38.0",
+      "license": "Apache-2.0"
+    },
+    "ToyCar.glb": {
+      "sha256": "01a60862de55cd4b9f3acfab0b0def86451800f9c42467fcd61052c16cb9838c",
+      "local": "assets/models/ToyCar.glb",
+      "license": "CC0-1.0",
+      "source": "Khronos glTF-Sample-Assets"
+    },
+    "babylon_studio.env": {
+      "sha256": "88639560e8e444eea5ebb15f0f97896f549f469f90afd6839f6ac9f67a40c9e1",
+      "local": "assets/env/babylon_studio.env",
+      "license": "local-only (not redistributed); see upstream Babylon.js asset terms",
+      "source": "Babylon.js sample environment"
+    }
+  }
+}

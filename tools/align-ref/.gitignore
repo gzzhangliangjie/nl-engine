@@ -1,0 +1,8 @@
+# 大文件资产不随仓库分发（见 manifest.json / prepare_assets.py）
+assets/
+__pycache__/
+
+# 抓图与 dump 产物
+*.png
+*.json
+!manifest.json

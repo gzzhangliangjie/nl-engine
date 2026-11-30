@@ -98,6 +98,44 @@
 
 ---
 
+## 底层加固清单（2026-11-30 补：从 M-IBL2 反推，按「不做下次必重演」排序）
+
+> 本节列的是**基础设施层**缺口，不是某个 shader 的 bug：它们让同类问题反复发生、让每轮对齐都从零搭工具。
+> 每项 = 本轮证据 / 底层缺口 / 建议落法 / 归属。**全部待拍板，未落码**；已有计划编号的只补证据，不另立项。
+
+### 五个已核实的事实（行号以 2026-11-30 检出为准）
+
+| 事实 | 证据 |
+|---|---|
+| 透射副本 `transmissionBg_` 是 **RGBA32F 但内容为 gamma 编码值**；格式不是问题，域才是 | 创建 `renderer/src/scene.cpp:5514-5527`；从已编码的 `hdrSceneColor_` 整张 copy `:15738-15746`；消费端临时解码 `renderer/shaders/model.slang:896-899` |
+| **同一份副本还有第二个消费点，未解码**：legacy 合成在默认 ACES 路径下可达（不写 `--tonemap` → 1 → `officialIbl=0`）；该路径未解码，按同一副本 0.317 vs 0.080 推断仍亮约 4×（未单独出图） | `viewer/main.cpp:3464-3465`、`renderer/src/scene.cpp:484`、`model.slang:1066` |
+| **对齐验收没有进回归**：`cases.json` 里带 `--env` 的用例 0 条；M-IBL2 验收口径（`--env + --sun 0 + --tonemap none + --cam-direct`）无版本卡 | `modules/test-framework/cases.json`；`docs/PARAM-DEBT-SURVEY.md` K6 |
+| **定性卡注记已过期**：`toycar` / `transmissionroughnesstest` 是 `validation: qualitative` 无基线，后者 note 仍写「transmission 扩展引擎未实现，退化为不透明」 | 同上两条用例的 `validation` / `note` 字段 |
+| `projScale` 写进两个「空槽」但 shader **零读取**（死数据） | 写 `renderer/src/scene.cpp:15632-15636`、`viewer/main.cpp:4958-4959`；读 0 处（`model.slang:56`/`:79` 只消费 `.xyz`/`.x~z`） |
+
+### 清单
+
+| # | 缺口 | 本轮代价 | 建议落法 | 归属 / 波及 |
+|---|---|---|---|---|
+| G0 | **验收图不进回归** | 0 条用例消费 IBL 链；全量回归对 IBL 没有任何约束力 | 补 M-IBL2 版本卡（官方口径 flags + `expectLog shading: pbr`）；旧 qualitative 卡保留定性 | PARAM-DEBT M2/K6；零像素 |
+| G1 | **中间缓冲不能自描述地 dump** | t10 0.317 vs 场景线性 0.080，靠手改 shader 才读到；证据没有格式/域/编码头 | `--dump-rt <name>` 写 PNG/EXR + sidecar JSON（format/domain/encode/commit/frame） | 工具层；可挂 M-CS0 |
+| G2 | **探针通道无稳定契约** | 10 次假象；`d1~d3` 被生产代码覆写；`mode 11` 超出 CLI 上限不可达，且分发落进 LOD 扫描分支与注释不符 | 名字表唯一来源=代码；统一 `diagEmit()` 出口（内部 gamma）；收口 `grep TEMP` 闸 | PARAM-DEBT C6/S6；零像素 |
+| G3 | **参考抓取流水线已入库（2026-11-30）** | 正本 `tools/align-ref/`（shot/dump/compare + harness.html + manifest + prepare_assets）；`.workbuddy/tmp` 仅本机副本 | 资产不随仓库：`prepare_assets.py` 按 manifest 复制/下载并校验 sha256 | 已落地；零像素 |
+| G4 | **分区对拍仍手工** | 五步法第 1~2 步靠临时脚本；`compare.py` 的七区写死 ToyCar | 区域表进 per-target JSON；输出逐块比值 + 亮度分桶 + 多实例拆分 | 工具层；零像素 |
+| G5 | **材质事实无双端 dump** | emissive `gammaSpace=false`、AO 只作用 diffuse、sheen albedoScaling 全靠 CDP 手查 | 官方 `dump_mat.py` 入库 + 我方 `--dump-material` + `diff` | 工具层；零像素 |
+| G6 | **透射 RTT 规格未建** | 官方 RTT 是 HALF_FLOAT + mipmap（`refractionAlphaG=alphaG` ⇒ LOD≈4.35），但该资产绑定回落 env cube，官方实际输出走 LOD 0 的 3D 分支；我方场景副本单 mip、LOD 恒 0，只支持薄壁 | 先补 RTT 规格（16F + mip 链 + 按 alphaG 取样）再谈粗糙玻璃折射 | 结构项；需对齐验收 |
+| G7 | **采样器口径靠单例兜底** | 全 shader 只有 `g_sampler`（Wrap）；BRDF LUT 用纹素中心 clamp 绕开 v=1 混行 | 增 `g_samplerClamp` 专槽，LUT/透射用它；绑定表登记 | 小项；零像素 |
+| G8 | **基准图/证据不自描述** | CSS 重采样、3 张实为 loading logo、env-rot +90° 对不上官方 0 | 截图 sidecar（args/commit/shader hash）；回归断言 sidecar | PARAM-DEBT K6 |
+| G9 | **死槽位/死数据** | `projScale` 写而不读 | 删写入 + 字段，或登记专槽含义 | P0；零像素 |
+| G10 | **家族语义挂在浮点开关上** | `g_iblChainP.x<0.5` 决定 AO 作用域；资产头错一个数就静默换语义 | 编译期 permutation 或专用整型槽（随 C4 合成合一） | PARAM-DEBT C4/D2；架构，待拍板 |
+
+**落地顺序建议**：G0 最先（验收没有回归 = 后面所有改动都裸奔）；零像素组 G9 / G1 / G4 / G8 次之；G3 已于 2026-11-30 入库（`tools/align-ref/`，资产走 `prepare_assets.py`）；G6 / G10 随结构项（M-CS3 / C4）做，不单独立项。
+
+> 与既有计划的关系：G1/G2/G8 与 `docs/COLORSPACE-PLAN.md` M-CS0~1 的工具体同源（可同批）；G6 是 M-CS3 线性化时顺带解决的消费者之一；G10 属于 C4「IBL 合成合一」，不为它单开模式。
+> 文档入库状态（2026-11-30 复核）：`docs/COLORSPACE-PLAN.md`、`docs/PARAM-DEBT-SURVEY.md`、`docs/FEATURE-TOGGLES-PLAN*.md` 均未被 git 跟踪（`git ls-files` 查无），只存在于本机工作树；固化前应先入库，否则清理/换机即丢。
+
+---
+
 ## 一句话总结
 
 > **验证用分块与内容对拍，拟合只用来找方向；探针先证编码与量化；抄码段不看效果。**

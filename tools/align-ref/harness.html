@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>ToyCar Babylon debugMode harness</title>
+<style>html,body{margin:0;height:100%;background:#000}canvas{width:100%;height:100%;display:block}</style>
+<script src="assets/babylon.js"></script>
+<script src="assets/babylonjs.loaders.min.js"></script>
+</head><body>
+<canvas id="c"></canvas>
+<div id="err" style="color:#f0f;font:12px monospace;position:fixed;top:0;left:0;z-index:9;white-space:pre-wrap"></div>
+<script>
+window.onerror = (m, s, l) => { document.getElementById('err').textContent += 'ERR: ' + m + ' @' + l + '\n'; };
+const qs = new URLSearchParams(location.search);
+const dbg = parseInt(qs.get('dbg') || '0');
+const engine = new BABYLON.Engine(document.getElementById('c'), true, { preserveDrawingBuffer: true });
+// dumprefr=1：钩 Babylon Effect 的 uniform 上传，记录玻璃折射相关实参
+// （只读钩子，不改任何材质/资源）。
+if (new URLSearchParams(location.search).get('dumprefr') === '1') {
+  window.__refr = {};
+  const wrapM = BABYLON.Effect.prototype.setMatrix;
+  BABYLON.Effect.prototype.setMatrix = function (name, m) {
+    if (/refraction/i.test(String(name))) {
+      window.__refr[name] = (m && m.asArray) ? m.asArray() : String(m);
+    }
+    return wrapM.apply(this, arguments);
+  };
+  const wrapF4 = BABYLON.Effect.prototype.setFloat4;
+  BABYLON.Effect.prototype.setFloat4 = function (name, a, b, c, d) {
+    if (/refraction/i.test(String(name)) || /LightingIntensity/.test(String(name))) {
+      window.__refr[name] = [a, b, c, d];
+    }
+    return wrapF4.apply(this, arguments);
+  };
+}
+engine.setSize(960, 540);
+const scene = new BABYLON.Scene(engine);
+scene.clearColor = new BABYLON.Color4(0, 0, 0, 1);
+const out = t => { document.getElementById('err').textContent += 'STEP: ' + t + '\n'; };
+(async () => {
+  try {
+    const glbBuf = await (await fetch('./assets/ToyCar.glb')).arrayBuffer();
+    const envBuf = await (await fetch('./assets/babylon_studio.env')).arrayBuffer();
+    out('bufs ' + glbBuf.byteLength + '/' + envBuf.byteLength);
+    scene.environmentTexture = BABYLON.CubeTexture.CreateFromPrefilteredData('./assets/babylon_studio.env', scene);
+    scene.environmentIntensity = 1.0;
+    await BABYLON.SceneLoader.AppendAsync('', './assets/ToyCar.glb', scene);
+    out('glb-loaded');
+    let cam = null;
+    const want = qs.get('cam') || 'Camera002';
+    for (const c of scene.cameras) { if (c.name === want) { cam = c; break; } }
+    if (!cam) cam = scene.cameras.length ? scene.cameras[0] : null;
+    if (!cam) cam = new BABYLON.ArcRotateCamera('fallback', 0.6, 1.2, 4, BABYLON.Vector3.Zero(), scene);
+    cam.minZ = 0.01;
+    scene.activeCamera = cam;
+    out('CAM ' + cam.name + ' fov=' + cam.fov + ' fovMode=' + cam.fovMode);
+    if (qs.get('reftest') === '1') {
+      const gm = scene.getMaterialByName('Glass');
+      out('GLASS-TEX before=' + (gm && gm._refractionTexture ? gm._refractionTexture.name : 'null') +
+          ' sub=' + (gm && gm.subSurface && gm.subSurface.refractionTexture ? gm.subSurface.refractionTexture.name : 'null'));
+    }
+    if (qs.get('reftest') === '1') {
+      const g = scene.getMaterialByName('Glass');
+      if (g) {
+        const dt = new BABYLON.DynamicTexture('refUV', { width: 256, height: 256 }, scene, false);
+        const ctx = dt.getContext();
+        const img = ctx.createImageData(256, 256);
+        for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+          const i = (y * 256 + x) * 4;
+          img.data[i] = x; img.data[i + 1] = y; img.data[i + 2] = 128; img.data[i + 3] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+        dt.update(false);
+        dt.gammaSpace = false;
+        g.subSurface.refractionTexture = dt;
+        g._refractionTexture = dt;   // 直接写材质字段：判定 bind 到底读哪一边
+        // 不 markAsDirty：改折射纹理不需要重编译，markAsDirty 会触发传输材质
+        // 与 RTT 的 isReady 循环死锁（loading logo 族，2026-11-30 实测）。
+        out('REFTEST pattern set tex=' + (g._refractionTexture ? g._refractionTexture.name : 'null') +
+            ' sub=' + (g.subSurface.refractionTexture ? g.subSurface.refractionTexture.name : 'null'));
+      } else out('REFTEST no glass material');
+    }
+    if (qs.get('glasstint') === 'white') {
+      // 决定性 A/B：把 Glass 的 albedoColor 改白（只改 uniform）→ 若风挡仍偏绿，
+      // 说明绿不是 tint 来的；若变中性，说明 tint 主导。
+      const gm = scene.getMaterialByName('Glass');
+      if (gm) { gm.albedoColor = new BABYLON.Color3(1, 1, 1); out('GLASS-TINT-WHITE'); }
+    }
+    if (qs.get('rtt960') === '1') {
+      // 试验：把 transmission RTT 改成 960（与我方主画面同分辨率），判定内饰色比
+      try {
+        if (scene._transmissionHelper && scene._transmissionHelper.updateOptions)
+          scene._transmissionHelper.updateOptions({ renderSize: 960 });
+        out('RTT960 ok size=' + (scene._transmissionHelper && scene._transmissionHelper.getOpaqueTarget ?
+             scene._transmissionHelper.getOpaqueTarget().getSize().width : '?'));
+      } catch (e) { out('RTT960 ERR ' + e); }
+    }
+    if (qs.get('hideglass') === '1') {
+      const g = scene.getMeshByName('Glass');
+      if (g) g.setEnabled(false);
+      out('GLASS-HIDDEN ' + (g ? 'ok' : 'missing'));
+    }
+    if (dbg > 0) {
+      // 首编译前设 debugMode（不 markAsDirty，避免重编译竞态）
+      for (const m of scene.materials) {
+        if (m.getClassName && m.getClassName().indexOf('PBR') >= 0) m.debugMode = dbg;
+      }
+    }
+    await scene.whenReadyAsync();
+    if (dbg > 0) {
+      try { await scene.whenReadyAsync(); } catch (e) {}
+      const pm = scene.materials.find(x => x.getClassName && x.getClassName().indexOf('PBR') >= 0);
+      const eff = pm && pm.getEffect ? pm.getEffect() : null;
+      let dm = 'none';
+      if (eff && typeof eff.defines === 'string') {
+        const m2 = /#define\s+DEBUGMODE\s+(\S+)/.exec(eff.defines);
+        if (m2) dm = m2[1];
+      }
+      const errs = [];
+      for (const m of scene.materials) {
+        const e2 = m.getEffect ? m.getEffect() : null;
+        if (e2 && e2.getCompilationError && e2.getCompilationError()) errs.push(m.name + ':' + String(e2.getCompilationError()).slice(0, 120));
+      }
+      document.getElementById('err').textContent += 'DBG-DEFINE: ' + dm + ' eff=' + (eff ? 'yes' : 'null') +
+        ' cerr=' + (errs.length ? errs.join(' | ') : 'none') + String.fromCharCode(10);
+    }
+    if (qs.get('envzero') === '1') { scene.environmentIntensity = 0.0; out('ENV-ZERO'); }
+    if (qs.get('tint') === '1') {
+      // 决定性 A/B：车漆材质 albedoColor 染纯蓝（只改 uniform，不重编译）。
+      // 若风挡/车窗跟着变蓝 ⇒ 玻璃折射采的是场景（内饰）；不变 ⇒ 采环境。
+      const tm = scene.getMaterialByName('ToyCar');
+      if (tm) { tm.albedoColor = new BABYLON.Color3(0, 0, 1); out('TINT-BLUE'); }
+    }
+    if (qs.get('tint') === '2') {
+      // 更干净：车漆全黑 → 场景里 ToyCar 全黑。若风挡跟着归零 ⇒ 折射源=场景。
+      const tm = scene.getMaterialByName('ToyCar');
+      if (tm) { tm.albedoColor = new BABYLON.Color3(0, 0, 0); out('TINT-BLACK'); }
+    }
+    // ---- 2026-11-30：自定义调试材质通道（不依赖 material.debugMode）----
+    //   probe=0 → vMainUV1；1 → NdotV；2 → 世界法线；3 → 切线 T（TBN 第一列）
+    //   全部按官方 cotangent_frame 原式（dpdx/dpdy 导数）自行计算，作为车辆真值。
+    const probeMode = parseInt(qs.get('probe') || '-1');
+    if (probeMode >= 0) {
+      BABYLON.Effect.ShadersStore["nlprobeVertexShader"] = [
+        "precision highp float;",
+        "attribute vec3 position; attribute vec3 normal; attribute vec2 uv;",
+        "uniform mat4 worldViewProjection; uniform mat4 world;",
+        "varying vec3 vWorldPos; varying vec3 vNormalW; varying vec2 vUV;",
+        "void main(){",
+        "  vec4 wp = world * vec4(position,1.0); vWorldPos = wp.xyz;",
+        "  vNormalW = normalize(mat3(world) * normal); vUV = uv;",
+        "  gl_Position = worldViewProjection * vec4(position,1.0); }"].join("\n");
+      BABYLON.Effect.ShadersStore["nlprobeFragmentShader"] = [
+        "precision highp float;",
+        "varying vec3 vWorldPos; varying vec3 vNormalW; varying vec2 vUV;",
+        "uniform vec3 cameraPosition; uniform int probeMode;",
+        "uniform sampler2D bumpSampler;",
+        "void main(){",
+        "  if (probeMode == 0) { gl_FragColor = vec4(vUV, 0.0, 1.0); }",
+        "  else if (probeMode == 1) { vec3 v = normalize(cameraPosition - vWorldPos);",
+        "    gl_FragColor = vec4(vec3(max(dot(normalize(vNormalW), v), 0.0)), 1.0); }",
+        "  else if (probeMode == 2) { gl_FragColor = vec4(normalize(vNormalW) * 0.5 + 0.5, 1.0); }",
+        "  else if (probeMode == 9) { gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0); }",
+        "  else if (probeMode == 4) { gl_FragColor = vec4(texture2D(bumpSampler, vUV).rgb, 1.0); }",
+        "  else { vec3 dp1 = dFdx(vWorldPos); vec3 dp2 = dFdy(vWorldPos);",
+        "    vec2 duv1 = dFdx(vUV); vec2 duv2 = dFdy(vUV);",
+        "    vec3 dp2perp = cross(dp2, vNormalW); vec3 dp1perp = cross(vNormalW, dp1);",
+        "    vec3 T = dp2perp*duv1.x + dp1perp*duv2.x;",
+        "    gl_FragColor = vec4(normalize(T) * 0.5 + 0.5, 1.0); } }"].join("\n");
+      const pm = new BABYLON.ShaderMaterial("nlprobe", scene, { vertex: "nlprobe", fragment: "nlprobe" },
+        { attributes: ["position", "normal", "uv"], uniforms: ["world", "worldViewProjection", "cameraPosition", "bumpSampler"] });
+      pm.setInt("probeMode", probeMode);
+      pm.backFaceCulling = false;
+      // 只挂车辆三个 mesh（glb 里 ToyCar/Fabric/Glass），避免卷入 harness 辅助 mesh
+      const targets = scene.meshes.filter(m => /^(ToyCar|Fabric|Glass)$/.test(m.name));
+      const origMats = targets.map(m => m.material);
+      let applied = 0;
+      for (const m of targets) { m.material = pm; ++applied; }
+      // probe=4：把原材质的 normal map 绑到探针上，输出实际采样到的 texel
+      const bumpTex = (origMats[0] && origMats[0].bumpTexture) ? origMats[0].bumpTexture : null;
+      if (bumpTex) pm.setTexture("bumpSampler", bumpTex);
+      out('PROBE ' + probeMode + ' meshes=' + applied + ' names=' + targets.map(x => x.name).join(','));
+      // 活性自检：probe=9 应输出纯品红
+      if (probeMode === 9) { pm.setInt("probeMode", 9); }
+    }
+    out('SCENE-READY mats=' + scene.materials.length);
+    engine.runRenderLoop(() => scene.render());
+  } catch (ex) {
+    out('EXC ' + ex);
+  }
+})();
+</script></body></html>

@@ -5,21 +5,25 @@
 
 ## 1. 一键截图（一发子弹）
 
-脚本：`.workbuddy/tmp/babylon_harness/shot_all.py`（单进程完成「起 Edge→逐 dbg 加载→等满帧→截图→落盘」，进程不退出 Edge 不被沙箱回收）。
+脚本：`tools/align-ref/shot_all.py`（单进程完成「起 Edge→逐 dbg 加载→等满帧→截图→落盘」，进程不退出 Edge 不被沙箱回收）。
+
+> **入库状态（2026-11-30）**：工具集正本已入 `tools/align-ref/`（shot/dump/compare + harness.html）；
+> `.workbuddy/tmp/babylon_harness/` 只是本机临时副本。大文件资产不随仓库，先跑
+> `python tools/align-ref/prepare_assets.py`（哈希见 `tools/align-ref/manifest.json`）。
 
 ```bash
 # 前置：harness HTTP 服务（已跑则跳过）
-cd .workbuddy/tmp/babylon_harness && python -m http.server 8747 --bind 127.0.0.1 &
+cd tools/align-ref && python -m http.server 8747 --bind 127.0.0.1 &
 
 # 截图（编辑 DBG_LIST 换批次）；19 个 dbg 全量约 70s
-cd .workbuddy/tmp/babylon_harness && python shot_all.py
+cd tools/align-ref && python shot_all.py
 ```
 
 要点（每个都是踩过的坑，不许省）：
 - **有头 Edge + CDP**：`--remote-debugging-port=9223 --user-data-dir=%TEMP%\cdp-shot-profile --enable-unsafe-swiftshader`。无头拿不到 WebGL 画布（黑图），CDP 无头被 Cloudflare 类盾卡、且 WebGL 依赖 swiftshader 白名单。
 - **不先建空白页**（2026-11-29 用户拍板）：Edge 直接以首个 `harness.html?dbg=N` URL 启动；脚本内对该 URL 跳过重复导航。
 - **截图前双闸**：`err` div 出现 `SCENE-READY` **且** `scene.getFrameId() >= 45`，再稳 1.5s。只等 SCENE-READY 会在加载中途截出半渲图（红条纹假象）。
-- harness（`harness.html`）：`?dbg=N` 查询参数加载即切 debugMode；本地 `babylon_full.js` + `babylonjs.loaders.min.js`（npm UMD 9.38 **不含 glTFLoader**，必须 cdn 全量 bundle）；`preserveDrawingBuffer: true`（CDP 截画布必需）。
+- harness（`harness.html`）：`?dbg=N` 查询参数加载即切 debugMode；本地 `assets/babylon.js` + `assets/babylonjs.loaders.min.js`（npm UMD 9.38 **不含 glTFLoader**，必须 cdn 全量 bundle；`prepare_assets.py` 按 manifest 下载）；`preserveDrawingBuffer: true`（CDP 截画布必需）。
 - 产物：`official-dbg{N}.png`（960×540）。
 
 ## 2. debugMode 权威枚举（pbrDebug.js 原文，2026-11-29 提取）
@@ -49,6 +53,8 @@ cd .workbuddy/tmp/babylon_harness && python shot_all.py
 γ = 官方直出带 `DEBUGMODE_GAMMA`（pow 1/2.2）——**对拍时我方探针必须同样 gamma 编码**，否则线性值裸输出在屏上近黑（见 §4 坑 A）。
 
 ## 3. 对拍配对表（官方 dbg ↔ 我方 --shading）
+
+> ⚠️ **我方列已过期（2026-11-30 复核）**：下表是 M-IBL2 期间的**历史临时探针**，11~14 号已随探针清理删除；当前 CLI 只有 0~10（`viewer/main.cpp:255-262`），诊断通道 7~10 = diag1~diag4，含义见 `model.slang:561-570` 与分发 `:1151-1159`。不要再照抄本表开新模式；新通道必须登记名字表并进用法文档。
 
 | 官方 | 我方 | 语义 |
 |------|------|------|
@@ -81,10 +87,10 @@ ToyCar 材质事实（glTF 原文，2026-11-29 解析）：漆面 metallic≈1+c
 
 > 用户要求：**对比图必须随每轮数值一起发**，不许只报数字。生成逻辑固化在脚本，禁止每次临时拼命令。
 
-脚本：`.workbuddy/tmp/babylon_harness/make_compare_img.py`（比值口径直接 import `compare.py` 的 `REGIONS` + `region_masked`，禁止另起一套采样口径）。
+脚本：`tools/align-ref/make_compare_img.py`（比值口径直接 import `compare.py` 的 `REGIONS` + `region_masked`，禁止另起一套采样口径）。
 
 ```bash
-cd .workbuddy/tmp/babylon_harness
+cd tools/align-ref
 python make_compare_img.py <ours.png> [official.png] [tag]
 # 例：python make_compare_img.py E:/UE_STUDY_2026/nl-engine/build/DX12/toycar-r26-envrefr.png official-dbg0.png r26
 ```
@@ -103,4 +109,4 @@ python make_compare_img.py <ours.png> [official.png] [tag]
 - **只认终色**。分量探针 d1~d6 在 shadePbr 内被反复覆写，且 `--shading` 与 diagMode 有偏移，探针值口径混乱，已作废（见 2026-11-29 日志 21:43 条），不得拿它当裁决依据。
 - 每轮落码→构建→渲染→`python compare.py` 报数→`make_compare_img.py` 出图→两张图一起 present，缺一不算完成。
 
-当前稳定态（r26/r29，仅 2 像素差）七区基线：fabric-left 1.21 / fabric-br 1.03 / roof-paint 0.90 / hood-flame 0.77 / door-paint 1.01 / windshield 0.85 / grille-white 0.87。唯一收敛项 = 风挡 1.78→0.85（折射源由屏幕场景副本改 env cube，官方 `_getRefractionTexture()` 回退逻辑源码实锤）。
+**2026-11-30 终态（覆盖 r26/r29 旧基线）**：折射源 = **场景色副本 t10 薄壁同位置采样**（env cube 版因视觉不透明被用户否决，`fc5abfef` 已回滚）；副本内容为 gamma 值，shader 采样后 `srgbToLinear` 解码（`01f6b610`）。四窗比值 0.92~1.06，全图 |diff| 3.61；旧七区数字（风挡 0.85 等）与「改 env cube」结论作废，勿再引用。
