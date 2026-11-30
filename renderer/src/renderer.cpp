@@ -107,6 +107,12 @@ static const Artifact kArtifacts[] = {
     {"env.csiblcharlielut", true}, {"env.csiblcharlielut", false},
     {"env.vsenvbg", true}, {"env.vsenvbg", false},
     {"env.psenvbg", true}, {"env.psenvbg", false},
+    // M-GIV0：froxel.slang 三 compute 入口（散射注入/Z 积分/resolve）× 双目标 = 6。
+    // M-GIV1：+csFroxeFillShadow（阴影注入 fill）× 双目标 = 2。
+    {"froxel.csfroxefill", true}, {"froxel.csfroxefill", false},
+    {"froxel.csfroxeintegrate", true}, {"froxel.csfroxeintegrate", false},
+    {"froxel.csfroxeresolve", true}, {"froxel.csfroxeresolve", false},
+    {"froxel.csfroxefillshadow", true}, {"froxel.csfroxefillshadow", false},
     // M8.1：tlas_probe.slang 单 compute 入口（RayQuery 探针）× 双目标 = 2。
     {"tlas_probe.cs", true}, {"tlas_probe.cs", false},
     // M8.2：rt.slang 三入口（RayQuery 每像素射线 compute + 呈现 vs/ps）× 双目标 = 6。
@@ -169,11 +175,21 @@ static const Artifact kArtifacts[] = {
     // S11 M11.1：cell 更新（update 需 SM6.6 RayQuery；blend 纯 buffer）×2 = 4。
     {"world_cache.cscacheupdate", true}, {"world_cache.cscacheupdate", false},
     {"world_cache.cscacheblend", true}, {"world_cache.cscacheblend", false},
+    // M-GIV2a：active-cell compact + DI/GI 入口分离（DI/GI 需 RayQuery）× 双目标 = 6。
+    {"world_cache.cscachecompact", true}, {"world_cache.cscachecompact", false},
+    {"world_cache.cscachesampledi", true}, {"world_cache.cscachesampledi", false},
+    {"world_cache.cscachesamplegi", true}, {"world_cache.cscachesamplegi", false},
     // S12 M12.0：filter_temporal.slang 单 compute 入口（Q12-A GI 分量独立时域累积）
     // × 双目标 = 2。
     {"filter_temporal.csfiltertemporal", true}, {"filter_temporal.csfiltertemporal", false},
     // S12 M12.1：filter_spatial.slang 单 compute 入口（Q12-C A）× 双目标 = 2。
     {"filter_spatial.csfilterspatial", true}, {"filter_spatial.csfilterspatial", false},
+    // GIV2b（M-GIV2 判定 1=A）：filter_spatial.slang 第二入口——history 并轨 +
+    // lumDelta 自适应 × 双目标 = 2（2026-11-28 落码即登记，M15.0 漏登教训前置）。
+    {"filter_spatial.csfiltersynchistory", true}, {"filter_spatial.csfiltersynchistory", false},
+    // GIV2b 挂账清偿：city_velocity.slang 单 compute 入口——城市链 velocity
+    //（compute 深度反投）× 双目标 = 2（落码即登记，M15.0 漏登教训前置）。
+    {"city_velocity.cscityvelocity", true}, {"city_velocity.cscityvelocity", false},
     // S15 M15.0：vsm.slang 深度 pass 双入口 × 双目标 = 4（M15.1 补登——M15.0 落码
     // 时漏登记，selftest 只查列出项所以一直绿；M8.1/M7.1 同款教训两犯，补上）。
     {"vsm.vs", true}, {"vsm.vs", false},

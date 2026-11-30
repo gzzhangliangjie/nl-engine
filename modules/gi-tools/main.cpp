@@ -55,6 +55,10 @@ struct WorldCacheSim {
         float samples  = 0.f;              // blend 样本数（cap 64）
         float newRad[3] = {0.f, 0.f, 0.f}; // 本帧 update 新样本
         bool  newMark  = false;            // 本轮被软目标选中（blend 消费后清 0）
+        // M-GIV2a（bevy world_cache luminance_deltas 同构）：自适应混合的
+        // 亮度差历史。|Δlum| 大 → max_sample_count 收缩 → 混合步长放大
+        // （新样本快速接管）；稳态 Δlum→0 → 步长退回 1/64。
+        float lumDelta = 0.f;
     };
 
     std::uint32_t capacity;       // 2 的幂
@@ -144,11 +148,13 @@ struct WorldCacheSim {
     }
 
     // 每帧全表衰减（bevy decay_world_cache）：life-1，到 0 清 checksum 立即重用。
+    // M-GIV2a：清槽同时清 lumDelta（bevy 同构；旧路径不读该字段，语义无扰——
+    // GPU 侧 rad/samples 的槽重用残留清除按 giv2 旗标门控，见 world_cache.slang）。
     void decay() {
         for (Cell& c : table) {
             if (c.life > 0u) {
                 c.life -= 1u;
-                if (c.life == 0u) c.checksum = 0;
+                if (c.life == 0u) { c.checksum = 0; c.lumDelta = 0.f; }
             }
         }
     }
@@ -260,8 +266,24 @@ struct SimLight {
     float prob;         // 软目标概率（第一版 0.25：每 cell 4 帧一轮）
 };
 
+// M-GIV2a 诊断（selftest 终止门断言用；最近一次 update 的 GI 射线轨迹）。
+struct SimUpdateDiag {
+    float lastGiHitT = 0.f;      // GI 射线命中距离（miss = 0 且 lastGiHit=false）
+    bool  lastGiHit = false;     // GI 射线命中几何？
+    bool  lastGiCacheUsed = false; // 命中点缓存值被采信？（门 + 命中共同决定）
+    float lastGiHitP[3] = {0.f, 0.f, 0.f}; // 命中点（touch 预置 cell 用）
+    float lastGiHitN[3] = {0.f, 1.f, 0.f}; // 命中面外法线（hq 抬升方向）
+};
+
+// M-GIV2a 新语义常量：cellSize 与 makeKey 量化 floor(pos*2) 同源；
+// 终止门阈值 = √3·cellSize（bevy 终止门：射线未穿出当前 cell 对角前，
+// 命中点缓存不可信——防 cell 跨遮挡漏光，GI-RESEARCH-NOTES §结论背书）。
+static constexpr float kSimCellSize = 0.5f;
+static constexpr float kSimGateTMin = 1.7320508f * kSimCellSize;   // ≈0.866
+
 static int simCacheUpdate(WorldCacheSim& sim, std::uint32_t frameIndex,
-                          const SimLight& lt) {
+                          const SimLight& lt, bool leakGate = false,
+                          bool queryJitter = false, SimUpdateDiag* diag = nullptr) {
     int updated = 0;
     for (std::uint32_t idx = 0; idx < sim.capacity; ++idx) {
         WorldCacheSim::Cell& c = sim.table[idx];
@@ -311,20 +333,49 @@ static int simCacheUpdate(WorldCacheSim& sim, std::uint32_t frameIndex,
 
         float eInd[3] = {0.f, 0.f, 0.f};
         SimHit h;
-        if (simIntersect(o, d, 1.0e4f, h)) {
-            const float hp[3] = {o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t};
-            // 命中点沿命中面法线微抬（查缓存口径与 cell 几何量化一致）
-            const float hq[3] = {hp[0] + h.n[0] * lt.bias, hp[1] + h.n[1] * lt.bias,
-                                 hp[2] + h.n[2] * lt.bias};
-            const std::uint32_t slot = sim.find(hq, h.n);
-            if (slot != sim.capacity) {
-                for (int i = 0; i < 3; ++i) eInd[i] = lt.albedo[i] * sim.table[slot].rad[i];
-            }                          // 缓存 miss → 0
-        } else {
-            float sky[3];
-            simSky(d, sky);
-            for (int i = 0; i < 3; ++i) eInd[i] = lt.albedo[i] * sky[i];
+    if (simIntersect(o, d, 1.0e4f, h)) {
+        const float hp[3] = {o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t};
+        // 命中点沿命中面法线微抬（查缓存口径与 cell 几何量化一致）
+        float hq[3] = {hp[0] + h.n[0] * lt.bias, hp[1] + h.n[1] * lt.bias,
+                       hp[2] + h.n[2] * lt.bias};
+        // M-GIV2a 查询点 jitter（bevy jitter_world_position_tangent_plane 同构）：
+        // 法线切平面 ±0.5·cellSize 均匀偏移，模糊格子感（查询点抖动两家都做）。
+        if (queryJitter) {
+            const float o1 = rnd() * 2.f - 1.f, o2 = rnd() * 2.f - 1.f;
+            float j1[3], j2[3];
+            if (std::fabs(h.n[1]) < 0.9f) {
+                j1[0] = h.n[2]; j1[1] = 0.f; j1[2] = -h.n[0];
+            } else {
+                j1[0] = 0.f; j1[1] = -h.n[2]; j1[2] = h.n[1];
+            }
+            const float jl = std::sqrt(j1[0] * j1[0] + j1[1] * j1[1] + j1[2] * j1[2]);
+            j1[0] /= jl; j1[1] /= jl; j1[2] /= jl;
+            j2[0] = h.n[1] * j1[2] - h.n[2] * j1[1];
+            j2[1] = h.n[2] * j1[0] - h.n[0] * j1[2];
+            j2[2] = h.n[0] * j1[1] - h.n[1] * j1[0];
+            for (int i = 0; i < 3; ++i)
+                hq[i] += (j1[i] * o1 + j2[i] * o2) * kSimCellSize * 0.5f;
         }
+        const std::uint32_t slot = sim.find(hq, h.n);
+        // M-GIV2a 终止门：命中距离未穿出当前 cell 对角（t ≤ √3·cellSize）时
+        // 缓存不可信——命中点与本 cell 同/邻 cell，中间可能隔着未建模遮挡。
+        const bool trusted = slot != sim.capacity
+                          && (!leakGate || h.t > kSimGateTMin);
+        if (diag) {
+            diag->lastGiHitT = h.t;
+            diag->lastGiHit = true;
+            diag->lastGiCacheUsed = trusted;
+            for (int i = 0; i < 3; ++i) { diag->lastGiHitP[i] = hp[i]; diag->lastGiHitN[i] = h.n[i]; }
+        }
+        if (trusted) {
+            for (int i = 0; i < 3; ++i) eInd[i] = lt.albedo[i] * sim.table[slot].rad[i];
+        }                         // 缓存 miss / 门拒 → 0
+    } else {
+        if (diag) { diag->lastGiHitT = 0.f; diag->lastGiHit = false; diag->lastGiCacheUsed = false; }
+        float sky[3];
+        simSky(d, sky);
+        for (int i = 0; i < 3; ++i) eInd[i] = lt.albedo[i] * sky[i];
+    }
 
         for (int i = 0; i < 3; ++i) c.newRad[i] = eDir[i] + eInd[i];
     }
@@ -340,6 +391,38 @@ static void simCacheBlend(WorldCacheSim& sim) {
         const float amt = 1.f / std::min(c.samples + 1.f, 64.f);
         for (int i = 0; i < 3; ++i) c.rad[i] += (c.newRad[i] - c.rad[i]) * amt;
         c.samples = std::min(c.samples + 1.f, 64.f);
+        c.newMark = false;
+    }
+}
+
+// M-GIV2a blend 语义（bevy blend_new_samples 逐式同构，2026-11-27 实读
+// world_cache_update.wesl L64-90；luminance = tonemapping_luminance 线性亮度）：
+//   sample_count    = min(old.a + 1, cap64)
+//   alpha           = |lumDelta| / max(lum(old.rgb), 0.001)
+//   max_sample_cnt  = mix(cap64, 1, pow(saturate(alpha), 1/8))
+//   blend_amount    = 1 / min(sample_count, max_sample_cnt)
+//   lumDelta 递推   = lerp(lumDelta, lum(blended) - lum(old), 1/8)
+// 效果：亮度突变（光照开关/弹射结构变化）时步长放大到全量替换，稳态退回
+// 1/64 细累积——闪烁抑制与收敛速度兼得（gboisse bsky 公式原样）。
+static float simLum(const float rgb[3]) {
+    return rgb[0] * 0.2126f + rgb[1] * 0.7152f + rgb[2] * 0.0722f;
+}
+
+static void simCacheBlendGiv2(WorldCacheSim& sim) {
+    for (WorldCacheSim::Cell& c : sim.table) {
+        if (!c.newMark) continue;
+        const float sampleCount = std::min(c.samples + 1.f, 64.f);
+        const float alpha = std::fabs(c.lumDelta)
+                          / std::max(simLum(c.rad), 0.001f);
+        float satA = alpha < 0.f ? 0.f : (alpha > 1.f ? 1.f : alpha);
+        const float powA = std::pow(satA, 1.f / 8.f);
+        const float maxSampleCount = 64.f + (1.f - 64.f) * powA;   // mix(64,1,p)
+        const float amt = 1.f / std::min(sampleCount, maxSampleCount);
+        const float oldLum = simLum(c.rad);
+        for (int i = 0; i < 3; ++i) c.rad[i] += (c.newRad[i] - c.rad[i]) * amt;
+        c.samples = std::min(c.samples + 1.f, 64.f);
+        const float blendedDelta = simLum(c.rad) - oldLum;
+        c.lumDelta += (blendedDelta - c.lumDelta) * (1.f / 8.f);
         c.newMark = false;
     }
 }
@@ -929,6 +1012,199 @@ static bool selftestCachesim() {
         CHECK(monotone, "afterglow: luminance decays monotonically over frames");
         CHECK(after.back() < beforeLum * 0.95f && after.back() > ctrlOffLum,
               "afterglow: gradual fade stays above lights-off control");
+    }
+
+    // 13. M-GIV2a 自适应 blend（bevy blend_new_samples 同构）：亮度突变 cell
+    //     步长放大到近全量替换（闪烁快速抑制），微差 cell 维持慢累积；
+    //     稳态（新样本==旧值）lumDelta 递推收敛到 ~0；decay 清槽清 lumDelta。
+    {
+        WorldCacheSim sim(1u << 12);
+        const float n[3] = {0, 1, 0};
+        const float pA[3] = {4.5f, -1.0f, -4.5f};    // 开阔地（互不邻接）
+        const float pB[3] = {-4.5f, -1.0f, 4.5f};
+        sim.touch(pA, n);
+        sim.touch(pB, n);
+        const std::uint32_t sA = sim.find(pA, n);
+        const std::uint32_t sB = sim.find(pB, n);
+        CHECK(sA != sim.capacity && sB != sim.capacity, "giv2-adaptive: both cells resident");
+        // 基线收敛：两个 cell 喂相同稳态值 1.0，64 帧到 cap。
+        for (int f = 0; f < 64; ++f) {
+            sim.table[sA].newMark = true; sim.table[sA].newRad[0] = 1.f;
+            sim.table[sA].newRad[1] = 1.f; sim.table[sA].newRad[2] = 1.f;
+            sim.table[sB].newMark = true; sim.table[sB].newRad[0] = 1.f;
+            sim.table[sB].newRad[1] = 1.f; sim.table[sB].newRad[2] = 1.f;
+            simCacheBlendGiv2(sim);
+        }
+        CHECK(sim.table[sA].samples == 64.f && sim.table[sB].samples == 64.f,
+              "giv2-adaptive: baseline converges to cap 64");
+        CHECK(std::fabs(sim.table[sA].rad[0] - 1.f) < 0.05f,
+              "giv2-adaptive: baseline value ~1.0");
+        const float baseLumA = sim.table[sA].rad[0];
+        // 突变 vs 微差：A 新样本 = 3 倍基线（大 Δlum → 步长放大）；B = +5%。
+        // ⚠️ bevy Δlum 是 1/8 lerp 滞后递推：对持续跳变是「加速收敛」（步长
+        // 1/64 → ~1/25，数值实测）而非瞬时咬合；对闪烁（交替跳变）才快速
+        // 跟踪。故断言口径 = 与旧式线性 blend 的同窗对照加速 + 下方闪烁跟踪。
+        WorldCacheSim simLegacy = sim;   // 同起点旧式对照（simCacheBlend 线性版）
+        for (int f = 0; f < 24; ++f) {
+            sim.table[sA].newMark = true;
+            sim.table[sA].newRad[0] = 3.f * baseLumA;
+            sim.table[sA].newRad[1] = 3.f * baseLumA;
+            sim.table[sA].newRad[2] = 3.f * baseLumA;
+            sim.table[sB].newMark = true;
+            sim.table[sB].newRad[0] = 1.05f * sim.table[sB].rad[0];
+            sim.table[sB].newRad[1] = 1.05f * sim.table[sB].rad[1];
+            sim.table[sB].newRad[2] = 1.05f * sim.table[sB].rad[2];
+            simCacheBlendGiv2(sim);
+            simLegacy.table[sA].newMark = true;
+            simLegacy.table[sA].newRad[0] = 3.f * baseLumA;
+            simLegacy.table[sA].newRad[1] = 3.f * baseLumA;
+            simLegacy.table[sA].newRad[2] = 3.f * baseLumA;
+            simCacheBlend(simLegacy);
+        }
+        const float relA = sim.table[sA].rad[0] / (3.f * baseLumA);
+        const float relLegacy = simLegacy.table[sA].rad[0] / (3.f * baseLumA);
+        const float relB = sim.table[sB].rad[0] / baseLumA;
+        std::printf("  giv2-adaptive: big-delta relA %.4f legacy %.4f small-delta relB %.4f\n",
+                    relA, relLegacy, relB);
+        CHECK(relA > relLegacy + 0.05f,
+              "giv2-adaptive: luminance jump converges faster than linear blend");
+        CHECK(relB < 1.5f,
+              "giv2-adaptive: small-delta cell keeps slow accumulation");
+        // 闪烁跟踪：新样本在 3x 与 1/3x 间交替（几何均值=基线），自适应混合的
+        // 亮度差历史持续偏大 → 步长放大 → 收敛值贴近新样本；线性 1/64 几乎不动。
+        {
+            WorldCacheSim simFlickA = simLegacy;   // 自适应，从同一起点跑闪烁
+            WorldCacheSim simFlickL = simLegacy;   // 线性对照
+            for (int f = 0; f < 32; ++f) {
+                const float v = (f & 1) ? (1.f / 3.f) : 3.f;
+                simFlickA.table[sA].newMark = true;
+                simFlickA.table[sA].newRad[0] = v; simFlickA.table[sA].newRad[1] = v;
+                simFlickA.table[sA].newRad[2] = v;
+                simFlickL.table[sA].newMark = true;
+                simFlickL.table[sA].newRad[0] = v; simFlickL.table[sA].newRad[1] = v;
+                simFlickL.table[sA].newRad[2] = v;
+                simCacheBlendGiv2(simFlickA);
+                simCacheBlend(simFlickL);
+            }
+            const float last = (31 & 1) ? (1.f / 3.f) : 3.f;   // f=31 → 1/3
+            const float errA = std::fabs(simFlickA.table[sA].rad[0] - last);
+            const float errL = std::fabs(simFlickL.table[sA].rad[0] - last);
+            std::printf("  giv2-adaptive: flicker err adaptive %.4f linear %.4f\n", errA, errL);
+            CHECK(errA < errL,
+                  "giv2-adaptive: flicker tracks new samples faster than linear blend");
+        }
+        // 稳态：新样本==当前值 → lumDelta 递推 → ~0。
+        for (int f = 0; f < 32; ++f) {
+            sim.table[sA].newMark = true;
+            sim.table[sA].newRad[0] = sim.table[sA].rad[0];
+            sim.table[sA].newRad[1] = sim.table[sA].rad[1];
+            sim.table[sA].newRad[2] = sim.table[sA].rad[2];
+            simCacheBlendGiv2(sim);
+        }
+        CHECK(std::fabs(sim.table[sA].lumDelta) < 1.0e-3f,
+              "giv2-adaptive: steady-state luminance delta decays to ~0");
+        // decay 清槽清 lumDelta（bevy 同构）。
+        sim.table[sA].lumDelta = 0.5f;
+        sim.table[sA].life = 1u;
+        sim.decay();
+        CHECK(sim.table[sA].checksum == 0u && sim.table[sA].lumDelta == 0.f,
+              "giv2-adaptive: decay clears checksum and luminance delta");
+    }
+
+    // 14. M-GIV2a 终止门：命中距离 ≤ √3·cellSize（未穿出当前 cell 对角）时
+    //     缓存不可信——门拒帧的缓存分量为 0，同帧 gate-off 采信（防 cell 跨
+    //     遮挡漏光的机制本体）。诊断锚：SimUpdateDiag。
+    {
+        WorldCacheSim sim(1u << 12);
+        SimLight lt = defaultSimLight();
+        lt.prob = 1.0f;
+        // 地面 cell 紧贴箱 B 西墙（x=1 面）：GI 射线带 +x 分量时短距命中墙面。
+        const float p[3] = {0.7f, -0.99f, -0.5f};
+        const float n[3] = {0, 1, 0};
+        sim.touch(p, n);
+        const std::uint32_t slot = sim.find(p, n);
+        CHECK(slot != sim.capacity, "giv2-gate: wall-adjacent ground cell resident");
+        // 预热若干帧（gate off 老语义），攒出非零缓存内容。
+        for (int f = 0; f < 48; ++f) {
+            simCacheUpdate(sim, static_cast<std::uint32_t>(f), lt);
+            simCacheBlend(sim);
+        }
+        // 两遍法：pass1 找「短距命中几何」的帧（diag 记录命中点/法线）→
+        // 把命中点 cell 预置为高亮缓存；pass2 同帧重跑：gate off 应采信该
+        // 缓存，gate on 必拒。
+        int gateFrame = -1;
+        SimUpdateDiag dgHit;
+        for (int f = 48; f < 304; ++f) {
+            SimUpdateDiag dg;
+            simCacheUpdate(sim, static_cast<std::uint32_t>(f), lt, false, false, &dg);
+            if (dg.lastGiHit && dg.lastGiHitT > 0.f && dg.lastGiHitT < kSimGateTMin) {
+                gateFrame = f;
+                dgHit = dg;
+                break;
+            }
+        }
+        CHECK(gateFrame >= 0,
+              "giv2-gate: scenario produces a short (in-cell diagonal) GI hit");
+        if (gateFrame >= 0) {
+            // 命中点 cell 预置为高亮缓存（可复现的确定性构造）。⚠️ touch 的
+            // 必须是查询实际用的 hq = hitP + hitN·bias——bias 0.01 在 0.5 量化
+            // 边界上会跨格，touch 裸 hitP 会错格（首版实测 FAIL 的根因）。
+            WorldCacheSim simOff = sim;
+            const float hq[3] = {dgHit.lastGiHitP[0] + dgHit.lastGiHitN[0] * lt.bias,
+                                 dgHit.lastGiHitP[1] + dgHit.lastGiHitN[1] * lt.bias,
+                                 dgHit.lastGiHitP[2] + dgHit.lastGiHitN[2] * lt.bias};
+            simOff.touch(hq, dgHit.lastGiHitN);
+            const std::uint32_t hs = simOff.find(hq, dgHit.lastGiHitN);
+            CHECK(hs != simOff.capacity, "giv2-gate: hit-point cell made resident");
+            simOff.table[hs].rad[0] = 2.f; simOff.table[hs].rad[1] = 2.f; simOff.table[hs].rad[2] = 2.f;
+            simOff.table[hs].samples = 64.f;
+            simOff.table[slot].newMark = false;
+            SimUpdateDiag dOff;
+            simCacheUpdate(simOff, static_cast<std::uint32_t>(gateFrame), lt, false, false, &dOff);
+            CHECK(dOff.lastGiHit && dOff.lastGiHitT < kSimGateTMin && dOff.lastGiCacheUsed,
+                  "giv2-gate: gate-off trusts the short-hit cache (old semantics)");
+            // gate on：同帧同状态，短距命中必拒。
+            WorldCacheSim simOn = simOff;
+            simOn.table[slot].newMark = false;
+            SimUpdateDiag dOn;
+            simCacheUpdate(simOn, static_cast<std::uint32_t>(gateFrame), lt, true, false, &dOn);
+            CHECK(dOn.lastGiHit && dOn.lastGiHitT < kSimGateTMin && !dOn.lastGiCacheUsed,
+                  "giv2-gate: gate-on rejects the same short-hit cache");
+            // 语义咬合：拒门帧的新样本 != 采信帧（缓存分量被剔除）。
+            const float diff = std::fabs(simOff.table[slot].newRad[0] - simOn.table[slot].newRad[0])
+                             + std::fabs(simOff.table[slot].newRad[1] - simOn.table[slot].newRad[1])
+                             + std::fabs(simOff.table[slot].newRad[2] - simOn.table[slot].newRad[2]);
+            CHECK(diff > 1.0e-4f, "giv2-gate: rejected cache changes the new sample");
+        }
+    }
+
+    // 15. M-GIV2a 查询点 jitter：切平面 ±0.5·cellSize 均匀偏移后，命中统计
+    //     展宽（部分查询落入邻接 cell = bevy「blurs the cache」的机制本体），
+    //     但多数查询仍命中原 cell（模糊不是失焦）。
+    {
+        WorldCacheSim sim(1u << 12);
+        const float p[3] = {4.5f, -1.0f, -4.5f};
+        const float n[3] = {0, 1, 0};
+        sim.touch(p, n);
+        const std::uint32_t slot = sim.find(p, n);
+        int selfHits = 0, total = 512;
+        std::uint32_t rs = hashes::pcg(slot) ^ 0xC0FFEEu;
+        auto rnd = [&rs]() { rs = hashes::pcg(rs); return static_cast<float>(rs) * (1.f / 4294967296.f); };
+        for (int i = 0; i < total; ++i) {
+            // 与 simCacheUpdate jitter 段同构的切平面偏移（n=(0,1,0) 特例：
+            // t1=(0,0,1) t2=(1,0,0)，偏移只动 x/z，y 不变——地面 cell 仍贴地面）。
+            const float o1 = rnd() * 2.f - 1.f, o2 = rnd() * 2.f - 1.f;
+            const float q[3] = {p[0] + o2 * kSimCellSize * 0.5f,
+                                p[1],
+                                p[2] + o1 * kSimCellSize * 0.5f};
+            if (sim.find(q, n) == slot) ++selfHits;
+        }
+        const float selfRatio = static_cast<float>(selfHits) / static_cast<float>(total);
+        std::printf("  giv2-jitter: self-hit ratio %.3f (512 jittered queries)\n", selfRatio);
+        // 地面 cell（n 朝上）切平面只抖 x/z 两轴 → 理论自命中率 ≈ 0.5×0.5 = 0.25；
+        // 断言 = 「模糊在扩散（≪1）但没失焦（≫纯随机 1/512）」。
+        CHECK(selfRatio > 0.15f && selfRatio < 0.5f,
+              "giv2-jitter: query blur spreads across adjacent cells without losing focus");
     }
 
     if (g_fail == 0) std::printf("gi-tools cachesim selftest: PASS\n");

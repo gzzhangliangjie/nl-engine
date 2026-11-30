@@ -12403,7 +12403,10 @@
    "label": "NL M-NL2",
    "name": "夜景串联 demo（--weather night 夜域四态：全黑对照/夜+自发光/夜+bloom/夜+全开，tag nl-done 收官）",
    "tag": "nl-done",
-   "exe": {"dx12": "build/DX12/viewer.exe", "vulkan": "build/VULKAN/viewer.exe"},
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
    "date": "2026-11-14",
    "summary": "M-NL2 夜景串联验收（拍板 A：scene 模式天气链零消费为既有口径 Q14-4，白天基线改夜域四态 + 昼夜证据引用 weather-w1 既有卡）。场景 = 红绿灯柱组（StreetLampPosts）+ 街道（StreetRoads）+ 自发光资产 NightOrb/NightCar（glTF emissiveFactor 材质注入，Q-NL4 口径：自发光只进最终着色）+ 暖冷双色点光。四态递进：nd-dark（无灯无自发光全黑对照）→ nd-night（+自发光+点光）→ nd-bloom（+--bloom threshold 0.4 weight 0.9，灯球辉光肉眼可见）→ nd-full（+--godrays，径向光束+灯珠辉光）。踩坑：--dist 12 时大 bbox 场景光源投影 NDC 出界（ny=2.38~9241）→ godrays 静默跳过（godLightVisible_=false 设计行为），demo 机位 dist 10 + 光源降柱中段 y=4.0 进界（ndc y=0.955）；诊断日志首帧一次落 scene.cpp。后续项轮：NightLampPosts.glb（图集三灯珠圆区 emissive 贴图注入：red(3044,1927)/yellow(3044,1977)/green(3044,2026) r=23，emissiveFactor(1,1,1)+emissiveTexture，灯珠自发光进 bloom 亮部面）；night/bloom/full 三态 lamp 用新柱、nd-dark 保持原版 StreetLampPosts 维持全黑对照；glb 重组关键坑：追加 bufferView 后必须同步 buffers[0].byteLength，否则 tinygltf 判 image 数据越界 STB 报 Unknown image format。",
    "acceptance": [
@@ -16996,7 +16999,10 @@
    "label": "M-MS0",
    "name": "mesh shader 硬件光栅分支（M-MS0）",
    "tag": "ms-m0",
-   "exe": {"dx12": "build/DX12/viewer.exe", "vulkan": "build/VULKAN/viewer.exe"},
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
    "date": "2026-11-26",
    "summary": "M-MS0（渲染轨 P1 三项之首）：visbuf 光栅段加 mesh shader 硬件分支（--mesh-raster，缺省关）。NVRHI MeshletPipeline（DX12 DispatchMesh / VK VK_EXT_mesh_shader）+ Slang mesh stage（DXIL lib_6_6 + SetMeshOutputCounts / SPIR-V SPV_EXT_mesh_shader）；新 visbuf_ms.slang 双入口——msVisRaster 每 group=1 簇每 thread=1 三角，组内 groupshared InterlockedMax 求最大簇内局部顶点号做顶点去重输出（DX12 mesh 输出上限 256，kMeshletMaxVertices=64 保证声明合法），psVisRasterMs 与 psVisRaster 逐字同式。对拍口径：同一 u64 vis buffer 打包（visbuf_common.slangh 唯一权威）+ 同一 atomicMin + 同一场景相机 → 硬件/软件 PNG 逐字节一致（DX12 实测 SHA256 相同、cluster/triangle 两档两机位全 MATCH）。kStage 保持 S8.3、默认旗标关 = 软件路径逐字节保形。",
    "cases": [
@@ -17942,6 +17948,344 @@
      ],
      "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 60 --pitch 18 --cull back --model BistroExterior.glb",
      "script": "example/ref-b0/run.bat bistroexterior"
+    }
+   ]
+  },
+  {
+   "id": "giv-m0",
+   "label": "GI-VOL M-GIV0",
+   "name": "froxel 体积雾底座（fill/integrate/resolve 三 compute；判定 1=A 16px XY+Z64 指数 / 2=A 无时域 / 4=α 串联介质）",
+   "tag": "giv-m0",
+   "date": "2026-11-27",
+   "summary": "GI-VOL 轨道第一步（M-GIV0）：视锥 froxel 网格（16px XY + Z=64 指数分布，UE VolumetricFog 口径）→ csFroxeFill 逐格散射/消光 → csFroxeIntegrate 沿 Z 前向积分（Beer-Lambert 闭式）→ csFroxeResolve 全屏按深度采样 RMW 串接场景色（col·T+S）。判定 4=α：解析高度雾五点接线零改动，froxel 作为第二独立介质串联；主链五个 tonemap 出口接线（sceneMode/visbuf+pulling 混合链/cull indirect/单批/per-prim，互斥 return）。RGBA16F 3D 纹理 ×2（fill+integrate），无时域（判定 2=A，froxel 解析积分无噪点）。CLI：--froxel-density/--froxel-height/--froxel-far/--froxel-phase（density=0 缺省关 = 全链一行不执行 = 基线 bytes 冻结）。三档密度阶梯卡（off/on/dense）验证雾效随密度单调变化 + 双后端 bytes 确定性。Carrot 无体积雾参考（如实记录）；bevy volumetric_fog 为 AABB 逐像素 raymarch 路线，未取。",
+   "acceptance": [
+    "froxe-off（缺省关）双后端基线 bytes：默认链零扰动实证",
+    "froxe-on/dense 双后端基线 bytes：三 compute 链确定性输出",
+    "密度阶梯：on ≠ off 且 dense ≠ on（雾效生效且随密度单调）",
+    "run.bat verify 全绿（重拍 bytes 对拍六基线）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "froxe-off",
+     "name": "缺省关：density=0 全链不执行（冻结面实证）",
+     "kind": "pair",
+     "note": "对照基线：默认链 tonemap 前不插任何 froxel 工作。",
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2"
+     ],
+     "command": "viewer.exe --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2",
+     "baselines": {
+      "dx12": "example/giv-m0/froxe-off-dx12.png",
+      "vulkan": "example/giv-m0/froxe-off-vulkan.png"
+     }
+    },
+    {
+     "id": "froxe-on",
+     "name": "density 0.5：标准体积雾（height 5m far 12m HG g=0.5）",
+     "kind": "pair",
+     "note": "三 compute 全链开：fill→integrate→resolve 串接。",
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--froxel-density",
+      "0.5",
+      "--froxel-height",
+      "5",
+      "--froxel-far",
+      "12",
+      "--froxel-phase",
+      "0.5"
+     ],
+     "command": "viewer.exe --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --froxel-density 0.5 --froxel-height 5 --froxel-far 12 --froxel-phase 0.5",
+     "baselines": {
+      "dx12": "example/giv-m0/froxe-on-dx12.png",
+      "vulkan": "example/giv-m0/froxe-on-vulkan.png"
+     }
+    },
+    {
+     "id": "froxe-dense",
+     "name": "density 2.0：浓雾对照（阶梯单调性）",
+     "kind": "pair",
+     "note": "密度 ×4：透射显著加深 = 积分链正确性证据。",
+     "args": [
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "4.2",
+      "--froxel-density",
+      "2.0",
+      "--froxel-height",
+      "5",
+      "--froxel-far",
+      "12",
+      "--froxel-phase",
+      "0.5"
+     ],
+     "command": "viewer.exe --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 4.2 --froxel-density 2.0 --froxel-height 5 --froxel-far 12 --froxel-phase 0.5",
+     "baselines": {
+      "dx12": "example/giv-m0/froxe-dense-dx12.png",
+      "vulkan": "example/giv-m0/froxe-dense-vulkan.png"
+     }
+    }
+   ]
+  },
+  {
+   "id": "giv-m1",
+   "label": "GI-VOL M-GIV1",
+   "name": "froxel 体积光柱（键方向灯阴影注入 csFroxeFillShadow；判定 1=A 单灯 / 2=B 4-tap / 3=A 无 AABB / 4=A 拆双入口）",
+   "tag": "giv-m1",
+   "date": "2026-11-27",
+   "summary": "GI-VOL 轨道第二步（M-GIV1）：体积光柱 = froxel 免费副产品。新增第四 compute 入口 csFroxeFillShadow（判定 4=A 拆双入口，M15.1 先例）：键方向灯直射项乘 shadow visibility（判定 1=A 单灯——sceneShadowDir_ 与 lightDir 方向匹配 dot>0.99 兜底槽 0；环境项不受阴影）。阴影采样判定 2=B：4 tap 手工 bilinear 各自比较取平均（Load 实现零采样器依赖，双后端同构；SPIR-V 无 SampleCmp 不取硬件比较器）。判定 3=A：不做逐灯 AABB 夹 Z（单灯口径零收益，挂 M-GIV2 多灯再评估）。阴影资源直绑 M-E1b.4 恒建恒绑经典链：b1=ShadowConstantsCB（320B，Scene::draw 无条件写）+ t3=shadowMap_ R32F 1024x1024x4 数组，VSM 页池链不取。FroxeConstants 176B→192B（+g_shadow 开关/槽位；旧入口 slang 消除该字段，blob 内 cbuffer 仍 176B）。CLI：--froxel-shadow（缺省 0 = 走原 csFroxeFill = M-GIV0 bytes/状态零扰动）。VK 退出 0xC0000005 实锤修因：shutdown 清单漏 csFroxeFillShadow_ 句柄（铁律再验）。物理口径：影锥外/深度出界=照亮，固定 bias（b2 y 分量），无 jitter 同输入同 bytes。NL1 屏幕空间 godrays 保留共存（场景参数自选，不删旧链）。验收场景 = ecs-e1b-shadow.scene（默认模型链 shadowCount_=0 无阴影灯，经典 shadowMap 链只在 ECS 场景填充——默认链 froxe-sh-off/on 相同的坑已实测修正）；shadowOn 时 froxel 键灯方向对齐命中槽场景灯方向（--scene 模式 params.lightDir 是全局太阳，不同源）。",
+   "acceptance": [
+    "froxe-sh-off（旗标关）双后端基线 bytes：与 M-GIV0 froxe-on 同参同输出（拆双入口零扰动实证）",
+    "froxe-sh-on 双后端基线 bytes：阴影注入链确定性输出",
+    "阴影阶梯：sh-on ≠ sh-off（Suzanne 影子落在介质=暗柱）",
+    "run.bat verify 全绿（重拍 bytes 对拍四基线）",
+    "保形：giv-m0 六基线 bytes 逐字节 + weather-w2 零漂移"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "froxe-sh-off",
+     "name": "旗标关：--froxel-shadow 0（M-GIV0 均匀场口径，ECS shadow 场景）",
+     "kind": "pair",
+     "note": "对照基线：拆双入口后走原 csFroxeFill PSO；场景 = ecs-e1b-shadow（key-light shadow=true），相机照 ecs-e1b 卡 yaw12 pitch9。",
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--froxel-density",
+      "0.1",
+      "--froxel-height",
+      "5",
+      "--froxel-far",
+      "12",
+      "--froxel-phase",
+      "0.5"
+     ],
+     "command": "viewer.exe --scene {root}/example/ecs-e1b/ecs-e1b-shadow.scene --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --froxel-density 0.1 --froxel-height 5 --froxel-far 12 --froxel-phase 0.5",
+     "baselines": {
+      "dx12": "example/giv-m1/froxe-sh-off-dx12.png",
+      "vulkan": "example/giv-m1/froxe-sh-off-vulkan.png"
+     }
+    },
+    {
+     "id": "froxe-sh-on",
+     "name": "旗标开：键灯阴影注入（4-tap 手工 bilinear，ECS shadow 场景）",
+     "kind": "pair",
+     "note": "直射项乘 shadow visibility：key-light 影子落进介质=暗柱；shadowOn 时 froxel 键灯方向对齐命中槽场景灯（-sceneShadowDir_），相位方向与阴影投影一致。",
+     "args": [
+      "--scene",
+      "{root}/example/ecs-e1b/ecs-e1b-shadow.scene",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "8",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--froxel-density",
+      "0.1",
+      "--froxel-height",
+      "5",
+      "--froxel-far",
+      "12",
+      "--froxel-phase",
+      "0.5",
+      "--froxel-shadow",
+      "1"
+     ],
+     "command": "viewer.exe --scene {root}/example/ecs-e1b/ecs-e1b-shadow.scene --no-hud --screenshot <out.png> --frames 8 --size 960x540 --yaw 12 --pitch 9 --froxel-density 0.1 --froxel-height 5 --froxel-far 12 --froxel-phase 0.5 --froxel-shadow 1",
+     "baselines": {
+      "dx12": "example/giv-m1/froxe-sh-on-dx12.png",
+      "vulkan": "example/giv-m1/froxe-sh-on-vulkan.png"
+     }
+    }
+   ]
+  },
+  {
+   "id": "giv-m2a",
+   "label": "GI-VOL M-GIV2a",
+   "name": "世界缓存升级（bevy 四件套：查询 jitter / cell 跨越终止门 / luminance-delta 自适应 blend / active-list+DI/GI 分离；判定 0=A 拆分 1=A S12栈演进 2=A 四件套 3=A 新多物体场景）",
+   "tag": "giv-m2a",
+   "date": "2026-11-27",
+   "summary": "GI-VOL 轨道第三步前半（M-GIV2a，GIV2b 降噪器对拍另立项）：世界缓存升级旗标 --wc-giv2a（缺省 0 = 旧路径 bytes 零漂）。①查询点 jitter（bevy jitter_world_position_tangent_plane 同构：切平面 ±0.5·cellSize，sampleGI 命中点查询）；②cell 跨越终止门（命中 t ≤ √3·cellSize 不信缓存：sampleGI + probe_trace 双侧，probe_trace 侧走 M10.1 兜底）；③luminance-delta 自适应 blend（bevy blend_new_samples 逐式同构：alpha=|Δlum|/lum(old)，maxSampleCnt=mix(64,1,pow(sat(alpha),1/8))，Δlum 1/8 lerp 递推；旗标关=旧式线性逐字节零漂）；④active-cell list（bevy compact 结构：原子追加构建，逐 cell 读旧写新输出确定性不变）+ DI/GI 入口分离（csCacheSampleDI/csCacheSampleGI，RMW 叠加）；⑤decay 旗标清槽清 lumDelta+radiance/samples（bevy 清四字段，修槽重用残留）；⑥新多物体验收场景 giv2a-scene（两片墙+三色 Suzanne+阴影键灯，遮挡关系可测漏光）。CPU 先行：gi-tools selftest 43 断言全绿（giv2-adaptive 加速 0.747 vs 线性 0.543 / 终止门同帧差分 / jitter 自命中率 0.266≈理论 0.25）。CB：cacheCB 208B 不变（g_updateCtl.z=旗标）；traceCB 128→144B（+g_traceGiv2）。验收 = cache-viz radiance 模式四基线（legacy/giv2a × 双后端）+ 阶梯断言 on≠off + 全冻结基线零漂。",
+   "acceptance": [
+    "wc-legacy 双后端基线 bytes：旗标关 = 旧路径逐字节（s11 语义保形）",
+    "wc-giv2a 双后端基线 bytes：新链确定性输出",
+    "阶梯（证据锚）：giv2a run 必打 readback 锚 chain evidence activeCount>0+lumDeltaMax>0（引擎内 deviceError 断账）；legacy run 无 M-GIV2a 输出——像素 fc 阶梯退役（收敛稳态原理性同图，四件套=收敛动力学优化）",
+    "run.bat verify 全绿（bytes 对拍 + 阶梯断言）",
+    "保形：giv-m0/giv-m1/weather-w2/s11/s12 冻结基线零漂 + gi-tools selftest 全绿"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "wc-legacy",
+     "name": "旗标关：旧路径（全表 update + 线性 blend）",
+     "kind": "pair",
+     "note": "对照基线：模型态 cache-viz（s11 口径）——cache-viz 与 --scene ECS 互斥（M-E1b.0 强制 mode=Scene），scene+bounce 方案作废（probe_ 闸门只在模型态为真）；测试场景改两墙三方块 nmesh（make_giv2a_glb.py + nanite-tools cluster）。",
+     "args": [
+      "--mode",
+      "cache-viz",
+      "--model",
+      "giv2a-scene.nmesh",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "16",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "18"
+     ],
+     "command": "viewer.exe --mode cache-viz --model giv2a-scene.nmesh --screenshot <out.png> --frames 16 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 18",
+     "baselines": {
+      "dx12": "example/giv-m2a/wc-legacy-dx12.png",
+      "vulkan": "example/giv-m2a/wc-legacy-vulkan.png"
+     }
+    },
+    {
+     "id": "wc-giv2a",
+     "name": "旗标开：四件套新链（compact→DI→GI→自适应 blend）",
+     "kind": "pair",
+     "note": "新语义：查询 jitter 模糊格子、终止门拒短距命中、Δlum 自适应混合、active-list 分离采样。模型态 cache-viz（s11 口径）。证据锚：giv2a run 必打 readback 锚 chain evidence（activeCount>0+lumDeltaMax>0）。",
+     "args": [
+      "--mode",
+      "cache-viz",
+      "--model",
+      "giv2a-scene.nmesh",
+      "--no-hud",
+      "--screenshot",
+      "{out}",
+      "--frames",
+      "16",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "18",
+      "--wc-giv2a",
+      "1"
+     ],
+     "command": "viewer.exe --mode cache-viz --model giv2a-scene.nmesh --screenshot <out.png> --frames 16 --no-hud --size 960x540 --yaw 12 --pitch 9 --dist 18 --wc-giv2a 1",
+     "baselines": {
+      "dx12": "example/giv-m2a/wc-giv2a-dx12.png",
+      "vulkan": "example/giv-m2a/wc-giv2a-vulkan.png"
+     }
+    }
+   ]
+  },
+  {
+   "id": "giv-m2b",
+   "tag": "giv-m2b",
+   "label": "GI-VOL M-GIV2b",
+   "name": "S12 时域降噪器接进城市 GI 链（判定 1=A sync-history 并轨 / 3=A ECS 场景链接；--gi/--city-filter/--filter-gi-dump，Q12-E 抖动接线）",
+   "date": "2026-11-28",
+   "summary": "GI-VOL 轨道第三步后半（M-GIV2b）：S12 spatiotemporal 降噪链复用进城市 GI 路径（runCityGi）。Phase 1（判定 1=A 并轨）：csFilterSyncHistory——spatial 输出写回 history + luminance-delta 自适应历史，零新增 RT（filterCB 48B 声明/64B 分配）；--filter-sync/--filter-lumdelta 链外旗标（parseArgs else-if 链 C1061 极限）。Phase 2（判定 3=A）：--gi 城市四连 place→trace→gather→filter→compose，城市成员句柄即城市纹理 → drawFilter*/drawGiDump 零改动复用；旗标缺省关 = 基线零漂。坑与修复：①CityGiPrevDelta 首帧契约（begin SRV + csPlace 后 UAV→SRV 收尾，probe 同款）；②城市 traceCB Q12-E 抖动字段硬编码 0 → trace 每帧确定性 → 时域累积恒等于直通（ON/OFF byte-identical 验收尺失效）→ tcb[18]=filterTemporal 门控 + tcb[19]=s12Frame_%64 接线（frame seed 锚）。定量（DX12 64 帧）：temporal hf 1.856→1.675 单调收敛；+spatial hf 0.9206 = off 基线 -41%；合成图口径 MAER 失真（4.78，GI ambient 占比小）→ Phase 3 GI 分量直出对拍（--filter-gi-dump 复用 drawGiDump，compose 分支保形）。验收 = run.bat verify（REF 无抖动确定性 / OFF temporal / ON temporal+spatial，check-s12-spatial onoffref 统计断言 + 负向控制 + selftest）。挂账：城市链无 velocity prepass（velocity 恒 0 → 固定机位验收，移动相机 ghost）。",
+   "acceptance": [
+    "city-smoke 双后端 rc=0 deviceErrors=0（--gi + filter 链不炸、缺省 run 无 jitter 锚 = 基线零漂）",
+    "city-filter-stats（run.bat verify）双后端全绿：ON!=OFF、hf(ON)<=0.90*hf(OFF)、MAE(ON,ref)<=MAER*MAE(OFF,ref)、edgeGradRatio>=0.30（糊平画面骗降噪硬断言）、负向控制拒绝、工具 selftest",
+    "收敛证据：64 帧窗口 temporal hf 单调收敛（1.856@8f→1.675@64f），+spatial 较 off 基线 hf -41%",
+    "保形：缺省（无旗标）城市 run 无 filter/jitter 锚；s12 系冻结基线零漂"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "city-smoke",
+     "name": "城市 GI filter 链 GPU 冒烟：--gi --city-filter --filter-sync 双后端",
+     "kind": "tool",
+     "note": "只断言退出码与 deviceErrors=0（Q11-1 统计口径，禁 bytes）。--filter-gi-dump 直出 GI 分量。jitter 锚 giv2b: city trace jitter enabled 必在（filter 态）；对照缺省 run 无该锚。",
+     "args": [
+      "--scene",
+      "{root}/example/cg2-m0/city.scene.engine",
+      "--gi",
+      "--city-filter",
+      "--filter-sync",
+      "--filter-gi-dump",
+      "--frames",
+      "16",
+      "--no-hud",
+      "--screenshot",
+      "{out}"
+     ],
+     "command": "viewer.exe --scene example/cg2-m0/city.scene.engine --gi --city-filter --filter-sync --filter-gi-dump --frames 16 --no-hud",
+     "baselines": {}
+    },
+    {
+     "id": "city-filter-stats",
+     "name": "城市链时域+空间统计验收：双后端 REF/OFF/ON 三图 + 负向控制 + 工具 selftest",
+     "kind": "manual",
+     "note": "run.bat verify 每后端重拍 REF（--gi --filter-gi-dump，无 filter 无抖动确定性）/ OFF（--city-filter --filter-sync temporal+sync）/ ON（+--spatial）三张 GI 直出图，check-s12-spatial.py onoffref 统计断言（hf ratio/MAER/edgeGradRatio>=0.30 硬断言）；64 帧窗口（alpha=0.1 收敛需 >40 帧）。负向控制用 OFF 冒充 ON 必须被拒。",
+     "args": [],
+     "command": "example/giv-m2b/run.bat verify",
+     "script": "example/giv-m2b/run.bat verify"
     }
    ]
   }

@@ -663,6 +663,9 @@ public:
     void pollClusterVisible(nvrhi::IDevice* device);
     // M14C1 诊断：place atlas level0 staging 回读轮询（--probe-place-readback）。
     void pollPlaceReadback(nvrhi::IDevice* device);
+    // M-GIV2a 验收证据回读（两帧延迟窗口；--wc-giv2a 一次性 map：activeCount +
+    // lumDeltaMax，GPU 新链执行实锤——像素阶梯在收敛稳态下原理性不分辨）。
+    void pollCacheEvidence(nvrhi::IDevice* device);
     bool tlasReady() const { return tlasReady_; }
     int  tlasInstanceCount() const { return tlasInstanceCount_; }
 
@@ -866,6 +869,11 @@ public:
     // 从 history[write] 只读邻域、写回 gatherLinear_（零新增 RT）。
     bool drawFilterSpatial(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
                            const FrameParams& params, std::string& outError);
+    // GIV2b（M-GIV2 判定 1=A，2026-11-28 拍板）：csFilterSyncHistory——空间输出
+    // 写回 history[write] 并轨 + luminance-delta 自适应历史。插在 spatial 之后、
+    // compose 之前；params.filterSync 缺省关 = 一行不执行（S12 基线零漂）。
+    bool drawFilterSyncHistory(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
+                               const FrameParams& params, std::string& outError);
 
     // ---- S11 M11.0（S11）：--mode cache-viz 世界缓存 flat hashmap ----
     // initCache = 缓冲（checksums/life/geo ×kCacheCapacity）+ 三 compute 管线；
@@ -902,6 +910,13 @@ public:
     // 开时调用（ECS forward 叠画之后、presentTonemap 之前）；关 = 一行不执行。
     bool drawGtao(nvrhi::ICommandList* cmd, const FrameParams& params,
                   const nvrhi::Viewport& viewport, std::string& outError);
+    // drawFroxe（M-GIV0）：froxel 体积雾全链——t0Depth_ 瞬态拷贝 → 逐 froxel
+    // 散射注入（环境+键方向灯均匀场，解析 Beer-Lambert 无噪）→ Z 积分 → 全屏
+    // resolve RMW 串接 hdrSceneColor_（判定 4=α 串联介质：解析高度雾接线零改动，
+    // froxel 作为第二独立介质 col×T+S）。params.froxeDensity > 0 开时调用
+    //（GTAO 之后、presentTonemap 之前）；关（缺省）= 一行不执行 = 冻结基线 bytes。
+    bool drawFroxe(nvrhi::ICommandList* cmd, const FrameParams& params,
+                   const nvrhi::Viewport& viewport, std::string& outError);
   private:
     // 懒建 cache sets（依赖 probeDepth_ / hdrSceneColor_，句柄变了就重建——
     // set 是不可变对象，纹理重建后必须换新 set）。
@@ -922,6 +937,13 @@ public:
     // 懒建 GTAO 管线（三 compute shader/PSO/布局/CB；尺寸无关不随视口重建）。
     bool ensureGtaoPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
                              std::string& outError);
+    // 懒建 froxel 目标（M-GIV0：填充/积分 3D RGBA16F + 深度拷贝，网格随视口
+    // 尺寸懒建重建；判定 1=A XY 16px 格 + Z=64）。
+    bool ensureFroxeTargets(nvrhi::IDevice* device, float viewportW, float viewportH,
+                            std::string& outError);
+    // 懒建 froxel 管线（三 compute shader/PSO/布局/CB；尺寸无关不随视口重建）。
+    bool ensureFroxePipelines(nvrhi::IDevice* device, const char* shaderSuffix,
+                              std::string& outError);
   public:
     // 懒建 probe 资源（D32 自建深度 / velocityFb_ / atlas×2 parity / prevDelta /
     // sets / PSO）。baseRes 变化（ImGui）→ 参数入闸 → 纹理与 set 整组重建。
@@ -1706,11 +1728,12 @@ private:
     bool                         cityGiActive_ = false;
     bool                         cityGiFailed_ = false;   // ensure 失败后不再试（一次性日志）
     bool                         cityGiFirstFrame_ = true;
+    bool                         cityFilterLogged_ = false;   // GIV2b Phase 2：filter 链接线一次性日志锚
     std::uint32_t                cityGiParity_ = 0;
     std::uint32_t                cityGiW_ = 0, cityGiH_ = 0;   // 视口守卫（变了重建）
     static constexpr std::uint32_t kCityGiBaseRes = 64;        // 0 级 cascade（城市尺度固定）
     bool ensureCityGi(nvrhi::IDevice* device, std::uint32_t vpW, std::uint32_t vpH,
-                      std::string& outError);
+                      const FrameParams& params, std::string& outError);
     bool runCityGi(nvrhi::ICommandList* cmd, const FrameParams& params,
                    const nvrhi::Viewport& viewport, std::string& outError);
     std::uint64_t                clusterBlasEstBytes_ = 0;       // AS 上界估算（NVRHI 不暴露真实尺寸）
@@ -2085,7 +2108,7 @@ private:
     // 复用 T0 history0_/1_ ping-pong（rgb 累积 GI / a 帧数）与 probe 链 velocity_；
     // gatherLinear_ 原地替换为累积结果，compose 完全不感知。
     nvrhi::ShaderHandle          csFilterTemporal_;          // filter_temporal.csfiltertemporal
-    nvrhi::BufferHandle          filterCB_;                  // volatile 64B（声明 32B，过量分配见 init）
+    nvrhi::BufferHandle          filterCB_;                  // volatile 64B（声明 48B，过量分配见 init）
     nvrhi::BindingLayoutHandle   filterLayout_;              // b0 + t0..t1 SRV + u0..u1 UAV
     nvrhi::BindingSetHandle      filterSet_[2];              // 每 t0Parity_ 一份（read/write 交换）
     nvrhi::ComputePipelineHandle filterPSO_;
@@ -2101,6 +2124,29 @@ private:
     nvrhi::ComputePipelineHandle filterSpatialPSO_;
     nvrhi::TextureHandle         filterHistoryCur_;         // 本帧 temporal write 侧
     bool                         filterSpatialLogged_ = false;
+
+    // ---- GIV2b（M-GIV2 判定 1=A，2026-11-28 拍板）：csFilterSyncHistory ----
+    // b0 = filterCB_（复用 48B 声明）、t2 = gatherLinear_ SRV、u1 = history[write]
+    // UAV（Load 自身 texel + 写 rgb/len，M12.0 原地读写同款先例）。set 索引 =
+    // 本帧 temporal write 侧（= spatial 同款 t0Parity_ 口径）。零新增 RT / CB。
+    nvrhi::ShaderHandle          csFilterSyncHistory_;      // filter_spatial.csfiltersynchistory
+    nvrhi::BindingLayoutHandle   filterSyncLayout_;
+    nvrhi::BindingSetHandle      filterSyncSet_[2];
+    nvrhi::ComputePipelineHandle filterSyncPSO_;
+    bool                         filterSyncLogged_ = false;
+
+    // ---- GIV2b 挂账清偿：城市链 velocity prepass（compute 深度反投）----
+    // 城市静态几何 → velocity = 纯相机运动；city_velocity.cscityvelocity 从
+    // probeDepth_（= t0Depth_ 拷贝）反投世界 → prevViewProj 投影 → UV 速度，
+    // probe raster prepass 消费契约同构（velocity=curUV-prevUV、天空 0、首帧 0）。
+    // runCityGi (2) filter 态 dispatch 替代清零；非 filter 态维持清零。
+    nvrhi::ShaderHandle          csCityVelocity_;
+    nvrhi::BindingLayoutHandle   cityVelLayout_;
+    nvrhi::BindingSetHandle      cityVelSet_;
+    nvrhi::ComputePipelineHandle cityVelPSO_;
+    nvrhi::BufferHandle          cityVelCB_;                // 144B volatile
+    float                        cityPrevViewProj_[16] = {}; // 上一帧 viewProj（原样 memcpy）
+    bool                         cityVelHasPrev_ = false;
 
     // ---- M10.0：probe-place 资源（Q10-1/Q10-2 拍板 UE 口径）----
     // velocity prepass：独立小 pass（vsVelocity/psVelocity）自建 D32 深度
@@ -2187,19 +2233,33 @@ private:
     // 混合 cap 64）—— cell 更新 = 多跳反馈的机制本体（S11-PLAN M11.1）。
     nvrhi::ShaderHandle          csCacheFill_, csCacheDecay_, csCacheViz_;
     nvrhi::ShaderHandle          csCacheUpdate_, csCacheBlend_;
+    // M-GIV2a：active-cell list（bevy compact 结构）+ DI/GI 入口分离。
+    nvrhi::ShaderHandle          csCacheCompact_, csCacheSampleDI_, csCacheSampleGI_;
     nvrhi::ShaderHandle          csIrradDump_;          // M11.2 验收：atlas 直出
     nvrhi::BufferHandle          cacheCB_;               // volatile 160B（M11.1 扩）
     nvrhi::BufferHandle          wcChecksums_, wcLife_;  // 4B×2^18 each
     nvrhi::BufferHandle          wcGeoPos_, wcGeoNrm_;   // 16B×2^18 each
     nvrhi::BufferHandle          wcRadiance_, wcNewRadiance_; // M11.1：16B×2^18 each
+    nvrhi::BufferHandle          wcLumDelta_;            // M-GIV2a：4B×2^18（bevy luminance_deltas）
+    nvrhi::BufferHandle          wcActiveList_;          // M-GIV2a：4B×2^18（活跃槽号表）
+    nvrhi::BufferHandle          wcActiveCount_;         // M-GIV2a：4B（[0] 原子追加计数）
+    // M-GIV2a 验收证据（tlas_probe Readback 同口径：cpuAccess Read 不做状态检查）
+    nvrhi::BufferHandle          wcCountRB_;             // 4B staging（activeCount 回读）
+    nvrhi::BufferHandle          wcLumDeltaRB_;          // 4B×2^18 staging（lumDelta 全表回读）
+    bool                         wcEvidenceCopied_ = false;   // copy 已提交（等两帧 map）
+    bool                         wcEvidenceLogged_ = false;   // 一次性日志锚已打
+    std::uint32_t                wcEvidenceCopyFrame_ = 0;    // copy 提交时的 cacheFrame_
     nvrhi::BindingLayoutHandle   cacheFillLayout_, cacheVizLayout_;
     nvrhi::BindingLayoutHandle   cacheUpdateLayout_, cacheBlendLayout_;
+    nvrhi::BindingLayoutHandle   cacheCompactLayout_, cacheSampleDILayout_, cacheSampleGILayout_; // M-GIV2a
     nvrhi::BindingLayoutHandle   irradDumpLayout_;       // M11.2 验收
     nvrhi::BindingSetHandle      cacheFillSet_, cacheVizSet_;
     nvrhi::BindingSetHandle      cacheUpdateSet_, cacheBlendSet_;
+    nvrhi::BindingSetHandle      cacheCompactSet_, cacheSampleDISet_, cacheSampleGISet_; // M-GIV2a
     nvrhi::BindingSetHandle      irradDumpSet_;          // M11.2 验收
     nvrhi::ComputePipelineHandle cacheFillPSO_, cacheDecayPSO_, cacheVizPSO_;
     nvrhi::ComputePipelineHandle cacheUpdatePSO_, cacheBlendPSO_;
+    nvrhi::ComputePipelineHandle cacheCompactPSO_, cacheSampleDIPSO_, cacheSampleGIPSO_; // M-GIV2a
     nvrhi::ComputePipelineHandle irradDumpPSO_;          // M11.2 验收
     nvrhi::TextureHandle         cacheFillSetDepth_;     // set 依赖登记（probeDepth_ 重建则 set 重建）
     nvrhi::TextureHandle         cacheVizSetHdr_;        // set 依赖登记（hdrSceneColor_ 重建则 set 重建）
@@ -2269,6 +2329,25 @@ private:
     nvrhi::BindingSetHandle      gtaoSet_, gtaoDenoiseSet_, gtaoComposeSet_;
     nvrhi::BufferHandle          gtaoCB_;               // volatile 224B（GtaoConstants b0；view 槽位保留不消费）
     bool                         gtaoFailed_ = false;   // 懒建失败只报一次
+
+    // ---- M-GIV0：froxel 体积雾（判定 1=A 网格 / 判定 2=A 无时域）
+    //      M-GIV1：+csFroxeFillShadow 阴影注入（判定 1=A 单灯 / 2=B 4-tap /
+    //      4=A 拆双入口；GIV1-OPTIONS.md §5）----
+    nvrhi::TextureHandle         froxeFill_;            // 3D RGBA16F：rgb=注入散射 J, a=消光 σ_e
+    nvrhi::TextureHandle         froxeInt_;             // 3D RGBA16F：rgb=累计散射, a=透射率 T
+    nvrhi::TextureHandle         froxeDepth_;           // D32 拷贝（t0Depth_ 瞬态 CopySource）
+    nvrhi::ShaderHandle          csFroxeFill_, csFroxeInt_, csFroxeResolve_;
+    nvrhi::ShaderHandle          csFroxeFillShadow_;    // M-GIV1：阴影注入 fill
+    nvrhi::BindingLayoutHandle   froxeFillLayout_, froxeIntLayout_, froxeResolveLayout_;
+    nvrhi::BindingLayoutHandle   froxeFillShadowLayout_;// M-GIV1：b0+b1+t3+u0
+    nvrhi::ComputePipelineHandle froxeFillPSO_, froxeIntPSO_, froxeResolvePSO_;
+    nvrhi::ComputePipelineHandle froxeFillShadowPSO_;   // M-GIV1
+    nvrhi::BindingSetHandle      froxeFillSet_, froxeIntSet_, froxeResolveSet_;
+    nvrhi::BindingSetHandle      froxeFillShadowSet_;   // M-GIV1：懒建随目标重建
+    nvrhi::BufferHandle          froxeCB_;              // volatile 192B（FroxeConstants b0；176B 旧口径 + g_shadow 16B）
+    std::uint32_t                froxeGW_ = 0, froxeGH_ = 0, froxeGD_ = 64;
+    std::uint32_t                froxeW_ = 0, froxeH_ = 0;   // 懒建判据（视口尺寸）
+    bool                         froxeFailed_ = false;  // 懒建失败只报一次
 };
 
 } // namespace nl::renderer::detail

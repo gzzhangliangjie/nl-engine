@@ -736,6 +736,8 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "direct.csrefpt"
                     "probe_trace.cstrace"
                     "world_cache.cscacheupdate"
+                    # M-GIV2a：csCacheSampleDI/GI 内 RayQuery 追踪 TLAS → SM6.5+（同 update 口径）
+                    "world_cache.cscachesampledi" "world_cache.cscachesamplegi"
                     "ssr.csssr"
                     "ssr.csssrdepth"
                     "restir.cstemporal" "restir.csspatial")
@@ -761,6 +763,10 @@ set(_ENTRIES_SKY_BG "vsSkyBg|vsskybg|vertex" "psSkyBg|psskybg|fragment")
 # M10.0（S10）：velocity.slang 双入口——独立 velocity prepass（Q10-1 拍板 UE 口径：
 # 单独一条小 pass 重画几何写 velocity_，不碰 T2 场景 PSO）。
 set(_ENTRIES_VELOCITY "vsVelocity|vsvelocity|vertex" "psVelocity|psvelocity|fragment")
+# GIV2b 挂账清偿：city_velocity.slang 单 compute 入口——城市链 velocity（compute
+# 深度反投：城市静态几何 → 纯相机运动速度，probe raster prepass 消费契约同构；
+# 纯纹理读写无 RayQuery → 默认 profile，不入 _SM66 白名单）。
+set(_ENTRIES_CITY_VELOCITY "csCityVelocity|cscityvelocity|compute")
 # M10.0（S10）：probe.slang 单 compute 入口——cascade 探针布点（反投影+法线偏移）。
 set(_ENTRIES_PROBE "csPlace|csplace|compute"
                     "csAdaptiveMark|csadaptivemark|compute"
@@ -780,16 +786,18 @@ set(_ENTRIES_PROBE_GATHER "csGather|csgather|compute" "csGatherCompose|csgatherc
 set(_ENTRIES_RESTIR "csRestirTemporal|cstemporal|compute" "csRestirSpatial|csspatial|compute")
 # S11 M11.0：world_cache.slang 三 compute 入口——世界缓存 flat hashmap（Q11-0 方案 A：
 # 无墓碑 + life 衰减清零立即重用 + 3 步探测）。半分辨率填充 / 全表衰减 / cache-viz 伪彩。
-set(_ENTRIES_WORLD_CACHE "csCacheFill|cscachefill|compute" "csCacheDecay|cscachedecay|compute" "csCacheViz|cscacheviz|compute" "csCacheUpdate|cscacheupdate|compute" "csCacheBlend|cscacheblend|compute")
+set(_ENTRIES_WORLD_CACHE "csCacheFill|cscachefill|compute" "csCacheDecay|cscachedecay|compute" "csCacheViz|cscacheviz|compute" "csCacheUpdate|cscacheupdate|compute" "csCacheBlend|cscacheblend|compute" "csCacheCompact|cscachecompact|compute" "csCacheSampleDI|cscachesampledi|compute" "csCacheSampleGI|cscachesamplegi|compute")
 # M11.2 验收：probe_atlas_dump.slang 单 compute 入口——irradAtlas_[0] 直出画面
 #（纯拷贝，无 RayQuery → 不入 _SM66 白名单，DXIL 用默认 profile）。
 set(_ENTRIES_PROBE_ATLAS_DUMP "csIrradDump|csirraddump|compute")
 # S12 M12.0：filter_temporal.slang 单 compute 入口——GI 分量独立时域累积
 #（Q12-A 方案 A；纯纹理采样无 RayQuery → 不入 _SM66 白名单，默认 profile）。
 set(_ENTRIES_FILTER_TEMPORAL "csFilterTemporal|csfiltertemporal|compute")
-# S12 M12.1：filter_spatial.slang 单 compute 入口——5x5 联合双边（Q12-C A）
+# S12 M12.1：filter_spatial.slang 入口——5x5 联合双边（Q12-C A）
 #（纯纹理采样无 RayQuery → 不入 _SM66 白名单，默认 profile）。
-set(_ENTRIES_FILTER_SPATIAL "csFilterSpatial|csfilterspatial|compute")
+# GIV2b（M-GIV2 判定 1=A）：+csFilterSyncHistory——history 并轨 + lumDelta 自适应。
+set(_ENTRIES_FILTER_SPATIAL "csFilterSpatial|csfilterspatial|compute"
+                            "csFilterSyncHistory|csfiltersynchistory|compute")
 # M-WAT0（water 轨）：ssr.slang 五 compute 入口——SSR 本体（march + 深度/金字塔/
 # 场景色链/合成，详见 ssr.slang 文件头）。csSSR 用 NonUniformResourceIndex 选
 # MR 纹理槽（direct.slang 同款）→ 进 _SM66 白名单；其余纯纹理读默认 profile。
@@ -814,6 +822,14 @@ set(_ENTRIES_ENV "csPanoramaToCube|cspanoramap|compute" "csCubeDownsample|csboxd
                  "csIblPrefilterCharlie|csiblprefiltercharlie|compute"   # P0-3 Charlie sheen PMREM
                  "csIblCharlieLut|csiblcharlielut|compute"               # P0-3 Charlie LUT (.b)
                  "vsEnvBg|vsenvbg|vertex" "psEnvBg|psenvbg|fragment")
+
+# M-GIV0（gi-vol 轨）：froxel.slang 三 compute 入口——逐格散射注入 / Z 积分 /
+# 全屏 resolve RMW 串接（详见 froxel.slang 文件头；纯纹理读写无 RayQuery →
+# 默认 profile，不入 _SM66 白名单）。
+set(_ENTRIES_FROXEL "csFroxeFill|csfroxefill|compute"
+                    "csFroxeIntegrate|csfroxeintegrate|compute"
+                    "csFroxeResolve|csfroxeresolve|compute"
+                    "csFroxeFillShadow|csfroxefillshadow|compute")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
     if(_SRC_NAME STREQUAL "model")
@@ -844,6 +860,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_DIRECT}")
     elseif(_SRC_NAME STREQUAL "velocity")
         set(_ENTRIES "${_ENTRIES_VELOCITY}")
+    elseif(_SRC_NAME STREQUAL "city_velocity")
+        set(_ENTRIES "${_ENTRIES_CITY_VELOCITY}")
     elseif(_SRC_NAME STREQUAL "probe")
         set(_ENTRIES "${_ENTRIES_PROBE}")
     elseif(_SRC_NAME STREQUAL "probe_viz")
@@ -868,6 +886,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_GTAO}")
     elseif(_SRC_NAME STREQUAL "env")
         set(_ENTRIES "${_ENTRIES_ENV}")
+    elseif(_SRC_NAME STREQUAL "froxel")
+        set(_ENTRIES "${_ENTRIES_FROXEL}")
     else()
         set(_ENTRIES "${_ENTRIES_DEFAULT}")
     endif()

@@ -323,6 +323,13 @@ struct Options {
     bool gtao = false;           // M-ASG2：--gtao（nanite deferred 链 GTAO；缺省关零扰动）
     float gtaoRadius = 2.0f;     // M-ASG2：--gtao-radius（AO 世界半径，米；
                                  //  2600m 航拍需 30~100 级，2m 投影 <1px 会 NaN 条纹）
+    // M-GIV0：froxel 体积雾（density 缺省 0 = 整链关 = 基线 bytes 零扰动）
+    float froxeDensity = 0.0f;   // --froxel-density（消光系数 1/m；>0 开启）
+    float froxeHeight  = 60.0f;  // --froxel-height（高度衰减尺度，米）
+    float froxeFar     = 150.0f; // --froxel-far（froxel 远平面，米）
+    float froxePhase   = 0.3f;   // --froxel-phase（HG 相位 g；0=各向同性）
+    float froxeShadow  = 0.0f;   // --froxel-shadow（M-GIV1 键灯阴影注入 0/1；缺省 0）
+    bool  wcGiv2a      = false;  // --wc-giv2a（M-GIV2a 世界缓存升级；缺省关）
     std::string sceneNanite;     // --scene-nanite <nmesh1,glb1;nmesh2,glb2;...>
                                  //（场景模式显式 nanite pulling 链，gz-drive 三链接线同款；
                                  //  空 = 既有 forward ECS 路径，bytes 保形）
@@ -552,6 +559,13 @@ struct Options {
     // S12 M12.2：拒绝层默认关（B1 维持不落盘）；阈值写入 g_flags.w，0 = 层关。
     bool  filterReject       = false;
     float rejectThreshold    = 0.01f;
+    // GIV2b（判定 1=A）：history 并轨 + lumDelta 自适应，默认关 = S12 基线零漂。
+    bool  filterSync         = false;
+    float filterLumSigma     = 0.0f;
+    // GIV2b Phase 2：城市链 S12 filter 验收尺（--gi 开城市链、--city-filter 开
+    // filter 链；时域/空间参数复用上方 S12 字段）。缺省全关 = 基线零漂。
+    bool  cityGi             = false;
+    bool  cityFilter         = false;
     // M-PERF1：per-pass GPU 计时（Q-P5，默认关 = 渲染路径零变化）。
     bool  passTiming         = false;
 };
@@ -640,6 +654,11 @@ Options parseArgs(int argc, char** argv) {
         // 走预扫环（主梯子贴 C1061 上限，见下方注释）。
         if (std::strcmp(argv[i], "--sun") == 0 && i + 1 < argc)
             o.sunIntensity = static_cast<float>(std::atof(argv[++i]));
+        // M-GIV2a：--wc-giv2a <0|1>（世界缓存升级总开关：查询 jitter/终止门/
+        // 自适应 blend/active-list；缺省 0 = s11-* 冻结基线零漂）
+        if (std::strcmp(argv[i], "--wc-giv2a") == 0 && i + 1 < argc) {
+            o.wcGiv2a = std::atoi(argv[++i]) != 0;
+        }
     }
     // M-I3~I5 输入轨旗标独立预扫（2026-11-15 实证：主 else-if 梯子 120 项已贴
     // MSVC C1061 块嵌套上限 ~128，再往里加选项整条链编译爆限——新旗标一律走本环，
@@ -698,6 +717,43 @@ Options parseArgs(int argc, char** argv) {
             o.gtaoRadius = static_cast<float>(std::atof(argv[++i]));
             if (!(o.gtaoRadius > 0.0f) || !std::isfinite(o.gtaoRadius)) {
                 std::cerr << "invalid --gtao-radius: expect positive number\n";
+                std::exit(1);
+            }
+        }
+        // M-GIV0：froxel 体积雾四旗标（density > 0 开启整链，缺省关零扰动）
+        else if (a == "--froxel-density" && i + 1 < argc) {
+            o.froxeDensity = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxeDensity >= 0.0f) || !std::isfinite(o.froxeDensity)) {
+                std::cerr << "invalid --froxel-density: expect non-negative number\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--froxel-height" && i + 1 < argc) {
+            o.froxeHeight = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxeHeight > 0.0f) || !std::isfinite(o.froxeHeight)) {
+                std::cerr << "invalid --froxel-height: expect positive number\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--froxel-far" && i + 1 < argc) {
+            o.froxeFar = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxeFar > 4.0f) || !std::isfinite(o.froxeFar)) {
+                std::cerr << "invalid --froxel-far: expect number > 4\n";
+                std::exit(1);
+            }
+        }
+        else if (a == "--froxel-phase" && i + 1 < argc) {
+            o.froxePhase = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxePhase >= 0.0f && o.froxePhase < 0.99f) || !std::isfinite(o.froxePhase)) {
+                std::cerr << "invalid --froxel-phase: expect [0, 0.99)\n";
+                std::exit(1);
+            }
+        }
+        // M-GIV1：键方向灯阴影注入（缺省 0 = M-GIV0 零扰动）
+        else if (a == "--froxel-shadow" && i + 1 < argc) {
+            o.froxeShadow = static_cast<float>(std::atof(argv[++i]));
+            if (!(o.froxeShadow == 0.0f || o.froxeShadow == 1.0f)) {
+                std::cerr << "invalid --froxel-shadow: expect 0 or 1\n";
                 std::exit(1);
             }
         }
@@ -810,6 +866,17 @@ Options parseArgs(int argc, char** argv) {
     }
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        // GIV2b（判定 1=A）：history 并轨 + lumDelta 自适应。不进下方 else-if 链：
+        // 该链已达 MSVC C1061 块嵌套极限（HEAD 184 分支恰过，链内加分支即挂），
+        // 故用链外前置 if+continue（普通 if 不占嵌套深度）。
+        if (a == "--filter-sync") { o.filterSync = true; continue; }
+        if (a == "--filter-lumdelta" && i + 1 < argc) {
+            o.filterLumSigma = static_cast<float>(std::atof(argv[++i]));
+            continue;
+        }
+        // GIV2b Phase 2：城市链 + 城市 filter 验收尺（同上，链外）。
+        if (a == "--gi") { o.cityGi = true; continue; }
+        if (a == "--city-filter") { o.cityFilter = true; continue; }
         if (a == "--selftest") o.selftest = true;
         else if (a == "--editor-bridge") o.editorBridge = true;   // M-E2：外置编辑器嵌入
         else if (a == "--editor-endpoint" && i + 1 < argc) o.editorEndpoint = argv[++i]; // M-E6
@@ -887,6 +954,7 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--filter-reject") o.filterReject = true;
         else if (a == "--reject-threshold" && i + 1 < argc)
             o.rejectThreshold = static_cast<float>(std::atof(argv[++i]));
+        // GIV2b：--filter-sync / --filter-lumdelta 已移到链外（C1061 极限，见 791 行注）。
         // M-PERF1（Q-P5）：per-pass GPU 计时 HUD + 日志锚（默认关）。
         else if (a == "--pass-timing") o.passTiming = true;
         // M-NL0：bloom post-chain 辉光（缺省关；参数 cvar/CLI 手调语义）。
@@ -4359,6 +4427,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
     bool  filterSpatialLocal = o.filterSpatial;
     bool  filterRejectLocal = o.filterReject;
     float rejectThresholdLocal = o.rejectThreshold;
+    // GIV2b（判定 1=A）：并轨 + lumDelta 旗标直传（无 HUD 面板，验收卡用）。
+    bool  filterSyncLocal = o.filterSync;
+    float filterLumSigmaLocal = o.filterLumSigma;
 
     const auto st = nl::renderer::status();
     const auto& info = renderer->info();
@@ -4984,6 +5055,13 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.shadowHw = o.shadowHw;
         fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
         fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
+        // M-GIV0：froxel 体积雾（缺省 density=0 关零扰动；两处 fp 填充点同步）
+        fp.froxeDensity = o.froxeDensity;
+        fp.froxeHeight = o.froxeHeight;
+        fp.froxeFar = o.froxeFar;
+        fp.froxePhase = o.froxePhase;
+        fp.froxeShadow = o.froxeShadow;   // M-GIV1：键灯阴影注入（缺省 0）
+        fp.wcGiv2a = o.wcGiv2a;           // M-GIV2a：世界缓存升级（缺省关）
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
         fp.bloomEnable = o.bloomEnable;
@@ -5195,6 +5273,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         fp.filterSpatial       = filterSpatialLocal;
         fp.filterReject        = filterRejectLocal;
         fp.rejectThreshold     = std::clamp(rejectThresholdLocal, 0.0001f, 1.0f);
+        // GIV2b（判定 1=A）：history 并轨 + lumDelta 自适应（缺省关 = S12 零漂）。
+        fp.filterSync          = filterSyncLocal;
+        fp.filterLumSigma      = std::clamp(filterLumSigmaLocal, 0.0f, 8.0f);
         fp.filterGiDump        = o.filterGiDump;
         // M-PERF1（Q-P5）：per-pass GPU 计时开关透传（Scene 侧单向锁存）。
         fp.passTiming          = o.passTiming;
@@ -7811,7 +7892,31 @@ int runScene(const Options& o) {
         fp.outlineColor[2] = o.outlineColor[2];
         fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
         fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
+        // M-GIV0：froxel 体积雾（缺省 density=0 关零扰动；两处 fp 填充点同步）
+        fp.froxeDensity = o.froxeDensity;
+        fp.froxeHeight = o.froxeHeight;
+        fp.froxeFar = o.froxeFar;
+        fp.froxePhase = o.froxePhase;
+        fp.froxeShadow = o.froxeShadow;   // M-GIV1：键灯阴影注入（缺省 0）
+        fp.wcGiv2a = o.wcGiv2a;           // M-GIV2a：世界缓存升级（缺省关）
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
+        // GIV2b Phase 2：--gi 城市链 + --city-filter S12 filter 验收尺（缺省全关
+        // = bytes 零漂）。时域/空间参数复用 S12 字段口径（clamp 同 runNormal）。
+        fp.cityGi = o.cityGi;
+        if (o.cityFilter) {
+            fp.filterTemporal     = true;
+            fp.temporalEnable     = o.temporalEnable;
+            fp.temporalAlpha      = std::clamp(o.temporalAlpha, 0.01f, 1.0f);
+            fp.temporalHistoryMax = std::clamp(o.temporalHistoryMax, 1, 256);
+            fp.filterSpatial      = o.filterSpatial;
+            fp.filterReject       = o.filterReject;
+            fp.rejectThreshold    = std::clamp(o.rejectThreshold, 0.0001f, 1.0f);
+            fp.filterSync         = o.filterSync;
+            fp.filterLumSigma     = std::clamp(o.filterLumSigma, 0.0f, 8.0f);
+        }
+        // GIV2b Phase 3：GI 分量直出对拍（S12 --filter-gi-dump 同款，城市链版）。
+        // 不依赖 --city-filter（REF 无抖动确定性直出也要走此旗标）。
+        if (o.filterGiDump) fp.filterGiDump = true;
         // M-E1b.3：视向量 V 来源——真实相机世界坐标（psScene 从 b1 cameraPos 读）。
         float eye3[3];
         camera.eyePosition(eye3);
@@ -8131,6 +8236,10 @@ void printUsage() {
               << "  viewer.exe --spatial                S12 M12.1: enable 5x5 joint bilateral spatial layer\n"
               << "  viewer.exe --filter-reject          S12 M12.2: enable history rejection layer (B1, no prev GBuffer)\n"
               << "  viewer.exe --reject-threshold <f>   reject depth/plane threshold (default 0.01)\n"
+              << "  viewer.exe --filter-sync            GIV2b: merge spatial output back into history (default off)\n"
+              << "  viewer.exe --filter-lumdelta <f>    GIV2b: luminance-delta adaptive history sigma (0=off)\n"
+              << "  viewer.exe --gi                     GIV2b P2: city GI chain in scene mode (default off)\n"
+              << "  viewer.exe --city-filter            GIV2b P2: S12 filter chain on city GI (needs --gi)\n"
               << "  viewer.exe --filter-gi-dump         S12 acceptance: dump accumulated GI component\n"
               << "  viewer.exe --pass-timing           PERF M-PERF1: per-pass GPU timing HUD rows\n"
               << "                                     + first-resolve log anchors (default off)\n"
@@ -8166,6 +8275,17 @@ void printUsage() {
               << "                                     (half-res horizon AO; requires --scene-nanite)\n"
               << "  viewer.exe --gtao-radius <m>       M-ASG2: AO world radius in meters (default 2.0;\n"
               << "                                      aerial views need 30~100)\n"
+              << "  viewer.exe --froxel-density <v>    M-GIV0: froxel volumetric fog extinction (1/m;\n"
+              << "                                      >0 enables the chain, default 0 = off)\n"
+              << "  viewer.exe --froxel-height <m>     M-GIV0: fog height falloff scale (default 60)\n"
+              << "  viewer.exe --froxel-far <m>        M-GIV0: froxel far plane (default 150; > 4)\n"
+              << "  viewer.exe --froxel-phase <g>      M-GIV0: Henyey-Greenstein phase g (default 0.3;\n"
+              << "                                      0 = isotropic)\n"
+              << "  viewer.exe --froxel-shadow <0|1>   M-GIV1: key-light shadowed injection via classic\n"
+              << "                                      shadow map (default 0 = uniform field)\n"
+              << "  viewer.exe --wc-giv2a <0|1>        M-GIV2a: world-cache upgrade (query jitter,\n"
+              << "                                      cell-crossing gate, adaptive blend, active\n"
+              << "                                      list; default 0 = legacy path)\n"
               << "  viewer.exe --pbr-naive             pbr debug A/B: skip sRGB->linear (naive UNORM read,\n"
               << "                                     acceptance comparison evidence)\n"
               << "  viewer.exe --wireframe             raster wireframe fill mode (V key toggles)\n"

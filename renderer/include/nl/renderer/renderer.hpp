@@ -304,6 +304,9 @@ struct FrameParams {
     bool  filterReject        = false;  // 拒绝层（M12.2 已实现，--filter-reject 开启）
     float rejectThreshold     = 0.01f; // M12.2：拒绝阈值（写入 g_flags.w，0 = 层关）
     bool  filterGiDump        = false;  // S12 验收：把累积后的 gatherLinear_ 直出（绕开 compose）
+    // ---- GIV2b（M-GIV2 判定 1=A，2026-11-28 拍板落码）----
+    bool  filterSync          = false;  // history 并轨：空间输出写回 history[write]（csFilterSyncHistory）
+    float filterLumSigma      = 0.0f;   // luminance-delta 自适应历史 sigma（0=关；建议 0.5 起标定）
     // ---- M14C1（S14-C）：--mode probe-adaptive 探针自适应加密（Q-C1A/C2A/C3B
     // 拍板：均匀网格减半 + 每格位至多 1 个自适应探针写 atlas 预留区）。仅该模式
     // 消费；缺省 false = probe/filter/restir 路径零扰动（s10-*/s12-*/s14b-* 保形）。
@@ -326,6 +329,14 @@ struct FrameParams {
                                        // 2.0m = 地面视角口径；2600m 航拍需
                                        // 30~100m 级（2m 投影仅 0.5px → 采样点
                                        // 与中心重合 → NaN → 规律条纹，实测）。
+    // ---- M-GIV0：froxel 体积雾参数（结构尾部追加，前置字段偏移零扰动；
+    // density 缺省 0 = 整链一行不执行 = 冻结基线 bytes）----
+    float froxeDensity        = 0.0f;  // --froxel-density（消光系数 1/m；>0 开启）
+    float froxeHeight         = 60.0f; // --froxel-height（高度衰减尺度，米）
+    float froxeFar            = 150.0f;// --froxel-far（froxel 远平面，米）
+    float froxePhase          = 0.3f;  // --froxel-phase（HG 相位 g；0=各向同性）
+    float froxeShadow         = 0.0f;  // --froxel-shadow（M-GIV1：键灯阴影注入 0/1；缺省 0 = M-GIV0 零扰动）
+    bool  wcGiv2a             = false; // --wc-giv2a（M-GIV2a：世界缓存升级=查询jitter/终止门/自适应blend/active-list；缺省关 = s11-* 零漂）
     // ---- M-MS0：mesh shader 硬件光栅分支（结构尾部追加，前置字段零扰动）----
     // --mesh-raster 开 = visbuf 光栅段走 NVRHI MeshletPipeline（DX12 DispatchMesh
     // / VK VK_EXT_mesh_shader），与软件光栅同帧同 vis buffer 对拍；缺省 false =
