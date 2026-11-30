@@ -26,6 +26,8 @@
 - **必须用 `NMake Makefiles` 生成器**：VS 生成器走 MSBuild，会撞 `HTTPS_PROXY` 与 `https_proxy` 同时存在的大小写不敏感 Hashtable 冲突而失败。这是 M0.0 踩坑 #6，别换回 VS 生成器。
 - **不用 `vcvars64.bat`**：本机它内部调 `reg.exe` 定位 Windows SDK，而 `reg.exe` 被沙箱策略拦；三个环境变量（`INCLUDE`/`LIB`/`PATH`）在 `scripts/build-m0.2.bat` 里显式写死。
 - **双后端分目录增量**：`build/DX12` 与 `build/VULKAN` 各自复用，`thirdparty` 保持增量；切后端 = 换目录，不重拉第三方。
+- **生成器两档（M-EFF3 起，2026-11-30）**：`scripts/build-m0.2.bat` 缺省仍 NMake；`NL_NINJA=1` 切 **Ninja**（便携 exe `E:\UE_STUDY_2026\.build-tools\ninja-1.12.1\`，MIT，溯源见 `docs/efficiency/EFF3-BUILD-SPEED-PLAN.md` §5）。NMake 保留的理由只剩「VS 生成器撞 HTTPS_PROXY Hashtable」——Ninja 不走 MSBuild，无此坑。实测（EFF3 §6）：全量干净构建 DX12 578s→108s、VULKAN 648s→110s。
+- **「改布局类头必删全部 obj」规则按生成器分档（EFF3.3 实证改写）**：该规则根因 = NMake 树头依赖追踪失效（SUPPRESS_REGENERATION 等）；**Ninja 树 `/showIncludes` 依赖链正确，改 `scene.hpp` 免手删 obj 直接增量重建（实测 10s，rc=0 selftest 绿）**。NMake 树（旧 wt / 缺省路径）维持原规则；`wt.bat clean` / 手动删 obj 兜底保留。
 - **标准构建命令（范式见 `scripts/build-m0.2.bat`）**：
   ```
   set CMAKE_BIN=E:\UE_STUDY_2026\.build-tools\cmake-3.31.6-windows-x86_64\bin\cmake.exe

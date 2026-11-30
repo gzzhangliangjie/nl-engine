@@ -208,7 +208,7 @@
 
 ## 构建与崩溃调试纪律（2026-11-15 固化，起因：M14C3 混合 obj 布局事故，详 PLAN §11 / MILESTONES M14C3）
 
-1. **改布局类头文件必须删全部 obj 全量重编（最高优先级）**：凡是改了含 struct 成员 / enum / 数组尺寸的头文件（scene.hpp、renderer.hpp、gpu_timer.hpp 等），增量构建 = 新旧对象布局混链——旧布局 obj 按旧偏移写成员会踩进新布局的相邻成员，产生「崩点随每次构建漂移的假随机崩溃」（实测同一代码一会儿崩 `GpuTimer::end`、一会儿崩 `ensureProbeTargets`，有时干脆不崩）。`wt.bat clean` 只删 exe 不删 obj；obj 清理用 PowerShell `[IO.File]::Delete` 逐个删 `build/<BE>/CMakeFiles` 下全部 `.obj` 后重建。**症状识别**：基线代码 rc=0、新代码「确定性崩」且崩点每次构建不同 = 先怀疑混合布局，第一动作直接全量重编，不要先做代码二分。
+1. **改布局类头文件必须删全部 obj 全量重编（最高优先级；按生成器分档 2026-11-30 EFF3 勘误）**：凡是改了含 struct 成员 / enum / 数组尺寸的头文件（scene.hpp、renderer.hpp、gpu_timer.hpp 等），增量构建 = 新旧对象布局混链——旧布局 obj 按旧偏移写成员会踩进新布局的相邻成员，产生「崩点随每次构建漂移的假随机崩溃」（实测同一代码一会儿崩 `GpuTimer::end`、一会儿崩 `ensureProbeTargets`，有时干脆不崩）。`wt.bat clean` 只删 exe 不删 obj；obj 清理用 PowerShell `[IO.File]::Delete` 逐个删 `build/<BE>/CMakeFiles` 下全部 `.obj` 后重建。**症状识别**：基线代码 rc=0、新代码「确定性崩」且崩点每次构建不同 = 先怀疑混合布局，第一动作直接全量重编，不要先做代码二分。**分档勘误（EFF3.3 实证）**：本条根因 = NMake 树头依赖追踪失效；**Ninja 树（`NL_NINJA=1`）`/showIncludes` 依赖链正确，改 scene.hpp 免手删 obj 直接增量重建即安全（实测 10s rc=0 selftest 绿）**——NMake 树（旧 wt / 缺省路径）维持原规则，详 `docs/DEV-PITFALLS.md` §2。
 2. **dump 单点崩栈 ≠ 踩踏者**：崩溃点的调用栈只是「读被踩对象」的一方，真正的写入方在更早时点、且可能已被覆写掩盖。定位踩踏者用组合拳：① 哨兵快照（写前/写后逐槽检查，定性单指针写 vs 块写 + 被踩值特征如 0x100000000）；② cdb 附着 + 符号断点动态设数据断点：`bp 模块!函数 ".echo HIT; ba w8 @rcx+偏移 \"k 30; g\"; g"`（无 gflags/PageHeap 机器上的可行路径；程序内 VEH/Dr 寄存器在无调试器时不可靠）；③ init 入口哨兵二分时间窗；④ 干净全量重建做终审判决。
 3. **拍 PNG 基线前必须确认构建干净**：混合 obj 期间拍的截图/字节基线不可信，bytes 门基线一律用干净全量重建后的输出定版（M14C3 基线已因此重定版）。
 

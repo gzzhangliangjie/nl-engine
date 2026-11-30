@@ -1,8 +1,8 @@
 # M-EFF3 · 编译提速：Ninja + PCH + 局部 configure（拍板 2026-11-28）
 
-> 状态：**已拍板待开工**（2026-11-28 用户五项拍板；排期 = M-IBL0 补收口之后、M-RF0 之前）。
+> 状态：**EFF3.0~3.4 已落码实测（2026-11-30），收口 tag `efficiency-m3`**（全量总闸绿后打）。
 > 执行口径：主线（不建 wt / 不 claim，同 EFF0/EFF1 先例）；构建一律后台 + 尾写 `bg-last.log` 锚。
-> 冻结面：**零源码改动**——本轮不碰任何 .cpp/.hpp/.slang 一行，纯构建链与 CMake。
+> 冻结面：**零源码改动**——本轮不碰任何 .cpp/.hpp/.slang 一行，纯构建链与 CMake（NL_PCH 开关默认 OFF）。
 
 ---
 
@@ -50,17 +50,19 @@
 
 ## 6. 耗时对比表（EFF3.0 落码时补齐「后」列与全量项）
 
-| 项 | 前（NMake 串行，2026-11-28 实测） | 后（Ninja 并行 + PCH + 局部 configure） |
+| 项 | 前（NMake 串行，2026-11-28 实测） | 后（Ninja 并行 + PCH + 局部 configure，2026-11-30 实测） |
 |---|---|---|
-| configure（热树） | **6.0s**（Configuring 0.5s + Generating 5.4s），bat 每轮白付 | 日常 0s（跳过）；CMakeLists 变化时 regenerate 自动补 |
-| configure（冷树） | 待测（EFF3.0） | 待测 |
-| DX12 全量（clean） | 待测（EFF3.0） | 待测 |
-| VULKAN 全量（clean） | 待测（EFF3.0） | 待测 |
-| scene.cpp 单 TU 增量（16.9k 行重编+归档+链接，DX12） | **27.9s**（stage5 可控测量：touch→build→viewer.exe 重链；单后端口径） | 待测（单 TU 增量收益主要来自 PCH 降单 TU 成本，TU 并行对此项收益有限——诚实口径） |
-| viewer.exe 链接 | ~4s（由产物时间戳 53→56 推得，含于上项） | 待测 |
-| 双后端日常全链（configure×2+build×2+selftest） | ~1.5 分钟级体感 | 待测 |
+| configure（热树） | **6.0s**（Configuring 0.5s + Generating 5.4s），bat 每轮白付 | **日常 0s**（无 cache 变化即跳过；CMakeLists 变化由生成器 regenerate 规则自动补跑） |
+| configure（冷树） | 含于全量（未单列，nmaketime 树测完即删） | 含于 Ninja 冷构建 108s 内 |
+| DX12 全量（clean） | **578s**（nmaketime 树，含冷 configure + selftest） | **108s**（S1b，含冷 configure + selftest，**5.4×**） |
+| VULKAN 全量（clean） | **648s**（同上） | **110s**（S1c，**5.9×**） |
+| scene.cpp 单 TU 增量（DX12） | **27.9s** | **10s**（Ninja 无 PCH，S1e）/ **9s**（PCH，S2c）——TU 并行对单 TU 无益，收益来自 Ninja 调度链路；PCH 对巨石 TU 边际 1s |
+| viewer.exe 链接 | ~4s（产物时间戳推得） | 含于增量 10s（未单列） |
+| scene.hpp 改动 | **手删全部 obj 再全量重编**（头依赖追踪失效） | **免删 obj 自动重建 10s**（S2d，`/showIncludes` 依赖链正确；NMake 树维持原规则，DEV-PITFALLS §2 已改写分档） |
+| 双后端日常全链 | ~1.5 分钟级体感 | core+renderer 全重编双后端 **44s**（S2a 21s + S2b 23s） |
 
-> 测量口径：`VCToolsInstallDir` 等四环境变量齐备直跑 cmake（漏变量 = crashrptdump LNK1181 假障，见 §7）；scene.obj 16.4MB、viewer.exe 8.9MB，产物 mtime 核验真编非假绿。
+> 测量口径：`VCToolsInstallDir` 等四环境变量齐备直跑 cmake（漏变量 = crashrptdump LNK1181 假障，见 §7）；计时 = bash `date +%s` 差值，含 configure+build+selftest 全链；bytes 零漂证明 = Ninja exe 跑 `--only pbr-direct`(10/10) / `s8.3`(2/2) / `giv-m0`(6/6) 全 bytes 逐字节相同（S1d）。
+> **PCH 结论（诚实口径）**：机制可用（`NL_PCH=1`，S2a/b 双后端 rc=0），但对 scene.cpp 巨石 TU 收益仅 1s（10→9s）；**默认维持 OFF**，M-RF0 拆出小 TU 群后再评估改 ON（小 TU 群才是 PCH 的收益主场）。
 
 ## 7. 风险与注意
 

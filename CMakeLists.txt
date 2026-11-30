@@ -1020,3 +1020,15 @@ foreach(_m ${_nl_modules_selected})
 endforeach()
 add_subdirectory(editor_bridge)   # 引擎侧 bridge（静态库，M-E2 供 viewer 接线）
 add_subdirectory(editor)          # 编辑器宿主（C++/ImGui，独立进程）
+
+# ==== M-EFF3（2026-11-30）：PCH 开关（默认 OFF；Ninja 验证通过后评估改 ON）====
+option(NL_PCH "Enable precompiled headers (EFF3)" OFF)
+if(NL_PCH)
+    target_precompile_headers(nl_core PRIVATE
+        <vector> <string> <unordered_map> <unordered_set> <memory>
+        <algorithm> <cstdint> <cstdio> <cmath>)
+    target_precompile_headers(nl_renderer PRIVATE
+        <vector> <string> <unordered_map> <unordered_set> <memory>
+        <algorithm> <cstdint> <cstdio> <cmath>
+        <nvrhi/nvrhi.h>)
+endif()

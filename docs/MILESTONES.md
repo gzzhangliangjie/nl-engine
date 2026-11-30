@@ -4988,3 +4988,13 @@
 **完成情况**：selftest PASS（clean CS1=0 / dirty CS1=2 CS3=2）；全仓存量 CS1=25 / CS3=3（11 文件）；工具卡双后端绿（expectExit 0/0/1）；证据图 1120×614 中文正常；零像素（未碰 shader/C++）。
 
 **踩坑**：①lint selftest 的「单行函数定义」被 `in_exact` 状态吞掉（CS3=0 假绿）→ 改为仅多行函数体进入状态；②证据图首次用 consola 字体中文全方块 → 改 msyh.ttc。
+
+## EFFICIENCY M-EFF3 — Ninja + PCH + 局部 configure 编译提速（主线 master，2026-11-30，tag `efficiency-m3`）
+
+**动作**：EFF3.0~3.4 一次性落码实测（可续跑后台链 12 阶段全绿）：① ninja v1.12.1 便携单 exe 落 `.build-tools/ninja-1.12.1/`（zip sha256 `f550fec7…`、exe sha256 `68865c32…`，§5 溯源已录）；② `scripts/build-m0.2.bat` 三开关——`NL_NINJA=1` 切 Ninja 生成器 / `NL_CONFIGURE=1` 显式重配 / `NL_PCH=1` 传 `-DNL_PCH=ON`，缺省行为改为「无 cache 变化跳过 configure」（拍板③局部 configure；CMakeLists 变化由生成器 regenerate 规则兜底）；③ `CMakeLists.txt` 尾部 `option(NL_PCH)` + `target_precompile_headers`（nl_core=STL 大头，nl_renderer=STL+nvrhi.h），**默认 OFF**；④ EFF3.3 依赖追踪验证 = 改 `scene.hpp` 免手删 obj 直接增量重建 10s rc=0（NMake 树维持原规则，DEV-PITFALLS §2 已按生成器分档改写）；⑤ 计时全表落 §6。零源码改动冻结面守住（未碰任何 .cpp/.hpp/.slang）。
+
+**提交版本**：本轮 EFF3 提交 `<EFF3_COMMIT>`；**annotated tag `efficiency-m3` @ `<EFF3_COMMIT>`**（2026-11-30 收口）。
+
+**完成情况**（§6 全表）：DX12 全量干净构建 578s→**108s**（5.4×）、VULKAN 648s→**110s**（5.9×）；configure 热树 6.0s/轮→**0s**；scene.cpp 单 TU 增量 27.9s→**10s**（Ninja 无 PCH）/9s（PCH）；scene.hpp 免删 obj 自动重建 10s；双后端 core+renderer 全重编 44s。bytes 零漂 = Ninja exe 跑 `--only pbr-direct`(10/10) / `s8.3`(2/2) / `giv-m0`(6/6) 全 bytes 逐字节相同（S1d）+ 全量总闸双后端（DX12 687 用例 + VULKAN 687 用例，并发假失败串行复验转绿）。PCH 诚实口径：机制可用、对巨石 TU 收益 1s 级，**默认 OFF**，M-RF0 拆小 TU 群后再评估改默认。`server.py --check` 退出 0（kStage 保持 S8.3）。
+
+**踩坑**：①bat 是 CRLF，python 编辑脚本用 `\n` 锚点全文失配（count=0）——改用 `chr(13)+chr(10)` 拼接后一次命中；②Ninja 冷构建 108s 含全部第三方（Jolt/mimalloc/metis/Recast/ENet/zstd/imgui/glfw/freetype/rmlui），并非只编工程码；③PCH 对 scene.cpp 巨石 TU 边际收益仅 1s（10→9s）——TU 并行对单 TU 无益的预判成立，小 TU 群才是 PCH 主场；④全量闸 5 条 selftest/nav 并发假失败（同 2026-11-30 回归清偿台账族），串行 `--jobs 1` 复验全绿；⑤旧 NMake warm 树改名 `build/*.nmake-bak` 让位（不删，可回退）。

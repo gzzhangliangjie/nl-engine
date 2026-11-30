@@ -24,6 +24,11 @@ set "MSVC=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\
 set "SDK=C:\Program Files (x86)\Windows Kits\10"
 set "SDKVER=10.0.26100.0"
 set "CMAKE_BIN=E:\UE_STUDY_2026\.build-tools\cmake-3.31.6-windows-x86_64\bin\cmake.exe"
+rem M-EFF3 (2026-11-30): Ninja portable generator + incremental configure.
+rem   NL_NINJA=1     -> use Ninja (portable exe below) instead of NMake
+rem   NL_CONFIGURE=1 -> force a configure run (first build does it anyway)
+rem   NL_PCH=1       -> pass -DNL_PCH=ON (precompiled headers, EFF3 step 2)
+set "NINJA_BIN=E:\UE_STUDY_2026\.build-tools\ninja-1.12.1\ninja.exe"
 
 set "INCLUDE=%MSVC%\include;%MSVC%\atlmfc\include;%SDK%\Include\%SDKVER%\ucrt;%SDK%\Include\%SDKVER%\shared;%SDK%\Include\%SDKVER%\um;%SDK%\Include\%SDKVER%\winrt"
 set "LIB=%MSVC%\lib\x64;%MSVC%\atlmfc\lib\x64;%SDK%\Lib\%SDKVER%\ucrt\x64;%SDK%\Lib\%SDKVER%\um\x64"
@@ -47,9 +52,22 @@ if not "%NL_MODULES%"=="" set "MODULE_FLAGS=-DNL_MODULES=%NL_MODULES%"
 set "BUILDDIR=%ROOT%\build\%BACKEND%"
 if not "%~2"=="" set "BUILDDIR=%ROOT%\build\%BACKEND%-%~2"
 
+set "DO_CONFIGURE=0"
+if not exist "%BUILDDIR%\CMakeCache.txt" set "DO_CONFIGURE=1"
+if "%NL_CONFIGURE%"=="1" set "DO_CONFIGURE=1"
+if "%DO_CONFIGURE%"=="0" goto :nl_build
 echo === configure backend=%BACKEND% ===
+if "%NL_NINJA%"=="1" goto :nl_cfg_ninja
 "%CMAKE_BIN%" -S "%ROOT%" -B "%BUILDDIR%" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DNL_GRAPHICS_BACKEND=%BACKEND% %MODULE_FLAGS%
 if errorlevel 1 exit /b 1
+goto :nl_build
+:nl_cfg_ninja
+if not exist "%NINJA_BIN%" (echo NINJA NOT FOUND: "%NINJA_BIN%" & exit /b 1)
+set "PCH_FLAG="
+if "%NL_PCH%"=="1" set "PCH_FLAG=-DNL_PCH=ON"
+"%CMAKE_BIN%" -S "%ROOT%" -B "%BUILDDIR%" -G Ninja -DCMAKE_MAKE_PROGRAM="%NINJA_BIN%" -DCMAKE_BUILD_TYPE=Release -DNL_GRAPHICS_BACKEND=%BACKEND% %MODULE_FLAGS% %PCH_FLAG%
+if errorlevel 1 exit /b 1
+:nl_build
 
 echo === build ===
 "%CMAKE_BIN%" --build "%BUILDDIR%"
