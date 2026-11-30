@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>nl-engine 术语字典</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#ffffff; --ink:#1b1f24; --ink-2:#3d4653; --muted:#6b7482;
+    --line:#e4e8ee; --accent:#2f6fed; --accent-soft:#eaf1ff;
+    --ok:#1a7f4b; --warn:#b25e09; --err:#c23a3a; --chip:#eef1f5;
+    --mono:"Cascadia Code",Consolas,"Courier New",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.65 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+  code{font-family:var(--mono);font-size:.92em;background:var(--chip);
+    border:1px solid var(--line);border-radius:4px;padding:0 4px}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+    padding:14px 22px;background:var(--panel);border-bottom:1px solid var(--line);
+    position:sticky;top:0;z-index:20}
+  header h1{font-size:17px;margin:0;white-space:nowrap}
+  header h1 small{color:var(--muted);font-weight:400;margin-left:8px;font-size:12px}
+  #stats{color:var(--muted);font-size:12px;white-space:nowrap}
+  #searchWrap{flex:1;min-width:220px;position:relative}
+  #search{width:100%;padding:7px 30px 7px 12px;border:1px solid var(--line);
+    border-radius:8px;font:inherit;background:var(--bg)}
+  #search:focus{outline:none;border-color:var(--accent);background:#fff}
+  #searchHint{position:absolute;right:10px;top:50%;transform:translateY(-50%);
+    color:var(--muted);font-size:11px;user-select:none}
+  button{font:inherit;border:1px solid var(--line);background:var(--panel);
+    border-radius:8px;padding:7px 12px;cursor:pointer;color:var(--ink-2)}
+  button:hover{border-color:var(--accent);color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary:hover{filter:brightness(1.08);color:#fff}
+
+  #diag{display:none;padding:10px 22px;background:#fdf3f3;border-bottom:1px solid #f0d5d5;
+    color:var(--err);font-size:13px;white-space:pre-wrap;font-family:var(--mono)}
+
+  #layout{display:grid;grid-template-columns:300px 1fr;min-height:calc(100vh - 58px)}
+  nav{border-right:1px solid var(--line);background:var(--panel);
+    padding:14px 0 40px;overflow-y:auto;max-height:calc(100vh - 58px);position:sticky;top:58px}
+  nav h2{font-size:12px;color:var(--muted);text-transform:uppercase;
+    letter-spacing:.08em;margin:0;padding:4px 18px 8px}
+  .cat{display:block;width:100%;text-align:left;border:0;background:none;
+    padding:8px 18px;font:inherit;cursor:pointer;color:var(--ink-2);
+    border-left:3px solid transparent}
+  .cat:hover{background:var(--accent-soft)}
+  .cat.active{border-left-color:var(--accent);background:var(--accent-soft);
+    color:var(--accent);font-weight:600}
+  .cat .n{float:right;color:var(--muted);font-size:12px}
+  #recentBox{margin-top:18px;border-top:1px solid var(--line);padding-top:12px}
+  #recentBox h2{font-size:12px;color:var(--muted);padding:0 18px 6px;margin:0}
+  .recent-item{display:block;width:100%;text-align:left;border:0;background:none;
+    padding:5px 18px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink-2)}
+  .recent-item:hover{background:var(--accent-soft)}
+
+  main{padding:26px 34px 80px;max-width:980px}
+  #listView .term-item{padding:11px 14px;border:1px solid var(--line);border-radius:10px;
+    background:var(--panel);margin-bottom:10px;cursor:pointer}
+  #listView .term-item:hover{border-color:var(--accent)}
+  .term-item .t{font-weight:600}
+  .term-item .b{color:var(--muted);font-size:13px;margin-top:2px}
+  mark{background:#ffe9a8;padding:0 1px;border-radius:2px}
+
+  /* 详情卡 */
+  .detail-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    padding:26px 30px}
+  .detail-card h2{margin:0 0 4px;font-size:22px}
+  .chips{margin:8px 0 14px}
+  .chip{display:inline-block;background:var(--chip);border:1px solid var(--line);
+    border-radius:999px;padding:1px 10px;margin:2px 4px 2px 0;font-size:12px;color:var(--ink-2)}
+  .chip.cat-chip{background:var(--accent-soft);border-color:#c9dbff;color:var(--accent)}
+  .brief{font-size:15px;color:var(--ink-2);margin:0 0 14px}
+  .detail{color:var(--ink-2)}
+  .section{margin-top:20px;padding-top:14px;border-top:1px dashed var(--line)}
+  .section h3{font-size:13px;color:var(--muted);margin:0 0 8px;
+    text-transform:uppercase;letter-spacing:.06em}
+  .ref{display:block;margin:6px 0;padding:8px 12px;background:var(--bg);
+    border:1px solid var(--line);border-radius:8px;font-family:var(--mono);font-size:12.5px}
+  .ref:hover{border-color:var(--accent);text-decoration:none}
+  .ref .p{color:var(--accent)}
+  .ref .note{display:block;font-family:inherit;color:var(--muted);margin-top:2px}
+  .see-link{margin:0 10px 6px 0;display:inline-block}
+  .ext-row{margin:4px 0;font-size:13px}
+  .ext-row .tag{display:inline-block;min-width:64px;color:var(--muted)}
+  .toplink{margin-bottom:14px;font-size:13px}
+
+  /* 弹层 */
+  dialog{border:1px solid var(--line);border-radius:14px;padding:0;max-width:760px;width:92vw}
+  dialog::backdrop{background:rgba(20,24,32,.45)}
+  .dlg-head{display:flex;justify-content:space-between;align-items:center;
+    padding:14px 20px;border-bottom:1px solid var(--line)}
+  .dlg-head h3{margin:0;font-size:15px}
+  .dlg-body{padding:18px 20px;max-height:64vh;overflow:auto}
+  .dlg-body label{display:block;margin:10px 0 4px;font-size:13px;color:var(--ink-2)}
+  .dlg-body label small{color:var(--muted)}
+  .dlg-body input[type=text],.dlg-body select,.dlg-body textarea{
+    width:100%;font:inherit;padding:7px 10px;border:1px solid var(--line);
+    border-radius:8px;background:var(--bg)}
+  .dlg-body textarea{min-height:70px;font-family:var(--mono);font-size:12.5px}
+  .dlg-body textarea.tall{min-height:150px}
+  .dlg-foot{display:flex;gap:10px;justify-content:flex-end;padding:12px 20px;
+    border-top:1px solid var(--line)}
+  #genOut{width:100%;min-height:220px;font-family:var(--mono);font-size:12px;
+    background:#f0f4ff;border-color:#c9dbff}
+  .empty{color:var(--muted);padding:30px 10px;text-align:center}
+  .empty button{margin-top:10px}
+
+  /* 大白话框 */
+  .plain-box{background:#fffbe8;border:1px solid #f0e2a8;border-radius:10px;
+    padding:12px 16px;margin:12px 0 16px;font-size:14.5px;color:#4a4419}
+  .plain-box .lb{display:inline-block;background:#f5c518;color:#4a3b00;border-radius:4px;
+    font-size:11px;padding:0 6px;margin-right:8px;font-weight:700;vertical-align:1px}
+  /* 流程条 */
+  .flow{display:flex;flex-direction:column;gap:0;margin:8px 0}
+  .flowstep{display:flex;align-items:flex-start;gap:10px;padding:4px 0;position:relative}
+  .flowstep .no{flex:none;width:22px;height:22px;border-radius:50%;background:var(--accent);
+    color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:1px}
+  .flowstep::before{content:"";position:absolute;left:10px;top:26px;bottom:-6px;width:2px;
+    background:#c9dbff}
+  .flowstep:last-child::before{display:none}
+  .flowstep .tx{color:var(--ink-2)}
+  .flowstep .ft{font-weight:600;color:var(--ink)}
+  .flowstep .fd{display:block;color:var(--muted);font-size:12.5px;margin-top:2px;line-height:1.6}
+  /* 示意图（内嵌 SVG） */
+  .detail svg, .plain-box svg{display:block;max-width:100%;height:auto;background:#fff;
+    border:1px solid var(--line);border-radius:10px;margin:10px auto 4px}
+  .svg-cap{text-align:center;color:var(--muted);font-size:12px;margin:0 0 12px}
+  /* 图片卡 */
+  .imgrow{display:flex;gap:14px;flex-wrap:wrap}
+  .imgcard{flex:1;min-width:260px;max-width:430px}
+  .imgcard img{width:100%;border:1px solid var(--line);border-radius:10px;display:block;background:#fff}
+  .imgcard .cap{font-size:12px;color:var(--muted);margin-top:4px}
+  /* 详情内词条互链 */
+  .xref{color:var(--accent);border-bottom:1px dashed #9db9f0;text-decoration:none}
+  .xref:hover{background:var(--accent-soft)}
+  /* 回归用例动态清单 */
+  .cases-box{font-size:13px}
+  .cases-box .cv{border:1px solid var(--line);border-radius:8px;margin:6px 0;background:var(--panel)}
+  .cases-box summary{padding:8px 12px;cursor:pointer;font-size:13px;list-style-position:inside}
+  .cases-box summary:hover{color:var(--accent)}
+  .cases-box .ver{font-family:var(--mono);font-weight:700;color:var(--accent)}
+  .cases-box .n{color:var(--muted);font-size:11.5px;margin-left:8px}
+  .cases-box .ci{display:flex;gap:8px;padding:2px 14px;font-size:12px;align-items:center}
+  .cases-box .ci code{background:none;border:0;padding:0;min-width:130px}
+  .cases-box .cik{font-size:10px;border-radius:4px;padding:0 5px;flex:none}
+  .cases-box .cik.tool{background:#fff3cd;color:#7a5b00;border:1px solid #f0e2a8}
+  .cases-box .cik.render{background:var(--accent-soft);color:var(--accent);border:1px solid #c9dbff}
+  .cases-box .cstat{display:flex;align-items:center;gap:10px;margin:8px 0;color:var(--ink-2);font-size:13px}
+  .cases-box .cstat input{flex:1;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;background:var(--bg)}
+  .cases-box .cstat input:focus{outline:none;border-color:var(--accent)}
+  .cases-box .cacc{margin:6px 12px;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--ink-2)}
+  .cases-box .cacc .lb{font-weight:700;color:var(--accent)}
+  .cases-box .cimgs{display:flex;gap:8px;flex-wrap:wrap;margin:8px 12px}
+  .cases-box .cimgs a{flex:1;min-width:180px;max-width:280px}
+  .cases-box .cimgs img{width:100%;border:1px solid var(--line);border-radius:6px;display:block}
+  .cases-box .cload{padding:6px 12px;font-size:12px;color:var(--muted)}
+  /* 验收用例 */
+  .case-card{background:var(--bg);border:1px solid var(--line);border-radius:10px;
+    padding:10px 14px;margin:8px 0}
+  .case-card .ver{font-family:var(--mono);font-weight:700;color:var(--accent)}
+  .case-card .note{color:var(--ink-2);font-size:13px;margin:2px 0 8px}
+  .cmd{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:11.5px;
+    background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px;margin:4px 0}
+  .cmd code{flex:1;background:none;border:0;padding:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cmd button{padding:1px 8px;font-size:11px;border-radius:5px}
+  /* Tab */
+  .tabbar{display:flex;gap:4px;border-bottom:2px solid var(--line);margin:18px 0 0}
+  .tab{border:0;background:none;font:inherit;padding:8px 16px;cursor:pointer;
+    color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-2px}
+  .tab:hover{color:var(--accent)}
+  .tab.active{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+  .pane{display:none;padding-top:16px}
+  .pane.active{display:block}
+  @media (max-width:860px){#layout{grid-template-columns:1fr}nav{position:static;max-height:200px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>nl-engine 术语字典 <small>glossary.html</small></h1>
+  <span id="stats"></span>
+  <div id="searchWrap">
+    <input id="search" type="text" placeholder="搜术语 / 别名 / 摘要 / 正文…（/ 聚焦，Esc 清空）" autocomplete="off">
+    <span id="searchHint">/</span>
+  </div>
+  <button id="btnSettings" title="仓库根路径 / 编辑器 scheme">⚙ 设置</button>
+  <button id="btnAdd" class="primary">+ 新增词条</button>
+</header>
+<div id="diag"></div>
+
+<div id="layout">
+  <nav>
+    <h2>分类</h2>
+    <div id="catList"></div>
+    <div id="recentBox">
+      <h2>最近浏览</h2>
+      <div id="recentList"></div>
+    </div>
+  </nav>
+  <main id="main"></main>
+</div>
+
+<!-- 设置弹层 -->
+<dialog id="dlgSettings">
+  <div class="dlg-head"><h3>设置（存 localStorage，不改数据文件）</h3>
+    <button onclick="dlgSettings.close()">✕</button></div>
+  <div class="dlg-body">
+    <label>仓库根路径（vscode:// 深链前缀）</label>
+    <input type="text" id="setRoot">
+    <label>编辑器 scheme（vscode / cursor / trae / windsurf…）</label>
+    <input type="text" id="setEditor">
+    <p style="color:var(--muted);font-size:12px;margin-top:14px">
+      数据文件在同目录 <code>glossary-data.js</code>。若仓库搬了家，在这里改根路径即可，词条零改动。</p>
+  </div>
+  <div class="dlg-foot">
+    <button onclick="resetSettings()">恢复默认</button>
+    <button class="primary" onclick="applySettings()">保存</button>
+  </div>
+</dialog>
+
+<!-- 新增词条弹层 -->
+<dialog id="dlgAdd">
+  <div class="dlg-head"><h3>新增词条 → 生成数据片段 → 粘进 glossary-data.js</h3>
+    <button onclick="dlgAdd.close()">✕</button></div>
+  <div class="dlg-body">
+    <label>术语名 term *</label><input type="text" id="fTerm" placeholder="例：Mesh Pipeline">
+    <label>唯一 id *（英文短横线，页内互链/URL 用）</label><input type="text" id="fId" placeholder="例：mesh-pipeline">
+    <label>别名 / 中文名（逗号分隔，参与搜索）</label><input type="text" id="fAliases" placeholder="例：网格管线, mesh pipe">
+    <label>分类 *</label><select id="fCat"></select>
+    <label>一句话摘要 brief *</label><input type="text" id="fBrief" placeholder="这个词是什么，一句说清">
+    <label>详细解释 detail（可含 &lt;code&gt; &lt;b&gt; &lt;br&gt;）</label>
+    <textarea id="fDetail" placeholder="怎么实现的、坑在哪、什么口径"></textarea>
+    <label>代码跳转 refs（每行一条：<code>文件相对路径 : 行号 : 这里是什么</code>；行号可省）</label>
+    <textarea id="fRefs" placeholder="renderer/src/scene.cpp : 2279 : initDag 建图入口&#10;docs/s3/S3-PLAN.md : : 构建算法计划"></textarea>
+    <label>相关词条 see（逗号分隔，填别的词条 id）</label><input type="text" id="fSee">
+    <label>三处参考 ext（可留空，格式 <code>key:值</code>，key ∈ ue/bevy/carrot/blog）</label>
+    <textarea id="fExt" placeholder="bevy : crates/bevy_pbr/src/meshlet/from_mesh.rs&#10;blog : https://..."></textarea>
+    <label style="margin-top:16px;color:var(--accent)">生成的数据片段（复制 → 粘到 glossary-data.js 的 TERMS 数组）</label>
+    <textarea id="genOut" readonly></textarea>
+  </div>
+  <div class="dlg-foot">
+    <button onclick="copyGen()">复制片段</button>
+    <button class="primary" onclick="genSnippet()">生成</button>
+  </div>
+</dialog>
+
+<script src="glossary-data.js?v=167"></script>
+<script>
+'use strict';
+/* ============ 状态与工具 ============ */
+const LS = {
+  get root(){ return localStorage.getItem('glossary.root') || GLOSSARY.ROOT; },
+  get editor(){ return localStorage.getItem('glossary.editor') || GLOSSARY.EDITOR; },
+};
+const state = { cat: null, q: '', recent: JSON.parse(localStorage.getItem('glossary.recent')||'[]') };
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hi = (s, q) => {           // 纯文本高亮（先转义再包 mark）
+  const e = esc(s);
+  if (!q) return e;
+  const i = e.toLowerCase().indexOf(q.toLowerCase());
+  return i < 0 ? e : e.slice(0,i) + '<mark>' + e.slice(i, i+q.length) + '</mark>' + e.slice(i+q.length);
+};
+
+/* ============ 数据校验（加词写错的机械兜底） ============ */
+function validate(G) {
+  const errs = [];
+  if (!G || !Array.isArray(G.TERMS)) return ['GLOSSARY.TERMS 不是数组：数据文件语法可能写坏了（浏览器控制台 F12 看具体报错）'];
+  const catIds = new Set(G.CATEGORIES.map(c => c.id));
+  const seen = new Set(); const byId = {};
+  G.TERMS.forEach((t, i) => {
+    const at = `TERMS[${i}]（${t && t.term || '?'}）`;
+    for (const f of ['id','term','category','brief'])
+      if (!t[f]) errs.push(`${at} 缺必填字段 ${f}`);
+    if (t.id && seen.has(t.id)) errs.push(`${at} id 重复：${t.id}`);
+    seen.add(t.id);
+    if (t.id) byId[t.id] = t;
+    if (t.category && !catIds.has(t.category))
+      errs.push(`${at} category "${t.category}" 不在 CATEGORIES 里`);
+  });
+  G.TERMS.forEach((t, i) => {
+    (t.see || []).forEach(s => { if (!byId[s]) errs.push(`TERMS[${i}]（${t.term}）see 引用不存在的 id：${s}`); });
+  });
+  return errs;
+}
+
+/* ============ 深链 ============ */
+function repoLink(file, line) {
+  const root = LS.root.replace(/[\\/+]+$/, '');
+  const f = String(file).replace(/\\/g, '/').replace(/^\/+/, '');
+  return `${LS.editor}://file/${root}/${f}${line ? ':' + line : ''}`;
+}
+function extLink(kind, path) {
+  if (kind === 'blog') return path;
+  const roots = { ue: GLOSSARY.UE_ROOT, bevy: GLOSSARY.BEVY_ROOT, carrot: GLOSSARY.CARROT_ROOT };
+  const root = (roots[kind] || '').replace(/[\\/]+$/, '');
+  return `${LS.editor}://file/${root}/${String(path).replace(/\\/g,'/').replace(/^\/+/,'')}`;
+}
+
+/* ============ 渲染 ============ */
+function termById(id) { return GLOSSARY.TERMS.find(t => t.id === id); }
+
+function matchScore(t, q) {
+  const term = t.term.toLowerCase(), id = t.id.toLowerCase();
+  let s;
+  if (term === q || id === q) s = 100;
+  else if (term.includes(q)) s = 85 + (term.startsWith(q) ? 10 : 0);
+  else if (id.includes(q)) s = 80;
+  else {
+    const al = (t.aliases||[]).join(' ').toLowerCase();
+    if (al) {
+      s = 0;
+      for (const a of (t.aliases||[])) if (a.toLowerCase().startsWith(q)) { s = 70; break; }
+      if (!s && al.includes(q)) s = 60;
+    } else s = 0;
+    if (!s && (t.brief||'').toLowerCase().includes(q)) s = 40;
+    if (!s && (t.plain||'').toLowerCase().includes(q)) s = 30;
+    if (!s) s = 10;   // 仅 detail/流程/图片说明命中
+  }
+  return s + (t.overview ? 20 : 0);   // 总览词条加权置顶
+}
+
+function matchList() {
+  const q = state.q.trim().toLowerCase();
+  let list = GLOSSARY.TERMS;
+  if (state.cat) list = list.filter(t => t.category === state.cat);
+  if (!q) return list;
+  return list
+    .filter(t => {
+      const hay = [t.term, t.id, t.brief, t.plain || '', ...(t.aliases||[]), String(t.detail||'')]
+        .join(' ').toLowerCase();
+      return hay.includes(q);
+    })
+    .sort((a, b) => matchScore(b, q) - matchScore(a, q));   // 相关性降序，同分保持录入序
+}
+
+function renderNav() {
+  $('#catList').innerHTML =
+    `<button class="cat ${!state.cat && !state.q ? 'active':''}" data-cat="">全部 <span class="n">${GLOSSARY.TERMS.length}</span></button>` +
+    GLOSSARY.CATEGORIES.map(c => {
+      const n = GLOSSARY.TERMS.filter(t => t.category === c.id).length;
+      const on = state.cat === c.id && !state.q;
+      return `<button class="cat ${on?'active':''}" data-cat="${c.id}">${c.icon} ${esc(c.name)} <span class="n">${n}</span></button>`;
+    }).join('');
+  $('#catList').querySelectorAll('.cat').forEach(b =>
+    b.addEventListener('click', () => { state.cat = b.dataset.cat || null; state.q=''; $('#search').value=''; render(); }));
+  $('#recentList').innerHTML = state.recent.length
+    ? state.recent.map(id => {
+        const t = termById(id); if (!t) return '';
+        return `<button class="recent-item" data-id="${id}">${esc(t.term)}</button>`;
+      }).join('')
+    : '<div style="padding:0 18px;color:var(--muted);font-size:12px">（暂无）</div>';
+  $('#recentList').querySelectorAll('.recent-item').forEach(b =>
+    b.addEventListener('click', () => location.hash = b.dataset.id));
+}
+
+function refHtml(r) {
+  if (r.branch) {   // 分支文件：主树不存在，展示分支标注而非深链
+    return `<span class="ref" style="opacity:.85" title="文件在 ${esc(r.branch)} 分支上，未 merge 主树">
+      <span class="p">${esc(r.file)}</span>
+      <span class="chip" style="margin-left:6px">分支 ${esc(r.branch)}</span>
+      ${r.note ? `<span class="note">${esc(r.note)}</span>`:''}</span>`;
+  }
+  const href = repoLink(r.file, r.line);
+  const label = esc(r.file) + (r.line ? ':' + r.line : '');
+  return `<a class="ref" href="${href}" title="${href}">
+    <span class="p">${label}</span>${r.note ? `<span class="note">${esc(r.note)}</span>`:''}</a>`;
+}
+
+/* 正文自动互链：把 detail 里出现的其他词条名变成链接（新标签页打开）。
+   按 HTML 标签分段，只处理纯文本段；每个目标词条只链第一次出现；跳过自身。 */
+function linkifyTable() {
+  if (linkifyTable.tbl) return linkifyTable.tbl;
+  const tbl = [];
+  for (const t of GLOSSARY.TERMS) {
+    const names = new Set();
+    for (const n of [t.term, ...(t.aliases || []), t.id]) {
+      const clean = String(n).replace(/（[^）]*）/g, '').trim();
+      if (clean.length >= 2) names.add(clean);
+    }
+    names.forEach(n => tbl.push([n, t.id]));
+  }
+  tbl.sort((a, b) => b[0].length - a[0].length);   // 长名优先，防短词抢先
+  return linkifyTable.tbl = tbl;
+}
+function linkify(detail, selfId) {
+  const used = new Set([selfId]);
+  // SVG 内部不互链（<a> 在 svg 里不合法），整段原样保留
+  const chunks = String(detail || '').split(/(<svg[\s\S]*?<\/svg>)/g);
+  return chunks.map((chunk, ci) => {
+    if (ci % 2 === 1) return chunk;                // svg 块原样
+    const parts = chunk.split(/(<[^>]+>)/);
+    return parts.map((seg, i) => {
+    if (i % 2 === 1 || !seg) return seg;           // HTML 标签原样保留
+    let s = esc(seg);
+    for (const [name, id] of linkifyTable()) {
+      if (used.has(id)) continue;
+      const needle = esc(name);
+      const at = s.indexOf(needle);
+      if (at < 0) continue;
+      s = s.slice(0, at) + `<a class="xref" href="#${id}" target="_blank" title="词条：${esc(name)}">${needle}</a>` +
+          s.slice(at + needle.length);
+      used.add(id);
+    }
+    return s;
+    }).join('');
+  }).join('');
+}
+
+function switchTab(no) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.no == no));
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.dataset.no == no));
+}
+
+function detailHtml(t) {
+  const q = state.q.trim();
+  const cat = GLOSSARY.CATEGORIES.find(c => c.id === t.category);
+  const chips = [
+    t.overview ? '<span class="chip" style="background:#fff3cd;border-color:#f0e2a8;color:#7a5b00">📌 总览词条</span>' : '',
+    cat ? `<span class="chip cat-chip">${cat.icon} ${esc(cat.name)}</span>` : '',
+    ...(t.aliases||[]).map(a => `<span class="chip">${esc(a)}</span>`),
+  ].join('');
+
+  /* pane 1 · 说明：大白话（置顶）+ 摘要 + 详细 */
+  const plainBox = t.plain
+    ? `<div class="plain-box"><span class="lb">大白话</span>${linkify(t.plain, t.id)}</div>` : '';
+  const paneRead = `<div>${plainBox}<p class="brief">${hi(t.brief, q)}</p>
+    <div class="detail">${linkify(t.detail, t.id)}</div></div>`;
+
+  /* pane 2 · 流程 / 图（有才显示） */
+  const flowHtml = (t.flow||[]).length ? `<div class="section"><h3>流程</h3><div class="flow">` +
+    t.flow.map((s, i) => {
+      const o = typeof s === 'object' && s.t !== undefined;
+      const title = o ? s.t : s;
+      const desc = o ? s.d : '';
+      return `<div class="flowstep"><span class="no">${i+1}</span><span class="tx">` +
+        `<span class="ft">${linkify(title, t.id)}</span>` +
+        (desc ? `<span class="fd">${linkify(desc, t.id)}</span>` : '') +
+        `</span></div>`;
+    }).join('') +
+    `</div></div>` : '';
+  const imgHtml = (t.img||[]).length ? `<div class="section"><h3>实拍图</h3><div class="imgrow">` +
+    t.img.map(im => `<div class="imgcard"><img src="${esc(im.src)}" alt="${esc(im.note||'')}">
+      <div class="cap">${esc(im.note||'')}</div></div>`).join('') + `</div></div>` : '';
+  const paneFlow = flowHtml + imgHtml;
+
+  /* pane 3 · 代码跳转 */
+  const paneRefs = (t.refs&&t.refs.length)
+    ? t.refs.map(refHtml).join('') : '';
+
+  /* pane · 验收用例 */
+  const caseItems = (t.cases||[]).map(c => {
+    const verify = `example\\${c.ver}\\run.bat verify`;
+    const regression = `python modules/test-framework/regression.py --only ${c.ver}`;
+    const thumb = c.img ? `<a href="../../${esc(c.img)}" target="_blank" title="点击看原图">
+      <img src="../../${esc(c.img)}" alt="${esc(c.note||c.ver)}" style="width:100%;border:1px solid var(--line);border-radius:8px;display:block;margin-bottom:8px"></a>` : '';
+    return `<div class="case-card">
+      <span class="ver">${esc(c.ver)}</span>
+      <div class="note">${esc(c.note||'')}</div>
+      ${thumb}
+      <div class="cmd"><code>${esc(verify)}</code><button onclick="copyCmd(this,'${esc(verify).replace(/\\/g,'\\\\')}')">复制</button></div>
+      <div class="cmd"><code>${esc(regression)}</code><button onclick="copyCmd(this,'${esc(regression)}')">复制</button></div>
+    </div>`;
+  }).join('');
+  const paneCases = caseItems
+    ? caseItems + `<div class="ext-row" style="margin-top:10px"><span class="tag">展示台</span><a href="http://127.0.0.1:8787/" target="_blank">http://127.0.0.1:8787/</a>（起服务：modules/test-framework/showcase/start.bat，侧栏选上表版本卡回放）</div>`
+    : '';
+
+  /* pane 4 · 参考 / 相关 */
+  const extRows = t.ext ? Object.entries(t.ext).map(([k,v]) => {
+    const name = {ue:'UE 源码（只读）', bevy:'bevy 参考', carrot:'Carrot 参考', blog:'博客/资料'}[k] || k;
+    return `<div class="ext-row"><span class="tag">${name}</span><a href="${extLink(k,v)}">${esc(v)}</a></div>`;
+  }).join('') : '';
+  const seeLinks = (t.see||[]).map(id => {
+    const o = termById(id); return o
+      ? `<a class="see-link" href="#${id}" target="_blank">→ ${esc(o.term)}</a>` : '';
+  }).join('');
+  const paneExt = (extRows ? `<div class="section"><h3>三处参考 / 外部资料</h3>${extRows}</div>` : '') +
+    (seeLinks ? `<div class="section"><h3>相关词条（新标签页打开）</h3>${seeLinks}</div>` : '');
+
+  /* 组 tab */
+  const tabs = [
+    ['read', '📘 说明', paneRead],
+    ['flow', '🪜 流程 / 图', paneFlow],
+    ['refs', `💻 代码跳转${t.refs&&t.refs.length ? ' ('+t.refs.length+')' : ''}`, paneRefs],
+    ['cases', `🧪 验收用例${(t.cases&&t.cases.length) ? ' ('+t.cases.length+')' : ''}`, paneCases],
+    ['ext',  '🔗 参考 / 相关', paneExt],
+  ].filter(x => x[2]);
+
+  return `<div class="toplink"><a href="#" onclick="goTop();return false">← 返回列表</a></div>
+  <div class="detail-card">
+    <h2>${hi(t.term, q)}</h2>
+    <div class="chips">${chips}</div>
+    <div class="tabbar">${tabs.map((x, i) =>
+      `<button class="tab ${i===0?'active':''}" data-no="${i}" onclick="switchTab(${i})">${x[1]}</button>`).join('')}</div>
+    ${tabs.map((x, i) =>
+      `<div class="pane ${i===0?'active':''}" data-no="${i}">${x[2]}</div>`).join('')}
+  </div>`;
+}
+
+function render() {
+  renderNav();
+  const main = $('#main');
+  const cur = location.hash ? termById(location.hash.slice(1)) : null;
+  if (cur) {                                     // 单词条详情
+    pushRecent(cur.id);
+    main.innerHTML = detailHtml(cur);
+    document.title = cur.term + ' · nl-engine 术语字典';
+    if (cur.id === 'cases-index') setTimeout(fillCasesIndex, 0);
+  } else {                                       // 列表
+    const list = matchList();
+    const q = state.q.trim();
+    main.innerHTML = list.length
+      ? `<div id="listView">` + list.map(t =>
+          `<a class="term-item" href="#${t.id}" target="_blank" style="display:block;color:inherit;text-decoration:none">
+             <div class="t">${t.overview ? '<span style="background:#fff3cd;border:1px solid #f0e2a8;border-radius:4px;padding:0 5px;font-size:11px;color:#7a5b00;margin-right:6px">📌 总览</span>' : ''}${hi(t.term,q)} <span style="color:var(--muted);font-weight:400;font-size:12px">#${esc(t.id)}</span></div>
+             <div class="b">${hi(t.plain || t.brief, q)}</div>
+           </a>`).join('') + `</div>`
+      : `<div class="empty">没有命中「${esc(q)}」的词条。<br>
+           <button onclick="openAdd('${esc(q).replace(/'/g,'')}')">＋ 新建词条「${esc(q)}」…</button>
+           <div style="margin-top:12px;font-size:12px">或点右上「+ 新增词条」手工填。</div></div>`;
+    document.title = 'nl-engine 术语字典';
+  }
+}
+
+/* ============ 最近浏览 ============ */
+function pushRecent(id) {
+  state.recent = [id, ...state.recent.filter(x => x !== id)].slice(0, 8);
+  localStorage.setItem('glossary.recent', JSON.stringify(state.recent));
+}
+
+/* ============ 内嵌浏览器新标签页拦截提示 ============ */
+let hintShown = false;
+function hintNewTabBlocked() {
+  if (hintShown) return;
+  hintShown = true;
+  const bar = document.createElement('div');
+  bar.id = 'iabHint';
+  bar.style.cssText = 'position:sticky;top:0;z-index:30;padding:10px 22px;background:#fffbe8;border-bottom:1px solid #f0e2a8;color:#4a4419;font-size:13px;line-height:1.7';
+  bar.innerHTML =
+    '<b>⚠ 当前浏览器不允许页面自动开新标签页</b>——词条已改为<b>本页打开</b>（左侧「最近浏览」可往返回看）。' +
+    '要真正的多标签页并行查看：用 <b>Edge / Chrome</b> 打开本文件即可（那边新标签页全生效）——' +
+    '<button id="btnCopyPath" style="font:inherit;padding:2px 10px;margin:0 4px">复制文件路径</button>' +
+    '粘贴到资源管理器地址栏或 Win+R；也可以试试<b>右键</b>词条链接 →「在新标签页打开」（若壳菜单提供）。' +
+    '<button id="btnHintClose" style="font:inherit;padding:2px 8px;margin-left:8px">✕</button>';
+  document.body.insertBefore(bar, document.body.firstChild);
+  bar.querySelector('#btnHintClose').addEventListener('click', () => bar.remove());
+  bar.querySelector('#btnCopyPath').addEventListener('click', () => {
+    // zcode-html://<hash>/file%3A%2F%2F... → 解码提取 file:/// 真实路径
+    let p = '';
+    try {
+      const m = decodeURIComponent(location.href).match(/file:\/\/\/(.+glossary\.html)/i);
+      p = m ? m[1].replace(/\/{2,}/g, '/').replace(/^\//, '') : location.href;
+    } catch { p = location.href; }
+    const done = () => { bar.querySelector('#btnCopyPath').textContent = '已复制 ✓'; setTimeout(() => bar.querySelector('#btnCopyPath').textContent = '复制文件路径', 1500); };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(p).then(done, () => fallbackCopy(p, done));
+    else fallbackCopy(p, done);
+  });
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); done(); } catch { prompt('手动复制路径：', text); }
+  ta.remove();
+}
+
+/* ============ 设置 ============ */
+function openSettings() {
+  $('#setRoot').value = LS.root; $('#setEditor').value = LS.editor;
+  $('#dlgSettings').showModal();
+}
+function applySettings() {
+  localStorage.setItem('glossary.root', $('#setRoot').value.trim() || GLOSSARY.ROOT);
+  localStorage.setItem('glossary.editor', $('#setEditor').value.trim() || GLOSSARY.EDITOR);
+  $('#dlgSettings').close(); render();
+}
+function resetSettings() {
+  localStorage.removeItem('glossary.root'); localStorage.removeItem('glossary.editor');
+  $('#dlgSettings').close(); render();
+}
+function goTop(){ history.replaceState(null,'',location.pathname); render(); }
+
+/* ============ 回归用例动态清单（cases-index 词条）============ */
+function fillCasesIndex() {
+  const box = document.getElementById('casesIndexBox');
+  if (!box || box.dataset.filled) return;
+  box.dataset.filled = '1';
+  window.EXAMPLE_DIRS = [];
+  fetch('/example/').then(r => r.text()).then(html => {
+    window.EXAMPLE_DIRS = [...html.matchAll(/href="([^"/]+)/g)].map(m => m[1]);
+  }).catch(() => {});
+  fetch('/modules/test-framework/cases.json').then(r => r.json()).then(c => {
+    const vs = c.versions || [];
+    let total = 0, tool = 0;
+    vs.forEach(v => (v.cases||[]).forEach(x => { total++; if (x.kind === 'tool') tool++; }));
+    const rows = vs.map(v => {
+      const cs = (v.cases||[]);
+      const items = cs.map(x => `<div class="ci"><code>${esc(x.id||'')}</code>` +
+        `<span class="cik ${x.kind==='tool'?'tool':'render'}">${x.kind==='tool'?'工具':'渲染'}</span>` +
+        `<span>${esc(x.name||x.note||'')}</span></div>`).join('');
+      const summ = v.summary ? `<div class="ci" style="color:var(--ink-2)"><span>${esc(v.summary)}</span></div>` : '';
+      const acc = v.acceptance ? `<div class="cacc"><span class="lb">验收</span> ${esc(typeof v.acceptance === 'string' ? v.acceptance : (Array.isArray(v.acceptance) ? v.acceptance.join('；') : JSON.stringify(v.acceptance)))}</div>` : '';
+      return `<details class="cv" data-ver="${esc(v.id)}">` +
+        `<summary><span class="ver">${esc(v.id)}</span> ${esc(v.name||v.label||'')}<span class="n">${cs.length} 用例</span></summary>` +
+        `${summ}${acc}<div class="cimgs" data-need="1"><div class="cload">基线图加载中…</div></div>${items}` +
+        `</details>`;
+    }).join('');
+    box.innerHTML = `<div class="cstat"><b>${vs.length}</b> 张版本卡 · <b>${total}</b> 条用例（工具 ${tool} / 渲染 ${total-tool}）` +
+      ` 过滤：<input id="caseFilter" placeholder="卡名 / 用例名 / id…"></div><div id="caseList">${rows}</div>`;
+    box.addEventListener('toggle', e => {
+      const d = e.target;
+      if (!(d instanceof HTMLDetailsElement) || !d.open || !d.dataset.ver) return;
+      const imgs = d.querySelector('.cimgs');
+      if (!imgs || !imgs.dataset.need) return;
+      delete imgs.dataset.need;
+      // cases.json 卡 id 与 example/ 目录名两套编号：先精确目录，再基础名（去 .x 尾）前缀匹配
+      const dirs = window.EXAMPLE_DIRS || [];
+      const id = d.dataset.ver;
+      const base = id.replace(/\.[0-9]+$/, '');
+      const match = dirs.filter(dd => dd === id || dd.startsWith(base + '-') || dd === base);
+      if (!match.length) { imgs.innerHTML = '<div class="cload">（无匹配的 example 目录）</div>'; return; }
+      const picks = match.slice(0, 3).map(dd =>
+        fetch('/example/' + dd + '/').then(r => r.text()).then(html => {
+          const pngs = [...html.matchAll(/href="([^"]+\.png)"/gi)].map(m => m[1].split('/').pop());
+          const pick = pngs.filter(f => f.includes('dx12')).slice(0, 2).concat(pngs.filter(f => !f.includes('dx12')).slice(0, 1));
+          return pick.map(f => ({ dir: dd, f }));
+        }).catch(() => [])
+      );
+      Promise.all(picks).then(groups => {
+        const flat = groups.flat().slice(0, 6);
+        if (!flat.length) { imgs.innerHTML = '<div class="cload">（匹配目录内无基线 PNG）</div>'; return; }
+        imgs.innerHTML = flat.map(g => `<a href="/example/${g.dir}/${g.f}" target="_blank"><img src="/example/${g.dir}/${g.f}" title="${esc(g.dir)}"></a>`).join('');
+      });
+    }, true);
+    const f = document.getElementById('caseFilter');
+    f.addEventListener('input', e => {
+      const q = e.target.value.toLowerCase();
+      document.querySelectorAll('#caseList details.cv').forEach(d => {
+        d.style.display = (!q || d.textContent.toLowerCase().includes(q)) ? '' : 'none';
+      });
+    });
+  }).catch(() => {
+    box.innerHTML = '（当前为 file:// 打开——动态清单需 HTTP 服务：http://127.0.0.1:8799/docs/kb/glossary.html）';
+  });
+}
+function copyCmd(btn, text) {
+  const done = () => { const o = btn.textContent; btn.textContent = '已复制 ✓'; setTimeout(() => btn.textContent = o, 1200); };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => {});
+  else { const ta = document.createElement('textarea'); ta.value = text; ta.style.cssText='position:fixed;opacity:0'; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy');done();}catch(e){} ta.remove(); }
+}
+
+/* ============ 新增词条表单 ============ */
+function fillCatSelect() {
+  $('#fCat').innerHTML = GLOSSARY.CATEGORIES
+    .map(c => `<option value="${c.id}">${c.icon} ${esc(c.name)}</option>`).join('');
+}
+function openAdd(term) {
+  if (term) $('#fTerm').value = term;
+  $('#dlgAdd').showModal(); genSnippet();
+}
+function parseRefs(text) {
+  return text.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+    const m = l.split(':').map(s => s.trim());
+    if (m.length >= 3) return { file: m[0], line: parseInt(m[1],10) || undefined, note: m.slice(2).join(' : ') };
+    if (m.length === 2 && /^\d+$/.test(m[1])) return { file: m[0], line: parseInt(m[1],10) };
+    return { file: m[0], note: m.slice(1).join(' : ') || undefined };
+  }).map(r => { const o = { file: r.file }; if (r.line) o.line = r.line; if (r.note) o.note = r.note; return o; });
+}
+function genSnippet() {
+  const term = $('#fTerm').value.trim() || '新术语';
+  let id = $('#fId').value.trim() ||
+    term.toLowerCase().replace(/[^\w\u4e00-\u9fff]+/g,'-').replace(/^-+|-+$/g,'');
+  const aliases = $('#fAliases').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
+  const detail = $('#fDetail').value.trim();
+  const refs = parseRefs($('#fRefs').value);
+  const see = $('#fSee').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
+  const ext = {};
+  $('#fExt').value.split('\n').map(l=>l.trim()).filter(Boolean).forEach(l => {
+    const i = l.indexOf(':'); if (i > 0) ext[l.slice(0,i).trim()] = l.slice(i+1).trim();
+  });
+  const o = { id, term, category: $('#fCat').value, brief: $('#fBrief').value.trim() || '（待补一句话摘要）' };
+  if (aliases.length) o.aliases = aliases;
+  if (detail) o.detail = detail;
+  if (refs.length) o.refs = refs;
+  if (see.length) o.see = see;
+  if (Object.keys(ext).length) o.ext = ext;
+  // 手工缩进成可直接粘贴的片段（4 空格起步，TERMS 数组元素层级）
+  $('#genOut').value = '    ' + JSON.stringify(o, null, 2).replace(/\n/g, '\n    ') + ',';
+}
+function copyGen() {
+  $('#genOut').select();
+  navigator.clipboard?.writeText($('#genOut').value);
+  document.execCommand && document.execCommand('copy');
+}
+
+/* ============ 启动 ============ */
+function boot() {
+  const errs = validate(GLOSSARY);
+  const diag = $('#diag');
+  if (errs.length) { diag.style.display='block'; diag.textContent = '⚠ 词条数据问题（页内校验）：\n' + errs.join('\n'); }
+  $('#stats').textContent = `${GLOSSARY.TERMS.length} 词条 · ${GLOSSARY.CATEGORIES.length} 分类 · 根 ${LS.root}`;
+  fillCatSelect();
+  $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnAdd').addEventListener('click', () => openAdd(''));
+  /* 词条跳转统一接管：window.open 新开页；被壳浏览器拦截（如 in-app browser 不支持 _blank）时降级本页打开并提示 */
+  document.addEventListener('click', e => {
+    const a = e.target.closest('a.xref, a.term-item, a.see-link');
+    if (!a) return;
+    const href = a.getAttribute('href');
+    if (!href || !href.startsWith('#')) return;
+    e.preventDefault();
+    const w = window.open(location.pathname + location.search + href, '_blank');
+    if (!w) { location.hash = href.slice(1); hintNewTabBlocked(); }
+  });
+  $('#search').addEventListener('input', e => { state.q = e.target.value; state.cat = state.q ? null : state.cat;
+    if (state.q && location.hash) history.replaceState(null, '', location.pathname + location.search);  // 详情页搜索→回列表模式，否则无可见反馈
+    render(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === '/' && document.activeElement !== $('#search')) { e.preventDefault(); $('#search').focus(); }
+    if (e.key === 'Escape' && document.activeElement === $('#search')) { $('#search').value=''; state.q=''; render(); }
+  });
+  window.addEventListener('hashchange', render);
+  if (!window.GLOSSARY) {
+    $('#diag').style.display = 'block';
+    $('#diag').textContent = '✗ window.GLOSSARY 未加载：glossary-data.js 语法错误或路径不对（F12 控制台看具体行号）';
+    return;
+  }
+  render();
+}
+boot();
+</script>
+</body>
+</html>
