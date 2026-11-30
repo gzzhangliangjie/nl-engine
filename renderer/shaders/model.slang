@@ -885,8 +885,14 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 //   → clamp(0.667*3-2) = 0 ⇒ refractionAlphaG = **alphaG 原值**
                 //   （含 Specular AA 增量）→ lod ≈ log2(256·alphaG)·0.8 ≈ 5。
                 //   此前写死 lod0（锐利采样）→ 风挡取到 env 的暗区、偏绿缺暖色带。
-                const float3 envRefr = iblPrefilterDecoded(
-                    samplePrefilter(-v, iblChainLod(perceptualRoughness, aaBase.y)));
+                // 折射源 = 场景色副本 t10（薄壁同位置采样）——视觉上必须"透出内饰"，
+                //   否则风挡是一块死板（env 采样在视觉验收里被判为不透明，2026-11-30）。
+                //   官方坐标实读：refractionMatrix 等价 coords=(1−u,1−v) × RTT 上下翻转，
+                //   两者抵消 ⇒ 屏幕 UV；我方 t10 同为低端原点、无额外翻转。
+                const float4 clipT = mul(g_mvp, float4(worldPos, 1.0f));
+                const float2 ndcT = clipT.xy / clipT.w;
+                const float2 sUVT = float2(ndcT.x * 0.5f + 0.5f, 0.5f - ndcT.y * 0.5f);
+                const float3 envRefr = g_transmissionBg.SampleLevel(g_sampler, sUVT, 0.0f).rgb;
                 const float specRefScalar = max(specRefEff.r,
                                                 max(specRefEff.g, specRefEff.b));
                 finalRefr = envRefr * baseColor * (1.0f - specRefScalar) * tf;
