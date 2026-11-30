@@ -46,7 +46,7 @@
 
 - 上游：https://github.com/ninja-build/ninja ；许可 MIT（Apache-2.0 双许可组件详见上游 LICENSE）。
 - 零构建期新依赖：单 exe 无运行库新依赖、不联网拉取、不要求厂商 SDK；MSVC/NMake 环境变量体系（INCLUDE/LIB/PATH 显式写死）原样复用。
-- 版本取最新 stable release；下载后 sha256 记录在此（落码时补）。
+- **落码（2026-11-30）**：版本 **v1.12.1**（latest stable tag）；release asset `ninja-win.zip` sha256 `f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a`；解压后 `ninja.exe` sha256 `68865c3276d449d746cea5065fdec2baf755d7813e161ab04205b0907b2629b8`（`--version` 实测 `1.12.1`）。落点 `E:\UE_STUDY_2026\.build-tools\ninja-1.12.1\ninja.exe`（仓库外，同便携 cmake 管理惯例，不入库）。
 
 ## 6. 耗时对比表（EFF3.0 落码时补齐「后」列与全量项）
 

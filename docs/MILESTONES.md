@@ -4958,3 +4958,33 @@
 **挂账**：feat/gi-vol 整轨 merge+push 待拍板。
 
 **merge 回 master（2026-11-30，用户拍板「合并到主干」）**：`git merge --no-ff --no-commit feat/gi-vol` → 冲突 8 处全解（CMakeLists shader 注册 union / renderer.cpp kArtifacts union（env 14 条+froxel 8 条）/ viewer main.cpp 链外环拼接 / MILESTONES 台账 union / 4 张冲突 PNG 取 master 侧后回归实测裁定；scene.cpp/scene.hpp 自动合并零冲突）。**收口实测**：主仓双后端构建 rc=0/0（`NL_BUILD_MAINREPO=1`，防呆闸两次拦截零损失）；回归 9 卡——giv-m1/m2a/m2b、w3-m1、t3-traffic-city、s8.3、pbr-direct、weather-w2 八卡全绿 bytes；giv-m0 六 run FAIL **基线过期非回归**：feat/gi-vol 不含 M-IBL0（`efa1d84b` env IBL 改默认模型链，merge-base 先于 IBL0），froxe-off（缺省关=默认链零扰动）环境光区域差异实证 → 用 merge 后主仓 exe 重拍六基线（reshoot_cases.py）→ regression 6/6 bytes ALL GREEN；雾效阶梯语义对拍 on-vs-off maxDelta 201 / dense-vs-on 67 = 单调生效完好。修 cases.json `giv-m2b` 卡漏 `tag` 字段（regression.py exe_for KeyError）。push 待拍板。
+
+## IBL M-IBL0 — 环境光落地（主线 master，2026-11-27 落码，2026-11-30 补收口，tag `ibl-done`）
+
+**动作**：M-IBL0 落码（2026-11-27，`efa1d84b`）：HDR loader（RGBE→f32）+ env 资源链（equirect RGBA16F 2D 2048×1024 → `csIblPrefilter` GGX 重要性采样 mip 链 → `csIblBrdfLut` Karis 512²）+ 背景通道（`env_bg.slang` 全屏大三角 + invVP 射线）+ `shadePbr` 追加 IBL 项（diffuse irradiance × cDiff / specular prefilter×BRDF LUT×F）+ viewer `--env` 旗标。2026-11-28 实锤修复：`officialIbl_` 缺省/环境旋转被 `setTonemap(-1→1)` 启动覆盖 → 官方 1:1 分支从未运行（legacy 合成空转），修法 = 对齐拍图统一 `--tonemap none`；顺带修 LUT 占位 RG32F rowPitch（W×8→W×16）。**补收口轮（2026-11-30）**：C3 删 legacy 合成 62 行（official 1:1 为唯一路径；`setTonemap` 不再兼任 IBL 开关/环境旋转；`officialIbl_` 成员与 `setOfficialIbl` 退役）；C8 native `.env` 解码/解析失败改拒跑（deviceError → 非零退出，不再静默回退自烘）；G0 验收卡进回归（`ibl-done/toycar-align` + `toycar-gltf` 双后端 + `env-missing` 负向）；env/brdf 资产入库。
+
+**提交版本**：`efa1d84b`（M-IBL0 落码）+ 本轮收口提交 `8f249d16`；**annotated tag `ibl-done` @ 收口提交**（2026-11-30）。
+
+**完成情况**：双后端 BUILD OK + SELFTEST 19/19；`--only ibl-done` 6/6 bytes（align/gltf 双后端 + env-missing 负向 exit 1 + `env:`）；`--only pbr-direct` 10/10、`--only s8.3`、`--only giv-m0` 6/6 全 bytes 零漂（C3 删 legacy 不影响既有路径）；全量双后端 684+687 runs（3 条 script selftest 并行假失败，串行 `--jobs 1` 复验 m-sc0/m-sc1/m-sc2 全绿 10+10+8）；`server.py --check` 退出 0（kStage 保持 S8.3）。资产入库：`assets/env/{babylon_studio.hdr,.env,babylon_default.hdr,studio_01_2k.hdr}` + `assets/brdf/babylon_ms_brdf.f32`（`VENDOR.md`/`README.md` 溯源；>1.6MB 本地资产 `.gitignore` 锚定）。
+
+**踩坑**：①官方 1:1 分支从未运行（`setTonemap` 缺省覆盖）——「分支/探针在环」必须 A/B 证明；②legacy 合成三套并存 + 62 行逐字节保形，参数冗余成灾；③LUT 占位 rowPitch 错；④`assets/env` 长期未入库，G0 卡落地才补（VENDOR 边界）；⑤script selftest 在 `--jobs 4` 下 dotnet 并发假失败（串行复验全绿，先例 2026-11-30 回归清偿台账）。
+
+## IBL M-IBL2 — ToyCar Babylon 官方对齐（同 tag `ibl-done`）
+
+**动作**：Babylon 官方源码全量对齐（`5e0eecde` 四轮 + `01f6b610` 前窗泛绿 + `aef30012` 清理）：SH irradiance 烘培方向互逆修复（`scene.cpp` 96/96 六面验证）、clearcoat conservation 链（`colorSpecularEnvironmentReflectance × conservationFactor`、`ccNdotV`、删无依据 `ecCc`）、sheen albedo scaling（Fabric）、AO 作用域（glTF 只乘 diffuse / Babylon 只乘 finalIrradiance）、emissive `gammaSpace=false` 线性直用、透射 RTT 场景副本（t10 + `srgbToLinear` 解码）、native `.env` 直传（Babylon GPU 路径，先解码后过滤）、glTF loader `useAlbedoToTintRefraction=true` 恢复。**收口轮**：C3/C8 + G0 卡 + C10 文档（TOYCAR pipeline 主图配对行 + 参考缺省表 + §2b）。
+
+**提交版本**：`5e0eecde` / `83492191` / `df92a835` / `01f6b610` / `aef30012` + 本轮收口提交 `8f249d16`；tag `ibl-done`。
+
+**完成情况**：ToyCar 七区终色对拍（官方机位 + `--env-rot 180` + 三旗标）：fabric-left 1.10 / fabric-br 0.99、roof 0.91、hood 0.85、door 0.99、windshield 1.80、grille 0.87；`ibl-done` 双后端 bytes；全量绿。已知偏离（入 `UE-DIFFS.md` D-IBL-1）：windshield 透射合成链偏高（官方 RTT 规格/合成因子未解，归 G6/C4）、grille/hood 环境高频区残差、绒布大理石油纹残留。
+
+**踩坑**：①r41/r43/r45 手敲命令漏 `--shading pbr` → 三次不同 shader 出同一张崩图（假结论族）；②zflip 方向四口径全试（源码不翻 / `__root__` x 翻 / 只 z / 双翻）无一成立，最终保留 zflip（承载 RH↔D3D cube 采样手性），禁再动方向；③`transmissionBg_` 存 gamma（真因，塞常数 0.2 判 51/124 锁定）；④官方 dbg 套图竞态（v2 重截 + nonce 强刷 + 60 帧）；⑤LUT 256² 误按 512² 开方；⑥「参考缺省不显示环境背景」注释与源码相反（`renderEnvironmentMap=true`）。
+
+## CS M-CS0 — 色彩空间护栏工具层（同 tag `ibl-done`）
+
+**动作**：`modules/test-framework/check-colorspace.py`（CS1 手写曲线 / CS3 重复定义，CS2 待 M-CS1 入口对）+ `--strict`/`--json`/`--selftest`；`tools/check-colorspace.bat` 薄包装；`tools/colorspace_preview.py` 由真实 `--json` 输出生成证据图；cases.json `cs-lint` 工具卡三用例（usage/report/strict-negative）+ preview；`docs/COLORSPACE-TOOLS-GUIDE.md`；`docs/流程禁手台账.md` 登记「色彩域转换」族四案（升格候选措辞待拍板）。
+
+**提交版本**：本轮收口提交 `8f249d16`；tag `ibl-done`。
+
+**完成情况**：selftest PASS（clean CS1=0 / dirty CS1=2 CS3=2）；全仓存量 CS1=25 / CS3=3（11 文件）；工具卡双后端绿（expectExit 0/0/1）；证据图 1120×614 中文正常；零像素（未碰 shader/C++）。
+
+**踩坑**：①lint selftest 的「单行函数定义」被 `in_exact` 状态吞掉（CS3=0 假绿）→ 改为仅多行函数体进入状态；②证据图首次用 consola 字体中文全方块 → 改 msyh.ttc。
