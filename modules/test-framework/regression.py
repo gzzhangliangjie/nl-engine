@@ -317,7 +317,9 @@ def regression_case(version: dict, case: dict, backend: str, out_png: Path) -> d
         rec["detail"] = f"日志缺 {case['expectLog']!r}"
         rec["logTail"] = log[-1500:]
         return rec
-    if rec["deviceErrors"] not in (None, 0):
+    # deviceErrors 只在「预期成功」用例上构成失败；负向用例（expectExit != 0，
+    # 如 C8 环境图拒跑）的 deviceError 正是被测行为，由 expectExit/expectLog 判。
+    if expected == 0 and rec["deviceErrors"] not in (None, 0):
         rec["verdict"] = "FAIL"
         rec["detail"] = f"deviceErrors={rec['deviceErrors']}"
         rec["logTail"] = log[-1500:]

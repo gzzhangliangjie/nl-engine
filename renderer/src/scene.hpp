@@ -478,15 +478,11 @@ public:
     void setTonemap(int mode, float exposure) {
         toneMapMode_ = (mode >= 0 && mode <= 2) ? mode : 0;
         exposure_ = (exposure > 0.0f && exposure < 1e6f) ? exposure : 1.0f;
-        // 效果对齐：mode=0（--tonemap none）= 官方口径 → 同步开启 IBL 1:1 链路
-        // + 默认环境旋转 90°（官方 renderingParameters.environmentRotation 缺省值）。
-        // mode=1/2（ACES 旧行为）保持 legacy IBL 合成，历史截图基线逐字节保形。
-        officialIbl_ = (toneMapMode_ == 0) ? 1.0f : 0.0f;
-        envRotRad_   = (toneMapMode_ == 0) ? 1.5707963267948966f : 0.0f;
+        // C3（2026-11-30 拍板）：tonemap 不再兼任 IBL 合成 / 环境旋转开关——
+        // IBL 合成唯一走官方 1:1 链；环境旋转缺省 90°（成员初值），--env-rot 显式覆盖。
     }
-    // 效果对齐：显式覆盖 IBL 链路 / 环境旋转（供 --env-rot 等探针；不改 tonemap）。
+    // 效果对齐：显式覆盖环境旋转（--env-rot；不改 tonemap）。
     void setEnvRotation(float degrees) { envRotRad_ = degrees * 0.017453292519943295f; }
-    void setOfficialIbl(bool on) { officialIbl_ = on ? 1.0f : 0.0f; }
     // 效果对齐：环境背景显示开关（IBL 照常）。缺省 true 逐位兼容历史截图。
     void setEnvBackgroundVisible(bool visible) { envBgVisible_ = visible; }
 
@@ -1225,12 +1221,9 @@ private:
     float  envIntensity_ = 1.0f;
     int    toneMapMode_ = 0;     // 效果对齐 P0-1：0=NONE（官方默认 gamma），1=ACES_HILL（旧行为），2=NARKOWICZ
     float  exposure_    = 1.0f;  // 官方 u_Exposure 默认 1
-    // 2026-11-28 实锤修复：这两个缺省必须与 toneMapMode_=0（官方口径）一致——
-    // 此前 officialIbl_=0 / envRotRad_=0 且 setTonemap 无调用者 → 官方 1:1 IBL
-    // 分支从未运行、环境旋转恒 0，全部对齐工作一直在 legacy 路径上空转
-    //（diff 诊断 = legacy d1=(bc.r,irr.r,pre.r) 三通道拼色实锤）。
-    float  officialIbl_ = 1.0f;  // 效果对齐：>0.5 走官方 IBL 1:1 合成（随 mode=0 自动开）
-    float  envRotRad_   = 1.5707963267948966f;  // 官方 environmentRotation 缺省 90°
+    // C3（2026-11-30 拍板）：legacy IBL 合成分支已删除，officialIbl_ 开关一并退役。
+    // 环境旋转缺省 90°（官方 renderingParameters.environmentRotation），--env-rot 覆盖。
+    float  envRotRad_   = 1.5707963267948966f;
     bool   envBgVisible_ = true; // 效果对齐：--no-env-bg 关背景 pass，IBL 不受影响
     bool   envOn_     = false;   // --env 落地成功（背景 + shadePbr IBL 项总闸）
     bool   envReady_  = false;   // 纹理/compute 资源就位（ensure 完成）

@@ -52,24 +52,40 @@ cd tools/align-ref && python shot_all.py
 
 γ = 官方直出带 `DEBUGMODE_GAMMA`（pow 1/2.2）——我方 diag 直出**线性**；对拍时先同域换算（我方 ^2.2，或官方 ^2.2 归一到线性），否则读数差一个 gamma（见 §4 坑 A）。
 
+### 2b 参考缺省（`GltfSVApp.js.orig` 原文，2026-11-30 复核，C10 登记）
+
+| 项 | 参考缺省 | 出处 |
+|---|---|---|
+| `toneMap` | `LINEAR`（= 仅 exposure + gamma，**无 ACES**；对应我方 `--tonemap none`） | `:2625` + `tonemapping.glsl` 无 define |
+| `exposure` / `iblIntensity` | 1.0 / 1.0 | `:2613`、`:2619` |
+| `useIBL` / `usePunctual` | true / true（后者仅资产自带 KHR_lights_punctual） | `:2615-2617` |
+| `renderEnvironmentMap` / `blurEnvironmentMap` | **true / true**（显示模糊后的环境图） | `:2620-2623` |
+| `environmentRotation` | 90.0 | `:2636` |
+| `useDirectionalLightsWithDisabledIBL` | false（只在资产无灯 **且** IBL 关闭时才生成主光） | `:2637-2638` |
+| `clearColor` | `[58, 64, 74, 255]` | `:2611` |
+
 ## 3. 对拍配对表（官方 dbg ↔ 我方 --shading）
 
 > **2026-11-30 复核后的现行通道**：CLI 只有 0~10（`viewer/main.cpp:255-262`）；7/8/9 = diag1~diag3，10 = diag4（GGX atlas LOD 扫描）。其中 **8/9（d2/d3）已停用**：`shadePbr` 里无赋值，选中输出黑，仅保留号位。11~14 是历史临时探针，当前不存在。
 
 | 官方 dbg | 我方通道 | 现状 |
 |---|---|---|
-| dbg54 / dbg41 / dbg83 | `--shading 7`（diag1/d1） | d1=(baseColor.r, irr.r, pre.r)，仅 officialIbl 分支赋值 |
+| **dbg0（终色）** | **`--shading pbr`** | **唯一真实着色路径（C3 起 legacy 合成已删除）；主图必须与分量图同批拍** |
+| dbg54 / dbg41 / dbg83 | `--shading 7`（diag1/d1） | d1=(baseColor.r, irr.r, pre.r)，官方 IBL 合成块（唯一路径）赋值 |
 | — | `--shading 8` / `9` | **已停用**（d2/d3 无赋值，输出黑） |
 | — | `--shading 10`（diag4） | GGX atlas LOD 扫描（uv.x→lod 0..5） |
 
 > 历史配对（dbg54→d2、dbg41×dbg83→d3、dbg60×dbg73→d5 等）已随探针清理失效，不再保留。
 
-我方渲染命令（机位=ToyCar glTF 默认相机口径）：
+我方渲染命令（2026-11-30 定案口径：官方原机位 Camera001 + env-rot 180 + 三旗标）：
 ```
 viewer.exe --model ToyCar.glb --env assets/env/babylon_studio.hdr \
-  --shading <m> --cam-direct "-0.04332856,0.0235993266,0.0760967,0.106,-0.0515,-0.173,23.49" \
-  --size 960x540 --frames 6 --sun 0 --screenshot out.png
+  --shading pbr --no-env-bg --tonemap none --sun 0 --env-rot 180 \
+  --clear-color 0,0,0,1 \
+  --cam-direct "-0.0169006381,0.0253599286,0.0302319955,0.01712,-0.0266,-0.0202,51.57" \
+  --size 960x540 --frames 8 --no-hud --screenshot out.png
 ```
+**主图命令 = 缺省命令 + 显式对齐旗标**，不许手敲漏旗标（2026-11-29 r41/r43/r45 三次假结论即漏 `--shading pbr`）；跑完必须 grep 日志 `shading: pbr` 再读数。注册回归卡见 `cases.json` 的 `ibl-done` 版本卡（G0）。
 
 ToyCar 材质事实（glTF 原文，2026-11-29 解析）：漆面 metallic≈1+clearcoat 1.0（dbg61 R0=绿）；Fabric factor=(0.15)灰×红布贴图+KHR_texture_transform scale3+sheen；**Glass baseColorFactor=(0.3,0.8,0.3) 绿是官方语义**（不是误绑）；玻璃 roughness=0+transmission。
 
@@ -104,7 +120,7 @@ python make_compare_img.py <ours.png> [official.png] [tag]
 - 官方 dbg0 原图 1467×824，**必须 resize 到我方 960×540** 再画框，否则框位错位。
 - 区域框与比值来自 `compare.py` 的七个固定归一化区（`fabric-left / fabric-br / roof-paint / hood-flame / door-paint / windshield / grille-white`），区域均值走 `probe-normal.png` 车体掩码（亮度>0.35），避免双方不同背景污染。
 - 比值 = 我方区域均值亮度 / 官方区域均值亮度。**>1 偏亮、<1 偏暗**；框色：偏离>15% 红、7~15% 绿、<7% 蓝。
-- **只认终色**。分量探针只用于定位（d1 仅 officialIbl 分支赋值；d2/d3 已停用），且 `--shading` 与 diagMode 有偏移，探针值不得单独当裁决依据。
+- **只认终色**。分量探针只用于定位（d1 在官方 IBL 合成块赋值；d2/d3 已停用），且 `--shading` 与 diagMode 有偏移，探针值不得单独当裁决依据。
 - 每轮落码→构建→渲染→`python compare.py` 报数→`make_compare_img.py` 出图→两张图一起 present，缺一不算完成。
 
 **2026-11-30 终态（覆盖 r26/r29 旧基线）**：折射源 = **场景色副本 t10 薄壁同位置采样**（env cube 版因视觉不透明被用户否决，`fc5abfef` 已回滚）；副本内容为 gamma 值，shader 采样后 `srgbToLinear` 解码（`01f6b610`）。四窗比值 0.92~1.06，全图 |diff| 3.61；旧七区数字（风挡 0.85 等）与「改 env cube」结论作废，勿再引用。

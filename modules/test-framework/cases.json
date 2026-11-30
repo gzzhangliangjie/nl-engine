@@ -18288,6 +18288,172 @@
      "script": "example/giv-m2b/run.bat verify"
     }
    ]
+  },
+  {
+   "id": "ibl-done",
+   "tag": "ibl-done",
+   "label": "M-IBL 收口",
+   "name": "IBL 链收口验收：官方 1:1 合成唯一路径（C3）+ 显式 .env 失败拒跑（C8）+ 验收进回归（G0）",
+   "date": "2026-11-30",
+   "summary": "M-IBL0（环境光落地：HDR/Prefilter/BRDF LUT 三纹理 + 背景通道 + shadePbr IBL 项）与 M-IBL2（ToyCar Babylon 官方源码全量对齐：SH 烘培互逆、clearcoat conservation、sheen albedo scaling、透射 RTT 场景副本、AO 作用域、emissive 线性直用）的补收口轮。本卡同时落 PARAM-DEBT 的 C3/C8：C3 删 legacy IBL 合成 62 行——IM 合成唯一走官方 1:1 链，tonemap 不再兼任合成/环境旋转开关；C8 native .env 解码/解析失败由静默回退自烘改为拒跑（deviceError → 非零退出）。资产侧入库 babylon_studio.hdr/.env + studio_01_2k.hdr + Babylon MSBRDF LUT（来源/许可见 assets/env/VENDOR.md、assets/brdf/README.md）。已知偏离：windshield 透射合成链仍偏高（Bistro/官方 RTT 规格差异，归 G6/C4），grille/hood 环境高频区残差——均记录在 UE-DIFFS D-IBL-1，不在本卡断言。",
+   "acceptance": [
+    "双后端 `--only ibl-done` bytes 全绿（toycar-align / toycar-gltf 两条基线）",
+    "两条 IBL 用例日志均含 `shading: pbr`，deviceErrors=0（探针路径在环证明）",
+    "负向用例 env-missing：--env 指向不存在文件 → 退出码 1 且日志含 `env:`",
+    "C3：`grep -c legacy 合成分支` 于 model.slang 为零；pbr-direct / s8.3 / giv-m0 抽卡 bytes 零漂",
+    "`server.py --check` 退出 0（kStage 不 bump，旧阶段无回归）"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "toycar-align",
+     "name": "ToyCar + babylon_studio（Babylon 家族 native .env）官方机位终色",
+     "kind": "image",
+     "note": "M-IBL2 定案口径：官方原机位 Camera001（fov 51.57）+ --env-rot 180 + 黑底 + 三旗标（--shading pbr / --tonemap none / --sun 0）。Babylon 家族走 native .env 直传（同名 .env 存在）+ 官方 1:1 合成（C3 后唯一路径）。基线由本机双后端生成，bytes 档验收。",
+     "baselines": {
+      "dx12": "example/ibl-done/toycar-align-dx12.png",
+      "vulkan": "example/ibl-done/toycar-align-vulkan.png"
+     },
+     "args": [
+      "--model",
+      "ToyCar.glb",
+      "--env",
+      "{root}/assets/env/babylon_studio.hdr",
+      "--shading",
+      "pbr",
+      "--no-env-bg",
+      "--tonemap",
+      "none",
+      "--sun",
+      "0",
+      "--env-rot",
+      "180",
+      "--clear-color",
+      "0,0,0,1",
+      "--cam-direct",
+      "-0.0169006381,0.0253599286,0.0302319955,0.01712,-0.0266,-0.0202,51.57",
+      "--size",
+      "960x540",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectLog": "shading: pbr"
+    },
+    {
+     "id": "toycar-gltf",
+     "name": "ToyCar + studio_01_2k（glTF 家族自烘链）缺省取景终色",
+     "kind": "image",
+     "note": "glTF 家族（无同名 .env → CPU 自烘 prefilter/LUT）+ 官方 1:1 合成。取景用 --cam-official（官方 fitViewToScene 同口径），验证非 Babylon 资产链路。",
+     "baselines": {
+      "dx12": "example/ibl-done/toycar-gltf-dx12.png",
+      "vulkan": "example/ibl-done/toycar-gltf-vulkan.png"
+     },
+     "args": [
+      "--model",
+      "ToyCar.glb",
+      "--env",
+      "{root}/assets/env/studio_01_2k.hdr",
+      "--shading",
+      "pbr",
+      "--no-env-bg",
+      "--tonemap",
+      "none",
+      "--sun",
+      "0",
+      "--cam-official",
+      "--size",
+      "960x540",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectLog": "shading: pbr"
+    },
+    {
+     "id": "env-missing",
+     "name": "负向：--env 指向不存在文件必须拒跑（C8）",
+     "kind": "selftest",
+     "note": "显式资源加载失败不得静默降级出图：退出码 1 + 日志含 env: 前缀。",
+     "args": [
+      "--model",
+      "ToyCar.glb",
+      "--env",
+      "{root}/assets/env/does_not_exist.hdr",
+      "--shading",
+      "pbr",
+      "--frames",
+      "2",
+      "--no-hud"
+     ],
+     "expectExit": 1,
+     "expectLog": "env:"
+    }
+   ]
+  },
+  {
+   "id": "cs-lint",
+   "tag": "cs-lint",
+   "label": "M-CS0 色彩护栏",
+   "name": "色彩空间 lint：报告模式全仓扫描 + strict 负向拦截（M-CS0 工具层）",
+   "date": "2026-11-30",
+   "summary": "COLORSPACE-PLAN M-CS0 工具层：`modules/test-framework/check-colorspace.py` 机械盘点 shader 侧手写曲线（CS1：pow 2.2 / *2.2f / 0.4545 / 12.92 / 0.04045）与同名转换函数重复定义（CS3）；CS2（绕过 sceneColorLoad/Store）待 M-CS1 入口对落地后启用，当前显式 SKIPPED。默认报告模式退出 0，--strict 有违规退出 1（M-CS1 切回归 preflight / pre-commit 强制）。证据图由 --json 真实输出生成（tools/colorspace_preview.py），存量 CS1=25 / CS3=3（3 份 srgbToLinear）。本卡不碰 shader / C++，零像素。",
+   "acceptance": [
+    "usage / report / strict-negative 三条工具用例双后端全绿（expectExit 0/0/1）",
+    "`--selftest` 内置干净+违规样例通过（CS1 0 / CS1>=2、CS3=2）",
+    "`--json` 输出含 counts 且 files_scanned=40（shader 侧 40 文件）",
+    "负向 fixture `modules/test-framework/fixtures/colorspace-bad` 被 strict 拦住",
+    "证据图 example/cs-lint/colorspace-lint.png 由真实输出生成（非手绘）"
+   ],
+   "exe": {
+    "dx12": "tools/check-colorspace.bat",
+    "vulkan": "tools/check-colorspace.bat"
+   },
+   "cases": [
+    {
+     "id": "usage",
+     "name": "usage：--help",
+     "kind": "tool",
+     "note": "argparse usage 文本，退出 0。",
+     "args": [
+      "--help"
+     ],
+     "expectExit": 0,
+     "expectLog": "usage:"
+    },
+    {
+     "id": "report",
+     "name": "报告模式：全仓扫描 JSON 输出（CS1/CS3 存量）",
+     "kind": "tool",
+     "note": "报告模式退出 0（不拦）；JSON 含 counts 字段。",
+     "args": [
+      "--json"
+     ],
+     "expectExit": 0,
+     "expectLog": "\"counts\"",
+     "preview": "example/cs-lint/colorspace-lint.png"
+    },
+    {
+     "id": "strict-negative",
+     "name": "负向：违规 fixture 必须被 --strict 拦住",
+     "kind": "tool",
+     "note": "fixture 含两份 srgbToLinear 定义 + 手写 1/2.2 + 常数三连；strict 退出 1。",
+     "args": [
+      "--root",
+      "{root}/modules/test-framework/fixtures/colorspace-bad",
+      "--strict"
+     ],
+     "expectExit": 1,
+     "expectLog": "CS1 hits"
+    }
+   ]
   }
  ]
 }

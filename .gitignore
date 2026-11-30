@@ -116,3 +116,8 @@ bg-*.log
 /assets/models/BistroInterior.glb
 # glTF-Sample-Assets 下载缓存（实际模型在 assets/models/）
 /assets/thirdparty/gltf-sample-assets/Models/*/glTF-Binary/
+
+# 大体积 IBL 参考环境（本地保留、不入库；来源/许可见 assets/env/VENDOR.md）
+/assets/env/wide_street_01_4k.hdr
+/assets/env/studio_softbox.hdr
+/assets/env/cannon_exterior.hdr

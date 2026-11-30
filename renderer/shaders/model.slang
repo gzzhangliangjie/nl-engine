@@ -560,7 +560,7 @@ float3 rotateEnvDir(float3 d, float ang)
 
 float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f)
 {    float3 n = normalize(normal);
-    // DIAG 通道：d1 仅在 officialIbl 分支赋值；d2/d3 自 2026-11-30 起停用
+    // DIAG 通道：d1 在官方 IBL 合成块赋值；d2/d3 自 2026-11-30 起停用
     // （无赋值，选中输出黑，保留号位避免破坏既有 --shading 数值）。
     //   d1 = (baseColor.r, irr.r, pre.r)
     float3 d1 = float3(0.0f, 0.0f, 0.0f);
@@ -717,12 +717,11 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     if (g_envP.x > 0.5f)
     {
         const float nv5 = schlickPow5(NdotV);
-        const bool officialIbl = (g_tonemapP.z > 0.5f);
         const float envAng = g_tonemapP.w;
         const float ao = g_occlusionTex.Sample(g_sampler, uv).r;
         const float aoStrength = g_emissiveP.a;
 
-        if (officialIbl)
+        // C3（2026-11-30 拍板）：IM 合成唯一走官方 1:1 链，不再由 tonemap 模式分叉。
         {
             // ============ 官方 glTF-Sample-Renderer IBL 1:1（mode=0 自动开）============
             // 权威 = ref_pbr_official.frag:150/292 + ref_matinfo_official.glsl:229-230
@@ -1007,68 +1006,6 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 color = color * (1.0f - ccFactorEff * ccFres) + fCc;
             }
             ambient = color * saturate(g_envP.y);
-        }
-        else
-        {
-        // ============ legacy 合成（逐字节保留，默认 ACES 路径不受影响）============
-        const float3 r = reflect(-v, n);
-        const float mipF = perceptualRoughness * 4.0f;
-        const float2 ab = g_iblLut.SampleLevel(g_sampler,
-                            float2(NdotV, perceptualRoughness), 0.0f).rg;
-        const float3 pre = g_iblPrefilter.SampleLevel(g_sampler,
-                            dirToCubeAtlasUv(r), mipF).rgb;
-        const float Ems = 1.0f - (ab.x + ab.y);
-
-        const float3 FavgM = baseColor + (1.0f - baseColor) / 21.0f;
-        const float3 FssEssM = (baseColor + (max(1.0f - perceptualRoughness, baseColor) - baseColor) * nv5) * ab.x + ab.y;
-        const float3 fresM = FssEssM + Ems * FssEssM * FavgM / (1.0f - FavgM * Ems);
-
-        const float3 FavgD = float3(0.04f + 0.96f / 21.0f, 0.04f + 0.96f / 21.0f, 0.04f + 0.96f / 21.0f);
-        const float3 FssEssD = (float3(0.04f, 0.04f, 0.04f) + (max(1.0f - perceptualRoughness, 0.04f) - 0.04f) * nv5) * ab.x + ab.y;
-        const float3 fresD = FssEssD + Ems * FssEssD * FavgD / (1.0f - FavgD * Ems);
-
-        const float4 irr4 = g_iblIrradiance.SampleLevel(g_sampler,
-                            dirToCubeAtlasUv(n), 0.0f);
-        const float3 irr = irr4.rgb;
-        float3 fDiffuse = irr * baseColor;
-        if (g_mrF.w > 0.001f) {
-            const float4 clipT = mul(g_mvp, float4(worldPos, 1.0f));
-            const float2 ndcT = clipT.xy / clipT.w;
-            const float2 sUV = float2(ndcT.x * 0.5f + 0.5f, 0.5f - ndcT.y * 0.5f);
-            const float3 bg = g_transmissionBg.SampleLevel(g_sampler, sUV, 0.0f).rgb;
-            fDiffuse = bg * baseColor * saturate(g_mrF.w);
-        }
-        const float3 fMetal = fresM * pre;
-        float3 color = lerp(lerp(fDiffuse, pre, fresD), fMetal, metallic);
-
-        if (g_ccP.x > 0.0f) {
-            const float ccR = clamp(g_ccP.y, 0.0f, 1.0f);
-            const float3 rC = reflect(-v, ccN);
-            const float3 preC = g_iblPrefilter.SampleLevel(g_sampler,
-                                dirToCubeAtlasUv(rC), ccR * 4.0f).rgb;
-            const float ccNdotVg = saturate(dot(ccN, v));
-            const float ccFresI = 0.04f + 0.96f * schlickPow5(ccNdotVg);
-            const float ccMaskI = (g_envP.w > 0.5f)
-                ? g_ccMask.Sample(g_sampler, uv).r : 1.0f;
-            const float ccW = g_ccP.x * ccMaskI * ccFresI;
-            color = lerp(color, preC, ccW);
-        }
-        if (g_sheenP.x + g_sheenP.y + g_sheenP.z > 0.0f) {
-            const float3 sheenColor = g_sheenP.rgb;
-            const float sheenRough = clamp(g_sheenP.w, 0.0f, 1.0f);
-            const float srLod = sheenRough * 5.0f;  // legacy 基线逐字节保形；official 分支用 ×4
-            const float3 sheenEnv = g_charlieAtlas.SampleLevel(g_sampler,
-                dirToCubeAtlasUv(reflect(-v, n)), srLod).rgb;
-            const float charlieBrdf = g_iblLut.SampleLevel(g_sampler,
-                float2(NdotV, sheenRough), 0.0f).b;
-            const float3 fSheen = sheenEnv * sheenColor * charlieBrdf;
-            const float maxSheen = max(g_sheenP.x, max(g_sheenP.y, g_sheenP.z));
-            const float sheenScale = 1.0f - maxSheen * (0.5f + 0.5f * schlickPow5(NdotV));
-            color = fSheen + color * sheenScale;
-        }
-        color = lerp(color, color * ao, aoStrength);
-        ambient = color * saturate(g_envP.y);
-        d1 = float3(baseColor.r, irr.r, pre.r);
         }
     }
     // 效果对齐 P0-4：emissive = emissiveFactor × emissiveTexture.rgb，官方

@@ -422,9 +422,8 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
     envIblBabylon_ = hdr.iblBabylon;
     envIblLodGenScale_ = hdr.iblLodGenScale;
     envIblMipCount_ = hdr.iblMipCount;
-    // Babylon 家族 = 官方 IBL 1:1 合成 + 独立曝光/tonemap（Babylon 默认 ACES）。
-    // glTF 家族保持 officialIbl_=(toneMapMode==0) 耦合不变（既有用例逐字节保形）。
-    if (envIblBabylon_) officialIbl_ = 1.0f;
+    // C3（2026-11-30 拍板）：Babylon / glTF 两家族统一走官方 IBL 1:1 合成，
+    // 不再有 legacy 分支，也不再由 tonemap 模式切换合成路径。
 
     // ---- 1b. Babylon 家族原生 .env 直传（2026-11-29「抄整条数据链路」拍板）----
     //   Babylon 运行时根本不重烘 env：直接采样 .env 文件自带的 9 级预过滤
@@ -607,12 +606,17 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
                         nl::core::log::infoCh("scene", "native .env loaded: ", envNativePath,
                                               " mips=", mips, " lodGen=", lodGen);
                     } else {
-                        nl::core::log::infoCh("scene", "native .env decode failed (blocks=",
-                                              blocks.size(), " decoded=", decoded, ") -> fallback bake");
+                        // C8（PARAM-DEBT D5 拍板）：显式 .env 解码失败不再静默回退自烘链——
+                        // 回退会出一张"看起来合理"的图掩盖坏资产，直接拒跑（deviceError → 非零退出）。
+                        outError = std::string("env: native .env decode failed (blocks=") +
+                                   std::to_string(blocks.size()) + " decoded=" +
+                                   std::to_string(decoded) + ")";
+                        return false;
                     }
                 } else {
-                    nl::core::log::infoCh("scene", "native .env header parse failed (blocks=",
-                                          blocks.size(), " ok=", ok ? 1 : 0, ") -> fallback bake");
+                    outError = std::string("env: native .env header parse failed (blocks=") +
+                               std::to_string(blocks.size()) + ")";
+                    return false;
                 }
             }
         }
@@ -16567,11 +16571,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // P0-1：tonemap 模式 + exposure（默认 0=NONE 仅 gamma，官方口径）。
         lc.tonemapP[0] = static_cast<float>(toneMapMode_);
         lc.tonemapP[1] = exposure_;
-        lc.tonemapP[2] = envIblBabylon_ ? 1.0f : officialIbl_;  // 效果对齐：官方 IBL 1:1 合成开关。
-                                 // Babylon 家族恒开（pbrBlockSheen/reflection 口径，与 tonemap 独立——
-                                 // Babylon 默认 ACES + 同一条 IBL 合成）；glTF 家族保持
-                                 // officialIbl_=(toneMapMode==0) 既有语义（setTonemap 后写，
-                                 // initEnvironment 内赋值会被覆写，必须在此 per-draw 决出）。
+        lc.tonemapP[2] = 1.0f;  // C3：槽位保留（CB 布局不变），shader 起不再读取。
         lc.tonemapP[3] = envRotRad_;    // 效果对齐：环境旋转弧度（官方 90°）
         // IBL 链参数化（2026-11-29）：家族/lodGenScale/最大 lod 跟 env 资产走。
         // w 槽保留（未消费）。

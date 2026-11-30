@@ -132,7 +132,7 @@
 **落地顺序建议**：G0 最先（验收没有回归 = 后面所有改动都裸奔）；零像素组 G9 / G1 / G4 / G8 次之；G3 已于 2026-11-30 入库（`tools/align-ref/`，资产走 `prepare_assets.py`）；G6 / G10 随结构项（M-CS3 / C4）做，不单独立项。
 
 > 与既有计划的关系：G1/G2/G8 与 `docs/COLORSPACE-PLAN.md` M-CS0~1 的工具体同源（可同批）；G6 是 M-CS3 线性化时顺带解决的消费者之一；G10 属于 C4「IBL 合成合一」，不为它单开模式。
-> 文档入库状态（2026-11-30 复核）：`docs/COLORSPACE-PLAN.md`、`docs/PARAM-DEBT-SURVEY.md`、`docs/FEATURE-TOGGLES-PLAN*.md` 均未被 git 跟踪（`git ls-files` 查无），只存在于本机工作树；固化前应先入库，否则清理/换机即丢。
+> 文档入库状态（2026-11-30 收口轮复核）：`docs/COLORSPACE-PLAN.md`、`docs/PARAM-DEBT-SURVEY.md`、`docs/FEATURE-TOGGLES-PLAN*.md` 已于 `b75aa5a5` 入库（`git ls-files` 命中）；本条旧注记作废。
 
 ---
 
