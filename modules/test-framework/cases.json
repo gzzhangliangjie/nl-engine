@@ -12403,6 +12403,7 @@
    "label": "NL M-NL2",
    "name": "夜景串联 demo（--weather night 夜域四态：全黑对照/夜+自发光/夜+bloom/夜+全开，tag nl-done 收官）",
    "tag": "nl-done",
+   "exe": {"dx12": "build/DX12/viewer.exe", "vulkan": "build/VULKAN/viewer.exe"},
    "date": "2026-11-14",
    "summary": "M-NL2 夜景串联验收（拍板 A：scene 模式天气链零消费为既有口径 Q14-4，白天基线改夜域四态 + 昼夜证据引用 weather-w1 既有卡）。场景 = 红绿灯柱组（StreetLampPosts）+ 街道（StreetRoads）+ 自发光资产 NightOrb/NightCar（glTF emissiveFactor 材质注入，Q-NL4 口径：自发光只进最终着色）+ 暖冷双色点光。四态递进：nd-dark（无灯无自发光全黑对照）→ nd-night（+自发光+点光）→ nd-bloom（+--bloom threshold 0.4 weight 0.9，灯球辉光肉眼可见）→ nd-full（+--godrays，径向光束+灯珠辉光）。踩坑：--dist 12 时大 bbox 场景光源投影 NDC 出界（ny=2.38~9241）→ godrays 静默跳过（godLightVisible_=false 设计行为），demo 机位 dist 10 + 光源降柱中段 y=4.0 进界（ndc y=0.955）；诊断日志首帧一次落 scene.cpp。后续项轮：NightLampPosts.glb（图集三灯珠圆区 emissive 贴图注入：red(3044,1927)/yellow(3044,1977)/green(3044,2026) r=23，emissiveFactor(1,1,1)+emissiveTexture，灯珠自发光进 bloom 亮部面）；night/bloom/full 三态 lamp 用新柱、nd-dark 保持原版 StreetLampPosts 维持全黑对照；glb 重组关键坑：追加 bufferView 后必须同步 buffers[0].byteLength，否则 tinygltf 判 image 数据越界 STB 报 Unknown image format。",
    "acceptance": [
@@ -16995,6 +16996,7 @@
    "label": "M-MS0",
    "name": "mesh shader 硬件光栅分支（M-MS0）",
    "tag": "ms-m0",
+   "exe": {"dx12": "build/DX12/viewer.exe", "vulkan": "build/VULKAN/viewer.exe"},
    "date": "2026-11-26",
    "summary": "M-MS0（渲染轨 P1 三项之首）：visbuf 光栅段加 mesh shader 硬件分支（--mesh-raster，缺省关）。NVRHI MeshletPipeline（DX12 DispatchMesh / VK VK_EXT_mesh_shader）+ Slang mesh stage（DXIL lib_6_6 + SetMeshOutputCounts / SPIR-V SPV_EXT_mesh_shader）；新 visbuf_ms.slang 双入口——msVisRaster 每 group=1 簇每 thread=1 三角，组内 groupshared InterlockedMax 求最大簇内局部顶点号做顶点去重输出（DX12 mesh 输出上限 256，kMeshletMaxVertices=64 保证声明合法），psVisRasterMs 与 psVisRaster 逐字同式。对拍口径：同一 u64 vis buffer 打包（visbuf_common.slangh 唯一权威）+ 同一 atomicMin + 同一场景相机 → 硬件/软件 PNG 逐字节一致（DX12 实测 SHA256 相同、cluster/triangle 两档两机位全 MATCH）。kStage 保持 S8.3、默认旗标关 = 软件路径逐字节保形。",
    "cases": [
