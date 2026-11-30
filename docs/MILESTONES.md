@@ -5014,7 +5014,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：FEATURE-TOGGLES-PLAN（2026-11-28 拍板 Q1~Q4 全清）第一步落码：① viewer 侧 `registerRenderCvars()` 注册 **14 个 `r.*` Bool CVar**（bloom/godrays/ssr/gtao/froxel/cityGi/filterTemporal/filterSpatial/filterReject/vsm/hiz(缺省 true)/mirror/pip/particles；缺省值 = FrameParams 现缺省；幂等闸可无窗复用）；② `applyRenderCvars(fp)` 每帧同步胶水——**M-E7 light.* dirty 语义照抄**：全部未 set 不覆写（缺省态 bytes 逐位零回归），任一被 `cvar.set` 才写对应字段；FrameParams 仍是唯一权威消费面（Scene 零改动）；③ 挂点：runNormal（applyLightCvars 后）+ runScene（**fp 填充块末尾**——首版挂 applyLightCvars 处被块内更晚的 `fp.bloomEnable=o.bloomEnable` 覆写，ON==OFF 对拍实锤后移位，此坑入踩坑④）；④ selftest 扩 10 条断言（注册幂等 / 未 set 零覆写 / set 后覆写 / hiz 关 / froxel 密度下限 / 还原即回退），计数锚 19→29（cases.json 13 处同步）；⑤ CLI 零新增分支（C1061 红线），`--console-exec "r.bloom 1"` 同一条 exec 路。
 
-**提交版本**：本轮 FT0 提交 `<FT0_COMMIT>` + 计数锚回填 `<FT0_COMMIT>`；**annotated tag `ft-m0` @ `<FT0_COMMIT>`**（2026-11-30）。
+**提交版本**：`07ea116f`（落码 + 卡 + run.bat + 台账 + PLAN 状态一次收口）；**annotated tag `ft-m0` @ `07ea116f`**（2026-11-30）。
 
 **完成情况**：双后端 BUILD OK + selftest **29/29**（含 FT0 十条断言）；缺省态零漂 = night-demo **10/10** bytes（--bloom CLI 路径零扰动）+ pbr-direct 10/10；`example/ft-m0/run.bat verify` **6/6 bytes**（selftest ×2 + bloom-on/off ×4 双后端）+ **ON/OFF md5 differ 断言双后端 PASS**（on=d30ac64a≠off=067e9fa0 / on=f5dbf6df≠off=7e95e9a0）；目检 ON 图车灯暖色光晕 vs OFF 图锐利光源；全量总闸双后端（见本节收口实测）；`server.py --check` 退出 0（kStage 保持 S8.3，穿插项惯例）。
 
