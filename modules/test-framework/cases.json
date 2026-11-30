@@ -19498,6 +19498,278 @@
      ]
     }
    ]
+  },
+  {
+   "id": "ft-m2",
+   "tag": "ft-m2",
+   "label": "M-FT2 无开关特性补齐",
+   "name": "r.ibl + r.water + r.all 群控 + cityGi 集中裁决（FEATURE-TOGGLES-PLAN M-FT2，Q4/Q5 拍板）",
+   "date": "2026-12-01",
+   "summary": "① r.ibl（Q4=A）：FrameParams 新增 iblEnable（缺省 true 零漂）→ envP.x = envOn_ && iblEnable → shadePbr env 分支不进 = 环境光退缺省常数（shader 闸 g_envP.x 既有口径，model.slang 零改动）；开侧受限（--env 启动期装载）。② r.water（Q5=A）：只加正开关 OFF 侧 = Renderer::setWaterEnable passthrough（setEnvBackgroundVisible 同款三级转发）整链退缺省；ON 侧需 --water 启动建 pulling 管线；waterNo* 三旗标原样保留为验收 A/B 旗标。③ r.all 群控命令（allEntries 遍历 r.* 前缀逐 cvar setFromString，即时生效）。④ cityGi 消费点收拢 shouldCityGi 集中裁决（UE ShouldRenderXXX 同款纯函数）。⑤ weather/skyBg/toon 接线经 2026-12-01 拍板暂缓（toon 是 shading 枚举族，跨管线语义需单独拍板）。",
+   "acceptance": [
+    "ibl: OFF != base 双后端（环境光退化可见对照）",
+    "water: OFF md5 == 同参无 --water 基线 且 != base，双后端",
+    "rall: exit 0 且与 base 不同（群控生效冒烟）",
+    "缺省态零漂：--only ft-m1 58/58 复跑绿 + 全量总闸",
+    "regression --only ft-m2 全绿 + server --check 退出 0"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "selftest",
+     "name": "selftest：M-FT2 无新增断言，沿用 29/29 计数锚",
+     "kind": "tool",
+     "note": "M-FT2 落码在 renderer/viewer 胶水侧，selftest 断言集不变。",
+     "args": [
+      "--selftest"
+     ],
+     "expectExit": 0,
+     "expectLog": "SELFTEST PASS (29/29)"
+    },
+    {
+     "id": "ibl-on",
+     "name": "r.ibl 缺省 ON 基线（ToyCar --env studio_01_2k）",
+     "kind": "image",
+     "note": "无 cvar；IBL 恒接 = 现状基线（g_envP.x=1）。",
+     "baselines": {
+      "dx12": "example/ft-m2/ibl-base-dx12.png",
+      "vulkan": "example/ft-m2/ibl-base-vulkan.png"
+     },
+     "args": [
+      "--model",
+      "ToyCar.glb",
+      "--env",
+      "{root}/assets/env/studio_01_2k.hdr",
+      "--shading",
+      "pbr",
+      "--no-env-bg",
+      "--tonemap",
+      "none",
+      "--sun",
+      "0",
+      "--cam-official",
+      "--size",
+      "960x540",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--screenshot",
+      "{out}"
+     ]
+    },
+    {
+     "id": "ibl-off",
+     "name": "r.ibl OFF（环境光退缺省常数）",
+     "kind": "image",
+     "note": "--console-exec \"r.ibl 0\" → fp.iblEnable=0 → envP.x=0 → shadePbr env 分支不进（Q4=A 口径）；渲染期断言 OFF != base。",
+     "baselines": {
+      "dx12": "example/ft-m2/ibl-off-dx12.png",
+      "vulkan": "example/ft-m2/ibl-off-vulkan.png"
+     },
+     "args": [
+      "--model",
+      "ToyCar.glb",
+      "--env",
+      "{root}/assets/env/studio_01_2k.hdr",
+      "--shading",
+      "pbr",
+      "--no-env-bg",
+      "--tonemap",
+      "none",
+      "--sun",
+      "0",
+      "--cam-official",
+      "--size",
+      "960x540",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--console-exec",
+      "r.ibl 0",
+      "--screenshot",
+      "{out}"
+     ]
+    },
+    {
+     "id": "water-on",
+     "name": "r.water 缺省 ON 基线（pulling --water Suzanne）",
+     "kind": "image",
+     "note": "无 cvar；水体全链 = 现状基线。",
+     "baselines": {
+      "dx12": "example/ft-m2/water-base-dx12.png",
+      "vulkan": "example/ft-m2/water-base-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "pulling",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--shading",
+      "5",
+      "--ssr",
+      "--water",
+      "--frames",
+      "4",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--screenshot",
+      "{out}"
+     ]
+    },
+    {
+     "id": "water-off",
+     "name": "r.water OFF（setWaterEnable(false) 整链退缺省）",
+     "kind": "image",
+     "note": "--console-exec \"r.water 0\" → Scene::setWaterEnable(false)；渲染期断言 OFF md5 == 同参无 --water 基线（关 = 等价从未有水体）。",
+     "baselines": {
+      "dx12": "example/ft-m2/water-off-dx12.png",
+      "vulkan": "example/ft-m2/water-off-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "pulling",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--shading",
+      "5",
+      "--ssr",
+      "--water",
+      "--frames",
+      "4",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--console-exec",
+      "r.water 0",
+      "--screenshot",
+      "{out}"
+     ]
+    },
+    {
+     "id": "water-nowater",
+     "name": "CLI 无 --water 同参对照（等价基准）",
+     "kind": "image",
+     "note": "同参去掉 --water；与 water-off 逐字节相同 = 关侧语义证明。",
+     "baselines": {
+      "dx12": "example/ft-m2/water-nowater-dx12.png",
+      "vulkan": "example/ft-m2/water-nowater-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "pulling",
+      "--model",
+      "Suzanne-materials.nmesh",
+      "--shading",
+      "5",
+      "--ssr",
+      "--frames",
+      "4",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--screenshot",
+      "{out}"
+     ]
+    },
+    {
+     "id": "rall-on",
+     "name": "r.all 群控基线（night-demo）",
+     "kind": "image",
+     "note": "无 cvar。",
+     "baselines": {
+      "dx12": "example/ft-m2/rall-base-dx12.png",
+      "vulkan": "example/ft-m2/rall-base-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "scene",
+      "--scene",
+      "{root}/example/night-demo/night-demo.scene",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "40",
+      "--pitch",
+      "11",
+      "--dist",
+      "10",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "580",
+      "--bloom",
+      "--screenshot",
+      "{out}"
+     ]
+    },
+    {
+     "id": "rall-off",
+     "name": "r.all 0 群控冒烟（全关含 hiz）",
+     "kind": "image",
+     "note": "--console-exec \"r.all 0\" → 全部 r.* Bool cvar 置 0（渲染期断言与 base 不同 + exit 0）；r.all 命令逐 cvar 显式 set → userSet 置位走既有胶水。",
+     "baselines": {
+      "dx12": "example/ft-m2/rall-off-dx12.png",
+      "vulkan": "example/ft-m2/rall-off-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "scene",
+      "--scene",
+      "{root}/example/night-demo/night-demo.scene",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "40",
+      "--pitch",
+      "11",
+      "--dist",
+      "10",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "580",
+      "--bloom",
+      "--console-exec",
+      "r.all 0",
+      "--screenshot",
+      "{out}"
+     ]
+    }
+   ]
   }
  ]
 }

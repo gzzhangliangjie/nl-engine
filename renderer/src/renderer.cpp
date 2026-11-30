@@ -500,6 +500,7 @@ bool Renderer::valid() const { return impl_ && impl_->backend != nullptr; }
 void Renderer::dumpEnvDebug() { if (impl_ && impl_->backend) impl_->backend->dumpEnvDebug(); }
 void Renderer::setTonemap(int mode, float exposure) { if (impl_ && impl_->backend) impl_->backend->setTonemap(mode, exposure); }
 void Renderer::setEnvBackgroundVisible(bool visible) { if (impl_ && impl_->backend) impl_->backend->setEnvBackgroundVisible(visible); }
+void Renderer::setWaterEnable(bool on) { if (impl_ && impl_->backend) impl_->backend->setWaterEnable(on); }
 void Renderer::setEnvRotation(float degrees) { if (impl_ && impl_->backend) impl_->backend->setEnvRotation(degrees); }
 const std::string& Renderer::lastError() const { return impl_->error; }
 const DeviceInfo& Renderer::info() const { return impl_->info; }

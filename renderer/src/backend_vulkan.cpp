@@ -240,6 +240,7 @@ public:
     void dumpEnvDebug() override { scene_.dumpEnvDebug(nvrhiDevice_); }
     void setTonemap(int mode, float exposure) override { scene_.setTonemap(mode, exposure); }
     void setEnvBackgroundVisible(bool visible) override { scene_.setEnvBackgroundVisible(visible); }
+    void setWaterEnable(bool on) override { scene_.setWaterEnable(on); }
     void setEnvRotation(float degrees) override { scene_.setEnvRotation(degrees); }
     // 真拆多资产（2026-11-23）：列表转发（init 前调用，Scene 只存资产规格）。
     void setNaniteAssets(const NaniteAssetDesc* assets, std::uint32_t count) override {

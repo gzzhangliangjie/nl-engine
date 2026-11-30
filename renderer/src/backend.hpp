@@ -74,6 +74,8 @@ public:
     virtual void setTonemap(int mode, float exposure) = 0;
     // 效果对齐：环境背景显示开关（转发 scene_.setEnvBackgroundVisible）。
     virtual void setEnvBackgroundVisible(bool visible) = 0;
+    // M-FT2：水体链运行时开关（转发 scene_.setWaterEnable）。
+    virtual void setWaterEnable(bool on) = 0;
     // 效果对齐探针：显式覆盖环境旋转角度（转发 scene_.setEnvRotation）。
     virtual void setEnvRotation(float degrees) = 0;
 

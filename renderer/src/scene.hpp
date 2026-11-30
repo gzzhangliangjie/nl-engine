@@ -626,6 +626,16 @@ public:
     void setClusterBlas(bool on) { clusterBlasRequested_ = on; }
     // M-WAT1：--water 传入（backend create 阶段、Scene init 链 initVisbuf/initCull 消费）。
     void setWaterEnable(bool on) { waterEnable_ = on; }
+    // M-FT2（Q5=A）：水簇收缩计数——水体伪簇在 initCull 追加在网格簇之后（尾部
+    // 连续），运行时关 = identity/indirect instance 数收缩到网格簇数（几何从
+    // 根上消失 = 等价无水体基线），开 = 恢复全量。
+    std::uint32_t meshClusterCount_ = 0;      // 不含水簇的网格簇数（initCull 基数）
+    std::uint32_t waterClusterCount_ = 0;     // 水面+池底伪簇数（initCull 追加）
+    bool          waterOnPrev_ = false;       // 过渡检测（indirectArgs_ 重写闸）
+    nvrhi::DrawIndexedIndirectArguments visbufArgsFull_;  // init 全量模板（含水簇）
+    // M-FT2：ShouldRenderXXX 式集中裁决（UE DeferredShadingRenderer 同款纯函数）
+    // ——城市 GI 消费点统一走此闸（用户开关 × 场景内容派生标志 cityGiActive_）。
+    bool shouldCityGi(const FrameParams& p) const { return p.cityGi && cityGiActive_; }
     // M13.1：levels 改指针+计数（initCull 链单层 &nm 直传，避免临时拷贝整份
     // NMeshData；语义不变）。
     bool initClusterBlas(nvrhi::IDevice* device,

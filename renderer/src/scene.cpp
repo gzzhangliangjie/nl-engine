@@ -2242,6 +2242,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
         clusterCount += assetClusterCount;
     }
     clusterCount_ = clusterCount;
+    meshClusterCount_ = clusterCount;   // M-FT2：水簇收缩基数（水簇此前不存在）
 
     // ---- M-WAT1（拍板 A）：水体伪 cluster 网格追加（waterEnable 时）----
     // 程序化网格：64×64 quad 覆盖 [-20,20]²（y=0 未位移平面，quad 0.625m），
@@ -2344,6 +2345,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
         }
         if (maxTriCount < kTrisPerCluster) maxTriCount = kTrisPerCluster;
         clusterCount_ = clusterCount + waterClusterCount;
+        waterClusterCount_ = waterClusterCount;   // M-FT2：运行时收缩计数
     }
 
     const std::uint32_t stride = maxTriCount * 3;       // identity 索引缓冲长度
@@ -2649,6 +2651,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
     // M4.1：剔除开启时每帧用这份模板整体重写 args（instanceCount=0，atomicAdd 从零累加）。
     cullArgsReset_ = args;
     cullArgsReset_.setInstanceCount(0);
+    visbufArgsFull_ = args;   // M-FT2：全量模板（r.water 过渡重写用）
     upload->beginTrackingBufferState(indirectArgs_, nvrhi::ResourceStates::CopyDest);
     upload->writeBuffer(indirectArgs_, &args, sizeof(args));
     if (frustumCull_) {
@@ -2669,8 +2672,10 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
         const std::uint32_t triZero = 0;
         upload->beginTrackingBufferState(triCounter_, nvrhi::ResourceStates::CopyDest);
         upload->writeBuffer(triCounter_, &triZero, sizeof(triZero));
-    } else {
+    } else if (waterClusterCount_ == 0) {
         // M4.0 路径：args 恒 IndirectArgument，钉 permanent 与历史行为一致。
+        // M-FT2（Q5=A）：水场景不钉（r.water 运行时关/开需每帧重写 instance 数，
+        // 走 draw() 头部受控三态写）；非水场景零改动。
         upload->setPermanentBufferState(indirectArgs_, nvrhi::ResourceStates::IndirectArgument);
     }
 
@@ -15368,6 +15373,20 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         cityVelHasPrev_ = false;
     }
 
+    // ---- M-FT2（Q5=A）：r.water 每帧受控写 indirectArgs_——水簇在 identity/visbuf
+    // 路径的 instance 数决定水几何是否被绘制：关 = shrink 到网格簇数（几何从根上
+    // 消失 = 等价无水体基线），开 = 全量。仅水场景走此路（非水场景 args 钉
+    // permanent、零改动零开销；水场景不钉 permanent，CopyDest→IndirectArgument
+    // 受控三态与 cull 分支同口径）。水场景恒拉取本帧值，无过渡态。
+    if (waterClusterCount_ > 0) {
+        nvrhi::DrawIndexedIndirectArguments a = visbufArgsFull_;
+        if (!waterEnable_)
+            a.instanceCount = visbufArgsFull_.instanceCount - waterClusterCount_;
+        cmd->beginTrackingBufferState(indirectArgs_, nvrhi::ResourceStates::CopyDest);
+        cmd->writeBuffer(indirectArgs_, &a, sizeof(a));
+        cmd->setBufferState(indirectArgs_, nvrhi::ResourceStates::IndirectArgument);
+    }
+
     // M8.2：rt 模式——不走光栅化路径，compute RayQuery 调试射线 + 全屏呈现
     //（buildTlasFrame 已在 recordFrame 里先记录，同列表顺序保证射线打本帧 TLAS）。
     if (rt_) {
@@ -15640,7 +15659,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // 用例 bytes 保形。writeBuffer 对非 hostAccessible buffer 走 NVRHI 内部
         // upload 暂存 + CopyBufferRegion（require CopyDest 插 barrier）——最初
         // 直接报错是 init 设了 permanent 拦截 require，非 writeBuffer 能力问题。
-        if (params.cityGi && cityGiActive_) {
+        if (shouldCityGi(params)) {  // M-FT2：集中裁决（原 params.cityGi && cityGiActive_）
             // M-CITY-LIT：GI 接管间接光——psScene ambient 置零（g_lights[0].y
             // 唯一 ambient 源；probe gather「真替换」Q13-2 同款口径）。
             // M-ASG1 §2：头部 8 floats（+组 1 归一化因子快照）。
@@ -15832,7 +15851,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // 不进，逐字节保形）。present 阶段由 backend 调 presentMirror 贴角落。
         // ---- M-CITY-LIT：城市探针 GI 四连（place→trace→gather→compose），
         // compose RMW hdrSceneColor_，presentTonemap 前完成。
-        if (params.cityGi && cityGiActive_) {
+        if (shouldCityGi(params)) {  // M-FT2：集中裁决（原 params.cityGi && cityGiActive_）
             std::string giErr;
             if (!runCityGi(cmd, params, viewport, giErr))
                 nl::core::log::deviceError("city-gi", giErr);
@@ -16569,7 +16588,9 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.toonP2[3] = (primIdx < primShadingModes_.size())
                            ? static_cast<float>(primShadingModes_[primIdx]) : 0.0f;
         // M-IBL0：IBL 环境开关/强度（shadePbr env 分支闸；off = 逐字节保形）。
-        lc.envP[0] = envOn_ ? 1.0f : 0.0f;
+        // M-FT2：params.iblEnable（r.ibl）与 envOn_（--env 装载）同闸——缺省
+        // true = 恒等；关 = envP.x=0，shader env 分支不进（退缺省常数环境光）。
+        lc.envP[0] = (envOn_ && params.iblEnable) ? 1.0f : 0.0f;
         lc.envP[1] = envIntensity_;
         lc.envP[2] = b.baseColorUVScale;  // M-IBL1：baseColor KHR_texture_transform UV 平铺
         lc.envP[3] = b.hasCcTex ? 1.0f : 0.0f;  // M-IBL1：clearcoatTexture 遮罩启用

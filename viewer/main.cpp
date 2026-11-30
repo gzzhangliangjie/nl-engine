@@ -1568,6 +1568,20 @@ void registerRenderCvars() {
     c.registerBool("r.mirror", false, "M-FT0 后视镜 RTT（= mirrorEnable）");
     c.registerBool("r.pip", false, "M-FT0 画中画 RTT（= pipEnable）");
     c.registerBool("r.particles", false, "M-FT0 粒子叠加层（= particles）");
+    // M-FT2（2026-12-01 拍板 A）：无开关特性补齐。
+    c.registerBool("r.ibl", true, "M-FT2 IBL 全局开关（= iblEnable；关 = 环境光退缺省常数；开侧需 --env 启动装载）");
+    c.registerBool("r.water", false, "M-FT2 水体链总开关（0 = setWaterEnable(false) 整链退缺省；1 = 需 --water 启动期建链才有效）");
+}
+
+// M-FT2：r.water cvar → Scene::setWaterEnable 每帧同步（拍板 A：只支持运行时
+// 关；开侧需 --water 启动期建 pulling 管线/PSO——startupWater=true 时置回 1
+// 才真正复链）。显式 set 过才动作（userSet 语义，M-FT1 口径）。
+static void applyWaterCvar(nl::renderer::Renderer* renderer, bool startupWater) {
+    using nl::core::console::Console;
+    Console& c = Console::get();
+    const nl::core::console::CVar* v = c.findCVar("r.water");
+    if (!renderer || !v || !v->userSet()) return;
+    renderer->setWaterEnable(v->value().b && startupWater);
 }
 
 // M-FT0 胶水：r.* cvar → FrameParams 每帧同步（E7 dirty 语义——「从未 set」不
@@ -1599,6 +1613,9 @@ static void applyRenderCvars(nl::renderer::FrameParams& fp) {
     if (int s = b("r.mirror"); s >= 0) fp.mirrorEnable = s;
     if (int s = b("r.pip"); s >= 0) fp.pipEnable = s;
     if (int s = b("r.particles"); s >= 0) fp.particles = s;
+    if (int s = b("r.ibl"); s >= 0) fp.iblEnable = s;
+    // r.water 不经 fp（水体链开关在 Scene 成员 waterEnable_，upload 期定形）——
+    // 每帧由 run 循环读此 cvar 调 renderer->setWaterEnable（见 applyWaterCvar）。
 }
 
 
@@ -1608,6 +1625,25 @@ std::function<void()> registerViewerConsole(nl::viewer::ViewerCamera* camera, bo
     Console& c = Console::get();
     c.installBuiltins();
     registerRenderCvars();   // M-FT0：r.* 开关层注册（幂等，selftest 亦可独立调用）
+
+    // M-FT2：r.all 群控——r.* 前缀全部 Bool CVar 一次置值（UE 补全 UI 风格；
+    // r.all 0 = 全关含 hiz，r.all 1 = 全开。逐显式 set → userSet 置位 → 每帧
+    // 胶水照常消费，不另开旁路）。
+    c.registerCommand("r.all",
+        "M-FT2：r.* 渲染开关群控（r.all <0|1>，含 hiz/ibl；逐 cvar 置值即时生效）",
+        [&c](const std::vector<std::string>& args) {
+            if (args.empty()) return CommandResult{false, "usage: r.all <0|1>"};
+            const std::string& val = args[0];
+            int n = 0;
+            for (const auto& e : c.allEntries()) {
+                if (!e.isCVar) continue;
+                if (e.name.rfind("r.", 0) != 0) continue;
+                if (nl::core::console::CVar* v = c.findCVar(e.name);
+                    v && v->setFromString(val)) ++n;
+            }
+            return CommandResult{n > 0,
+                "r.all " + val + " -> " + std::to_string(n) + " cvars set"};
+        });
 
     // ---- M-ABS0：原生文件/文件夹对话框（真模态窗，只做手动验收，不进截图基线）----
     // 用法：dialog.open [ext,ext] / dialog.save [默认文件名] / dialog.folder
@@ -5461,6 +5497,7 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         // filterSpatial / filterReject 开关死实锤）。挂点纪律见
         // FEATURE-TOGGLES-PLAN 头部：每条 run 路径都必须挂在该路径填充块末尾。
         applyRenderCvars(fp);
+        applyWaterCvar(renderer.get(), o.water);   // M-FT2：r.water（拍板 A，只关侧）
         // M-FT1：particles billboard 相机基向量补填原挂 o.particles（CLI）——
         // cvar-only 开时不填 → fp.view 全零 → 粒子退化不画（首轮矩阵 ON==base
         // 实锤）。改按最终 fp.particles 判（glue 后已是 cvar 覆写结果）；
@@ -8035,6 +8072,7 @@ int runScene(const Options& o) {
         // M-FT0：r.* 开关层——必须挂在 fp 填充块末尾（bloom/godrays 等在此块更晚
         // 处填 o.bloomEnable，挂早了会被覆写，2026-11-30 ft-m0 对拍实证）。
         applyRenderCvars(fp);
+        applyWaterCvar(renderer.get(), o.water);   // M-FT2：r.water（拍板 A，只关侧）
 
         nl::renderer::HudFrame hud{};
         nl::renderer::RmlUiFrame rmlFrame{};   // M-UI0：--rmlui-demo 时启用并喂数

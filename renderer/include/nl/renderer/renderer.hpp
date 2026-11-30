@@ -123,6 +123,10 @@ struct FrameParams {
     // RT（固定机位远景 + 确定性截图契约下视觉无损，省 3/4 第二遍场景开销）。
     // 缺省关 = 整块不执行、pipMvp 全零不读 → 既有模式/基线逐字节不变。
     bool  pipEnable      = false;
+    // M-FT2（Q4=A 拍板）：IBL 全局开关（r.ibl）。缺省 true = 现状恒接零漂；
+    // 关 = envP.x=0 → shadePbr env 分支不进，环境光退缺省常数（shader 闸
+    // g_envP.x 既有口径）。ON 侧受限：--env 是启动期 HDR 装载，cvar 只能关。
+    bool  iblEnable      = true;
     float pipMvp[16]     = {};   // 列主序 viewProj（固定机位相机）；仅 pipEnable 时消费
     // M-RD-RENDER（并链）：sceneMode + --nanite-city 混合渲染时，nanite 静态城
     // （roadnet 空间）与 ECS 动态实体（已减 cityCenter 的渲染空间）相差一个
@@ -828,6 +832,9 @@ public:
     void setTonemap(int mode, float exposure);
     // 效果对齐：环境背景显示开关（IBL 不受影响）。缺省 true；--no-env-bg 关闭。
     void setEnvBackgroundVisible(bool visible);
+    // M-FT2：水体链运行时开关（r.water 0 → 只支持关；开侧需 --water 启动期
+    // 建 pulling 管线/PSO，运行时开无效）。转发 scene_.setWaterEnable。
+    void setWaterEnable(bool on);
     // 效果对齐探针：显式覆盖环境旋转角度（度）。
     void setEnvRotation(float degrees);
     // Scene json 变化回调（viewer 侧重载 World 用；cb==nullptr 清除）。

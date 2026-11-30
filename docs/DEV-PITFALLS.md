@@ -27,7 +27,7 @@
 - **不用 `vcvars64.bat`**：本机它内部调 `reg.exe` 定位 Windows SDK，而 `reg.exe` 被沙箱策略拦；三个环境变量（`INCLUDE`/`LIB`/`PATH`）在 `scripts/build-m0.2.bat` 里显式写死。
 - **双后端分目录增量**：`build/DX12` 与 `build/VULKAN` 各自复用，`thirdparty` 保持增量；切后端 = 换目录，不重拉第三方。
 - **生成器两档（M-EFF3 起，2026-11-30）**：`scripts/build-m0.2.bat` 缺省仍 NMake；`NL_NINJA=1` 切 **Ninja**（便携 exe `E:\UE_STUDY_2026\.build-tools\ninja-1.12.1\`，MIT，溯源见 `docs/efficiency/EFF3-BUILD-SPEED-PLAN.md` §5）。NMake 保留的理由只剩「VS 生成器撞 HTTPS_PROXY Hashtable」——Ninja 不走 MSBuild，无此坑。实测（EFF3 §6）：全量干净构建 DX12 578s→108s、VULKAN 648s→110s。
-- **「改布局类头必删全部 obj」规则按生成器分档（EFF3.3 实证改写）**：该规则根因 = NMake 树头依赖追踪失效（SUPPRESS_REGENERATION 等）；**Ninja 树 `/showIncludes` 依赖链正确，改 `scene.hpp` 免手删 obj 直接增量重建（实测 10s，rc=0 selftest 绿）**。NMake 树（旧 wt / 缺省路径）维持原规则；`wt.bat clean` / 手动删 obj 兜底保留。
+- **「改布局类头必删全部 obj」规则按生成器分档（EFF3.3 实证改写；⚠ 2026-12-01 M-FT2 再实证**部分**失效）**：该规则根因 = NMake 树头依赖追踪失效（SUPPRESS_REGENERATION 等）；EFF3.3 曾实证 Ninja 树改 `scene.hpp` 免删 obj 增量重建即安全（10s rc=0 selftest 绿）——**但 M-FT2 同树再次改 `scene.hpp` 时增量重建产「确定性崩 0xC0000005、崩点随 args 漂移」的混链产物（night-demo+--sky-bg 必崩、全量删 obj 重编后同一代码 rc=0），EFF3.3 的「Ninja 免删」结论不成立为普适口径**。现行铁律回归单一口径：**凡改含 struct 成员/数组尺寸的头文件，无论生成器，先删全部 obj 再构建**；「症状识别」不变（基线 rc=0、新代码确定性崩且崩点漂移 = 先怀疑混合布局，第一动作全量重编，不要先做代码二分）。
 - **标准构建命令（范式见 `scripts/build-m0.2.bat`）**：
   ```
   set CMAKE_BIN=E:\UE_STUDY_2026\.build-tools\cmake-3.31.6-windows-x86_64\bin\cmake.exe

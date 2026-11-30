@@ -100,6 +100,7 @@
 | **Q2** | 开关通道机制 | **cvar→FrameParams 每帧同步胶水**；FrameParams 仍是唯一权威消费面，Scene 零改动、不耦合 console 单例；回归走 `--console-exec` 同一条路 |
 | **Q3** | M-FT1 首批范围 | **存量旗标批量接 14 个**（§6 清单），同一套胶水一次定型 |
 | **Q4** | 资产驱动特性 | **IBL 补全局开关（r.ibl），材质扩展维持因子=0 恒等的资产驱动口径，不加每扩展开关** |
+| **Q5**（2026-12-01，M-FT2 开工拍板） | water 接线形态 | **方案 A**：只加 `r.water`（OFF=setWaterEnable(false) 整链退缺省；ON 侧需 --water 启动期建 pulling 管线）；waterNo* 三旗标**原样保留**为验收 A/B 旗标不接线；**weather/skyBg/toon 接线暂缓**（toon 是 shading 枚举族，cvar 全局关会跨管线语义——后续单独拍板） |
 
 ## §8 回归与交代物策略（沿用既有纪律）
 
