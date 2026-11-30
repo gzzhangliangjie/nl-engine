@@ -185,9 +185,16 @@ def cmd_run(arts: list, targets: list, dxc_dir: str | None, jobs: int) -> int:
     if dxc_dir is None and "dxil" in targets:
         print("[cov-m0] FAIL: dxcompiler.dll not found (dxil target unavailable)")
         return 2
+    # mesh / amplification 阶段：slangc -trace-coverage 不产 manifest（2026-11-30 实锤，
+    # visbuf_ms.msvis），显式跳过并在汇总里报 skipped 数，避免整条 gate 崩在 KeyError。
+    skipped = [a for a in arts if a.get("stage") in ("mesh", "amplification")]
+    if skipped:
+        for a in skipped:
+            print(f"[SKIP] {a['name']}: stage={a['stage']} (coverage manifest unsupported)")
+        arts = [a for a in arts if a.get("stage") not in ("mesh", "amplification")]
     t0 = time.time()
     print(f"check-shader-coverage: {len(arts)} artifacts x {len(targets)} targets "
-          f"(slangc={SLANGC.as_posix()}, dxc={dxc_dir})")
+          f"(skipped={len(skipped)}, slangc={SLANGC.as_posix()}, dxc={dxc_dir})")
     tasks = [(a, t) for a in arts for t in targets]
     if jobs <= 1:
         results = [run_one(a, t, dxc_dir) for a, t in tasks]
@@ -198,15 +205,15 @@ def cmd_run(arts: list, targets: list, dxc_dir: str | None, jobs: int) -> int:
         for s in r["errors"]:
             print(f"[FAIL] {r['name']}/{r['target']}: {s}")
     n_manifest = sum(1 for r in results if r["ok"])
-    n_counters = sum(r["stats"]["counters"] for r in results if r["ok"])
-    n_entries = sum(r["stats"]["entries"] for r in results if r["ok"])
-    all_modes = sorted({m for r in results for m in r["stats"]["modes"]})
+    n_counters = sum(r["stats"].get("counters", 0) for r in results if r["ok"])
+    n_entries = sum(r["stats"].get("entries", 0) for r in results if r["ok"])
+    all_modes = sorted({m for r in results for m in r["stats"].get("modes", [])})
     ok = all(r["ok"] for r in results)
     verdict = "PASS" if ok else "FAIL"
     print(f"check-shader-coverage: {verdict} "
-          f"(artifacts={len(arts)} targets={len(targets)} manifests={n_manifest} "
-          f"counters={n_counters} entries={n_entries} modes={','.join(all_modes) or '-'} "
-          f"elapsed={time.time()-t0:.1f}s)")
+          f"(artifacts={len(arts)} skipped={len(skipped)} targets={len(targets)} "
+          f"manifests={n_manifest} counters={n_counters} entries={n_entries} "
+          f"modes={','.join(all_modes) or '-'} elapsed={time.time()-t0:.1f}s)")
     return 0 if ok else 1
 
 
