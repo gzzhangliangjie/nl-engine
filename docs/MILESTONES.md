@@ -4993,7 +4993,7 @@
 
 **动作**：EFF3.0~3.4 一次性落码实测（可续跑后台链 12 阶段全绿）：① ninja v1.12.1 便携单 exe 落 `.build-tools/ninja-1.12.1/`（zip sha256 `f550fec7…`、exe sha256 `68865c32…`，§5 溯源已录）；② `scripts/build-m0.2.bat` 三开关——`NL_NINJA=1` 切 Ninja 生成器 / `NL_CONFIGURE=1` 显式重配 / `NL_PCH=1` 传 `-DNL_PCH=ON`，缺省行为改为「无 cache 变化跳过 configure」（拍板③局部 configure；CMakeLists 变化由生成器 regenerate 规则兜底）；③ `CMakeLists.txt` 尾部 `option(NL_PCH)` + `target_precompile_headers`（nl_core=STL 大头，nl_renderer=STL+nvrhi.h），**默认 OFF**；④ EFF3.3 依赖追踪验证 = 改 `scene.hpp` 免手删 obj 直接增量重建 10s rc=0（NMake 树维持原规则，DEV-PITFALLS §2 已按生成器分档改写）；⑤ 计时全表落 §6。零源码改动冻结面守住（未碰任何 .cpp/.hpp/.slang）。
 
-**提交版本**：本轮 EFF3 提交 `<EFF3_COMMIT>`；**annotated tag `efficiency-m3` @ `<EFF3_COMMIT>`**（2026-11-30 收口）。
+**提交版本**：`629b8347`（bat/CMake/文档一次收口）；**annotated tag `efficiency-m3` @ `629b8347`**（2026-11-30）。
 
 **完成情况**（§6 全表）：DX12 全量干净构建 578s→**108s**（5.4×）、VULKAN 648s→**110s**（5.9×）；configure 热树 6.0s/轮→**0s**；scene.cpp 单 TU 增量 27.9s→**10s**（Ninja 无 PCH）/9s（PCH）；scene.hpp 免删 obj 自动重建 10s；双后端 core+renderer 全重编 44s。bytes 零漂 = Ninja exe 跑 `--only pbr-direct`(10/10) / `s8.3`(2/2) / `giv-m0`(6/6) 全 bytes 逐字节相同（S1d）+ 全量总闸双后端（DX12 687 用例 + VULKAN 687 用例，并发假失败串行复验转绿）。PCH 诚实口径：机制可用、对巨石 TU 收益 1s 级，**默认 OFF**，M-RF0 拆小 TU 群后再评估改默认。`server.py --check` 退出 0（kStage 保持 S8.3）。
 
