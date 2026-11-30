@@ -4907,7 +4907,7 @@
 
 **动作**：全量回归初次 1221/1346（125 FAIL）→ 逐类处置：①7 条脚本/selftest 并行假失败（串行复验全绿）；②4 条真 exit-code：gl1 DX12 skin pipeline 补 t2/t3/t4/t9/t10/t11 绑定（`27f8994d`）、cov-m0 跳过 mesh/amplification coverage 并修 stats KeyError（`72b09d52`）、ms-m0 快照缺失时按打印语义真正跳过（`7e0ee626`）；③110 条像素基线差按 33 个版本抽样确认为历史 shading/tonemap/HUD 漂移后批量重拍；④s10-refgi/compare 因参考图 refgi 重拍联动，补拍 2 张。测试副产物（cg2 city.scene.engine、ptr json）已还原，不入库。
 
-**提交版本**：本轮 commit（110+2 张基线；哈希待回填）。
+**提交版本**：`9a3e8e1f`（110+2 张基线）。
 
 **完成情况**：最终全量 `1332/1332`（bytes 1289 / near 13 / qual 30 / **FAIL 0**），用时 1089 s；`--jobs 2` 无并行假失败。冻结面：kStage、shader 语义、绑定布局（除 skin 补缺）、cases.json args 零改动。
 
