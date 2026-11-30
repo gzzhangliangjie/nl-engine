@@ -49,6 +49,11 @@ public:
     CVarType type() const { return value_.type; }
     const CVarValue& value() const { return value_; }
 
+    // M-FT1：自注册以来是否被显式 set 过（setFromString / setBool/...，值==缺省
+    // 也算）。r.* 胶水的 dirty 判据用本位而非「值!=缺省」——否则显式关掉等于
+    // 缺省值的开关（如 r.vsm 0）会被误判「未动」不覆写（ft-m1 首轮矩阵实锤）。
+    bool userSet() const { return userSet_; }
+
     // 文本赋值（exec 路径）。类型不符或数字格式非法 → false（不改动现值）。
     // bool 接受 true/false/1/0/on/off/yes/no。
     bool setFromString(const std::string& text);
@@ -70,6 +75,7 @@ private:
     std::string name_;
     std::string help_;
     CVarValue value_;
+    bool userSet_ = false;   // M-FT1：显式 set 过即 true（assign 置位，永不回零）
     std::function<void(const CVar&)> onChanged_;
 };
 

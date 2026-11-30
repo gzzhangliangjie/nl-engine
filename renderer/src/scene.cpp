@@ -15353,6 +15353,21 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     // 晚一帧可接受）。开关关 = 一行都不执行 = 渲染路径零变化（Q-P5 零基线扰动）。
     if (params.passTiming) passTimingWanted_ = true;
 
+    // ---- M-FT1（FEATURE-TOGGLES-PLAN §5/§6，2026-11-30 拍板 Q3=A）：开关过渡集中段
+    //（UE PassSequence.SetEnabled / Carrot setCondition 同款的编排层 CPU 裁决位）。
+    // 唯一有跨帧中间态的是时域链：filterTemporal 关掉必须单帧失效 history——
+    // temporalHistoryValid_=false 使再开首帧走既有「双 history 清零 + validHistory=0」
+    // 重建路（drawFilterTemporal 首帧清零闸复用，零新增 GPU 资源）；cityVelHasPrev_
+    // =false 使城市 velocity 重投影回首帧恒等（hasPrev 分支复用）。关着时逐帧置
+    // false 幂等无副作用（两成员只被 filterTemporal 开时的 filter/cityVel 块读）。
+    // 其余开关（bloom/godrays/ssr/gtao/froxel/cityGi/filterSpatial/filterReject/
+    // vsm/hiz/mirror/pip/particles）消费点既有 gate 即整跳、无跨帧中间态——关闭
+    // 语义见 PLAN §6 表，此处不重复落闸（「不搬既有代码」纪律）。
+    if (!params.filterTemporal) {
+        temporalHistoryValid_ = false;
+        cityVelHasPrev_ = false;
+    }
+
     // M8.2：rt 模式——不走光栅化路径，compute RayQuery 调试射线 + 全屏呈现
     //（buildTlasFrame 已在 recordFrame 里先记录，同列表顺序保证射线打本帧 TLAS）。
     if (rt_) {

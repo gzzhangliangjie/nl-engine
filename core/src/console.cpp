@@ -50,6 +50,10 @@ CVar::CVar(std::string name, CVarValue initial, std::string help)
 
 void CVar::assign(CVarValue v) {
     value_ = std::move(v);
+    // M-FT1：显式 set 过即置位（值==缺省也置位）——供 r.* 胶水区分「没动过」
+    // 与「显式设回缺省」；后者必须覆写（否则 --vsm 等 CLI-开 特性无法被 cvar
+    // 关掉——值相等被 dirty 代理误判「未动」，ft-m1 首轮矩阵实锤）。
+    userSet_ = true;
     if (onChanged_) onChanged_(*this);
 }
 

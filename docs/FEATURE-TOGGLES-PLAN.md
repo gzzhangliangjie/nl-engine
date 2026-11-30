@@ -1,6 +1,11 @@
 # FEATURE-TOGGLES-PLAN — 渲染特性开关层（M-FT0~FT3，2026-11-28 立项）
 
-> 状态：**M-FT0 已收口（2026-11-30，tag `ft-m0`）**；下一步 = **M-FT1 pass 级开关批量接线**（存量旗标 14 个接 cvar，每开关定义「关 = 清历史/清中间态」语义）。
+> 状态：**M-FT0 已收口（2026-11-30，tag `ft-m0`）；M-FT1 已收口（2026-12-01，tag `ft-m1`）**——14 开关 ON/OFF 矩阵双后端全绿 + 关侧语义（清历史/清中间态）落地；下一步 = **M-FT2 无开关特性补齐**（r.ibl / water/weather/skyBg/toon 接线 / r.all / ShouldRenderXXX 集中表）。
+>
+> **M-FT1 增补口径（2026-12-01 实测沉淀）**：
+> ① **dirty 判据 = CVar::userSet()**（显式 set 过即覆写，值==缺省也覆写）——「值≠注册缺省」代理无法区分「显式关回缺省」，CLI-开 + cvar-关（关值==缺省）的开关全会死；
+> ② **挂点纪律逐路径核查**：每条 run 路径的胶水必须挂**该路径** fp 填充块真末尾（runNormal 中段挂点被 filter 族/hizMode 再填覆写，M-FT0 只核了 runScene 同坑复发）；
+> ③ **验收仪器对准机制**：性能型开关（hiz 遮挡剔除）像素 differ 是错误仪器（关=被剔簇改走深度测试，像素本应同），用剔除计数 expectLog；效果受场景限制的开关（filterreject 静态机位）用 ON==CLI 同参等价 md5 断言；
 > 排期位 = 排期总闸 **M-EFF3 之后、M-RF0 之前**（`docs/REFACTOR-PLAN.md` 排期总闸已同步插入）；
 > 前置硬闸（M-IBL0 补收口 + M-EFF3）已于 2026-11-30 双双解除（tag `ibl-done` / `efficiency-m3`）。
 > 主线任务：不建 track / 不 claim（MEMORY 口径）；收口按主线口径（annotated tag + MILESTONES 四栏 + 全量总闸 + `server.py --check`）。

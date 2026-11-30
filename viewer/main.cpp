@@ -1570,33 +1570,35 @@ void registerRenderCvars() {
     c.registerBool("r.particles", false, "M-FT0 粒子叠加层（= particles）");
 }
 
-// M-FT0 胶水：r.* cvar → FrameParams 每帧同步（E7 dirty 语义照抄——全部仍等于
-// 注册初值时不覆写 → 缺省态 bytes 逐位零回归；任一被 cvar.set 过才写对应字段）。
-// 消费面仍是 FrameParams 唯一权威（Scene 一行不碰）。放在 applyLightCvars 之后
-// = 显式开关优先于 CLI/场景既有值（用户意图 > 缺省）。
+// M-FT0 胶水：r.* cvar → FrameParams 每帧同步（E7 dirty 语义——「从未 set」不
+// 覆写 → 缺省态 bytes 逐位零回归；显式 set 过就写对应字段）。M-FT1 勘误：dirty
+// 判据从「值!=注册缺省」改为 CVar::userSet()——值==缺省的显式 set（如 r.vsm 0
+// 关 --vsm CLI、r.hiz 1 开缺省关链）曾被值相等的 dirty 代理误判「未动」不覆写，
+// 开关死（ft-m1 首轮矩阵 vsm/hiz 全后端实锤）。消费面仍是 FrameParams 唯一权威
+// （Scene 一行不碰）。
 static void applyRenderCvars(nl::renderer::FrameParams& fp) {
     using nl::core::console::Console;
     Console& c = Console::get();
-    auto b = [&c](const char* name, bool def) -> int {
+    auto b = [&c](const char* name) -> int {
         const nl::core::console::CVar* v = c.findCVar(name);
-        if (!v || v->value().b == def) return -1;    // 未注册或未动 = 不覆写
+        if (!v || !v->userSet()) return -1;          // 未注册或从未 set = 不覆写
         return v->value().b ? 1 : 0;
     };
-    if (int s = b("r.bloom", false); s >= 0) fp.bloomEnable = s;
-    if (int s = b("r.godrays", false); s >= 0) fp.godraysEnable = s;
-    if (int s = b("r.ssr", false); s >= 0) fp.ssr = s;
-    if (int s = b("r.gtao", false); s >= 0) fp.gtao = s;
-    if (int s = b("r.froxel", false); s >= 0)
+    if (int s = b("r.bloom"); s >= 0) fp.bloomEnable = s;
+    if (int s = b("r.godrays"); s >= 0) fp.godraysEnable = s;
+    if (int s = b("r.ssr"); s >= 0) fp.ssr = s;
+    if (int s = b("r.gtao"); s >= 0) fp.gtao = s;
+    if (int s = b("r.froxel"); s >= 0)
         fp.froxeDensity = s ? (fp.froxeDensity > 0.0f ? fp.froxeDensity : 0.1f) : 0.0f;
-    if (int s = b("r.cityGi", false); s >= 0) fp.cityGi = s;
-    if (int s = b("r.filterTemporal", false); s >= 0) fp.filterTemporal = s;
-    if (int s = b("r.filterSpatial", false); s >= 0) fp.filterSpatial = s;
-    if (int s = b("r.filterReject", false); s >= 0) fp.filterReject = s;
-    if (int s = b("r.vsm", false); s >= 0) fp.vsm = s;
-    if (int s = b("r.hiz", true); s >= 0) fp.hizEnable = s;
-    if (int s = b("r.mirror", false); s >= 0) fp.mirrorEnable = s;
-    if (int s = b("r.pip", false); s >= 0) fp.pipEnable = s;
-    if (int s = b("r.particles", false); s >= 0) fp.particles = s;
+    if (int s = b("r.cityGi"); s >= 0) fp.cityGi = s;
+    if (int s = b("r.filterTemporal"); s >= 0) fp.filterTemporal = s;
+    if (int s = b("r.filterSpatial"); s >= 0) fp.filterSpatial = s;
+    if (int s = b("r.filterReject"); s >= 0) fp.filterReject = s;
+    if (int s = b("r.vsm"); s >= 0) fp.vsm = s;
+    if (int s = b("r.hiz"); s >= 0) fp.hizEnable = s;
+    if (int s = b("r.mirror"); s >= 0) fp.mirrorEnable = s;
+    if (int s = b("r.pip"); s >= 0) fp.pipEnable = s;
+    if (int s = b("r.particles"); s >= 0) fp.particles = s;
 }
 
 
@@ -5353,7 +5355,6 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         applySunOverride(fp, o.sunIntensity);
         // M-E7：light.* cvar 覆写（天气块之后 = 显式调光优先；未调光零回归）。
         applyLightCvars(fp);
-        applyRenderCvars(fp);   // M-FT0：r.* 开关层（E7 同款 dirty 语义，未 set 零回归）。
         fp.probeAtlasDump = o.probeAtlasDump;
         fp.probePlaceReadback = o.probePlaceReadback;   // M14C1 诊断
         fp.probeAdaptiveNoSpawn = o.probeAdaptiveNoSpawn;   // M14C2 spawn 池总开关
@@ -5452,6 +5453,21 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         if (o.navCrowdOn && navCrowdWorld && navCrowdSystem) {
             for (int s = 0; s < o.navCrowdSteps; ++s)
                 navCrowdWorld->tick(navCrowdFixedDt);
+        }
+
+        // M-FT1：r.* 开关层挂点移到 runNormal fp 填充块真末尾（M-FT0 踩坑①在
+        // 本路径复发：旧挂点在中段，之后 filter 族 = isFilter / hizMode =
+        // hizEnabled 等再填会覆写 cvar 值——ft-m1 首轮矩阵 filterTemporal /
+        // filterSpatial / filterReject 开关死实锤）。挂点纪律见
+        // FEATURE-TOGGLES-PLAN 头部：每条 run 路径都必须挂在该路径填充块末尾。
+        applyRenderCvars(fp);
+        // M-FT1：particles billboard 相机基向量补填原挂 o.particles（CLI）——
+        // cvar-only 开时不填 → fp.view 全零 → 粒子退化不画（首轮矩阵 ON==base
+        // 实锤）。改按最终 fp.particles 判（glue 后已是 cvar 覆写结果）；
+        // dag/hiz 分支上文已填 view，跳过不重复。
+        if (fp.particles && !(dagMode || hizMode)) {
+            const auto vm = camera.view();
+            std::memcpy(fp.view, vm.m, sizeof(fp.view));
         }
 
         nl::renderer::HudFrame hud{};
