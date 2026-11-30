@@ -4884,7 +4884,7 @@
 
 **动作**：用户诉求「工程术语太多，要网页解释 + 快跳代码 + 可随时加词」→ 拍板四项（M-GL0 归属 / docs/kb 落点 / vscode:// 深链 / 全景收录+动态扩展优先）→ 新建三文件：`docs/kb/glossary.html`（零依赖自包含页：搜索高亮 / 分类导航 / vscode://file 深链 / UE-bevy-Carrot 三处 ext 指路 / see 互链 / URL hash 直达 / localStorage 最近浏览 / ROOT+编辑器 scheme 页内可覆盖 / **新增词条表单**生成数据片段复制 / 未命中一键预填 / **词条 schema 校验诊断条**）+ `docs/kb/glossary-data.js`（数据/页面分离，加词=TERMS 数组加一个对象；首拍 123 词条 / 9 分类：nanite 15 · lumen 11 · material 18 · vis 12 · arch 15 · project 13 · tool 13 · milestone 8 · track 18；refs 支持 `branch` 字段标注分支文件）+ `tools/_gl_check.js`（数据机械校验器：必填字段 / 未知字段 / id 重复 / 分类有效 / see 交叉引用 / file 锚存在性 / ext 锚存在性，加词后自查入口）→ `docs/kb/index.html` 配套行挂术语字典入口。前置阅读声明：非渲染步骤、对照总表无对应行，决策阶段实读 MEMORY.md（全）+ ROADMAP 对照总表 S0~S16 行 + MILESTONES 头部/尾部 + kb/index.html 形态 + showcase 结构；UE 侧 9 条 ext 锚逐个实测定位（NaniteBuilder 实在 `Developer/NaniteBuilder/`、Nanite 系在 `Renderer/Private/Nanite/` 子目录、VSM 在 `VirtualShadowMaps/` 复数目录、Lumen 探针在 `Lumen/` 子目录）。
 
-**提交版本**：本轮 commit（M-IBL2 已收口清理后提交；`gl-m0` tag 与 GameLoop 的 M-GL0..M-GL5 撞号，tag 待拍板）。
+**提交版本**：`cbe94830`（M-IBL2 已收口清理后提交；`gl-m0` tag 与 GameLoop 的 M-GL0..M-GL5 撞号，tag 待拍板）。
 
 **完成情况**：`node --check glossary-data.js` 语法 PASS；`node tools/_gl_check.js` 全绿——结构/交叉引用 PASS、**file 锚 274 条全部实存**（分支锚跳过并标注）、**ext 锚 29 条全部实存**；页面零依赖双击即开（file:// 直开无 CORS，数据走 script 注入不走 fetch）。冻结面：git status 里 M-IBL2 全部在途 M 文件一行未碰、cases.json/kStage/showcase 零改动、MILESTONES.md 仅尾部追加本条目。
 
