@@ -5024,7 +5024,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：FEATURE-TOGGLES-PLAN §5 M-FT1（拍板 Q3=A 存量 14 旗标批量接线；M-FT0 胶水已接 cvar→FrameParams，本轮补关侧语义与验收矩阵）：① `Scene::draw` 编排顶部**集中 gate 段**（UE `PassSequence.SetEnabled` / Carrot `setCondition` 同款裁决位，三处实读复核 `PostProcessing.cpp:634-641` / `ssr/mod.rs:395-405` / `RenderPass.h:234`）——唯一跨帧中间态 = 时域链：`filterTemporal` 关 = 单帧失效 `temporalHistoryValid_`/`cityVelHasPrev_`（复用 drawFilterTemporal 首帧双 history 清零闸，零新增 GPU 资源；其余 13 开关消费点既有 gate 即整跳，「不搬既有代码」纪律）；② **CVar::userSet()**（core/console.hpp + assign() 置位）——dirty 判据从「值≠注册缺省」改「显式 set 过」，修值==缺省的显式关（r.vsm 0 关 --vsm CLI）被误判「未动」不覆写的胶水盲区；③ runNormal 胶水挂点移到 fp 填充块真末尾（M-FT0 踩坑①在该路径复发：之后 filter 族=`isFilter`、hizMode=`hizEnabled` 等再填覆写 cvar 值）；④ particles `fp.view` billboard 基向量补填从 `o.particles`（CLI）改 `fp.particles`（cvar-only 开时原全零退化不画）；⑤ 验收矩阵 `example/ft-m1`（render_all.py + run.bat + cases.json 29 卡）。
 
-**提交版本**：`49f80695`（落码 + 矩阵 + 29 卡 + 台账 + PLAN 一次收口）；**annotated tag `ft-m1` @ `49f80695`**（2026-12-01）。
+**提交版本**：`92fc3703`（落码 + 矩阵 + 29 卡 + 台账 + PLAN 一次收口）；**annotated tag `ft-m1` @ `92fc3703`**（2026-12-01）。
 
 **完成情况**：双后端 BUILD OK（Ninja 树 console.hpp 布局变更免手删 obj，EFF3.3 口径）+ selftest **29/29**（断言集不变，计数锚不 bump）；14 开关 × 双后端矩阵**全绿**——A 组 9 开关 OFF md5==base 且 ON!=base；B 组 filterTemporal/vsm OFF!=base；**E 组 filterreject 等价断言** ON==CLI `--filter-reject` 同参图且 OFF==base（探针实证静态机位拒绝效果 CLI 链同样不可见，等价证明开关在环）；**P 组 hiz 剔除计数 log 断言**（base 稳态 `occluded 10 of 34` / `r.hiz 0` → `occluded 0 of 40` 双后端逐字一致；像素==base 是设计预期：剔除是性能优化，关 = 被剔簇改走深度测试）；pip OFF==base（ON 需 M-GAME2 预设机位 RPC，CLI 不可达，differ 由既有 pip0 卡覆盖）；`regression.py --only ft-m1` 全绿 + `server.py --check` 退出 0（kStage 保持 S8.3）+ 全量总闸（见收口实测）。
 
