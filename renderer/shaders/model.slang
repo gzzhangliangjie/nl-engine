@@ -892,7 +892,11 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 const float4 clipT = mul(g_mvp, float4(worldPos, 1.0f));
                 const float2 ndcT = clipT.xy / clipT.w;
                 const float2 sUVT = float2(ndcT.x * 0.5f + 0.5f, 0.5f - ndcT.y * 0.5f);
-                const float3 envRefr = g_transmissionBg.SampleLevel(g_sampler, sUVT, 0.0f).rgb;
+                // transmissionBg_ 副本存的是**已 gamma 编码的显示值**（实测：该像素副本
+                //   线性读数 0.317，而场景线性只有 0.080 = 0.317^2.2）。当线性用会亮 4×
+                //   且饱和色被放大（前窗泛绿的直接原因），此处先解码回线性。
+                const float3 envRefr = srgbToLinear(
+                    g_transmissionBg.SampleLevel(g_sampler, sUVT, 0.0f).rgb);
                 const float specRefScalar = max(specRefEff.r,
                                                 max(specRefEff.g, specRefEff.b));
                 finalRefr = envRefr * baseColor * (1.0f - specRefScalar) * tf;
