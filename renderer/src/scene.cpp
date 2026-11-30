@@ -11854,10 +11854,16 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     layoutDesc.setVisibility(nvrhi::ShaderType::All)
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))    // pbr-direct：psMain 引用 t1
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))    // psMain 恒引用 t2（normal）
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))    // occlusion
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(4))    // emissive
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(5))    // M-ASG0：toon ramp LUT
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(6))    // M-IBL0：prefilter（恒绑定面）
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(7))    // M-IBL0：BRDF LUT（恒绑定面）
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))    // M-IBL1：irradiance
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(9))    // clearcoat mask
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(10))   // transmission bg
+        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(11))   // charlie atlas
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(12))   // Babylon MSBRDF LUT（set 绑定面）
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(13))   // 真 TextureCube（set 绑定面）
         .addItem(nvrhi::BindingLayoutItem::Sampler(0))
@@ -11869,12 +11875,19 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     nvrhi::BindingSetDesc setDesc;
     setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, texture_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(1, mrTexture_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(2, texture_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(3, texture_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(4, texture_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(13, envGgxCube_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
           .addItem(nvrhi::BindingSetItem::Texture_SRV(12, babylonBrdfLut_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(9, texture_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(10, texture_))
+           .addItem(nvrhi::BindingSetItem::Texture_SRV(11,
+               envCharlieAtlas_ ? envCharlieAtlas_ : texture_))
            .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
            .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
            .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lightConstants_));
