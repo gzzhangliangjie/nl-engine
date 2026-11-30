@@ -121,3 +121,11 @@ bg-*.log
 /assets/env/wide_street_01_4k.hdr
 /assets/env/studio_softbox.hdr
 /assets/env/cannon_exterior.hdr
+
+# 广州城/terrain 程序化大资产（2026-11-30 迁出至 gz-drive/assets/，用户拍板
+# 「资产挪到 gz-drive 不要在引擎这里保留大资产」；正本 = E:/UE_STUDY_2026/gz-drive，
+# 溯源见 assets/models/VENDOR.md。GitHub 100MB 硬闸曾拒收整段 push 历史）
+/assets/meshlets/city_gz_*
+/assets/meshlets/terrain_gz_*
+/assets/models/city_gz_*
+/assets/models/terrain_gz*
