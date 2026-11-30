@@ -5009,3 +5009,13 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**（§6 全表）：DX12 全量干净构建 578s→**108s**（5.4×）、VULKAN 648s→**110s**（5.9×）；configure 热树 6.0s/轮→**0s**；scene.cpp 单 TU 增量 27.9s→**10s**（Ninja 无 PCH）/9s（PCH）；scene.hpp 免删 obj 自动重建 10s；双后端 core+renderer 全重编 44s。bytes 零漂 = Ninja exe 跑 `--only pbr-direct`(10/10) / `s8.3`(2/2) / `giv-m0`(6/6) 全 bytes 逐字节相同（S1d）+ 全量总闸双后端（DX12 687 用例 + VULKAN 687 用例，并发假失败串行复验转绿）。PCH 诚实口径：机制可用、对巨石 TU 收益 1s 级，**默认 OFF**，M-RF0 拆小 TU 群后再评估改默认。`server.py --check` 退出 0（kStage 保持 S8.3）。
 
 **踩坑**：①bat 是 CRLF，python 编辑脚本用 `\n` 锚点全文失配（count=0）——改用 `chr(13)+chr(10)` 拼接后一次命中；②Ninja 冷构建 108s 含全部第三方（Jolt/mimalloc/metis/Recast/ENet/zstd/imgui/glfw/freetype/rmlui），并非只编工程码；③PCH 对 scene.cpp 巨石 TU 边际收益仅 1s（10→9s）——TU 并行对单 TU 无益的预判成立，小 TU 群才是 PCH 主场；④全量闸 5 条 selftest/nav 并发假失败（同 2026-11-30 回归清偿台账族），串行 `--jobs 1` 复验全绿；⑤旧 NMake warm 树改名 `build/*.nmake-bak` 让位（不删，可回退）。
+
+## FT M-FT0 — 渲染特性开关层·开关注册层（主线 master，2026-11-30，tag `ft-m0`）
+
+**动作**：FEATURE-TOGGLES-PLAN（2026-11-28 拍板 Q1~Q4 全清）第一步落码：① viewer 侧 `registerRenderCvars()` 注册 **14 个 `r.*` Bool CVar**（bloom/godrays/ssr/gtao/froxel/cityGi/filterTemporal/filterSpatial/filterReject/vsm/hiz(缺省 true)/mirror/pip/particles；缺省值 = FrameParams 现缺省；幂等闸可无窗复用）；② `applyRenderCvars(fp)` 每帧同步胶水——**M-E7 light.* dirty 语义照抄**：全部未 set 不覆写（缺省态 bytes 逐位零回归），任一被 `cvar.set` 才写对应字段；FrameParams 仍是唯一权威消费面（Scene 零改动）；③ 挂点：runNormal（applyLightCvars 后）+ runScene（**fp 填充块末尾**——首版挂 applyLightCvars 处被块内更晚的 `fp.bloomEnable=o.bloomEnable` 覆写，ON==OFF 对拍实锤后移位，此坑入踩坑④）；④ selftest 扩 10 条断言（注册幂等 / 未 set 零覆写 / set 后覆写 / hiz 关 / froxel 密度下限 / 还原即回退），计数锚 19→29（cases.json 13 处同步）；⑤ CLI 零新增分支（C1061 红线），`--console-exec "r.bloom 1"` 同一条 exec 路。
+
+**提交版本**：本轮 FT0 提交 `<FT0_COMMIT>` + 计数锚回填 `<FT0_COMMIT>`；**annotated tag `ft-m0` @ `<FT0_COMMIT>`**（2026-11-30）。
+
+**完成情况**：双后端 BUILD OK + selftest **29/29**（含 FT0 十条断言）；缺省态零漂 = night-demo **10/10** bytes（--bloom CLI 路径零扰动）+ pbr-direct 10/10；`example/ft-m0/run.bat verify` **6/6 bytes**（selftest ×2 + bloom-on/off ×4 双后端）+ **ON/OFF md5 differ 断言双后端 PASS**（on=d30ac64a≠off=067e9fa0 / on=f5dbf6df≠off=7e95e9a0）；目检 ON 图车灯暖色光晕 vs OFF 图锐利光源；全量总闸双后端（见本节收口实测）；`server.py --check` 退出 0（kStage 保持 S8.3，穿插项惯例）。
+
+**踩坑**：①**胶水挂点次序**：runScene 的 fp 填充块内 bloom/godrays 在 lightDir/weather 之后才填 `o.bloomEnable`——胶水挂早了每帧被覆写回 CLI 值，对拍 ON==OFF 同 md5 实锤；修 = 挪到填充块末尾（eye3 之后、renderFrame 之前），教训入 PLAN §5 M-FT1 批量接线时同查；②selftest 加断言改变总计数 → 13 处 `expectLog "SELFTEST PASS (19/19)"` 失配——计数是 de-facto 锚，改计数必须同批 grep 同步；③后台链被会话 shell 异常终止带走（bg 锚只有 27 字节、无构建进程）——链必须**可续跑**（分阶段锚 + 重拉即续）；④新 bat 先过 `check-bat-encoding.py --fix` 再进链（LF-only 被 regression preflight 拦一次）。

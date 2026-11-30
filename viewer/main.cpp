@@ -1339,6 +1339,9 @@ Options parseArgs(int argc, char** argv) {
 }
 
 // 无窗口、无 GPU 的机械验收用例：CI 里 ctest 直接跑
+// M-FT0 前向声明（定义在 applySunOverride 之后的文件中段；runSelfTest 先用）。
+void registerRenderCvars();
+static void applyRenderCvars(nl::renderer::FrameParams& fp);
 int runSelfTest() {
     std::cout << "nl-engine M0.9 selftest\n";
 
@@ -1388,6 +1391,41 @@ int runSelfTest() {
           "frame params (MVP/cull/light) POD defaults");
     check(fp.shading == 0 && !fp.wireframe,
           "M0.8 debug shading / wireframe POD defaults (= M0.7 behavior)");
+    // M-FT0：r.* 开关层——无窗注册 + dirty 语义（未 set 不覆写 / set 后覆写 / 还原即回退）。
+    {
+        registerRenderCvars();
+        nl::core::console::Console& c = nl::core::console::Console::get();
+        check(c.findCVar("r.bloom") && c.findCVar("r.hiz") && c.findCVar("r.particles")
+              && c.findCVar("r.filterTemporal") && c.findCVar("r.froxel"),
+              "M-FT0 r.* cvars registered (14, idempotent)");
+        nl::renderer::FrameParams fp0;
+        nl::renderer::FrameParams fp = fp0;
+        applyRenderCvars(fp);
+        check(!fp.bloomEnable && !fp.ssr && fp.hizEnable && !fp.particles
+              && !fp.cityGi && fp.froxeDensity == 0.0f,
+              "M-FT0 untouched r.* = zero overwrite (缺省态 bytes 零回归语义)");
+        check(c.findCVar("r.bloom")->setFromString("1"), "M-FT0 cvar.set r.bloom 1 accepted");
+        fp = fp0;
+        applyRenderCvars(fp);
+        check(fp.bloomEnable && fp0.bloomEnable == false,
+              "M-FT0 set bloom=1 -> FrameParams override, POD default untouched");
+        check(c.findCVar("r.hiz")->setFromString("0"), "M-FT0 cvar.set r.hiz 0 accepted");
+        fp = fp0;
+        applyRenderCvars(fp);
+        check(!fp.hizEnable, "M-FT0 hiz off switch (S6 退化口径)");
+        check(c.findCVar("r.froxel")->setFromString("1"), "M-FT0 cvar.set r.froxel 1 accepted");
+        fp = fp0;
+        applyRenderCvars(fp);
+        check(fp.froxeDensity > 0.0f, "M-FT0 froxel on -> density floor 0.1");
+        check(c.findCVar("r.bloom")->setFromString("false")
+              && c.findCVar("r.hiz")->setFromString("true")
+              && c.findCVar("r.froxel")->setFromString("false"),
+              "M-FT0 restore-to-default accepted");
+        fp = fp0;
+        applyRenderCvars(fp);
+        check(fp.bloomEnable == false && fp.hizEnable == true && fp.froxeDensity == 0.0f,
+              "M-FT0 restore-to-default = back to no-overwrite");
+    }
     check(nl::renderer::hudSelfTest(), "HUD POD + projection arithmetic");
     check(nl::renderer::renderGraphSelfTest(),
           "M-RG0 render graph: hazards + stable topo + cycle rejection");
@@ -1507,11 +1545,67 @@ static void applySunOverride(nl::renderer::FrameParams& fp, float sun) {
     if (sun >= 0.0f) fp.weatherSunIntensity = sun;
 }
 
+// ---- M-FT0（FEATURE-TOGGLES-PLAN §5/§6，2026-11-28 拍板）：r.* 渲染特性开关层 ----
+// 注册单元（Bool 起步，14 个；缺省值 = FrameParams 现缺省）。独立函数形态：
+// registerViewerConsole 与 runSelfTest（无窗）共用；幂等（已注册跳过）。
+// 命名/纪律：console 在 core/，注册动作在 viewer 侧（图形符号零越界）；
+// CLI 零新增分支（C1061 红线），全部走 `--console-exec "r.xxx 0|1"` 同一条 exec 路。
+void registerRenderCvars() {
+    using nl::core::console::Console;
+    Console& c = Console::get();
+    if (c.findCVar("r.bloom")) return;   // 幂等闸
+    c.registerBool("r.bloom", false, "M-FT0 bloom post-chain 总开关（= bloomEnable）");
+    c.registerBool("r.godrays", false, "M-FT0 god rays 总开关（= godraysEnable）");
+    c.registerBool("r.ssr", false, "M-FT0 SSR 总开关（= ssr）");
+    c.registerBool("r.gtao", false, "M-FT0 GTAO 总开关（= gtao）");
+    c.registerBool("r.froxel", false, "M-FT0 froxel 体积雾总开关（1=密度下限 0.1 / 0=关）");
+    c.registerBool("r.cityGi", false, "M-FT0 城市 GI 链总开关（= cityGi）");
+    c.registerBool("r.filterTemporal", false, "M-FT0 S12 时域层（= filterTemporal）");
+    c.registerBool("r.filterSpatial", false, "M-FT0 S12 空间层（= filterSpatial）");
+    c.registerBool("r.filterReject", false, "M-FT0 S12 拒绝层（= filterReject）");
+    c.registerBool("r.vsm", false, "M-FT0 VSM 虚拟阴影（= vsm）");
+    c.registerBool("r.hiz", true, "M-FT0 Hi-Z 遮蔽剔除（= hizEnable；缺省开 = S6 口径）");
+    c.registerBool("r.mirror", false, "M-FT0 后视镜 RTT（= mirrorEnable）");
+    c.registerBool("r.pip", false, "M-FT0 画中画 RTT（= pipEnable）");
+    c.registerBool("r.particles", false, "M-FT0 粒子叠加层（= particles）");
+}
+
+// M-FT0 胶水：r.* cvar → FrameParams 每帧同步（E7 dirty 语义照抄——全部仍等于
+// 注册初值时不覆写 → 缺省态 bytes 逐位零回归；任一被 cvar.set 过才写对应字段）。
+// 消费面仍是 FrameParams 唯一权威（Scene 一行不碰）。放在 applyLightCvars 之后
+// = 显式开关优先于 CLI/场景既有值（用户意图 > 缺省）。
+static void applyRenderCvars(nl::renderer::FrameParams& fp) {
+    using nl::core::console::Console;
+    Console& c = Console::get();
+    auto b = [&c](const char* name, bool def) -> int {
+        const nl::core::console::CVar* v = c.findCVar(name);
+        if (!v || v->value().b == def) return -1;    // 未注册或未动 = 不覆写
+        return v->value().b ? 1 : 0;
+    };
+    if (int s = b("r.bloom", false); s >= 0) fp.bloomEnable = s;
+    if (int s = b("r.godrays", false); s >= 0) fp.godraysEnable = s;
+    if (int s = b("r.ssr", false); s >= 0) fp.ssr = s;
+    if (int s = b("r.gtao", false); s >= 0) fp.gtao = s;
+    if (int s = b("r.froxel", false); s >= 0)
+        fp.froxeDensity = s ? (fp.froxeDensity > 0.0f ? fp.froxeDensity : 0.1f) : 0.0f;
+    if (int s = b("r.cityGi", false); s >= 0) fp.cityGi = s;
+    if (int s = b("r.filterTemporal", false); s >= 0) fp.filterTemporal = s;
+    if (int s = b("r.filterSpatial", false); s >= 0) fp.filterSpatial = s;
+    if (int s = b("r.filterReject", false); s >= 0) fp.filterReject = s;
+    if (int s = b("r.vsm", false); s >= 0) fp.vsm = s;
+    if (int s = b("r.hiz", true); s >= 0) fp.hizEnable = s;
+    if (int s = b("r.mirror", false); s >= 0) fp.mirrorEnable = s;
+    if (int s = b("r.pip", false); s >= 0) fp.pipEnable = s;
+    if (int s = b("r.particles", false); s >= 0) fp.particles = s;
+}
+
+
 std::function<void()> registerViewerConsole(nl::viewer::ViewerCamera* camera, bool* hudEnabled,
                                            void* parentWindow = nullptr) {
     using namespace nl::core::console;
     Console& c = Console::get();
     c.installBuiltins();
+    registerRenderCvars();   // M-FT0：r.* 开关层注册（幂等，selftest 亦可独立调用）
 
     // ---- M-ABS0：原生文件/文件夹对话框（真模态窗，只做手动验收，不进截图基线）----
     // 用法：dialog.open [ext,ext] / dialog.save [默认文件名] / dialog.folder
@@ -5259,6 +5353,7 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         applySunOverride(fp, o.sunIntensity);
         // M-E7：light.* cvar 覆写（天气块之后 = 显式调光优先；未调光零回归）。
         applyLightCvars(fp);
+        applyRenderCvars(fp);   // M-FT0：r.* 开关层（E7 同款 dirty 语义，未 set 零回归）。
         fp.probeAtlasDump = o.probeAtlasDump;
         fp.probePlaceReadback = o.probePlaceReadback;   // M14C1 诊断
         fp.probeAdaptiveNoSpawn = o.probeAdaptiveNoSpawn;   // M14C2 spawn 池总开关
@@ -7921,6 +8016,9 @@ int runScene(const Options& o) {
         float eye3[3];
         camera.eyePosition(eye3);
         fp.eye[0] = eye3[0]; fp.eye[1] = eye3[1]; fp.eye[2] = eye3[2];
+        // M-FT0：r.* 开关层——必须挂在 fp 填充块末尾（bloom/godrays 等在此块更晚
+        // 处填 o.bloomEnable，挂早了会被覆写，2026-11-30 ft-m0 对拍实证）。
+        applyRenderCvars(fp);
 
         nl::renderer::HudFrame hud{};
         nl::renderer::RmlUiFrame rmlFrame{};   // M-UI0：--rmlui-demo 时启用并喂数

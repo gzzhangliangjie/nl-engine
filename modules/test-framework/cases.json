@@ -976,7 +976,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest",
      "script": "example/m0.9/run.bat selftest"
     },
@@ -1710,7 +1710,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest",
      "script": "example/s2-done/run.bat selftest"
     },
@@ -2144,7 +2144,7 @@
      "name": "selftest（16/16，阶段校验 S3.2）",
      "kind": "selftest",
      "note": "stage 检查升为 S3.2；modeSelfTest 覆盖 dag-top 名字往返；check 数保持 16（M5.0 起 16/16，历史卡 expectLog 同步演进；exe=current 断言的是当前构建）。",
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "script": "example/s3-done/run.bat selftest",
      "args": [
       "--selftest"
@@ -2958,7 +2958,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3058,7 +3058,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3159,7 +3159,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3252,7 +3252,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3349,7 +3349,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3595,7 +3595,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest"
     }
    ]
@@ -3974,7 +3974,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest",
      "script": "example/pbr-direct/run.bat selftest"
     }
@@ -4432,7 +4432,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest",
      "script": "example/s7-visbuf/run.bat selftest"
     }
@@ -4992,7 +4992,7 @@
      "args": [
       "--selftest"
      ],
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest",
      "script": "example/s7-pulling/run.bat selftest"
     }
@@ -17825,7 +17825,7 @@
       "--selftest"
      ],
      "expectExit": 0,
-     "expectLog": "SELFTEST PASS (19/19)",
+     "expectLog": "SELFTEST PASS (29/29)",
      "command": "viewer.exe --selftest"
     },
     {
@@ -18452,6 +18452,113 @@
      ],
      "expectExit": 1,
      "expectLog": "CS1 hits"
+    }
+   ]
+  },
+  {
+   "id": "ft-m0",
+   "tag": "ft-m0",
+   "label": "M-FT0 开关注册层",
+   "name": "r.* 渲染特性开关层：14 个 Bool cvar + FrameParams 每帧同步胶水（FEATURE-TOGGLES-PLAN M-FT0）",
+   "date": "2026-11-30",
+   "summary": "渲染特性开关层第一步：viewer 侧注册 r.bloom/r.godrays/r.ssr/r.gtao/r.froxel/r.cityGi/r.filterTemporal/r.filterSpatial/r.filterReject/r.vsm/r.hiz(缺省 true)/r.mirror/r.pip/r.particles 共 14 个 Bool CVar（缺省值 = FrameParams 现缺省）；applyRenderCvars 每帧同步胶水（M-E7 light.* dirty 语义照抄——未 set 不覆写 = 缺省态 bytes 逐位零回归；set 过才写对应字段，FrameParams 仍是唯一权威消费面，Scene 零改动）。CLI 零新增分支（C1061 红线），全部走 --console-exec 同一条 exec 路。挂点纪律：runScene 侧必须挂在 fp 填充块末尾（bloom/godrays 在块内更晚处用 o.bloomEnable 覆写，挂早了开关失效——首版对拍 ON==OFF 实锤后移位修复）。selftest 扩 10 条断言（注册幂等 / 未 set 零覆写 / set 后覆写 / 还原即回退），计数锚 19/19→29/29（cases.json 13 处同步）。",
+   "acceptance": [
+    "缺省态零漂：night-demo 10/10 + pbr-direct 10/10 bytes（--bloom CLI 路径零扰动）",
+    "selftest 双后端 29/29（含 M-FT0 十条 dirty 语义断言）",
+    "运行时切换实证：night-demo 场景 --console-exec \"r.bloom 1/0\" 双后端 4 PNG，ON≠OFF md5 各异 + 目检光晕差",
+    "负向面：未 set 时胶水不覆写（selftest 断言），未注册 cvar 安全跳过"
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "selftest",
+     "name": "selftest：M-FT0 十条 dirty 语义断言随全量 selftest",
+     "kind": "tool",
+     "note": "计数锚随 M-FT0 扩充 19→29。",
+     "args": [
+      "--selftest"
+     ],
+     "expectExit": 0,
+     "expectLog": "SELFTEST PASS (29/29)"
+    },
+    {
+     "id": "bloom-on",
+     "name": "r.bloom 1 运行时开（console-exec 通道，night-demo 场景）",
+     "kind": "image",
+     "note": "--console-exec \"r.bloom 1\" → 胶水写 fp.bloomEnable → psTonemap 辉光生效（车灯暖晕）。",
+     "baselines": {
+      "dx12": "example/ft-m0/bloom-on-dx12.png",
+      "vulkan": "example/ft-m0/bloom-on-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "scene",
+      "--scene",
+      "{root}/example/night-demo/night-demo.scene",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "40",
+      "--pitch",
+      "11",
+      "--dist",
+      "10",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "580",
+      "--console-exec",
+      "r.bloom 1",
+      "--screenshot",
+      "{out}"
+     ]
+    },
+    {
+     "id": "bloom-off",
+     "name": "r.bloom 0 运行时关（同机位对照）",
+     "kind": "image",
+     "note": "与 bloom-on 同参异开关；run.bat verify 的 md5 differ 断言证明切换生效。",
+     "baselines": {
+      "dx12": "example/ft-m0/bloom-off-dx12.png",
+      "vulkan": "example/ft-m0/bloom-off-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "scene",
+      "--scene",
+      "{root}/example/night-demo/night-demo.scene",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "40",
+      "--pitch",
+      "11",
+      "--dist",
+      "10",
+      "--sky-bg",
+      "--weather-seed",
+      "7",
+      "--weather-preset",
+      "clear",
+      "--weather-t",
+      "580",
+      "--console-exec",
+      "r.bloom 0",
+      "--screenshot",
+      "{out}"
+     ]
     }
    ]
   }

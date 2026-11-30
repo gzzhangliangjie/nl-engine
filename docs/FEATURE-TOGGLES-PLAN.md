@@ -1,10 +1,15 @@
 # FEATURE-TOGGLES-PLAN — 渲染特性开关层（M-FT0~FT3，2026-11-28 立项）
 
-> 状态：**已拍板待开工**（2026-11-28 用户拍板「按建议来」，Q1~Q4 全清，拍板记录见 §7）。
+> 状态：**M-FT0 已收口（2026-11-30，tag `ft-m0`）**；下一步 = **M-FT1 pass 级开关批量接线**（存量旗标 14 个接 cvar，每开关定义「关 = 清历史/清中间态」语义）。
 > 排期位 = 排期总闸 **M-EFF3 之后、M-RF0 之前**（`docs/REFACTOR-PLAN.md` 排期总闸已同步插入）；
-> **前置硬闸 = M-IBL0 补收口 + M-EFF3 完成**，未到排期位不开工落码。
+> 前置硬闸（M-IBL0 补收口 + M-EFF3）已于 2026-11-30 双双解除（tag `ibl-done` / `efficiency-m3`）。
 > 主线任务：不建 track / 不 claim（MEMORY 口径）；收口按主线口径（annotated tag + MILESTONES 四栏 + 全量总闸 + `server.py --check`）。
 > 调研草案存档：`docs/FEATURE-TOGGLES-PLAN-DRAFT.md`（本文件为其转正版，后续更新只在本文件）。
+>
+> **M-FT0 落码口径（2026-11-30 实测沉淀）**：注册函数 `registerRenderCvars()`（幂等、无窗可复用）+
+> 胶水 `applyRenderCvars(fp)`（M-E7 dirty 语义）；**挂点纪律 = 必须挂在各 run 路径 fp 填充块末尾**
+>（runScene 的 bloom/godrays 填充在 lightDir/weather 之后，挂早了被覆写——M-FT0 对拍 ON==OFF 实锤，
+> 见 MILESTONES M-FT0 踩坑①）。M-FT1 批量接线每个开关时逐个核对该字段在两条 run 路径的最后写入点。
 
 ---
 
