@@ -50,21 +50,19 @@ cd tools/align-ref && python shot_all.py
 | 82 | environmentBrdf（MS BRDF LUT 采样） | |
 | 83 | 环境镜面反射率 | γ |
 
-γ = 官方直出带 `DEBUGMODE_GAMMA`（pow 1/2.2）——**对拍时我方探针必须同样 gamma 编码**，否则线性值裸输出在屏上近黑（见 §4 坑 A）。
+γ = 官方直出带 `DEBUGMODE_GAMMA`（pow 1/2.2）——我方 diag 直出**线性**；对拍时先同域换算（我方 ^2.2，或官方 ^2.2 归一到线性），否则读数差一个 gamma（见 §4 坑 A）。
 
 ## 3. 对拍配对表（官方 dbg ↔ 我方 --shading）
 
-> ⚠️ **我方列已过期（2026-11-30 复核）**：下表是 M-IBL2 期间的**历史临时探针**，11~14 号已随探针清理删除；当前 CLI 只有 0~10（`viewer/main.cpp:255-262`），诊断通道 7~10 = diag1~diag4，含义见 `model.slang:561-570` 与分发 `:1151-1159`。不要再照抄本表开新模式；新通道必须登记名字表并进用法文档。
+> **2026-11-30 复核后的现行通道**：CLI 只有 0~10（`viewer/main.cpp:255-262`）；7/8/9 = diag1~diag3，10 = diag4（GGX atlas LOD 扫描）。其中 **8/9（d2/d3）已停用**：`shadePbr` 里无赋值，选中输出黑，仅保留号位。11~14 是历史临时探针，当前不存在。
 
-| 官方 | 我方 | 语义 |
-|------|------|------|
-| dbg54 | `--shading 8`（d2=fDiff） | diffuse 终值（含 albedo） |
-| dbg41×dbg83（乘积） | `--shading 9`（d3=fSpec） | 镜面 = pre×reflectance |
-| dbg10(未截)/sheen | `--shading 10`（d4=fSheen） | sheen |
-| dbg60×dbg73 | `--shading 11`（d5=baseColor） | albedo = 贴图×factor |
-| dbg65 | `--shading 12`（法线） | NdotV/法线检查 |
-| dbg73 | `--shading 13` | baseColorFactor 直出 |
-| dbg60 | `--shading 14` | raw texel 直出 |
+| 官方 dbg | 我方通道 | 现状 |
+|---|---|---|
+| dbg54 / dbg41 / dbg83 | `--shading 7`（diag1/d1） | d1=(baseColor.r, irr.r, pre.r)，仅 officialIbl 分支赋值 |
+| — | `--shading 8` / `9` | **已停用**（d2/d3 无赋值，输出黑） |
+| — | `--shading 10`（diag4） | GGX atlas LOD 扫描（uv.x→lod 0..5） |
+
+> 历史配对（dbg54→d2、dbg41×dbg83→d3、dbg60×dbg73→d5 等）已随探针清理失效，不再保留。
 
 我方渲染命令（机位=ToyCar glTF 默认相机口径）：
 ```
@@ -77,9 +75,9 @@ ToyCar 材质事实（glTF 原文，2026-11-29 解析）：漆面 metallic≈1+c
 
 ## 4. 已实锤的坑（2026-11-29）
 
-- **坑 A：探针线性裸输出**。官方 debug 带 γ，我方不带 → 绒布 fDiff 0.036 线性红在屏上=纯黑，误判「diffuse 链清零」。修：探针 return 统一 `pow(x, 1/2.2)`（model.slang shadePbr 尾部 dm 块）。
+- **坑 A：探针线性裸输出**。官方 debug 带 γ，我方 diag 直出**线性**（`model.slang:1129-1131` 未编码）→ 线性 0.036 的绒布红在屏上近黑，曾误判「diffuse 链清零」。正确做法是**先证域再换算**：我方值 ^2.2 或官方值 ^2.2 归一到同域；不要给探针加编码后再比（会二次编码）。
 - **坑 B：clearcoat conservation Fresnel 点积反向**。官方 `fresnelSchlickGGX(NdotV_cc, F0, F90)=F0+(F90-F0)·pow5(1-NdotV)`，此前误抄 `pow5(NdotV)` → 正对相机面 conservation≈0 → diffuse+specular 全黑、镜像明暗反相（黑白条纹、无立体感根因）。修：model.slang Babylon 分支 `saturate(1.0f - dot(ccN, v))`。
-- **坑 C：TEMP 探针互相覆写**。d1/d2/d3 先收 raw texel/factor/sheenP、后被法线/fDiff/fSpec 覆写 → dm7/8 返回值名不副实（探针注释撒谎）。修：dm7/8 改直取表达式 `g_baseColorF.rgb` / `baseTex.rgb`。
+- **坑 C：TEMP 探针互相覆写**（历史）。d1/d2/d3 先收 raw texel/factor/sheenP、后被法线/fDiff/fSpec 覆写 → dm7/8 返回值名不副实（探针注释撒谎）。当时修法：dm7/8 改直取表达式 `g_baseColorF.rgb` / `baseTex.rgb`。**2026-11-30 现状：dm7/8 已不存在，d2/d3 停用（见 §3）；不要再按本条恢复旧探针。**
 - **坑 D：CDP Edge 进程回收**。沙箱回收派生子进程 → 必须单脚本进程内 Popen Edge 并等它跑完再退（一发子弹），或 msedge 本体作为后台任务。
 - **坑 L：LUT UV 口径**（已核对无坑）：官方 `getBRDFLookup(NdotV, perceptualRoughness)`，`roughness=1-microSurface`=perceptualRoughness——我方 `float2(NdotV, perceptualRoughness)` 一致；t12 资产 RGBA32F 256² 上传正常。
 
@@ -106,7 +104,7 @@ python make_compare_img.py <ours.png> [official.png] [tag]
 - 官方 dbg0 原图 1467×824，**必须 resize 到我方 960×540** 再画框，否则框位错位。
 - 区域框与比值来自 `compare.py` 的七个固定归一化区（`fabric-left / fabric-br / roof-paint / hood-flame / door-paint / windshield / grille-white`），区域均值走 `probe-normal.png` 车体掩码（亮度>0.35），避免双方不同背景污染。
 - 比值 = 我方区域均值亮度 / 官方区域均值亮度。**>1 偏亮、<1 偏暗**；框色：偏离>15% 红、7~15% 绿、<7% 蓝。
-- **只认终色**。分量探针 d1~d6 在 shadePbr 内被反复覆写，且 `--shading` 与 diagMode 有偏移，探针值口径混乱，已作废（见 2026-11-29 日志 21:43 条），不得拿它当裁决依据。
+- **只认终色**。分量探针只用于定位（d1 仅 officialIbl 分支赋值；d2/d3 已停用），且 `--shading` 与 diagMode 有偏移，探针值不得单独当裁决依据。
 - 每轮落码→构建→渲染→`python compare.py` 报数→`make_compare_img.py` 出图→两张图一起 present，缺一不算完成。
 
 **2026-11-30 终态（覆盖 r26/r29 旧基线）**：折射源 = **场景色副本 t10 薄壁同位置采样**（env cube 版因视觉不透明被用户否决，`fc5abfef` 已回滚）；副本内容为 gamma 值，shader 采样后 `srgbToLinear` 解码（`01f6b610`）。四窗比值 0.92~1.06，全图 |diff| 3.61；旧七区数字（风挡 0.85 等）与「改 env cube」结论作废，勿再引用。

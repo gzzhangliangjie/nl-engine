@@ -3,6 +3,10 @@
 > 目标：nl-engine 渲染结果对齐官方 glTF-Sample-Renderer（ClearCoatCarPaint.glb + wide_street_01_4k.hdr）。
 > 现象：渲染球大面积白带/过曝，GPU irradiance 爆 11×（CPU 复刻 0.239 vs GPU 1.757）。
 > 结果：白带消除，形态与官方一致；残余亮度差异待收（IBL 强度/环境旋转）。
+>
+> **时效声明（2026-11-30 补）**：本文是 M-IBL0 阶段（11-28）的复盘，部分结论已被后续 M-IBL2 修订
+> （sheen albedoScaling、折射源、AO 作用域、emissive 解码等）。引用前先核对 `docs/s5/UE-DIFFS.md`
+> D-IBL-1/2 与 2026-11-29/30 日志；本文保留历史原文，不逐条改写。
 
 ## 一、踩坑记录（按烧钱排序）
 

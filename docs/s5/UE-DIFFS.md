@@ -272,12 +272,13 @@
 
 | | 内容 |
 |---|---|
-| 官方做法 | Glass 材质 `subSurface.refractionTexture` 只挂 RTT（`opaqueSceneTexture` 1024²、HALF_FLOAT、上下翻转），材质绑定侧 `_refractionTexture = null` 时回落 `scene.environmentTexture`；折射坐标 = `refractionMatrix·(view·(P+refract(-V,n,eta)·depth))`，实测矩阵 `[1.3527,0,0,0, 0,-2.4048,0,0, 0.5,0.5,1,1]`（= `coords=(1−u,1−v)`）、`eta=1/volumeIndexOfRefraction=1`、`refractionAlphaG=alphaG` ⇒ LOD≈4.35，与 RTT 的 invertY 翻转抵消后等价**薄壁同位置采样**。 |
-| 我们现状 | 折射源 = **场景色副本 t10 的屏幕 UV 采样**（薄壁同位置，与官方实读口径一致）。曾一度改用 env cube 近似（数值更近官方），但视觉上风挡变成均匀绿板 = **不透明**，2026-11-30 用户判定不能交差，已改回场景副本并提交（`fc5abfef`）。当前风挡重新透出内饰（深棕渐变），亮度偏高约 1.4×（实测 (54.2,77.1,49.5) vs 官方 (39.0,47.5,33.6)）。 |
-| 已实证对齐的部分 | 折射矩阵/翻转/相机（RTT=主相机画面 corr 0.972）/采样点（dx=dy=0，corr 0.876）/t10 内容（与内饰最终色逐值一致）/玻璃镜面（0.0039 = 官方 dbg41×dbg83）/内饰 albedo+UV（射线拾取逐值一致）/irr 中性 (0.424,0.424,0.424)/AO 0.63/seo/eho/clearcoat(≈0.0017，8-bit 量化假象)/RTT 分辨率（1024→960 无变化，|diff| 0.24）/ObjectRenderer 无材质覆盖/画面 3s 即稳态（时序假设证伪）。 |
+| 官方做法 | Glass 材质 `subSurface.refractionTexture` 只挂 RTT（`opaqueSceneTexture` 1024²、HALF_FLOAT、上下翻转），材质绑定侧 `_refractionTexture = null` 时回落 `scene.environmentTexture`；折射坐标 = `refractionMatrix·(view·(P+refract(-V,n,eta)·depth))`，实测矩阵 `[1.3527,0,0,0, 0,-2.4048,0,0, 0.5,0.5,1,1]`（= `coords=(1−u,1−v)`）、`eta=1/volumeIndexOfRefraction=1`、`refractionAlphaG=alphaG` ⇒ LOD≈4.35，与 RTT 的 invertY 翻转抵消后等价**薄壁同位置采样**。**该资产实测走回落路径（RTT 未绑定）；LOD≈4.35 只属 RTT 路径。** |
+| 我们现状 | 折射源 = **场景色副本 t10 的屏幕 UV 采样**（薄壁同位置，与官方实读口径一致）。曾一度改用 env cube 近似（数值更近官方），但视觉上风挡变成均匀绿板 = **不透明**，2026-11-30 用户判定不能交差，已改回场景副本并提交（`fc5abfef`）。当前风挡重新透出内饰（深棕渐变）；gamma 解码修复后三带比值 0.92~1.06（见下「修复记录」），此前 1.4× 偏高已收敛。 |
+| 已实证对齐的部分 | 折射矩阵/翻转/相机（RTT=主相机画面 corr 0.972，**但该 RTT 未绑定到材质**）/采样点（dx=dy=0，corr 0.876）/t10 内容（与内饰最终色逐值一致）/玻璃镜面（0.0039 = 官方 dbg41×dbg83）/内饰 albedo+UV（射线拾取逐值一致）/irr 中性 (0.424,0.424,0.424)/AO 0.63/seo/eho/clearcoat(≈0.0017，8-bit 量化假象)/RTT 分辨率（1024→960 无变化，|diff| 0.24）/ObjectRenderer 无材质覆盖/画面 3s 即稳态（时序假设证伪）。 |
 | 已知偏差 | 官方内饰命中 texel 为 (0.065,0.012,0.012)，我方 t10 为 (0.0697,0.0084,0.0041)：**R 一致、G/B 少 +0.004~0.008**，5×5 邻域逐点验证为「全片同比例」而非相邻 texel 错位。风挡三带 G−R：官方 +8.6/−4.9/+12.0 vs 我方 +14.4/+14.1/+18.8。 |
-| 升级路径 | 21 项候选已清零后只剩「逐帧抓官方 RTT 内容」一条（每帧 readPixels 一块，与 t10 对齐定位中性项来源）；或按需加默认关的补偿开关（用户未选 B）。 |
-| 触发条件 | 风挡中带色相被判定为验收阻塞时启动逐帧 RTT 抓取；若后续发现官方版本升级改变了 refractionMatrix 语义，本条整体复核。 |
+| 遗留（2026-11-30 复核） | 同一副本在 legacy 合成分支 `model.slang:1034-1038` 仍按线性直用（未解码）；默认 ACES 路径（不写 `--tonemap`）`officialIbl=0` 时该路径未解码，按副本 gamma 比推断仍偏亮约 4×（未单独出图）。临时修法 = 同点再解码；根治 = M-CS3 把副本改线性存储后两处解码一起删。另注意：官方该资产材质绑定回落 env cube（LOD 0），RTT 的 HALF_FLOAT + mip 链（`refractionAlphaG=alphaG` ⇒ LOD≈4.35）只在 `_refractionTexture` 真正被绑定时相关，不要把 LOD≈4.35 当当前官方输出口径；我方场景副本单 mip、LOD 恒 0，只支持薄壁。 |
+| 升级路径 | 官方运行时回落 env cube（RTT 未绑定），「逐帧抓官方 RTT」不是可行路径；要复现官方口径需改采样源为 env cube（2026-11-30 已试，视觉不透明被用户否决）。坚持场景副本时，残余编码差由 M-CS3 线性化根治；禁止加补偿系数（用户未选 B）。 |
+| 触发条件 | 风挡中带色相被再次判定为验收阻塞时，先复核 M-CS3 线性化与 env cube 视觉取舍；若官方版本升级改变 refractionMatrix/绑定回落语义，本条整体复核。 |
 
 **修复记录（2026-11-30，用户实测反馈「前窗泛绿」后定案）**：真因不在玻璃侧，在**透射副本的编码**——
 `transmissionBg_` 里存的是 **gamma 编码后的显示值**（实测：该像素副本线性读数 0.317，而场景线性只有
