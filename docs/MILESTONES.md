@@ -1,3 +1,14 @@
+# ⚠ 2026-11-30 push 历史重写声明
+
+push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain 大资产
+（GitHub 100MB 硬闸拒收；正本迁 `E:/UE_STUDY_2026/gz-drive` commit `6424dc4`，
+本仓 `.gitignore` 锚 + 硬链接预置，溯源 `assets/models/VENDOR.md`）。
+**重写导致 2026-11-18 之后全部 commit hash 变更**——本文档内所有提交哈希均为
+重写前历史锚（重写前完整历史备份：`E:/UE_STUDY_2026/nl-engine-backup-20261130.bundle`，
+1.5GB，可用 `git bundle verify` / clone 校验）；tag 同步重写指向新 hash。
+
+---
+
 # 里程碑台账：动作 / 提交版本 / 完成情况 / 踩坑
 
 > 每完成一个小里程碑，**本地提交一波**，并在这里追加一条记录。
