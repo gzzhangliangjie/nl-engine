@@ -110,3 +110,9 @@ example/*/verify-*
 !example/*/blocks/*.obj
 assets/osm/
 bg-*.log
+
+# 大体积参考模型（>100MB，GitHub 单文件限制）：本地保留、不入库；见 assets/models/VENDOR.md
+/assets/models/BistroExterior.glb
+/assets/models/BistroInterior.glb
+# glTF-Sample-Assets 下载缓存（实际模型在 assets/models/）
+/assets/thirdparty/gltf-sample-assets/Models/*/glTF-Binary/
