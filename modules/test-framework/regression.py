@@ -434,6 +434,7 @@ def main() -> int:
         if len(missing) == len(backend_filter):
             print(f"[regression] {v['id']}: 两后端 exe 都缺失，跳过该版本"
                   f"（{v['tag']}）")
+            continue
         for c in v["cases"]:
             if c.get("kind") == "manual":
                 continue
