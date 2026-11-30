@@ -190,6 +190,7 @@ struct ViewerCamera {
     }
     nl::core::Matrix4 model() const { return orbitCam.model(); }   // 场景模型 = 单位阵
     float projectionYScale() const { return 1.0f / std::tan(0.5f * fovY_ * kDeg2Rad); }
+    float aspect() const { return aspect_; }   // REF-T12：玻璃折射采样投影尺度输入
     float nearPlane() const { return 0.1f; }
 
     float yawDegrees() {

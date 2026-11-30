@@ -108,6 +108,11 @@ struct FrameParams {
     // 空槽 .z/.y 传输，shader 侧 baseColor 按 UV 梯度 LOD 混向贴图均值色。
     // [start, end] = LOD 区间；end<=0（缺省）= 关 → mc[2]/mc[3]=0 → 全链 bytes
     // 保形（textured 冻结基线不受影响；gz-drive --facade-fade 打开）。
+    // M-IBL2 REF-T12（2026-11-30）：官方 Babylon 玻璃折射采样（identity 折射矩阵 →
+    // 视空间比值 coords = viewPos.xy/viewPos.z）所需的投影尺度。
+    // x = P[0][0] = 1/(aspect·tan(fovY/2))，y = P[1][1] = 1/tan(fovY/2)。
+    // 0 = 未提供 → shader 回落原屏幕 UV（历史路径保形）。
+    float projScale[2] = {0.0f, 0.0f};
     float facadeFadeStart    = 0.0f;
     float facadeFadeEnd      = 0.0f;
     // M-RT0（后视镜，2026-11-16 拍板方案②/Q1~Q5 默认）：mirrorEnable 开 = Scene

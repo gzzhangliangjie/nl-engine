@@ -539,14 +539,13 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
                         auto& dst = envNativeMips[static_cast<size_t>(m)];
                         dst.assign(static_cast<size_t>(aw) * ah * 4, 0);
                         for (int fi = 0; fi < 6; ++fi) {
-                            // 照抄 Babylon .env 加载链（babylon_full.js 实锤）：
-                            //   g._isRGBD=!0, g.invertY=!0 → HO() →
-                            //   _uploadImageToTexture(u,...) → _unpackFlipY(u.invertY)
-                            // → 六个 cube 面上传时逐面做 V 翻转（行序反转）。
-                            // 此前注释称“官方原样上传、UNPACK_FLIP_Y 对 cube
-                            // 无效”是错的（2026-11-29 纠偏）。
-                            // atlas 端为自产 Lambert/GGX 表，UV 映射另有配套，
-                            // 不在本次修正内；仅修真 cube 上传面块。
+                            // 照抄 Babylon .env 加载链（9.38 environmentTextureTools 原文）：
+                            //   GPU 路径（Chrome WebGL2 = harness 实际）：invertY=false 只
+                            //   作用于 tempTexture；rgbdDecode 后处理渲进 cube RTT 时
+                            //   scale.y=1 → 每个面 row0 = PNG 底行。
+                            //   CPU 路径：invertY=true → _unpackFlipY(true) +
+                            //   gl.texImage2D(cube face) → 面 row0 = PNG 底行。
+                            // 两条路径净效果一致（逐面 V 翻转），atlas 与 cube 同源同翻转。
                             const auto [bpos, blen] =
                                 blocks[static_cast<size_t>(m) * 6 + fi];
                             const std::uint8_t* blk = raw.data() + jsonEnd + bpos;
@@ -566,7 +565,17 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
                             auto& faceDst = envNativeCubeMips[static_cast<size_t>(m)][static_cast<size_t>(fi)];
                             faceDst.assign(static_cast<size_t>(face) * face * 4, 0);
                             for (std::uint32_t y = 0; y < face; ++y) {
-                                const stbi_uc* srcRow = img + (static_cast<size_t>(y) * face) * 4;
+                                // 逐面 V 翻转：官方两条上传路径净效果都是「PNG 底行 → t=0」
+                                //（2026-11-30 源码重核）：CPU 路径 invertY=true →
+                                // _unpackFlipY + gl.texImage2D(cube face) 翻转生效；
+                                // GPU 路径（harness 实际）tempTexture 以 invertY=true 上传，
+                                // 后处理 scale.y=1（Chrome 下 image 为 HTMLImageElement，
+                                // needsInvertingBitmap&&instanceof ImageBitmap 为假），
+                                // 渲染进 cube RTT 后同样 row0 = PNG 底行。GL/D3D cube 面
+                                // sc/tc 表同式 → 两侧 row0 语义一致，故数据侧补这一翻转即可。
+                                // 此前注释称"官方原样上传"与代码零翻转互相矛盾。
+                                const stbi_uc* srcRow =
+                                    img + (static_cast<size_t>(face - 1u - y) * face) * 4;
                                 for (std::uint32_t x = 0; x < face; ++x) {
                                     const std::uint32_t sx = x;
                                     const size_t di = (static_cast<size_t>(cy + y) * aw +
@@ -1056,25 +1065,28 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
                 for (std::uint32_t x = 0; x < 256u; ++x) {
                     const float s = (static_cast<float>(x) + 0.5f) / 256.0f * 2.0f - 1.0f;
                     const float t = (static_cast<float>(y) + 0.5f) / 256.0f * 2.0f - 1.0f;
-                    // 面表 = shader dirToCubeAtlasUv 的逐面严格逆（2026-11-29
-                    // diag8 vs dbg54 方向性失配实锤：旧 GL 表 6 面仅 +Y 匹配，
-                    // +X/-X/-Y/+Z/-Z 的 Y/X/Z 符号全错 → roof 1.05 但 grille
-                    // 0.60 / fabric-br 0.51）。逆映射逐面推导（s=uv.x,t=uv.y）：
-                    //   face0(+X): d=(1, t, -s)；face1(-X): d=(-1, -t, -s)
-                    //   face2(+Y): d=(s, 1, t)；face3(-Y): d=(-s, -1, t)
-                    //   face4(+Z): d=(s, t, 1)；face5(-Z): d=(s, -t, -1)
-                    // 后转 Babylon LH（nz=-bz）后按官方 SH 式求值。
+                    // 面表 = shader dirToCubeAtlasUv 的逐面**严格逆**（2026-11-30
+                    // 重新逐面推导，旧表 6 面有 5 面符号错、仅 face3 因两次翻转
+                    // 相消才正确）。shader 家族 2 分支先把引擎方向转 Babylon 世界
+                    // db=(-d.x, d.y, d.z)，再按 GL 面表求 st：
+                    //   f0(+X): st=(-db.z,-db.y)/|db.x|  → db=( 1,-t,-s)
+                    //   f1(-X): st=( db.z,-db.y)/|db.x|  → db=(-1,-t, s)
+                    //   f2(+Y): st=( db.x, db.z)/|db.y|  → db=( s, 1, t)
+                    //   f3(-Y): st=( db.x, db.z)/|db.y|  → db=( s,-1, t)
+                    //   f4(+Z): st=( db.x,-db.y)/|db.z|  → db=( s,-t, 1)
+                    //   f5(-Z): st=(-db.x,-db.y)/|db.z|  → db=(-s,-t,-1)
+                    // 求值即按官方 SH 式（harmonicsFunctions.glsl）在 db 上算。
                     float bx, by, bz;
                     switch (face) {
                         case 0u: bx =  1.0f; by = -t; bz = -s; break;
                         case 1u: bx = -1.0f; by = -t; bz =  s; break;
                         case 2u: bx =  s;    by =  1.0f; bz = t; break;
-                        case 3u: bx =  s;    by = -1.0f; bz = -t; break;
+                        case 3u: bx =  s;    by = -1.0f; bz = t; break;
                         case 4u: bx =  s;    by = -t; bz =  1.0f; break;
                         default: bx = -s;    by = -t; bz = -1.0f; break;
                     }
                     const float inv = 1.0f / std::sqrt(bx * bx + by * by + bz * bz);
-                    const float nx = bx * inv, ny = by * inv, nz = -bz * inv;
+                    const float nx = bx * inv, ny = by * inv, nz = bz * inv;
                     std::uint16_t* dst = &lamData[(static_cast<size_t>(cy + y) * aw +
                                                    static_cast<size_t>(cx + x)) * 4u];
                     for (int c = 0; c < 3; ++c) {
@@ -1469,6 +1481,11 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     // 1x1 dummy（白基色 / roughness=1 metallic=0），与 initCull 的占位语义一致。
     nvrhi::SamplerDesc samplerDesc;
     samplerDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Wrap);
+    // 2026-11-30：官方 glTF 材质贴图实况（CDP dump：anisotropicFilteringLevel=4、
+    // samplingMode=3 trilinear）——此前我方 aniso 恒 1，斜视下 normal/MR/baseColor
+    // 全部偏糊：绒布法线被糊平 → eho 恒 1（无地平遮蔽）→ 镜面瓣亮斑，贴图细节
+    // （织纹/贴花）同时丢失。按官方 4 级对齐。
+    samplerDesc.setMaxAnisotropy(4.0f);
     sampler_ = device->createSampler(samplerDesc);
     if (!sampler_) { outError = "createSampler failed"; return false; }
     // REF-T10：t10 透射背景 1x1 占位（init 期 transmissionBg_ 懒建未就绪；
@@ -15612,7 +15629,11 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.iblChainP[1] = envIblLodGenScale_;
         lc.iblChainP[2] = static_cast<float>(
             envIblBabylon_ ? (envIblMipCount_ - 1) : (kIblMipLevels - 1));
-        lc.iblChainP[3] = 1.5f;
+        // REF-T12：w 槽复用为玻璃折射投影尺度 P[0][0]（原折射 ior 1.5 在 shader
+        // 内已无消费点，2026-11-30 实读确认 g_iblChainP.w 零引用）；y 尺度走
+        // lightDirW.w（原生 g_lightDirW.w 未消费，同批实读确认）。
+        lc.iblChainP[3] = params.projScale[0];
+        lc.lightDirW[3] = params.projScale[1];
         // P0-4：emissive factor + occlusion strength（逐 prim）。
         lc.emissiveP[0] = b.emissiveFactor[0];
         lc.emissiveP[1] = b.emissiveFactor[1];

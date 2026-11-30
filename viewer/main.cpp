@@ -369,6 +369,10 @@ struct Options {
     double weatherT = 0.0;         // --weather-t 秒（固定时刻 = 确定性截图源）
     double weatherTStep = 0.0;     // --weather-t-step 秒/帧（M-WEA3：帧号驱动 t = T + step*frame，
                                    //  大步进跨过渡窗触发帧间差 reject；默认 0 = 固定时刻）
+    // 2026-11-30：--clear-color r,g,b[,a] 显式清屏色（官方 Babylon harness
+    //   scene.clearColor=(0,0,0,1)；对拍须同口径，否则透射/背景串色）。
+    bool  clearColorSet = false;
+    float clearColor[4] = {0.05f, 0.08f, 0.15f, 1.0f};
     std::string weatherPreset;     // --weather-preset clear|partly|overcast|rain（可选锁态）
     // M-WEA2（Q-W2-2）：雾参数 CLI 手调（cvar/CLI 手调语义，--probe-light-scale 先例）。
     // <0 = 不覆写（跟随天气模型 profile）；>=0 = 锁定（证据卡放大雾效用）。
@@ -835,6 +839,25 @@ Options parseArgs(int argc, char** argv) {
             o.weatherT = std::atof(argv[++i]);
         else if (a == "--weather-preset" && i + 1 < argc)
             o.weatherPreset = argv[++i];
+        // 2026-11-30：--clear-color r,g,b[,a]（官方黑底对拍口径）
+        else if (a == "--clear-color" && i + 1 < argc) {
+            std::string v(argv[++i]);
+            float vals[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            int n = 0;
+            size_t pos = 0;
+            while (pos <= v.size() && n < 4) {
+                const size_t nx = v.find(',', pos);
+                const std::string tok = v.substr(pos, nx == std::string::npos ? std::string::npos : nx - pos);
+                if (!tok.empty()) vals[n++] = static_cast<float>(std::atof(tok.c_str()));
+                if (nx == std::string::npos) break;
+                pos = nx + 1;
+            }
+            if (n >= 3) {
+                o.clearColor[0] = vals[0]; o.clearColor[1] = vals[1];
+                o.clearColor[2] = vals[2]; o.clearColor[3] = vals[3];
+                o.clearColorSet = true;
+            }
+        }
         // M-WEA2：雾参数手调（仅 --weather-seed 开启时生效）
         else if (a == "--weather-fog-density" && i + 1 < argc)
             o.weatherFogDensity = std::atof(argv[++i]);
@@ -4931,6 +4954,9 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             float eyeN[3];
             camera.eyePosition(eyeN);
             fp.eye[0] = eyeN[0]; fp.eye[1] = eyeN[1]; fp.eye[2] = eyeN[2];
+            // REF-T12：官方玻璃折射采样（视空间比值）所需投影尺度
+            fp.projScale[0] = camera.projectionYScale() / camera.aspect();
+            fp.projScale[1] = camera.projectionYScale();
         }
         // M-RT0：后向相机 mvp（--mirror 开才算；缺省关闭零开销）。
         if (o.mirrorEnable) {
@@ -5639,7 +5665,7 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
         }
 
         maybeTriggerRenderDocCapture(frame + 1, o.captureFrame);   // M-TR2
-        if (!renderer->renderFrame(kColors[colorIndex], fp, capturePath,
+        if (!renderer->renderFrame(o.clearColorSet ? nl::renderer::ClearColor{o.clearColor[0], o.clearColor[1], o.clearColor[2], o.clearColor[3]} : kColors[colorIndex], fp, capturePath,
                                    (hudEnabled || consoleOpen || editorActive || inputHud || driveHudOn || navPanelActive || o.profilingHud || o.propPanelOn) ? &hud : nullptr,
                                    o.rmluiDemo ? &rmlFrame : nullptr,
                                    o.spriteDemo ? &spriteFrame : nullptr)) {
@@ -7896,7 +7922,7 @@ int runScene(const Options& o) {
                 }
             }
         }
-        if (!renderer->renderFrame(kColors[colorIndex], fp, capturePath,
+        if (!renderer->renderFrame(o.clearColorSet ? nl::renderer::ClearColor{o.clearColor[0], o.clearColor[1], o.clearColor[2], o.clearColor[3]} : kColors[colorIndex], fp, capturePath,
                                    hudOn ? &hud : nullptr,
                                    o.rmluiDemo ? &rmlFrame : nullptr,
                                    o.spriteDemo ? &spriteFrame : nullptr)) {

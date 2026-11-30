@@ -261,5 +261,35 @@
 | 升级路径 | M15.1 标页/分配/回收落地时页表迁 `R32Uint` Texture2D（对齐 UE 编码留 LODOffset 位）+ per-page draw commands（UE `BuildPerPageDrawCommands` 对位）；页池扩上限池（`MaxPhysicalPages`）后 entry 位宽同步扩（physX/physY 各 10 bit 对位 UE）。 |
 | 触发条件 | 页量 > 4096（页表 buffer 降速）或页搬运需要硬件 SampleLevel 比较时迁移；大场景出现相机外遮挡体漏影属预期（全簇直绘不剔），无需修。**M15.1 拍板注记（2026-11-13 方案 A）**：M15.1 落地 CPU 分配器 + StructuredBuffer 页表扩展编码（level 高位），Texture2D 迁移继续挂触发条件不提前；标页走 GPU compute（UE PageMarking 对位）但分配/缓存/回收在 CPU（确定性优先，UE 全 GPU 分配的差异在此登记）。**M15.1 收口增注（2026-11-13 换基准拍板）**：深度 pass 全簇直绘 vs 射线 104-tri 粗代理的几何基准差已量化——fallback 假影 → 漏阴影 1072px、细网格真影粗代理没有 → 假阴影 1131px、页 texel 粒度少量边缘差，合计 **0.47%（near 口径）**；验收门基准换 `--vsm-rayref` 同 blob 射线兜底渲染（s9 冻结 PNG 与当前 blob 共享代码漂移 ~4.7% 不进门，退役为 degraded guard 专用）。python 软件光栅化逐 texel 对比 130.9 万 texel 全对齐（页池写入侧 100% 正确）方法论与页缓存 key 负 wx 跨级碰撞根因详 S15-PLAN M15.1 收口段与 MILESTONES M15.1 节。 |
 
+## M-IBL2（ToyCar / Babylon 对齐）遗留偏离 — 2026-11-30 用户拍板 A 留痕
+
+> 本节记录的是与 **Babylon glTF 官方渲染基准**（gltf-sample-viewer / Babylon 9.38）的差异，
+> 不是 UE Nanite 差异；按用户拍板集中在此台账留痕，避免散落丢失。
+> 基准图：`official-ref-960x540.png`（Camera002、960×540、dpr1、env-rot 0、黑底、纯 IBL `--sun 0`）。
+> 我方成品：`.workbuddy/tmp/FINAL23-pbr.png`（全图 |diff| 3.75/255，逐像素可复现）。
+
+### D-IBL-1 风挡玻璃折射：内饰后表面色比偏差 G/B +0.005~0.008（未实现/待查）
+
+| | 内容 |
+|---|---|
+| 官方做法 | Glass 材质 `subSurface.refractionTexture` 只挂 RTT（`opaqueSceneTexture` 1024²、HALF_FLOAT、上下翻转），材质绑定侧 `_refractionTexture = null` 时回落 `scene.environmentTexture`；折射坐标 = `refractionMatrix·(view·(P+refract(-V,n,eta)·depth))`，实测矩阵 `[1.3527,0,0,0, 0,-2.4048,0,0, 0.5,0.5,1,1]`（= `coords=(1−u,1−v)`）、`eta=1/volumeIndexOfRefraction=1`、`refractionAlphaG=alphaG` ⇒ LOD≈4.35，与 RTT 的 invertY 翻转抵消后等价**薄壁同位置采样**。 |
+| 我们现状 | 折射源用 env cube 近似（`samplePrefilter(-v, iblChainLod(pr, aaBase.y))`），因为按官方坐标采样我方 t10 时风挡更亮（实测 (54.2,77.1,49.5) vs 官方 (39.0,47.5,33.6)）。 |
+| 已实证对齐的部分 | 折射矩阵/翻转/相机（RTT=主相机画面 corr 0.972）/采样点（dx=dy=0，corr 0.876）/t10 内容（与内饰最终色逐值一致）/玻璃镜面（0.0039 = 官方 dbg41×dbg83）/内饰 albedo+UV（射线拾取逐值一致）/irr 中性 (0.424,0.424,0.424)/AO 0.63/seo/eho/clearcoat(≈0.0017，8-bit 量化假象)/RTT 分辨率（1024→960 无变化，|diff| 0.24）/ObjectRenderer 无材质覆盖/画面 3s 即稳态（时序假设证伪）。 |
+| 已知偏差 | 官方内饰命中 texel 为 (0.065,0.012,0.012)，我方 t10 为 (0.0697,0.0084,0.0041)：**R 一致、G/B 少 +0.004~0.008**，5×5 邻域逐点验证为「全片同比例」而非相邻 texel 错位。风挡三带 G−R：官方 +8.6/−4.9/+12.0 vs 我方 +14.4/+14.1/+18.8。 |
+| 升级路径 | 21 项候选已清零后只剩「逐帧抓官方 RTT 内容」一条（每帧 readPixels 一块，与 t10 对齐定位中性项来源）；或按需加默认关的补偿开关（用户未选 B）。 |
+| 触发条件 | 风挡中带色相被判定为验收阻塞时启动逐帧 RTT 抓取；若后续发现官方版本升级改变了 refractionMatrix 语义，本条整体复核。 |
+
+### D-IBL-2 chrome（格栅/保险杠）高亮反射偏弱 1.4~1.8×（未实现/待查）
+
+| | 内容 |
+|---|---|
+| 官方做法 | 同一 PBR 链：`fSpec = environmentRadiance × colorSpecularEnvironmentReflectance × coloredEnergyConservation × seo × eho`；chrome 实测 MR = (AO 0.67~0.95, roughness 0.302, **metallic 1.0**)、clearcoat 遮罩 0.396(bumper)/0.625(grille)、dbg83 区域均值 0.647。 |
+| 我们现状 | 同一公式逐项实现；已修两处真根因（AO 只应作用 diffuse、emissive `gammaSpace=false` 应线性直用），把该区从 0.73~0.86 提到 0.79~1.00。 |
+| 已实测的形态 | 差值**随亮度单调增长**（亮度桶 [0,0.03)→+0.006、[0.08,0.15)→+0.076、[0.15,0.4)→+0.083）⇒ 不是加性常数（此前线性拟合截距 +0.021 是暗部占多数的混合物假象），而是亮反射弱 1.4~1.8×。 |
+| 已排除的候选 | clearcoat（fCc≈0.0017）、emissive（chrome UV 贴图为 0）、radMix/lod（我方 radMix 0.152 反而高于官方 dbg41 的 0.0217）、seo/eho（与 dbg80/81 匹配）、colSpecRef 的 G 通道（1.01 吻合）。 |
+| 已知偏差 | bumper 0.84/0.92/0.88、grille 0.79/0.94/0.88（R/G/B，我方/官方）；F0 色度（R/B 低 10~23%）与官方 dbg83 区域均值呈灰度是否同源尚未定论。 |
+| 升级路径 | 在 chrome 同一像素直出 `colSpecRef/ec/seo/eho` 四因子并逐点对拍（G 已 1.01，重点看 R/B 与 dbg83 的通道定义）；若证实为 F0 色度口径，再按源码改口径而非加系数。 |
+| 触发条件 | chrome 高光被判定为验收阻塞时启动；**禁止**以系数直接补偿（对齐纪律 §6 / 流程禁手台账「发明方向变体凑效果族」同族）。 |
+
 ---
-*维护记录：2026-11-08 建（M5.0 收口），D1~D7 来自 S0~S5.0 实读 UE/bevy/Carrot 代码的对照结论；2026-11-08 M5.1 收口增补 D3a（遍历结构差异）；2026-11-09 M6.1 收口更新 D6（Hi-Z 遮蔽已实现，单 dispatch + 上帧 HZB 的结构差异留痕）与 D3a（second pass 交汇拍板记录）；2026-11-09 D6 补「已知偏差」行（度量空间径向距离 vs UE 设备深度 + max/min 等价换算说明，用户要求差异必须落档）；2026-11-09 M6.2 收口 D6 补开关实现差异（UE 编译期 permutation+CVar vs 我们 CB 运行时分支）与统计口径对齐说明（实读 NaniteCullRaster.cpp:250-262 r.Nanite.Culling.HZB/Frustum、NaniteDefinitions.h:517 FNaniteStats、bevy bindings.wesl:143-152 atomic counters、Carrot 无 Hi-Z 模块无对照）；出处行号以 2026-11-08~09 实读版本为准；2026-11-09 S15/S16 只读预研二次确认后新增 D11（VSM 逆序渐进 / 「只读 GBuffer」底线修订）与 D12（TSR jitter 与离屏 post-chain 共享前置 / 卷积上采样核对齐 UE-bevy），开工前不再重复调研；2026-11-09 M-P2 收口修复编号撞号（M-P1 碰撞过滤条目原误编 D12，与 S16 TSR 的 D12 重号，改为 D13 并同步四处引用），新增 D13（碰撞过滤三态 vs bool 矩阵）与 D14（休眠岛口径）；2026-11-09 M7.0 收口新增 D15（vis buffer 载体 R64_UINT image atomic → u64 buffer atomic，含 buffer/image 能力位差异与升级触发条件）；2026-11-09 M7.1 收口新增 D16（bevy ddy 翻转不带过来——NVRHI SV_Position 已是 y-down 像素系 + 全屏 pass 必须 SampleGrad 的关联坑）；2026-11-09 P8 M-S1（feat/audio merge 回 master）建档 D17（音频距离衰减超 maxDistance 不自动静音，miniaudio 4 模型 vs UE 6 模型 + `IsInAudibleRange` 由 `nl/audio` 补剔除；feat/audio 分支上原编 D16 与 M7.1 的 D16 撞号，合并时改为 D17）；2026-11-10 M7.2 收口（S7 收官）新增 D18（材质归属编码：UE 簇内 MaterialTableOffset/Length vs 我们 NSUB 子网格序号——「构建期随簇记录」结论逐字对齐，编码粒度等价实现）；2026-11-10 M8.2 收口（S8 收官）「对齐确认」增补 BLAS 几何来源=粗代理行（UE Nanite RT proxy mesh vs 我们 S3 fallback——同构设计防误判，s8.png 口径注记）；2026-11-10 M9.0 开工新增 D19（光追阴影几何=粗代理，与光栅可见几何轮廓不重合——用户拍板「接受差异并留痕」，M9.1 验收判据改写为粗代理几何上边缘干净 + 差异可视化图，几何对齐留 S13）；2026-11-13 S12 M12.2 收官新增 D20（…详 D20 节）（历史拒绝：UE 帧数置信度 + 邻域 clamp 无显式属性拒绝 vs 我们 Q12-B 续拍 B1 零落盘退化判据——三处口径不一致后用户开工闸拍板，多物体场景复评为升级触发条件）。2026-11-13 M15.0 收口新增 D21（VSM 页表载体 StructuredBuffer vs UE Texture2D + 深度 pass 全簇直绘 vs 每页 UV 剔除，页表迁 Texture2D 的升级路径在案）。
+*维护记录：2026-11-08 建（M5.0 收口），D1~D7 来自 S0~S5.0 实读 UE/bevy/Carrot 代码的对照结论；2026-11-08 M5.1 收口增补 D3a（遍历结构差异）；2026-11-09 M6.1 收口更新 D6（Hi-Z 遮蔽已实现，单 dispatch + 上帧 HZB 的结构差异留痕）与 D3a（second pass 交汇拍板记录）；2026-11-09 D6 补「已知偏差」行（度量空间径向距离 vs UE 设备深度 + max/min 等价换算说明，用户要求差异必须落档）；2026-11-09 M6.2 收口 D6 补开关实现差异（UE 编译期 permutation+CVar vs 我们 CB 运行时分支）与统计口径对齐说明（实读 NaniteCullRaster.cpp:250-262 r.Nanite.Culling.HZB/Frustum、NaniteDefinitions.h:517 FNaniteStats、bevy bindings.wesl:143-152 atomic counters、Carrot 无 Hi-Z 模块无对照）；出处行号以 2026-11-08~09 实读版本为准；2026-11-09 S15/S16 只读预研二次确认后新增 D11（VSM 逆序渐进 / 「只读 GBuffer」底线修订）与 D12（TSR jitter 与离屏 post-chain 共享前置 / 卷积上采样核对齐 UE-bevy），开工前不再重复调研；2026-11-09 M-P2 收口修复编号撞号（M-P1 碰撞过滤条目原误编 D12，与 S16 TSR 的 D12 重号，改为 D13 并同步四处引用），新增 D13（碰撞过滤三态 vs bool 矩阵）与 D14（休眠岛口径）；2026-11-09 M7.0 收口新增 D15（vis buffer 载体 R64_UINT image atomic → u64 buffer atomic，含 buffer/image 能力位差异与升级触发条件）；2026-11-09 M7.1 收口新增 D16（bevy ddy 翻转不带过来——NVRHI SV_Position 已是 y-down 像素系 + 全屏 pass 必须 SampleGrad 的关联坑）；2026-11-09 P8 M-S1（feat/audio merge 回 master）建档 D17（音频距离衰减超 maxDistance 不自动静音，miniaudio 4 模型 vs UE 6 模型 + `IsInAudibleRange` 由 `nl/audio` 补剔除；feat/audio 分支上原编 D16 与 M7.1 的 D16 撞号，合并时改为 D17）；2026-11-10 M7.2 收口（S7 收官）新增 D18（材质归属编码：UE 簇内 MaterialTableOffset/Length vs 我们 NSUB 子网格序号——「构建期随簇记录」结论逐字对齐，编码粒度等价实现）；2026-11-10 M8.2 收口（S8 收官）「对齐确认」增补 BLAS 几何来源=粗代理行（UE Nanite RT proxy mesh vs 我们 S3 fallback——同构设计防误判，s8.png 口径注记）；2026-11-10 M9.0 开工新增 D19（光追阴影几何=粗代理，与光栅可见几何轮廓不重合——用户拍板「接受差异并留痕」，M9.1 验收判据改写为粗代理几何上边缘干净 + 差异可视化图，几何对齐留 S13）；2026-11-13 S12 M12.2 收官新增 D20（…详 D20 节）（历史拒绝：UE 帧数置信度 + 邻域 clamp 无显式属性拒绝 vs 我们 Q12-B 续拍 B1 零落盘退化判据——三处口径不一致后用户开工闸拍板，多物体场景复评为升级触发条件）。2026-11-30 M-IBL2 收口按用户拍板 A 新增 D-IBL-1/D-IBL-2（风挡内饰中性项、chrome 亮反射，均定性未实现/待查并附 21 项已排除清单与升级触发条件）；2026-11-13 M15.0 收口新增 D21（VSM 页表载体 StructuredBuffer vs UE Texture2D + 深度 pass 全簇直绘 vs 每页 UV 剔除，页表迁 Texture2D 的升级路径在案）。
