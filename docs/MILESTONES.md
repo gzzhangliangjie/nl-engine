@@ -5034,7 +5034,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：FEATURE-TOGGLES-PLAN §5 M-FT2 落码（Q4=A r.ibl + 2026-12-01 Q5=A 拍板 water 形态方案 A）：① `r.ibl`——FrameParams 新增 `iblEnable`（缺省 true 零漂）→ `envP.x = envOn_ && params.iblEnable` → shadePbr env 分支不进 = 环境光退缺省常数（shader 闸 `g_envP.x` 既有口径，model.slang 零改动；开侧受限：--env 启动期装载）；② `r.water`（Q5=A 只关侧完整）——`Renderer::setWaterEnable` 三级转发（setEnvBackgroundVisible 同款先例）+ **水簇收缩**：水体伪簇 init 期追加在网格簇后（尾部连续，`meshClusterCount_`/`waterClusterCount_` 入账），水场景 `indirectArgs_` 不钉 permanent、draw() 头部每帧受控三态写 instance 数（关 = shrink 到网格簇数，水几何从绘制根上消失 = 逐字节等价无水体基线）；waterNo* 三旗标原样保留；③ `r.all` 群控命令（allEntries 遍历 `r.*` 前缀逐 cvar setFromString，log 锚「16 cvars set」）；④ cityGi 消费点收拢 `shouldCityGi` 集中裁决（UE ShouldRenderXXX 同款纯函数）；⑤ weather/skyBg/toon 接线经 Q5 拍板**暂缓**（toon 是 shading 枚举族跨管线语义，需单独拍板）。
 
-**提交版本**：见 tag `ft-m2`（收口时 trailing docs commit 回填短哈希）。
+**提交版本**：`80e8e720`（落码 + 矩阵 + 8 卡 + 台账 + PLAN Q5 + DEV-PITFALLS 修订一次收口）；**annotated tag `ft-m2` @ `80e8e720`**（2026-12-01）。
 
 **完成情况**：双后端 BUILD OK + selftest **29/29**；ft-m2 矩阵 **3 开关 × 双后端全绿**（ibl：OFF!=base 环境光退化可见对照；water：OFF md5 == 同参无 --water 基线 且 != base；rall：exit 0 且杀 --bloom differ + log 锚 16 cvars set）；`server.py --check` 退出 0 + `--only ft-m2` 全绿 + 全量总闸（见收口实测）。
 
