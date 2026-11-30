@@ -257,7 +257,7 @@ const char* shadingName(int s) {
     static const char* kNames[kShadingCount] =
         { "textured", "normal", "uv", "tri-id", "cluster", "pbr", "toon",
           "diag1", "diag2", "diag3",
-          "diag4" };   // 7/8/9 = d1/d2/d3；10 = diag4（GGX atlas lod 扫描）
+          "diag4" };   // 7 = d1；8/9 = d2/d3（2026-11-30 停用，输出黑）；10 = diag4（GGX atlas lod 扫描）
     return (s >= 0 && s < kShadingCount) ? kNames[s] : "?";
 }
 
@@ -4954,9 +4954,6 @@ int runNormal(const Options& o, bool cluster = false, bool lodMode = false,
             float eyeN[3];
             camera.eyePosition(eyeN);
             fp.eye[0] = eyeN[0]; fp.eye[1] = eyeN[1]; fp.eye[2] = eyeN[2];
-            // REF-T12：官方玻璃折射采样（视空间比值）所需投影尺度
-            fp.projScale[0] = camera.projectionYScale() / camera.aspect();
-            fp.projScale[1] = camera.projectionYScale();
         }
         // M-RT0：后向相机 mvp（--mirror 开才算；缺省关闭零开销）。
         if (o.mirrorEnable) {

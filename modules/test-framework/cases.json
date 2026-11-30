@@ -17326,7 +17326,7 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
      "refImage": "assets/thirdparty/gltf-sample-assets/Models/AttenuationTest/screenshot/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：attenuation 扩展引擎未实现，退化为不透明。不进字节 diff（regression qual 档）。",
+     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：thin-wall transmission 已实现；volume/attenuation（体积吸收）未实现。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
       "--screenshot",
@@ -17356,7 +17356,7 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC0",
      "refImage": "assets/thirdparty/gltf-sample-assets/Models/ClearCoatCarPaint/screenshot/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：clearcoat 扩展引擎未实现，退化为光滑 PBR。不进字节 diff（regression qual 档）。",
+     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：clearcoat 已实现（M-IBL2 ToyCar 同款），本卡待 IBL 对拍升卡。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
       "--screenshot",
@@ -17386,7 +17386,7 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
      "refImage": "assets/thirdparty/gltf-sample-assets/Models/GlamVelvetSofa/screenshot/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：sheen 扩展引擎未实现，退化为 Lambert 底色。不进字节 diff（regression qual 档）。",
+     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：sheen 已实现（M-IBL2 Fabric 同款），本卡待 IBL 对拍升卡。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
       "--screenshot",
@@ -17636,7 +17636,7 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
      "refImage": "assets/thirdparty/gltf-sample-assets/Models/TransmissionRoughnessTest/screenshot/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：transmission 扩展引擎未实现，退化为不透明。不进字节 diff（regression qual 档）。",
+     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：transmission 已实现（thin-wall 场景副本 + gamma 解码，2026-11-30），本卡仍为定性对照。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
       "--screenshot",

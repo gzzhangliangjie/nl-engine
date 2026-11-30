@@ -79,7 +79,7 @@ cbuffer LightConstants : register(b1)
     float4   g_iblChainP;    // IBL 链参数化（2026-11-29 Babylon 对齐拍板：参数跟资产走）。
                              // x = 家族（0=glTF 官方链保形，1=Babylon .env 口径），
                              // y = lodGenerationScale（Babylon 0.8），z = GGX 最大 lod，
-                             // w = 折射 ior（1.5）。192→208B 尾部扩槽（先例同款）。
+                             // w = 保留（未消费；原折射 ior 已无读者）。192→208B 尾部扩槽。
 };
 
 // M-E1b.4：ECS 方向灯 2D 阴影——psScene 专用（shadePbr 不声明不读，pbr-direct 零波及）。
@@ -560,11 +560,9 @@ float3 rotateEnvDir(float3 d, float ang)
 
 float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f)
 {    float3 n = normalize(normal);
-    // DIAG 三组自洽收集（无条件执行——所有 mode 同一数值链，codegen 恒定；
-    // diag 模式只换 return 选择）：
+    // DIAG 通道：d1 仅在 officialIbl 分支赋值；d2/d3 自 2026-11-30 起停用
+    // （无赋值，选中输出黑，保留号位避免破坏既有 --shading 数值）。
     //   d1 = (baseColor.r, irr.r, pre.r)
-    //   d2 = (fresD.r, color.r*0.2, ambient.r*20)
-    //   d3 = (tc.r*20, direct.r*20, g_lightColor.a*0.5)
     float3 d1 = float3(0.0f, 0.0f, 0.0f);
     float3 d2 = float3(0.0f, 0.0f, 0.0f);
     float3 d3 = float3(0.0f, 0.0f, 0.0f);
@@ -842,53 +840,27 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             //       × refractionTransmittance(=1, 白 tint 薄壁)
             //       × surfaceAlbedo(SS_ALBEDOFORREFRACTIONTINT)
             //       × (1 − specularEnvironmentReflectance)（L343）
-            //     refractionSampler 对应物 = ref-T10 两趟绘制的 t10
-            //     （hdrSceneColor_ 副本 = 不透明场景+天空，官方同口径）
+            //     refractionSampler 对应物 = ref-T10 两趟绘制的 t10（不透明场景+天空
+            //     副本；官方运行时实际回落 env cube，此处按视觉验收选场景副本）
             float3 finalRefr = float3(0.0f, 0.0f, 0.0f);
             if (g_mrF.w > 0.001f) {
-                // Babylon 家族（2026-11-29 晚官方 dbg0 目检实锤）：官方风挡透出
-                // 车内座椅 → refractionSampler = 场景副本（透射两趟渲染），
-                // 非 env cube（此前 _getRefractionTexture「未设→env 直绑」结论
-                // 误读分支）。ref-T10 t10 = hdrSceneColor_ 副本同口径。
-                // 组合：finalRefraction = 场景色 × surfaceAlbedo(TINT) × (1−specRef)，
-                //   LEGACY 下 specRef = max 分量标量（vSpecularEnvironmentReflectance
-                //   = vec3(max(colorSpecularEnvironmentReflectance))，原文）；
-                //   diffuse ×= refractionOpacity（LEGACY surfaceAlbedo 清零口径）。
-                const float tf = saturate(g_mrF.w);
-                // 官方 pbrBlockSubSurface 出口原文（babylon.js 9.38 WGSL 实读）：
-                //   finalRefraction = environmentRefraction × refractionTransmittance
-                //                   × vLightingIntensity.z × (1 − specEnvRefl)；
-                //   SS_ALBEDOFORREFRACTIONTINT 由 glTF loader 打开 → 再乘 surfaceAlbedo；
-                //   LEGACY 下 surfaceAlbedo ×= refractionOpacity(=1−tf) → tf=1 时
-                //   diffuse 清零（本分支下方 fDiff *= 1−tf 对应）。
-                // 【旧结论撤回】2026-11-29 曾据 dbg40「车内座椅条纹」判定折射源 =
-                //   场景副本；2026-11-30 复验发现 dbg40 抓到的是 pbrDebug 的兜底
-                //   条纹分支（SS_REFRACTION 未定义的材质），该证据无效。
-                // 官方折射源实锤（2026-11-30，两次 A/B 定案）：
-                //   ① 把 Glass.subSurface.refractionTexture 换成坐标渐变纹理 → 终色
-                //      逐像素不变（连 _refractionTexture 直写亦然）；
-                //   ② scene.environmentIntensity=0 → 风挡转纯黑。
-                //   ⇒ 材质绑定读的 _refractionTexture 为 null（glTF 透射 helper 只把
-                //     1024² RTT 挂到 subSurface.refractionTexture，没进材质绑定字段），
-                //     PBRBaseMaterial._getRefractionTexture 回落到
-                //     scene.environmentTexture（cube）→ 走 SS_REFRACTIONMAP_3D 分支：
-                //       refractionCoords = Identity · refract(-V, n, eta)，
-                //       eta = vRefractionInfos.y = 1/volumeIndexOfRefraction = 1
-                //       （loaders configureTransmission 显设 volumeIndexOfRefraction=1）
-                //       ⇒ 方向 = -V（相机→表面），refractionAlphaG=0 → LOD 0，
-                //         3D 分支还不套 env 旋转。
-                //   此前按屏幕色副本（t10）采样 = 透出车内灰度内饰，正是「风挡偏亮
-                //   偏绿」的根因；官方实际只透出环境（本 studio env 该方向近黑）。
-                // 折射 LOD（babylon.js 9.38 原文）：refractionAlphaG =
-                //   mix(alphaG, 0, clamp(ior*3-2,0,1))，其中 ior 取
-                //   vRefractionMicrosurfaceInfos.w = 1/indexOfRefraction = 1/1.5
-                //   → clamp(0.667*3-2) = 0 ⇒ refractionAlphaG = **alphaG 原值**
-                //   （含 Specular AA 增量）→ lod ≈ log2(256·alphaG)·0.8 ≈ 5。
-                //   此前写死 lod0（锐利采样）→ 风挡取到 env 的暗区、偏绿缺暖色带。
-                // 折射源 = 场景色副本 t10（薄壁同位置采样）——视觉上必须"透出内饰"，
-                //   否则风挡是一块死板（env 采样在视觉验收里被判为不透明，2026-11-30）。
-                //   官方坐标实读：refractionMatrix 等价 coords=(1−u,1−v) × RTT 上下翻转，
+                // 折射源 = 场景色副本 t10（薄壁同位置采样，2026-11-30 用户视觉验收）。
+                // 官方 A/B 实锤（勿再翻案）：材质绑定读的 _refractionTexture 为 null
+                //   → PBRBaseMaterial 回落 scene.environmentTexture（cube，3D 分支
+                //   LOD 0、不套 env 旋转）；把 subSurface.refractionTexture 换成
+                //   坐标渐变纹理终色不变，environmentIntensity=0 风挡转黑。
+                //   ⇒ 官方该资产**不透出内饰**，只透环境。
+                // 我方产品选择：env cube 版视觉上是均匀绿板（不透明），被用户否决；
+                //   改用场景副本后风挡透出内饰（深棕渐变），数值差在可接受范围。
+                // 坐标：官方 refractionMatrix 等价 coords=(1−u,1−v) × RTT 上下翻转，
                 //   两者抵消 ⇒ 屏幕 UV；我方 t10 同为低端原点、无额外翻转。
+                // RTT 的 HALF_FLOAT+mip 链与 refractionAlphaG=alphaG（LOD≈4.35）
+                //   只在 _refractionTexture 真正被绑定时相关，不是当前官方输出口径。
+                const float tf = saturate(g_mrF.w);
+                // 官方 pbrBlockSubSurface 出口：environmentRefraction
+                //   × refractionTransmittance × vLightingIntensity.z
+                //   × (1 − specEnvRefl)；SS_ALBEDOFORREFRACTIONTINT 再乘 surfaceAlbedo；
+                //   LEGACY 下 surfaceAlbedo ×= (1−tf) → 本分支下方 fDiff *= 1−tf。
                 const float4 clipT = mul(g_mvp, float4(worldPos, 1.0f));
                 const float2 ndcT = clipT.xy / clipT.w;
                 const float2 sUVT = float2(ndcT.x * 0.5f + 0.5f, 0.5f - ndcT.y * 0.5f);
@@ -1296,15 +1268,13 @@ float4 psMain(PSInput input) : SV_Target
     // pbr-direct: mode 5 lives only on this entry (normal .glb / skin scenes);
     // see the binding-scope note at the top of this file.
     if (mode == 5u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv);
-    // DIAG：mode 7/8/9 = shadePbr 诊断通道组 d1/d2/d3（同一次编译，codegen 恒定）
+    // DIAG：mode 7 = d1；mode 8/9 = d2/d3（已停用，输出黑）
     if (mode == 7u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 1.0f);
     if (mode == 8u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 2.0f);
     if (mode == 9u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 3.0f);
     // diag4（2026-11-28）：GGX atlas lod 扫描——uv.x 0..1 → lod 0..5，法线方向
     // 采样，Reinhard 压 HDR。一次渲染看全 mip 链块结构（块状伪影定位）。
     if (mode == 10u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 4.0f);
-    // diag5（2026-11-28）：ambient 线性直读（Reinhard 可逆还原，量化引擎 vs 官方数学）
-    if (mode == 11u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 5.0f);
     // toon 穿插项：mode 6 与 pbr 同款 b1 作用域，只在此入口可达。
     if (mode == 6u) return shadeToon(input.normal, input.worldPos, input.uv);
     return shade(input.normal, input.uv, input.triId, mode, float3(0.0f, 0.0f, 0.0f));

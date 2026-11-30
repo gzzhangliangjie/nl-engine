@@ -1191,7 +1191,7 @@ void Scene::dumpEnvDebug(nvrhi::IDevice* device) {
                                  nvrhi::ResourceStates::ShaderResource);
         }
     }
-    // TEMP-DIAG（待回滚）：box 链 envCubeAtlas_ 全 mip staging 回读统计
+    // --dump-env 诊断：box 链 envCubeAtlas_ mip0 staging 回读统计（保留，不随里程碑回滚）
     if (envCubeAtlas_) {
         const auto& d = envCubeAtlas_->getDesc();
         auto sDesc = nvrhi::TextureDesc()
@@ -1317,7 +1317,7 @@ void Scene::dumpEnvDebug(nvrhi::IDevice* device) {
     };
     readStag(pfStag, envGgxAtlas_, 1, "pf");
     readStag(lutStag, brdfLut_, 1, "lut");
-    // TEMP-DIAG（待回滚）：cube atlas mip0 统计 + half 位流落盘。mip1+ 不可
+    // --dump-env 诊断：cube atlas mip0 统计 + half 位流落盘（保留）。mip1+ 不可
     // copyTexture 回读（675 行坑），链路验证走 diag1 探针。
     if (cubeStag) {
         // 复用 readStag：RG16F 判定只对 lut 生效，cube 是 RGBA16F → ch=4 ✓
@@ -15623,17 +15623,12 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                                  // officialIbl_=(toneMapMode==0) 既有语义（setTonemap 后写，
                                  // initEnvironment 内赋值会被覆写，必须在此 per-draw 决出）。
         lc.tonemapP[3] = envRotRad_;    // 效果对齐：环境旋转弧度（官方 90°）
-        // IBL 链参数化（2026-11-29）：家族/lodGenScale/最大 lod 跟 env 资产走，
-        // w = 折射 ior（KHR KHR_materials_transmission 薄壁缺省 1.5）。
+        // IBL 链参数化（2026-11-29）：家族/lodGenScale/最大 lod 跟 env 资产走。
+        // w 槽保留（未消费）。
         lc.iblChainP[0] = envIblNative_ ? 2.0f : (envIblBabylon_ ? 1.0f : 0.0f);
         lc.iblChainP[1] = envIblLodGenScale_;
         lc.iblChainP[2] = static_cast<float>(
             envIblBabylon_ ? (envIblMipCount_ - 1) : (kIblMipLevels - 1));
-        // REF-T12：w 槽复用为玻璃折射投影尺度 P[0][0]（原折射 ior 1.5 在 shader
-        // 内已无消费点，2026-11-30 实读确认 g_iblChainP.w 零引用）；y 尺度走
-        // lightDirW.w（原生 g_lightDirW.w 未消费，同批实读确认）。
-        lc.iblChainP[3] = params.projScale[0];
-        lc.lightDirW[3] = params.projScale[1];
         // P0-4：emissive factor + occlusion strength（逐 prim）。
         lc.emissiveP[0] = b.emissiveFactor[0];
         lc.emissiveP[1] = b.emissiveFactor[1];
@@ -17018,6 +17013,10 @@ void Scene::shutdown() {
     // 释放——不在此置空会拖到 Scene 析构（晚于 vkDestroyDevice）→ use-after-free
     // → 退出段错误（139），与上方 NVRHI device 包装的关停次序陷阱同机理）。
     hdrSceneColor_ = nullptr;
+    // REF-T10：透射副本 + init 期 dummy 同批释放（M-IBL2 新增；漏登 = ~Scene
+    // 晚于 vkDestroyDevice → VK 退出 AV，2026-11-30 实锤）。
+    transmissionBg_ = nullptr;
+    transmissionDummy_ = nullptr;
     hdrColorFb_ = nullptr;
     velocity_ = nullptr;
     history0_ = nullptr;
