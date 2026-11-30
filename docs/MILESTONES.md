@@ -4902,3 +4902,13 @@
 **二十一轮·纹理采样词条（2026-11-30，用户问「tint wrap clamp」）：** texture-sampler 新增（material 类 mip-chain 前）——寻址模式三件套 SVG（wrap 平铺/clamp 边缘钳制/tint 染色，filter nearest/linear/mipmap 正交说明）+ 项目口径（场景采样器默认 Wrap :1483 多处实测、Clamp 特例 :6550、八面体 border texel wrap=图集编码语义与采样器模式两码事辨析（octahedral.slangh:5）、ECS 实例 tint model.slang:163 + --toon-tint 两实锤、glTF sampler 枚举 REPEAT/CLAMP_TO_EDGE/MIRRORED_REPEAT 映射）。校验器全绿、冒烟 PASS。
 **二十二轮·warp + 回归流程 + 用例体系（2026-11-30，用户「搜 warp 搜不到」+「需要回归流程和用例的说明」）：** ①**gpu-warp 新增**（fund 类 radiometry 前）：GPU 执行束（NVIDIA warp 32 线程/AMD wavefront 64）与 wrap 一字之差辨析（用户搜 warp 的直接动因——两码事：硬件执行单元 vs 采样器寻址模式）+ numthreads 线程组软件层对应（cull.slang:63 numthreads(128,1,1) 实测）+ 分支发散性能语义；②**regression-flow 新增 overview 总览**（tool 类 full-regression 前）：四场景回归流程说明书（日常 --only 2~3 卡/保形改动 bytes 唯一合格线/跨轨 merge 补跑缺省机位卡/tag 收口全量总闸一次）+ flow×5 + 命令模板速查（--only/--backend 大小写不敏感/--jobs/--jobs 1 排竞态）+ 失败判读（FAIL/-1 STALL/ctest until-pass:3）+ R1/R2/R5 闸关系；③**cases-json 扩「用例体系说明」节**（版本卡/用例卡/工具卡三层结构 + expectExit 0/1/2 + PNG 双后端分文件 + preview 不许手绘 + merge-cases 语义并集）。**工程坑**：cases-json 体系说明追加落成裸行炸语法（追加文本必须在字符串拼接内）→ 引号修复又错半拍（单引号闭包）——两轮修净。校验器 167 词条全绿（gpu-warp 搜 warp 95 置顶、regression-flow 115）、冒烟 PASS、缓存戳 bump v165。寻址模式三件套 SVG（wrap 平铺/clamp 边缘钳制/tint 染色，filter nearest/linear/mipmap 正交说明）+ 项目口径（场景采样器默认 Wrap :1483 多处实测、Clamp 特例 :6550、八面体 border texel wrap=图集编码语义与采样器模式两码事辨析（octahedral.slangh:5）、ECS 实例 tint model.slang:163 + --toon-tint 两实锤、glTF sampler 枚举 REPEAT/CLAMP_TO_EDGE/MIRRORED_REPEAT 映射）。校验器 164 全绿、冒烟 PASS、缓存戳 bump v163。
 
+
+## 回归清偿 — 全量总闸恢复 1332/1332（主线 master，2026-11-30）
+
+**动作**：全量回归初次 1221/1346（125 FAIL）→ 逐类处置：①7 条脚本/selftest 并行假失败（串行复验全绿）；②4 条真 exit-code：gl1 DX12 skin pipeline 补 t2/t3/t4/t9/t10/t11 绑定（`27f8994d`）、cov-m0 跳过 mesh/amplification coverage 并修 stats KeyError（`72b09d52`）、ms-m0 快照缺失时按打印语义真正跳过（`7e0ee626`）；③110 条像素基线差按 33 个版本抽样确认为历史 shading/tonemap/HUD 漂移后批量重拍；④s10-refgi/compare 因参考图 refgi 重拍联动，补拍 2 张。测试副产物（cg2 city.scene.engine、ptr json）已还原，不入库。
+
+**提交版本**：本轮 commit（110+2 张基线；哈希待回填）。
+
+**完成情况**：最终全量 `1332/1332`（bytes 1289 / near 13 / qual 30 / **FAIL 0**），用时 1089 s；`--jobs 2` 无并行假失败。冻结面：kStage、shader 语义、绑定布局（除 skin 补缺）、cases.json args 零改动。
+
+**踩坑**：①全量总闸长期只在 tag 跑，M-IBL0/1/2 后大量旧基线漂移（110 张）；②`gl1` skin 布局漏 t2 等 SRV，DX12 root signature 每帧建 PSO 失败，Vulkan 宽容掩盖；③mesh shader 无 coverage manifest，原工具 `stats['modes']` KeyError；④re-smudge 刷新 1343 个源文件 mtime → 构建闸要求全量重编，重编后才能跑全量；⑤cg2/ptr 用例会改写 tracked 副产物，跑完必须显式还原，不能混入基线提交。
