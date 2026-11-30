@@ -91,14 +91,14 @@ C（按链路拆多 .slang——产物 stem 变化波及面大一个量级）。
 与 M-RF0 正交（不碰 C++），可穿插排期。原预留 M-RF3「draw() 内联块提函数」候选顺延
 **M-RF4**（仍未立项）。
 
-## 排期总闸（2026-11-28 二轮拍板更新）
+## 排期总闸（2026-11-28 二轮拍板更新；2026-11-30 批 1 执行后进度标记）
 
-M-IBL0 **补收口**（tag + MILESTONES 四栏 + 全量总闸；mesh_io +56 行在途归属确认）
-→ **M-EFF3 编译提速**（Ninja + PCH，见 `docs/efficiency/EFF3-BUILD-SPEED-PLAN.md`；
-提速先行让 M-RF0 拆分全程受益）→ **M-FT0~3 渲染特性开关层**（2026-11-28 立项拍板，
-`docs/FEATURE-TOGGLES-PLAN.md`；cvar→FrameParams 纯加法正交，RF0 拆文件时 gate 随子系统走）
+M-IBL 补收口 ✅（tag `ibl-done` @ `00afbdf7`，2026-11-30）
+→ M-EFF3 编译提速 ✅（tag `efficiency-m3` @ `629b8347`，2026-11-30：Ninja 5.4~5.9×，详 `docs/efficiency/EFF3-BUILD-SPEED-PLAN.md` §6）
+→ **M-FT0~3 渲染特性开关层（下一步）**（2026-11-28 立项拍板，`docs/FEATURE-TOGGLES-PLAN.md`；cvar→FrameParams 纯加法正交，RF0 拆文件时 gate 随子系统走）
 → M-RF0（scene.cpp）→ M-RF1（viewer）→
 M-RF3（shader 拆分，正交可穿插）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
 → M-RF2（宏）。EFF2 blink spike 暂缓，RF 收官后重评（EFF2 §6 已补拍板记录）。
 收口按主线口径：annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；
-每步收口后在本文件勾销对应节。
+每步收口后在本文件勾销对应节。COLORSPACE 线插入位见 `docs/COLORSPACE-PLAN.md` §6
+（M-CS0 已随 ibl-done 落地；M-CS1 排 M-IBL 补收口后=已解锁，与 M-FT 有 model.slang 文件重叠不并行）。
