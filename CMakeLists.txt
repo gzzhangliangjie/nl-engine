@@ -727,6 +727,9 @@ set(_OCTAHEDRAL_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/octahedral.
 set(_SKY_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/sky.slangh")
 # M-WAT1：水体公共头（Gerstner + 解析法线单源；visbuf/direct/material/ssr 四处 DEPS）。
 set(_WATER_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/water_common.slangh")
+# M-RF3：model.slang 下沉函数库（pbr_shade/scene_shade；model 全入口 DEPS）
+set(_PBR_SHADE_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/pbr_shade.slangh")
+set(_SCENE_SHADE_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/scene_shade.slangh")
 # M15.0（S15）：VSM 投影采样公共头（direct.slang include；vsm.slang 不 include）
 set(_VSM_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/vsm_common.slangh")
 # DXIL 需要 SM6.6 的产物白名单（SPIR-V 不需要，spike 实测直通）。
@@ -924,7 +927,10 @@ foreach(_SRC ${NL_SHADER_SRCS})
         endif()
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
         # 原样（DEPENDS 列表一变，NMake 会把它们全部判为过期重编）。
-        if(_SRC_NAME STREQUAL "visbuf")
+        if(_SRC_NAME STREQUAL "model")
+            # M-RF3：model.slang include pbr_shade/scene_shade.slangh
+            set(_SHADER_EXTRA_DEPS "${_PBR_SHADE_COMMON}" "${_SCENE_SHADE_COMMON}")
+        elseif(_SRC_NAME STREQUAL "visbuf")
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
         elseif(_SRC_NAME STREQUAL "visbuf_ms")
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
