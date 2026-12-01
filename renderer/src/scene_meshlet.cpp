@@ -3066,6 +3066,7 @@ bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::stri
         outError = "hot reload: particle texture failed: " + outError;
         return false;
     }
+#if NL_WITH_DEMO
     // --ktx2 参考图：与登记路径一致 → 重跑 loadCompareImage + binding 置 null
     // （compareSet_ 懒建持有旧纹理 SRV，必须重建；PSO 不依赖纹理保留）。
     if (!comparePath_.empty() && p == comparePath_) {
@@ -3078,6 +3079,7 @@ bool Scene::hotReloadTexture(nvrhi::IDevice* device, const char* path, std::stri
         outError = "hot reload: compare image failed: " + outError;
         return false;
     }
+#endif // NL_WITH_DEMO
     outError = "hot reload: unregistered texture (not watched): " + p;
     return false;
 }

@@ -180,9 +180,16 @@ public:
         }
         // M9.2：reference 走 initVisbuf(pulling) 资产链 + 共用 rtTarget_ 呈现，
         // 必须排在 visbufMode 之前（同一条链，但要多建 csReference compute 管线）。
+#if NL_WITH_DEMO
         else if (referenceMode)
             sceneOk = scene_.initReference(device_, "dxil", "vsCull", "psCull", modelFile,
                                            outError);
+#else
+        else if (referenceMode) {
+            outError = "demo extras trimmed (NL_WITH_DEMO=0): --mode reference unavailable";
+            sceneOk = false;
+        }
+#endif
         // M10.0：probe-place 走 initVisbuf(pulling) 资产链 + velocity prepass +
         // cascade 布点，排在 visbufMode 之前（同一条链，多建 probe 管线）。
         // M14B1：restir 走同一条 initProbe 链，随后置 restirMode_（place/trace
@@ -476,11 +483,23 @@ public:
 
     // M10.3：--compare 参考图加载（转发 scene_.loadCompareImage）。
     bool loadCompareImage(const char* path, std::string& outError) override {
+#if NL_WITH_DEMO
         return scene_.loadCompareImage(path, outError);
+#else
+        (void)path;
+        outError = "demo extras trimmed (NL_WITH_DEMO=0)";
+        return false;
+#endif
     }
     // M-RG1：--ktx2 参考图加载（转发 scene_.loadKtx2Image）。
     bool loadKtx2Image(const char* path, std::string& outError) override {
+#if NL_WITH_DEMO
         return scene_.loadKtx2Image(path, outError);
+#else
+        (void)path;
+        outError = "demo extras trimmed (NL_WITH_DEMO=0)";
+        return false;
+#endif
     }
 
     // M-EFF1：shader 热重载（转发 scene_.hotReloadShader，失败保旧）。
@@ -690,12 +709,21 @@ private:
                 scene_.drawParticles(cmd, framebuffers_[index], viewport, frame);
             }
         }}, graphErr);
+#if NL_WITH_DEMO
         graph.addPass({"scene.compare", {"colorRT"}, {"colorRT"}, {"scene.particles"}, [&] {
             if (index < framebuffers_.size() && framebuffers_[index]) {
                 scene_.drawCompareImage(cmd, framebuffers_[index], viewport);
             }
         }}, graphErr);
-        graph.addPass({"ui.rml", {"colorRT"}, {"colorRT"}, {"scene.compare"}, [&] {
+#endif // NL_WITH_DEMO
+        // M-RF2（DE 刀）：OFF 构建下 ui.rml 依赖链改挂 scene.particles（拓扑等价降级）。
+        graph.addPass({"ui.rml", {"colorRT"}, {"colorRT"},
+#if NL_WITH_DEMO
+                       {"scene.compare"}
+#else
+                       {"scene.particles"}
+#endif
+                       , [&] {
             if (rml && rml->enabled && index < framebuffers_.size() && framebuffers_[index]) {
                 std::string rmlErr;
                 if (rmlui_.ensurePipeline(device_, framebuffers_[index]->getFramebufferInfo(), rmlErr)) {
@@ -707,6 +735,7 @@ private:
         }}, graphErr);
         // DX12 既有次序：RmlUi → mirror → pip → sprite → HUD（与 Vulkan 不同，
         // 两后端各自注册，不统一——统一即像素漂移）。
+#if NL_WITH_DEMO
         graph.addPass({"mirror.present", {"colorRT"}, {"colorRT"}, {"ui.rml"}, [&] {
             if (frame.mirrorEnable && scene_.mirrorReady()) {
                 scene_.presentMirror(cmd, framebuffers_[index], fullView);
@@ -717,7 +746,14 @@ private:
                 scene_.presentPip(cmd, framebuffers_[index], fullView);
             }
         }}, graphErr);
-        graph.addPass({"sprite2d.draw", {"colorRT"}, {"colorRT"}, {"pip.present"}, [&] {
+#endif
+        graph.addPass({"sprite2d.draw", {"colorRT"}, {"colorRT"},
+#if NL_WITH_DEMO
+                       {"pip.present"}
+#else
+                       {"ui.rml"}
+#endif
+                       , [&] {
             if (sprite2d && sprite2d->enabled && sprite2dInited_ &&
                 index < framebuffers_.size() && framebuffers_[index]) {
                 sprite2d_.draw(cmd, framebuffers_[index], viewport);

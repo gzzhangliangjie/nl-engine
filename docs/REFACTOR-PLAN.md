@@ -63,7 +63,9 @@ Carrot render/ 按职责拆文件（GBuffer/ClusterManager/Composer…）、UE R
 `mode_scene.cpp`（runScene）/ `editor_embed.cpp` / `rpc_handlers.cpp`，main.cpp 只留模式分派。
 回归口径同 M-RF0。**排在 M-RF0 之后**（验证拆分方法论后再复制到 viewer）。
 
-## M-RF2 — 文件级功能裁剪宏
+## M-RF2 — 文件级功能裁剪宏（2026-12-02 DE 刀 ✅：NL_WITH_DEMO 三处参考实读定口径——UE = UBT 注入 WITH_* + 宏间一致性硬闸、bevy = Cargo feature gate、Carrot 无对应物；默认全 ON 测试态零漂）
+
+**DE 刀（演示杂项族）已落地**：`NL_WITH_DEMO`（默认 ON，UE 口径宏恒显式定义 = $<BOOL> genex）——scene_demo.cpp 整 TU 条件源 + `_ENTRIES_RT` 摘 psRefPresent/psCompare/psMirror + `_ENTRIES_DIRECT` 摘 csReference/csReferenceGI/csPathTrace + `_SM66` 同步摘三行 + kArtifacts/kSlangRows 同宏同集合 + 接缝 ifdef（scene.cpp 编排/shutdown、backends×2 init 分支+facade stub+graph 拓扑重接、meshlet 热更纹理账本）；scene.hpp 成员句柄**保留不 gate**（空句柄零成本）。范围勘误（实读）：vs/psRtPresent = T0 主链骨架（scene_postfx initRtPresent + 主光栅 blit/tonemap 共用）**不可裁**——reference present 骨架连带问题以「保留骨架、裁 psRefPresent」落地。验收：ON 双后端 BUILD+selftest 29/29 + s8.3 mirror 卡 2/2 bytes；OFF（-DNL_WITH_DEMO=OFF，经 build-m0.2.bat 新增 NL_CMAKE_EXTRA 透传）BUILD+selftest 绿、产物 224 vs ON 236（Δ12=6 入口×2 精确吻合）、scene_demo 零编译；OFF 下 --mode reference/--compare/--ktx2 显式报错。**GI 刀（NL_WITH_GI）/RT 刀（NL_WITH_RT_DEBUG）待后续轮次**（同口径：kSlangRows/kArtifacts/账本/接线同宏同集合）。
 
 前提：M-RF0/1 落地后，每个子系统已聚拢为独立 TU，宏 = 每文件一个 `#ifdef` + CMake 条件源列表，
 **不碰任何函数内部**（函数内撒 ifdef 会把大文件搞得更难读，且 t6/t7 槽位、kArtifacts 自检注册、

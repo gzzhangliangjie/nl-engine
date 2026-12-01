@@ -125,9 +125,16 @@ public:
         }
         // M9.2：reference 走 initVisbuf(pulling) 资产链 + 共用 rtTarget_ 呈现，
         // 必须排在 visbufMode 之前（同一条链，但要多建 csReference compute 管线）。
+#if NL_WITH_DEMO
         else if (referenceMode)
             sceneOk = scene_.initReference(nvrhiDevice_, "spv", "main", "main", modelFile,
                                            outError);
+#else
+        else if (referenceMode) {
+            outError = "demo extras trimmed (NL_WITH_DEMO=0): --mode reference unavailable";
+            sceneOk = false;
+        }
+#endif
         // M10.0：probe-place 走 initVisbuf(pulling) 资产链 + velocity prepass +
         // cascade 布点，排在 visbufMode 之前（同一条链，多建 probe 管线）。
         // M14B1：restir 走同一条 initProbe 链，随后置 restirMode_（place/trace
@@ -405,11 +412,23 @@ public:
 
     // M10.3：--compare 参考图加载（转发 scene_.loadCompareImage）。
     bool loadCompareImage(const char* path, std::string& outError) override {
+#if NL_WITH_DEMO
         return scene_.loadCompareImage(path, outError);
+#else
+        (void)path;
+        outError = "demo extras trimmed (NL_WITH_DEMO=0)";
+        return false;
+#endif
     }
     // M-RG1：--ktx2 参考图加载（转发 scene_.loadKtx2Image）。
     bool loadKtx2Image(const char* path, std::string& outError) override {
+#if NL_WITH_DEMO
         return scene_.loadKtx2Image(path, outError);
+#else
+        (void)path;
+        outError = "demo extras trimmed (NL_WITH_DEMO=0)";
+        return false;
+#endif
     }
 
     // M-EFF1：shader 热重载（转发 scene_.hotReloadShader，失败保旧）。
@@ -613,6 +632,7 @@ private:
                 scene_.drawParticles(cmd, framebuffers_[vulkanImageIndex_], viewport, frame);
             }
         }}, graphErr);
+#if NL_WITH_DEMO
         graph.addPass({"scene.compare", {"colorRT"}, {"colorRT"}, {"scene.particles"}, [&] {
             if (vulkanImageIndex_ < framebuffers_.size() && framebuffers_[vulkanImageIndex_]) {
                 scene_.drawCompareImage(cmd, framebuffers_[vulkanImageIndex_], viewport);
@@ -628,7 +648,14 @@ private:
                 scene_.presentPip(cmd, framebuffers_[vulkanImageIndex_], fullView);
             }
         }}, graphErr);
-        graph.addPass({"ui.rml", {"colorRT"}, {"colorRT"}, {"pip.present"}, [&] {
+#endif // NL_WITH_DEMO（OFF：链改挂 scene.particles，拓扑等价降级——M-RF2 DE 刀）
+        graph.addPass({"ui.rml", {"colorRT"}, {"colorRT"},
+#if NL_WITH_DEMO
+                       {"pip.present"}
+#else
+                       {"scene.particles"}
+#endif
+                       , [&] {
             if (rml && rml->enabled && vulkanImageIndex_ < framebuffers_.size()
                 && framebuffers_[vulkanImageIndex_]) {
                 std::string rmlErr;

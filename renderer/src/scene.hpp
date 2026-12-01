@@ -722,10 +722,13 @@ public:
     void drawShadow(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     const nvrhi::Viewport& viewport, const FrameParams& params);
 
+#if NL_WITH_DEMO
     // ---- M9.2（S9）：--mode reference 的离线参考模式（Q4 方案 A，复用面同 shadow）----
     // initReference = initVisbuf(pulling) + initRtPresent 呈现骨架 + direct.csref compute
     // 管线 + refConstants_（b4 累积参数）+ refPresent（÷samplesDone 再 gamma）；不碰
     // 任何独立 GBuffer 资源。与 shadow 互斥（一个 Scene 只跑一种）。
+    // M-RF2（DE 刀）：本块 + mirror/pip 块方法随 NL_WITH_DEMO 裁剪——实现在
+    // scene_demo.cpp（条件 TU）；成员句柄保留（空句柄零成本，UE WITH_* 同款）。
     bool initReference(nvrhi::IDevice* device, const char* shaderSuffix,
                        const char* vsEntry, const char* psEntry,
                        const char* nmeshFile, std::string& outError);
@@ -744,6 +747,7 @@ public:
     bool loadKtx2Image(const char* path, std::string& outError);
     void drawCompareImage(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                           const nvrhi::Viewport& viewport);
+#endif // NL_WITH_DEMO
 
     // ---- M-EFF1：shader 热更（真热更 = 增量依赖 + 原位替换，不重启进程）----
     // 机制（slangpy HotReload 分工 + w-slang 失败保旧铁律）：
@@ -786,6 +790,7 @@ public:
     //   独立文件，不在监听面。未命中 = 未登记提示。
     bool hotReloadTexture(nvrhi::IDevice* device, const char* path, std::string& outError);
     std::vector<HotShaderEntry> hotShaders_;
+#if NL_WITH_DEMO
     // ---- M-RT0（后视镜，--mirror）：sceneMode 下独立半分辨率 RT 二次绘制 + 角落呈现 ----
     // drawMirror：把 sceneBatches_ 用 params.mirrorMvp 再画一遍到 mirrorFb_；在
     // Scene::draw 主 pass 完成后、presentTonemap 之前、同一 cmd list 内调用（§2.8
@@ -812,6 +817,7 @@ public:
                     const nvrhi::Viewport& fullViewport);
     bool pipReady() const { return pipTex_ && pipFb_ && !pipFailed_; }
     void shutdownPip();
+#endif // NL_WITH_DEMO
     // M-RD-RENDER（并链）：sceneMode_ 分支内的 nanite 静态城绘制（混合渲染，
     // --nanite-city 时 game 侧 initVisbuf(pulling) 建好资产后由 Scene::draw 在
     // ECS batch 之前调用）。语义与既有 pulling 路径的「clear→raster→matResolve」

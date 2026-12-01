@@ -3129,6 +3129,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             if (!runCityGi(cmd, params, viewport, giErr))
                 nl::core::log::deviceError("city-gi", giErr);
         }
+#if NL_WITH_DEMO
         if (params.mirrorEnable) {
             std::string mirrorErr;
             drawMirror(cmd, params, viewport.maxX - viewport.minX,
@@ -3143,6 +3144,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     viewport.maxY - viewport.minY, pipErr);
             if (!pipErr.empty()) nl::core::log::deviceError("pip", pipErr);
         }
+#endif // NL_WITH_DEMO
         // M-ASG2：GTAO 全链（--gtao；ECS forward 叠画/cityGi 之后、tonemap 之前，
         // 深度瞬态拷贝含本帧全部几何）。仅 nanite deferred 链（visbuf_ && pulling_）
         // 消费；非 pulling 组合一次性报错（不做 forward GTAO——用户拍板口径）。
@@ -3290,10 +3292,13 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 if (ptVisRaster) passTimers_.end(cmd, PassTimers::kPassVisRaster);
 
                 // (5) reference ? 离线参考 : shadow ? compute 直光 : pulling ? 材质反解 : 全屏 viz。
+#if NL_WITH_DEMO
                 if (reference_) {
                     // M9.2 优先于 shadow：渐进式多帧累积直光真值图（裁判 M9.1 阴影射线）。
                     drawReference(cmd, framebuffer, viewport, params);
-                } else if (shadow_) {
+                } else
+#endif // NL_WITH_DEMO（OFF：reference_ 不可能置位，链直接走 shadow）
+                if (shadow_) {
                     // b1/b2 与 pulling 共用写入（逐像素一致的前提）；b3 清屏色、
                     // dispatch、present 都在 drawShadow 内。
                     drawShadow(cmd, framebuffer, viewport, params);
@@ -4666,10 +4671,12 @@ void Scene::shutdown() {
     // 中性纹理与阴影组已收编其内（merge 冲突解）；master 侧 S15 VSM/HZB/分配器
     // 组不在其内，就地保留。
     shutdownEcsScene();
+#if NL_WITH_DEMO
     // M-RT0：后视镜 RT/present 资源（device 存活期释放，S15 UAF 纪律）。
     shutdownMirror();
     // M-GAME2：固定机位画中画 RT/present 资源（同款纪律）。
     shutdownPip();
+#endif // NL_WITH_DEMO
     // M15.0：VSM 资源随场景一并清空。
     vsmPagePool_ = nullptr;
     vsmPageTable_ = nullptr;

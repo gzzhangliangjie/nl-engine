@@ -132,8 +132,12 @@ static const Artifact kArtifacts[] = {
     {"rt.cs", true}, {"rt.cs", false},
     {"rt.vsrtpresent", true}, {"rt.vsrtpresent", false},
     {"rt.psrtpresent", true}, {"rt.psrtpresent", false},
+#if NL_WITH_DEMO
     // M9.2：rt.psrefpresent（参考图÷samplesDone 再 gamma 全屏呈现）× 双目标 = 2。
+    // M-RF2（DE 刀）：reference/compare/mirror 族产物随 NL_WITH_DEMO 裁剪（与
+    // CMake 入口表/kSlangRows 同宏同集合）。
     {"rt.psrefpresent", true}, {"rt.psrefpresent", false},
+#endif
     // T0：rt.psblittohdr（rtTarget_→离屏 HDR 直拷）× 双目标 = 2，rt.pstonemap（离屏 HDR→swapchain 直通）× 双目标 = 2。
     {"rt.psblittohdr", true}, {"rt.psblittohdr", false},
     {"rt.pstonemap", true}, {"rt.pstonemap", false},
@@ -155,9 +159,11 @@ static const Artifact kArtifacts[] = {
     {"particles.vs", true}, {"particles.vs", false},
     {"particles.ps", true}, {"particles.ps", false},
     // M9.0：direct.slang 单 compute 入口（compute 直光对照）× 双目标 = 2。
-    // M9.2：direct.csref（离线参考模式 compute，追踪 64 条抖动阴影射线累积）× 双目标 = 2。
     {"direct.cs", true}, {"direct.cs", false},
+#if NL_WITH_DEMO
+    // M9.2：direct.csref（离线参考模式 compute，追踪 64 条抖动阴影射线累积）× 双目标 = 2。
     {"direct.csref", true}, {"direct.csref", false},
+#endif
     // M10.0：velocity.slang 双入口（velocity prepass，Q10-1 UE 口径）× 双目标 = 4；
     // probe.slang 单 compute 入口（cascade 探针布点）× 双目标 = 2；
     // probe_viz.slang 双入口（探针点可视化）× 双目标 = 4。
@@ -172,6 +178,7 @@ static const Artifact kArtifacts[] = {
     // 拍板）× 双目标 = 4。
     {"probe_gather.csgather", true}, {"probe_gather.csgather", false},
     {"probe_gather.csgathercompose", true}, {"probe_gather.csgathercompose", false},
+#if NL_WITH_DEMO
     // M10.3：direct.csrefgi（Q14-1 GI 参考图 compute）× 双目标 = 2 +
     // rt.pscompare（Q14-2 --compare 右半参考图贴片）× 双目标 = 2。
     {"direct.csrefgi", true}, {"direct.csrefgi", false},
@@ -180,6 +187,7 @@ static const Artifact kArtifacts[] = {
     {"direct.csrefpt", true}, {"direct.csrefpt", false},
     // M-RT0：rt.psmirror（--mirror 后视镜 RT 角落贴片）× 双目标 = 2。
     {"rt.psmirror", true}, {"rt.psmirror", false},
+#endif
     // S11 M11.0：world_cache.slang 三 compute 入口（fill/decay/viz，Q11-0 方案 A）
     // × 双目标 = 6。
     {"world_cache.cscachefill", true}, {"world_cache.cscachefill", false},

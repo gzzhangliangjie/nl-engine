@@ -5109,3 +5109,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：双后端构建绿 + selftest 29/29 ×2；**验收闸经用户拍板改像素级**（2026-12-01）——产物级逐字节一致在共享段提取下实证不可达（14 产物 × 双后端漂移，[ForceInline] 实验证明与内联决策无关，纯搬移未触碰的 10 产物始终零漂）；像素级回归 bytes 零漂全绿：s9-shadow 2/2 + water-t3 4/4 + ptr-m0 2/2 + s15-vsm / ref-m0 / s10-place 补充回归 + 全量总闸（结果见台账补记）。
 
 **踩坑**：①函数边界提取改变 SSA 构建/调度序 → shader 二进制漂移，双后端漂移模式一致、与语义无关——**「纯搬移=产物逐字节可保；共享段提取=只有像素级可保」**，后续 RF3 轮次开工前先定闸语义；②[ForceInline]（slang IR 级强制内联）对产物零影响（编译器本已全内联），勿再试；③waterCompositePixel 必须返回 bool + out（空/非水像素不写透传），直接 float4 返回会把透传语义改成全屏写。
+
+
+## RF M-RF2 DE 刀 — NL_WITH_DEMO 演示杂项族裁剪（主线 master，2026-12-02）
+
+**动作**：M-RF2 首刀（方案 A 逐域三刀之一；三处参考实读定口径：UE=UBT 注入 WITH_*+一致性硬闸 / bevy=feature gate / Carrot 无对应物）。CMake option NL_WITH_DEMO（默认 ON，宏恒显式定义 1/0）；scene_demo.cpp 整 TU 条件源；shader 入口表摘 psRefPresent/psCompare/psMirror（rt.slang）+ csReference/csReferenceGI/csPathTrace（direct.slang）+ _SM66 同步摘；kArtifacts 与 EFF1.6 kSlangRows 同宏同集合（含 8bbcbcba 交叉校验的表侧一致性）；接缝 ifdef 六文件：scene.cpp 编排/shutdown、backend_dx12/vulkan（init 分支 + facade loadCompare/Ktx2 stub + render graph 拓扑 OFF 重接 scene.particles→ui.rml→sprite2d）、scene_meshlet 热更纹理账本、scene.hpp 方法声明块（成员句柄保留不 gate）。build-m0.2.bat 增 NL_CMAKE_EXTRA 透传（ASCII 注释，编码闸过）。
+
+**提交版本**：tag `rf2-de`（内容 commit 见台账回填）。
+
+**完成情况**：默认 ON 双后端 BUILD OK + selftest 29/29 + s8.3 mirror 旗舰卡 2/2 bytes 零漂；OFF（-DNL_WITH_DEMO=OFF）BUILD+selftest 绿、产物 224/224 vs ON 236/236（Δ12 = 6 入口×双目标精确吻合）、scene_demo.cpp 零编译、OFF 下 --mode reference/--compare/--ktx2 显式报错保旧。范围勘误留痕：vs/psRtPresent 实读确认 = T0 主链呈现骨架（initRtPresent 居 scene_postfx.cpp），DE 刀不可裁——计划候选域的「reference 连带骨架」按保留骨架+裁 psRefPresent 落地。
+
+**踩坑**：①graph pass parent 参数是多 parent 初始化列表（{"pip.present"}），裸字符串重载解析失败 C2664——重构传参时括号不能丢；②build-m0.2.bat 必须 ASCII 注释（bat 编码闸 194 文件 1 violation 抓获，--fix 前 GBK 中文注释违规）；③直跑 ninja 缺 INCLUDE 环境 = math.h 假错误（build-failure-misattribution 同款第三犯）——全链必须走 bat；④CMake list 字面量中间不能插 if 块（768 行 parse error，if 移到 set() 闭合后）。

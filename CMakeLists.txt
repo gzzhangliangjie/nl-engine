@@ -576,12 +576,18 @@ target_compile_definitions(nl_core PRIVATE NL_BUILD_GIT_SHA="${NL_BUILD_GIT_SHA}
 # 把 grouping.obj 拉进 viewer（MSVC 静态库按引用拉 obj），故 viewer 无 METIS 负担。
 
 # ---- renderer：所有图形 API / NVRHI 符号只活在这里 ----
+# M-RF2（DE 刀，2026-12-02）：演示杂项族编译期裁剪（mirror/PIP/reference/compare）。
+# 默认 ON = 测试态恒全开（回归纪律/基线零改动）；OFF = 游戏③瘦身产物。
+# UE 口径（Renderer.Build.cs PublicDefinitions 注入 + 消费面 #if WITH_*）：宏永远
+# 显式定义（$<BOOL> genex → NL_WITH_DEMO=1/0），文件级裁剪——整 TU 条件源 +
+# 注册表/接线点 ifdef，函数内部零 ifdef。
+option(NL_WITH_DEMO "compile in demo extras (mirror/PIP/reference/compare)" ON)
+
 add_library(nl_renderer STATIC
     renderer/src/renderer.cpp
     renderer/src/png_writer.cpp
     renderer/src/scene.cpp
     renderer/src/scene_particles.cpp  # M-RF0：粒子/DebugLines 子系统拆分（纯搬移）
-    renderer/src/scene_demo.cpp       # M-RF0：reference/compare/mirror/pip 演示链拆分（纯搬移）
     renderer/src/scene_raytrace.cpp   # M-RF0：BLAS/TLAS/drawRt RT 调试链拆分（纯搬移）
     renderer/src/scene_shadow.cpp     # M-RF0：shadow/VSM 双阴影链拆分（纯搬移）
     renderer/src/scene_gi.cpp         # M-RF0：probe/cityGi/SSR/GTAO/froxel GI 域拆分（纯搬移）
@@ -599,6 +605,11 @@ add_library(nl_renderer STATIC
     renderer/src/rmlui_backend.cpp  # M-UI0.1：RmlUi RenderInterface/SystemInterface/FileInterface + NVRHI 管线（--rmlui-demo）
     renderer/src/sprite2d.cpp       # M-SP0：世界空间 2D 精灵批渲染 pass（core 纯 POD + 单源双目标 shader）
 )
+# M-RF2（DE 刀）：演示链 TU 条件源（NL_WITH_DEMO=0 时整 TU 不进编译）。
+if(NL_WITH_DEMO)
+    target_sources(nl_renderer PRIVATE renderer/src/scene_demo.cpp)
+endif()
+target_compile_definitions(nl_renderer PRIVATE NL_WITH_DEMO=$<BOOL:${NL_WITH_DEMO}>)
 target_include_directories(nl_renderer
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/renderer/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/renderer/src
@@ -715,9 +726,12 @@ set(_ENTRIES_VSM "vsMain|vs|vertex" "psMain|ps|fragment"
 # material.slang mode 5，资源槽位与 material pass 同源（§2.7 单一 BindingSet）。
 # M15.1：+csDirectVsm（--vsm 直光 pass，b6/t14/t15）——拆双入口（拍板 B）：
 # 纯净 csDirect blob 回 s9 冻结基线 bytes，VSM 代码隔离进 csvsm 产物。
-set(_ENTRIES_DIRECT "csDirect|cs|compute" "csDirectVsm|csvsm|compute"
-                    "csReference|csref|compute" "csReferenceGI|csrefgi|compute"
-                    "csPathTrace|csrefpt|compute")
+set(_ENTRIES_DIRECT "csDirect|cs|compute" "csDirectVsm|csvsm|compute")
+# M-RF2（DE 刀）：离线参考链三 compute 入口条件化（reference/reference-gi/pathtrace）。
+if(NL_WITH_DEMO)
+    list(APPEND _ENTRIES_DIRECT "csReference|csref|compute" "csReferenceGI|csrefgi|compute"
+                                "csPathTrace|csrefpt|compute")
+endif()
 # 公共头用 .slangh 后缀避免被上面的 GLOB 当成独立 shader 源；它只被 #include。
 set(_VISBUF_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/visbuf_common.slangh")
 # M9.0 (S9): GBuffer 反解公共头（material.slang include；S9.1/S10/S12 复用）
@@ -746,9 +760,6 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "rt.cs"
                     "direct.cs"
                     "direct.csvsm"
-                    "direct.csref"
-                    "direct.csrefgi"
-                    "direct.csrefpt"
                     "probe_trace.cstrace"
                     "world_cache.cscacheupdate"
                     # M-GIV2a：csCacheSampleDI/GI 内 RayQuery 追踪 TLAS → SM6.5+（同 update 口径）
@@ -756,6 +767,11 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "ssr.csssr"
                     "ssr.csssrdepth"
                     "restir.cstemporal" "restir.csspatial")
+# M-RF2（DE 刀）：离线参考链三 compute 的 SM6.6 白名单行条件化（入口随
+# NL_WITH_DEMO 摘除，白名单必须同步摘——否则 selftest 找不到产物）。
+if(NL_WITH_DEMO)
+    list(APPEND _SM66_ARTIFACTS "direct.csref" "direct.csrefgi" "direct.csrefpt")
+endif()
 # M6.0：hiz.slang 四入口（深度预通道 vs/ps + 金字塔 min 降采样两个 compute +
 # 层级可视化 vs/ps）。两个 compute 入口各出一份产物（hiz.cs / hiz.cstop）。
 set(_ENTRIES_HIZ "vsHizDepth|vshizdepth|vertex" "psHizDepth|pshizdepth|fragment"
@@ -766,7 +782,12 @@ set(_ENTRIES_HIZ "vsHizDepth|vshizdepth|vertex" "psHizDepth|pshizdepth|fragment"
 # 视觉调试射线留 M8.2）。Inline ray query DXIL 要 SM6.5+（进 _SM66_ARTIFACTS）。
 set(_ENTRIES_TLAS_PROBE "csTlasProbe|cs|compute")
 # M8.2：rt.slang 三入口——RayQuery 每像素相机射线 compute + 调试图全屏呈现 vs/ps。
-set(_ENTRIES_RT "csRt|cs|compute" "vsRtPresent|vsrtpresent|vertex" "psRtPresent|psrtpresent|fragment" "psRefPresent|psrefpresent|fragment" "psBlitToHdr|psblittohdr|fragment" "psTonemap|pstonemap|fragment" "psCompare|pscompare|fragment" "psMirror|psmirror|fragment" "psBloomExtract|psbloomextract|fragment" "psBloomBlurH|psbloomblurh|fragment" "psBloomBlurV|psbloomblurv|fragment")
+set(_ENTRIES_RT "csRt|cs|compute" "vsRtPresent|vsrtpresent|vertex" "psRtPresent|psrtpresent|fragment" "psBlitToHdr|psblittohdr|fragment" "psTonemap|pstonemap|fragment" "psBloomExtract|psbloomextract|fragment" "psBloomBlurH|psbloomblurh|fragment" "psBloomBlurV|psbloomblurv|fragment")
+# M-RF2（DE 刀）：reference/compare/mirror 三呈现入口条件化（NL_WITH_DEMO=0 时
+# 整入口不烘焙——kSlangRows/kArtifacts/scene 接缝同宏条件化，两侧集合恒一致）。
+if(NL_WITH_DEMO)
+    list(APPEND _ENTRIES_RT "psRefPresent|psrefpresent|fragment" "psCompare|pscompare|fragment" "psMirror|psmirror|fragment")
+endif()
 # M-RT0: psMirror (mirror-RT corner blit for --mirror) — entry added above; _SM66_ARTIFACTS
 # listing is generated from _ENTRIES_RT, so rt.psmirror picks up both dxil+spirv artifacts.
 # M-NL2-C：godrays.slang 五入口——遮挡黑 PS（与 model.slang vsShadow 配对）+

@@ -65,7 +65,9 @@ goto :nl_build
 if not exist "%NINJA_BIN%" (echo NINJA NOT FOUND: "%NINJA_BIN%" & exit /b 1)
 set "PCH_FLAG="
 if "%NL_PCH%"=="1" set "PCH_FLAG=-DNL_PCH=ON"
-"%CMAKE_BIN%" -S "%ROOT%" -B "%BUILDDIR%" -G Ninja -DCMAKE_MAKE_PROGRAM="%NINJA_BIN%" -DCMAKE_BUILD_TYPE=Release -DNL_GRAPHICS_BACKEND=%BACKEND% %MODULE_FLAGS% %PCH_FLAG%
+rem M-RF2: extra cmake configure flags passthrough (e.g. -DNL_WITH_DEMO=OFF, with NL_CONFIGURE=1)
+set "EXTRA_FLAG=%NL_CMAKE_EXTRA%"
+"%CMAKE_BIN%" -S "%ROOT%" -B "%BUILDDIR%" -G Ninja -DCMAKE_MAKE_PROGRAM="%NINJA_BIN%" -DCMAKE_BUILD_TYPE=Release -DNL_GRAPHICS_BACKEND=%BACKEND% %MODULE_FLAGS% %PCH_FLAG% %EXTRA_FLAG%
 if errorlevel 1 exit /b 1
 :nl_build
 
