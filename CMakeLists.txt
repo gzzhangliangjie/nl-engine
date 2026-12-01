@@ -580,6 +580,7 @@ add_library(nl_renderer STATIC
     renderer/src/renderer.cpp
     renderer/src/png_writer.cpp
     renderer/src/scene.cpp
+    renderer/src/scene_particles.cpp  # M-RF0：粒子/DebugLines 子系统拆分（纯搬移）
     renderer/src/hud.cpp
     renderer/src/editor.cpp        # T1：材质图编辑器窗口（imgui-node-editor 接线）
     renderer/src/nav_panel.cpp     # P8 M-N2：NavMesh 调参/五阶段面板（ImDrawList 画布）
