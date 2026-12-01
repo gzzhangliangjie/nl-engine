@@ -115,4 +115,105 @@ inline constexpr float kWaterFadeDist = 2.2f;     // 平坦池底 diff~1.5m → 
 inline constexpr float kWaterShoreFoamDist = 2.5f; // 需 > 池深视线差 1.5m，窄带才打开
 inline constexpr float kWaterShoreFoamGain = 1.0f;
 
+inline void clusterColor(std::uint32_t id, float out[3]) {
+    std::uint32_t h = id * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    out[0] = static_cast<float>(h & 255u) / 255.0f;
+    out[1] = static_cast<float>((h >> 8u) & 255u) / 255.0f;
+    out[2] = static_cast<float>((h >> 16u) & 255u) / 255.0f;
+}
+
+// ---- M-SC-MIP（缓解包①）：CPU mipmap 链。ECS 场景贴图此前单 mip（TextureDesc
+// 缺省 mipLevels=1），城市资产 NPOT 大贴图缩小采样无 lod 可退 → 满屏麻点（无
+// mipmap 的 aliasing）。GPU 降采样要 pass+barrier 编排；CPU box 滤波 init 期一次
+// 预烤：sRGB 语义贴图（baseColor/emissive，shader 内 srgbToLinear）在线性空间
+// 平均后重编码（gamma 正确滤波），线性贴图（MR/normal/occl）直接均值。采样器
+// 同包升各向异性（min/mag/mip 全线性是 aniso 的 NVRHI 前提，setAllFilters 已满足）。
+inline std::uint32_t mipChainCount(std::uint32_t w, std::uint32_t h) {
+    std::uint32_t n = 1;
+    while (w > 1u || h > 1u) {
+        w = (w > 1u) ? (w >> 1) : 1u;
+        h = (h > 1u) ? (h >> 1) : 1u;
+        ++n;
+    }
+    return n;
+}
+
+// 单级 box 降采样：2×2 均值，边缘 clamp（NPOT 末行/末列复用上一 texel）。
+inline void downsampleMipRGBA8(const std::uint8_t* src, std::uint32_t sw, std::uint32_t sh,
+                               std::uint8_t* dst, bool srgb) {
+    const std::uint32_t dw = (sw > 1u) ? (sw >> 1) : 1u;
+    const std::uint32_t dh = (sh > 1u) ? (sh >> 1) : 1u;
+    // sRGB↔线性查表（与 slang srgbToLinear / gamma 编码同式）：decode 256 项输入查，
+    // encode 4097 项线性 bin 查（pow 换查表，2K² 贴图整链毫秒级）。
+    static float kDecode[256];
+    static std::uint8_t kEncode[4097];
+    static const bool kTablesInit = [] {
+        for (int i = 0; i < 256; ++i) {
+            const float c = static_cast<float>(i) / 255.0f;
+            kDecode[i] = (c <= 0.04045f) ? c / 12.92f
+                                         : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        for (int i = 0; i <= 4096; ++i) {
+            const float c = static_cast<float>(i) / 4096.0f;
+            const float s = (c <= 0.0031308f) ? c * 12.92f
+                        : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+            kEncode[i] = static_cast<std::uint8_t>(std::lround(
+                std::min(1.0f, std::max(0.0f, s)) * 255.0f));
+        }
+        return true;
+    }();
+    (void)kTablesInit;
+    for (std::uint32_t y = 0; y < dh; ++y) {
+        const std::uint32_t y0 = std::min(y * 2u, sh - 1u);
+        const std::uint32_t y1 = std::min(y * 2u + 1u, sh - 1u);
+        for (std::uint32_t x = 0; x < dw; ++x) {
+            const std::uint32_t x0 = std::min(x * 2u, sw - 1u);
+            const std::uint32_t x1 = std::min(x * 2u + 1u, sw - 1u);
+            const std::uint8_t* p[4] = {
+                src + (y0 * sw + x0) * 4u, src + (y0 * sw + x1) * 4u,
+                src + (y1 * sw + x0) * 4u, src + (y1 * sw + x1) * 4u };
+            std::uint8_t* o = dst + (y * dw + x) * 4u;
+            if (srgb) {
+                for (int c = 0; c < 3; ++c) {
+                    const float avg = 0.25f * (kDecode[p[0][c]] + kDecode[p[1][c]] +
+                                               kDecode[p[2][c]] + kDecode[p[3][c]]);
+                    o[c] = kEncode[static_cast<int>(avg * 4096.0f + 0.5f)];
+                }
+            } else {
+                for (int c = 0; c < 3; ++c)
+                    o[c] = static_cast<std::uint8_t>(
+                        (p[0][c] + p[1][c] + p[2][c] + p[3][c] + 2u) >> 2);
+            }
+            o[3] = static_cast<std::uint8_t>(
+                (p[0][3] + p[1][3] + p[2][3] + p[3][3] + 2u) >> 2);
+        }
+    }
+}
+
+// 整条链：mip0 = 原数据原样，逐级 downsampleMipRGBA8 到 1×1。
+inline std::vector<std::vector<std::uint8_t>> buildMipChainRGBA8(
+        const std::uint8_t* mip0, std::uint32_t w, std::uint32_t h, bool srgb) {
+    std::vector<std::vector<std::uint8_t>> mips;
+    mips.emplace_back(mip0, mip0 + static_cast<std::size_t>(w) * h * 4u);
+    std::uint32_t cw = w, ch = h;
+    while (cw > 1u || ch > 1u) {
+        const std::uint32_t nw = (cw > 1u) ? (cw >> 1) : 1u;
+        const std::uint32_t nh = (ch > 1u) ? (ch >> 1) : 1u;
+        std::vector<std::uint8_t> next(static_cast<std::size_t>(nw) * nh * 4u);
+        downsampleMipRGBA8(mips.back().data(), cw, ch, next.data(), srgb);
+        mips.push_back(std::move(next));
+        cw = nw;
+        ch = nh;
+    }
+    return mips;
+}
+// mipChainCount(w,h) 复用 M-SC-MIP 包既有定义（55 行，级数与上面烤链一致）。
+
+// M-ASG0：toon ramp LUT 纹理（懒建，init/initSkin 共用）。--toon-ramp 给文件
+// 则整张加载（N×RGBA8 raw，N∈[1,4096]），否则用旧三段 ramp 复刻当缺省内容
+//（旗标关时 shader 不采样，内容只为绑定面合法性存在）。整数 Load 采样路径，
+// 无采样器状态 → 双后端逐位一致（§2.8 精神）。
+
 } // namespace nl::renderer::detail
