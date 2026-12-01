@@ -5049,3 +5049,13 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：纯文档轮无新截图（「本轮无新证据图」）、无工具产出（GUIDE 本身即归档件）；无落码无回归需求，`server.py --check` 复验退出 0 确认既有卡无回归。
 
 **踩坑**：无新增（本轮为 FT1/FT2 踩坑的固化落档，坑已随各里程碑入账）。
+
+## RF M-RF0 — scene.cpp 按子系统拆文件（主线 master，2026-12-01，tag `rf0`）
+
+**动作**：REFACTOR-PLAN §M-RF0（2026-11-27/28 拍板，类不拆纯机械搬移零像素零行为）：scene.cpp **18650 行 → ~5000 行**，七个子系统 TU 落位——scene_particles（938）/ scene_demo（1048）/ scene_raytrace（857）/ scene_shadow（六段+VSM 全链）/ scene_gi（三段最大块 + water 常量簇）/ scene_meshlet（~2900）/ scene_postfx（460）；跨 TU 共用 helper 去 static 化收拢 `scene_internal.hpp`（shadowTransform 三件 / packRectLightCB / mip 族 / clusterColor / water 常量簇，全 inline）；CMake nl_renderer 源表 +7。每刀独立 commit（七刀七提交），刀刀「双后端构建 + selftest 29/29 + 对应域抽卡 bytes 绿」（particles-pt0 / s8.3+godrays / t3-traffic-city / s15-vsm / s10-probe+s12-temporal / s6.0 / nl1-godrays）。
+
+**提交版本**：七刀 `00b054e7`(particles)/`b6a449e3`(demo)/`0d328f94`(raytrace)/`d916b626`(shadow+internal)/`425a7d6b`(gi)/`d0726933`(meshlet)/`5631be66`(postfx)；**annotated tag `rf0` @ `5631be66`**（2026-12-01）。
+
+**完成情况**：七刀全绿 + 全量总闸（见收口实测）；`server.py --check` 退出 0；类零改动（scene.hpp 仅 FT 线既有增量，本轮不动）、`draw()` 编排内联块未提函数（范围冻结口径）。
+
+**踩坑**：①**锚型签名要 grep 实证**（ensureHotLedger/runVsmDepthPass 是 void 非 bool、pollCacheEvidence 已被前刀搬走——三次 StopIteration/重叠断言全因凭记忆写锚）；②**块尾用「向前找最后一个 `}`」而非「下个函数前删到空行」**（initProbe 头注释会被误切进上一文件）；③**`inline` 替换误伤函数内 local static**（downsampleMipRGBA8 的 kEncode 查表被改成 inline 报 C7524）；④**多 TU 断链是常态而非例外**：影子 trio 首次删除后脚本中断险些丢失（从 git HEAD 抢救回填）——**拆分类手术必须小步提交**，本轮七刀七提交全程可回退；⑤LSC 教训复用：每刀先 grep 符号消费面再定 include/共享归属。

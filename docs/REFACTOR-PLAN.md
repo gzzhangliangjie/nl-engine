@@ -96,8 +96,9 @@ C（按链路拆多 .slang——产物 stem 变化波及面大一个量级）。
 
 M-IBL 补收口 ✅（tag `ibl-done` @ `00afbdf7`，2026-11-30）
 → M-EFF3 编译提速 ✅（tag `efficiency-m3` @ `629b8347`，2026-11-30：Ninja 5.4~5.9×，详 `docs/efficiency/EFF3-BUILD-SPEED-PLAN.md` §6）
-→ **M-FT0~3 渲染特性开关层（下一步）**（2026-11-28 立项拍板，`docs/FEATURE-TOGGLES-PLAN.md`；cvar→FrameParams 纯加法正交，RF0 拆文件时 gate 随子系统走）
-→ M-RF0（scene.cpp）→ M-RF1（viewer）→
+→ M-FT0~3 渲染特性开关层 ✅（tag `ft-m0`~`ft-m3`，2026-12-01 收官，详 `docs/FEATURE-TOGGLES-PLAN.md`）
+→ M-RF0（scene.cpp）✅（tag `rf0`，2026-12-01：18650→~5000 行七 TU + scene_internal.hpp 共用 helper，详 MILESTONES RF 节）
+→ M-RF1（viewer）→
 M-RF3（shader 拆分，正交可穿插）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
 → M-RF2（宏）。EFF2 blink spike 暂缓，RF 收官后重评（EFF2 §6 已补拍板记录）。
 收口按主线口径：annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；
