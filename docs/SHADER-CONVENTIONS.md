@@ -209,6 +209,17 @@ Vulkan 没有 b/t/s 三套独立寄存器命名空间，NVRHI 用 `VulkanBinding
 - **每帧实例刷新入口**：`Scene::updateObjects(device, objects, count, err)`（M-E1b.5 新增）——单 upload 命令列表写全部 batch 的 instances（§2.8「帧内禁开第二 cmd list」精神），batch 分组由 initScene 固化的 `sceneBatchObjects_` 重建（meshFile 首现序 + batch 内 objects 原序，槽号一一对应）；闸门不能查 `ready()`（四条 scene 管线是首帧 `ensurePipeline` 懒建的，initScene 后 ready() 恒 false），查 `sceneBatches_[0].instances` 存在性。
 
 
+## 2.x M-FT 开关层纪律（2026-12-01 M-FT3 固化，FEATURE-TOGGLES-PLAN §4/§6）
+
+渲染特性开关的三层模型与集中裁决点，任何新增可关渲染特性照此落位：
+
+1. **L1 pass 级**（CPU 整跳）：开关决策集中在编排层一次求值——`Scene::draw` 头部集中 gate 段（UE `PassSequence.SetEnabled` / Carrot `setCondition` 同款）+ 场景内容派生标志收拢成 `shouldXxx(params)` 式纯函数（`shouldCityGi` 先例）。禁止把 gate 散布进子系统内部。
+2. **L2 shader 内部**（GPU uniform 分支）：调参/合成项开关走既有 g_xxxP 槽位（UE VolumetricFog uniform 清零保形先例）；关闭语义 = 「字段清零保形」或「分支不进逐字节恒等」。编译期裁剪归 M-RF2，本层不碰。
+3. **挂点纪律**：viewer 侧 `applyRenderCvars`（cvar→FrameParams 胶水）必须挂**每条 run 路径** fp 填充块真末尾（runNormal 中段挂点被 filter 族/hizMode 再填覆写——FT1 实锤）。
+4. **dirty 判据 = `CVar::userSet()`**（显式 set 过即覆写，值==缺省也覆写）；「值≠注册缺省」代理有盲区（CLI-开 + cvar-关 关值==缺省时开关死，FT1 实锤）。
+5. **验收仪器对准机制**：性能型开关（遮挡剔除类）像素 differ 是错误仪器（关 = 被剔簇改走深度测试，像素本应相同）——用剔除计数 expectLog（hiz 先例）；效果受场景限制的开关用 ON==CLI 同参等价 md5（filterreject 先例）；群控冒烟场景必须带一个可见特性。
+6. **运行时可关资源的结构前提**：水伪簇类「init 期焊进列表」的资源，运行时开关必须连几何消费一起收（instance 数收缩先例）——只关每帧合成 pass 不算关闭语义兑现。
+
 ## 3. 当前局限
 - **CMake 已改为 `file(GLOB renderer/shaders/*.slang)` 自动收集**：新增单入口 shader 只需在 `renderer/shaders/` 放一份 `<name>.slang`（默认 `vsMain/psMain` 双入口）；**多入口 shader 必须在 CMakeLists 登记 `_ENTRIES_<NAME>`**（model 6 / hiz 6 / visbuf 4 个入口），需要 SM6.6 的产物进 `_SM66_ARTIFACTS` 白名单（见 §2.9）。公共 `#include` 头用 `.slangh` 后缀避开 GLOB。注意 `file(GLOB)` 在 configure 时求值，纯新增文件若不触发重编，手动重跑一次 build 脚本即可。
 - **shader 名仍由共享类固定拼接**：M0.4 把两后端重复的路径/入口名收进了 `renderer/src/scene.cpp`，M0.5 又加了一个 `renderer/src/hud.cpp`（`<name>` = `hud`），两者各自是常量；多材质系统（shader 名 → 产物 + 入口 + pipeline 的注册表）留到 S1。

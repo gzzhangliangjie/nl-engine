@@ -24,6 +24,7 @@ Carrot render/ 按职责拆文件（GBuffer/ClusterManager/Composer…）、UE R
 | 档 | 文件 | 行数 | 处置 |
 |---|---|---|---|
 | T0 | renderer/src/scene.cpp | 16367 | **M-RF0 拆分** |
+| T0 | renderer/src/scene.cpp | 16367 | **M-FT3 补记（2026-12-01）：拆分时 gate 随子系统走**——`draw()` 头部集中 gate 段（M-FT1）、`shouldXxx` 集中裁决函数（M-FT2 shouldCityGi 先例）与各开关消费点属同一子系统文件，拆分不得把 gate 留在编排文件而消费面散落（FEATURE-TOGGLES-PLAN §5 M-FT3 拍板口径） |
 | T0 | viewer/main.cpp | 8143 | **M-RF1 拆分**（runNormal ~2500 行 / runScene ~1800 行 / Options ~250 行 / EditorEmbed / RPC 群全糊一起） |
 | T0 | renderer/src/scene.hpp | 2142 | 随 M-RF0 联动（成员块注整理，不硬拆头） |
 | T1 | modules/*-tools main.cpp（nanite 4348 / phys 3373 / nav 2515 / city 2447 / script 1801…） | — | **挂账不动**：独立 CLI 单文件是刻意的，无冲突面；长出子命令族再拆 |

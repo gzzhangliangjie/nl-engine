@@ -5039,3 +5039,13 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：双后端 BUILD OK + selftest **29/29**；ft-m2 矩阵 **3 开关 × 双后端全绿**（ibl：OFF!=base 环境光退化可见对照；water：OFF md5 == 同参无 --water 基线 且 != base；rall：exit 0 且杀 --bloom differ + log 锚 16 cvars set）；`server.py --check` 退出 0 + `--only ft-m2` 全绿 + 全量总闸（见收口实测）。
 
 **踩坑**：①**水链运行时关的三层结构**：`setWaterEnable(false)` 只关每帧合成 pass，水伪簇几何是 initCull 期焊进网格列表的——第一版 OFF≠无水体基线；真修 = 尾部连续水簇 + instance 数收缩；②**NVRHI permanent 态拦 writeBuffer**：visbuf 路径 `indirectArgs_` 钉 permanent IndirectArgument，直接 writeBuffer 报「Required 0x1000 present 0x10」→ 水场景不钉 permanent 改每帧受控三态写（cull 分支同口径）；③**EFF3.3「Ninja 树免删 obj」证伪**：同 Ninja 树再改 `scene.hpp` 布局后增量重建产确定性崩 0xC0000005（--sky-bg 必崩、崩点随 args 漂移），全量删 obj 重编后同一代码 rc=0——DEV-PITFALLS §生成器分档已修订为「无论生成器，改布局头先删全部 obj」；④**验收仪器两次对准**：rall 首版冒烟场景（night-demo 无任何可见特性）像素无差（r.all 实际生效，log 16 cvars set），改带 --bloom base；hiz 像素判据在 FT1 已有先例；⑤孤儿 regression.py 进程拉起双后端 viewer 占锁 → LNK1104 三连（taskkill 后干净链恢复）——后台链异常中断要查残留 python/viewer 进程。
+
+## FT M-FT3 — 渲染特性开关层·固化与 RF 衔接（主线 master，2026-12-01，tag `ft-m3`）
+
+**动作**：FEATURE-TOGGLES-PLAN §5 M-FT3（纯文档固化轮）：① `SHADER-CONVENTIONS.md` 新增 §2.x「M-FT 开关层纪律」六条（L1/L2 分层 + 集中 gate 段 + 挂点逐路径 + userSet dirty 判据 + 验收仪器对准机制 + 运行时可关资源的结构前提）；② `REFACTOR-PLAN.md` T0 表补记「RF0 拆分时 gate 随子系统走」；③ 新建 `docs/FT-TOOLS-GUIDE.md`（r.* 全量清单 + harness 三件套 + 仪器选择口径 + 已知边界挂账）；④ PLAN 状态行收官更新。
+
+**提交版本**：见 tag `ft-m3`（trailing docs commit 回填）。
+
+**完成情况**：纯文档轮无新截图（「本轮无新证据图」）、无工具产出（GUIDE 本身即归档件）；无落码无回归需求，`server.py --check` 复验退出 0 确认既有卡无回归。
+
+**踩坑**：无新增（本轮为 FT1/FT2 踩坑的固化落档，坑已随各里程碑入账）。

@@ -1,6 +1,6 @@
 # FEATURE-TOGGLES-PLAN — 渲染特性开关层（M-FT0~FT3，2026-11-28 立项）
 
-> 状态：**M-FT0 已收口（2026-11-30，tag `ft-m0`）；M-FT1 已收口（2026-12-01，tag `ft-m1`）**——14 开关 ON/OFF 矩阵双后端全绿 + 关侧语义（清历史/清中间态）落地；下一步 = **M-FT2 无开关特性补齐**（r.ibl / water/weather/skyBg/toon 接线 / r.all / ShouldRenderXXX 集中表）。
+> 状态：**FT 线已收官（2026-12-01）**——M-FT0（tag `ft-m0` 注册层）/ M-FT1（tag `ft-m1` pass 级接线 + 清历史）/ M-FT2（tag `ft-m2` r.ibl + r.water 收缩 + r.all）/ M-FT3（固化：SHADER-CONVENTIONS §2.x + REFACTOR-PLAN RF0 补记 + `docs/FT-TOOLS-GUIDE.md`）。后续挂账：weather/skyBg/toon 接线（Q5 暂缓待拍板）、RF0 拆分时 gate 随子系统走（REFACTOR-PLAN 已补记）。
 >
 > **M-FT1 增补口径（2026-12-01 实测沉淀）**：
 > ① **dirty 判据 = CVar::userSet()**（显式 set 过即覆写，值==缺省也覆写）——「值≠注册缺省」代理无法区分「显式关回缺省」，CLI-开 + cvar-关（关值==缺省）的开关全会死；
