@@ -1,0 +1,199 @@
+// ============================================================================
+// direct_shade.slangh — M-RF3 stage 2（方案 A，REFACTOR-PLAN 2026-11-28 拍板）：
+// 从 direct.slang 下沉的**实时直光域**函数库（mode 5 BRDF + 阴影射线 + 直光
+// 合成）。纯搬移 + 共享段提取零行为变化；产物名/寄存器/入口全部不变；验收 =
+// 双后端重编产物 vs 拆分前快照逐字节一致。函数引用 direct.slang 的全局资源
+// 声明——include 点在其后（g_out 声明之后），文本序即声明序。
+// ============================================================================
+
+// ============================================================================
+// 以下函数逐字搬移 material.slang:96-153（mode 5 BRDF）。禁任何代数改写 /
+// branch / lerp 化简 —— dxc 可能把「数学恒等式」融成 FMA 造成 1 LSB 漂移。
+// ============================================================================
+static const float kPi = 3.14159265f;
+
+[ForceInline]
+float3 srgbToLinear(float3 c)
+{
+    return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
+}
+
+[ForceInline]
+float D_GGX(float roughness, float NdotH)
+{
+    float a  = NdotH * roughness;
+    float k  = roughness / ((1.0f - NdotH * NdotH) + a * a);
+    return k * k * (1.0f / kPi);
+}
+
+[ForceInline]
+float V_SmithGGXCorrelated(float roughness, float NdotV, float NdotL)
+{
+    float a2      = roughness * roughness;
+    float lambdaV = NdotL * sqrt((NdotV - a2 * NdotV) * NdotV + a2);
+    float lambdaL = NdotV * sqrt((NdotL - a2 * NdotL) * NdotL + a2);
+    return 0.5f / (lambdaV + lambdaL);
+}
+
+[ForceInline]
+float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
+                    float2 ddx_uv, float2 ddy_uv, float shadow)
+{
+    float3 n = normalize(normal);
+    float3 v = normalize(g_cameraPos.xyz - worldPos);
+    float3 l = normalize(g_lightDirW.xyz);
+    float3 h = normalize(l + v);
+    float NdotL = saturate(dot(n, l));
+    float NdotV = max(dot(n, v), 1e-4f);
+    float NdotH = saturate(dot(n, h));
+    float VdotH = saturate(dot(v, h));
+
+    // M7.2：贴图与因子全部走材质间接表；materialId 逐像素非一致，槽号必须
+    // NonUniformResourceIndex（贴图采样用解析导数，无硬件四边形导数依赖）。
+    float4 baseTex = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
+        .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
+    float3 baseColor = mat.baseColorFactor.rgb *
+        (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));
+    float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
+        .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
+    float roughness = clamp(mrTex.g * mat.mrFactor.y, 0.045f, 1.0f);
+    float metallic  = saturate(mrTex.b * mat.mrFactor.x);
+
+    // M-WEA3（Q-W3-1=A2）：引擎级湿化——与 material.slang shadePbrGrad 双处
+    // 同式（运算体逐字符同序，SSC §2.22b；UE 材质层 WetnessMask 的引擎统一
+    // 版，D24 台账）。wetness=0 → wetW=0 → 精确恒等 → bytes 保形。
+    const float wetW = g_directFogA.z * lerp(0.35f, 1.0f, saturate(n.y));
+    roughness  = lerp(roughness, roughness * 0.35f, wetW);
+    baseColor *= lerp(1.0f, 0.65f, wetW);
+
+    float3 F0     = lerp(float3(0.04f, 0.04f, 0.04f), baseColor, metallic);
+    float3 cDiff  = baseColor * (1.0f - metallic);
+    float  D = D_GGX(roughness, NdotH);
+    float  V = V_SmithGGXCorrelated(roughness, NdotV, NdotL);
+    float3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
+    // M9.1：shadow = 1 不被挡 / 0 被挡（朝光源的 RayQuery 命中 TLAS）。环境光
+    // 不乘 shadow（被挡仍保留环境项，符合硬阴影物理语义；直光被挡→0）。
+    float3 radiance = g_lightColor.rgb * g_lightColor.a * NdotL * shadow;
+    float3 diffuse  = cDiff * (1.0f - F) * (1.0f / kPi);
+    float3 specular = D * V * F;
+    float3 ambient  = 0.03f * baseColor;
+    float alpha = mat.baseColorFactor.a * baseTex.a;
+    float3 encoded = pow(saturate((diffuse + specular) * radiance + ambient), 1.0f / 2.2f);
+    return float4(encoded, alpha);
+}
+
+// M9.1 阴影射线（原 csDirect 内联块的 5 处逐字同款共享提取：csDirect /
+// csDirectVsm else 射线兜底 / csReference / csReferenceGI / csPathTrace）：
+// 从表面沿世界法线偏移 bias（防 proxy 粗代理自遮挡，bevy initial_path.wesl
+// 同款 ray_origin = worldPos + normal*RAY_T_MIN）发向光源，打 M8 的 TLAS。
+// 命中=被挡→0（直光乘 0）；未命中→1。
+[ForceInline]
+float traceShadowRay(float3 shadePos, float3 n3, float3 L)
+{
+    const float3 origin = shadePos + n3 * g_shadowParams.x;
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = L;
+    ray.TMin      = 0.0f;
+    ray.TMax      = g_shadowParams.y;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(g_tlas,
+                     RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                     0xFF, ray);
+    q.Proceed();
+    return (q.CommittedStatus() != COMMITTED_NOTHING) ? 0.0f : 1.0f;
+}
+
+// csDirect / csDirectVsm 共享 prologue（原两入口逐字同款段提取）：vis 反解 →
+// 簇元数据/材质 → vertex pulling → gbuf 即取即算 → 水体黑占位 early-out。
+// 返回 false = 像素已在函数内写完（空像素清屏色 / 水像素黑占位），入口直接
+// return；M-WAT2 拍板 A 语义原样（水像素 hdrSceneColor_ 黑占位，composite
+// 统一合成；--water 关 = 无水簇，分支死代码 bytes 保形）。
+struct DirectShadeCtx
+{
+    GBufGeometry gbuf;
+    GPUMaterial  mat;
+    float3       shadePos;
+    float3       n3;
+};
+
+[ForceInline]
+bool directResolveCtx(uint2 pixel, out DirectShadeCtx ctx)
+{
+    const uint width = uint(g_width);
+
+    const uint64_t v = g_visSRV[visIndex(pixel, width)];
+    // 空像素：对齐 psMatResolve 的 discard —— present 全屏覆盖，清屏色必须由
+    // UAV 自己提供（direct.slang 文件头口径 2）。
+    if (v == VIS_EMPTY) {
+        g_out[pixel] = g_clearColor;
+        return false;
+    }
+
+    uint clusterId, triId;
+    float deviceZ;
+    visUnpack(v, clusterId, triId, deviceZ);
+
+    // 簇元数据：[vertexBase, triCount, localBase, materialId]。槽 3 = 子网格序号。
+    const uint metaBase   = clusterId * 4u;
+    const uint vertexBase = g_clusterMeta[metaBase + 0u];
+    const uint localBase  = g_clusterMeta[metaBase + 2u];
+    const uint materialId = g_clusterMeta[metaBase + 3u];
+    // M-WAT1：水体伪 cluster 用保留标记（NL_WATER_MATERIAL_ID），不占
+    // GPUMaterial 表——标记命中时读槽 0 占位（值不被水体分支消费），
+    // 禁越界读。水体着色分支在 gbuf 计算后。
+    const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
+    const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
+
+    // vertex pulling：拉三顶点（8 float/顶点：pos/normal/uv）。
+    float3 pos[3], nrm[3];
+    float2 uv[3];
+    for (uint k = 0u; k < 3u; ++k) {
+        const uint localIdx = g_localIndices[localBase + triId * 3u + k];
+        const uint gv = vertexBase + localIdx;
+        const uint b  = gv * 8u;
+        pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
+        nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
+        uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
+    }
+
+    // SV_Position.xy → 像素中心；其余表达式与 psMatResolve 逐字一致。
+    const float2 fragPos = float2(pixel) + 0.5f;
+    const GBufGeometry gbuf = gbInterpolateVisTriangle(
+        pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
+        uv[0], uv[1], uv[2], g_mvp, g_model, fragPos, g_width, g_height);
+
+    // M-WAT2（拍板 Q-WA7=A）：水像素黑占位——折射需要「水像素背后的场景色」，
+    // hdrSceneColor_ 水像素必须是占位；csWaterComposite（SSR 后）统一合成
+    // 折射/吸收/Fresnel/反射/泡沫整体替换。M-WAT1 直光逻辑迁移进 composite。
+    // --water 开 ⇒ viewer 强制 SSR 链（fp.ssr = o.ssr || o.water）⇒ composite
+    // 必跑，占位黑不外泄；--water 关 = 无水簇，本分支死代码 = bytes 保形。
+    if (isWater) {
+        g_out[pixel] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        return false;
+    }
+
+    ctx.gbuf     = gbuf;
+    ctx.mat      = mat;
+    ctx.shadePos = gbuf.worldPos;
+    ctx.n3       = normalize(gbuf.normal);
+    return true;
+}
+
+// 直光合成 + 逐像素高度雾（csDirect / csDirectVsm 尾段逐字同款共享提取，
+// M-WEA2 Q-W2-1=B2：直光合成后按视线到表面深度应用一次；fogColor = 天穹地平
+// 线色 CPU 同源；alpha = 材质 alpha 透传）。
+[ForceInline]
+float4 directLitFogged(DirectShadeCtx ctx, float shadow)
+{
+    // M-WAT2：水体已在 directResolveCtx 黑占位 return（isWater 死分支清除）；
+    // 普通材质照旧 shadePbrGrad。
+    const float4 lit = shadePbrGrad(ctx.mat, ctx.gbuf.normal, ctx.gbuf.worldPos, ctx.gbuf.uv,
+                                    ctx.gbuf.ddxUv, ctx.gbuf.ddyUv, shadow);
+    const float3 toP = ctx.shadePos - g_cameraPos.xyz;
+    const float  L   = length(toP);
+    const float3 col = applyHeightFog(lit.rgb, g_cameraPos.y, toP / max(L, 1.0e-4f), L,
+                                      g_directFogA.x, g_directFogA.y,
+                                      g_directFogB.rgb, 1.0e4f);
+    return float4(col, lit.a);
+}

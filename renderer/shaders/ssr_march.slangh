@@ -1,0 +1,175 @@
+// ============================================================================
+// ssr_march.slangh — M-RF3 stage 2（方案 A，REFACTOR-PLAN 2026-11-28 拍板）：
+// 从 ssr.slang 下沉的 **SSR march 本体**（UE SSRT 口径的确定性简化版，csSSR
+// 函数体原样提取成函数，入口留薄壳写 UAV）。零行为变化；产物名/寄存器/入口
+// 全部不变；验收 = 双后端重编产物 vs 拆分前快照逐字节一致。include 点在
+// ssr.slang 全部资源声明之后，文本序即声明序。
+// ============================================================================
+
+// csSSR march 本体（原函数体逐字搬移）：
+//   - UVz 线性插值（起点=当前像素表面点，终点=p0 + R·maxDist 投影；uv 用与
+//     Load/写 mip0 一致的 y-down 纹理行序，投影侧 y 翻转与 gbuffer_common
+//     屏幕映射同式）；
+//   - min 金字塔跳步：rayZ < Rmin(mip) → 跳约一格宽（k += 格宽换算步数）；
+//     rayZ ≥ Rmin(mip) → 降 mip 细化（同 k 重试，无步进）；
+//   - mip0 穿越：rayZ - Rpx ≤ band → 确切 hit；否则 bUncertain（权重减半）；
+//   - 步数耗尽 / 射线出屏 / 背相机 → miss → 解析天穹（sky.slangh）。
+// 返回 (rgb=反射辐射, a=权重)；缺省零权重（compose 无操作）。
+[ForceInline]
+float4 ssrMarchPixel(uint2 pixel)
+{
+    const uint  width  = uint(g_width);
+    const uint  height = uint(g_height);
+
+    float4 result = float4(0.0f, 0.0f, 0.0f, 0.0f);   // 缺省零权重（compose 无操作）
+
+    const uint64_t v = g_visSRV[visIndex(pixel, width)];
+    if (v != VIS_EMPTY) {
+        uint clusterId, triId;
+        float deviceZ;
+        visUnpack(v, clusterId, triId, deviceZ);
+
+        // 簇元数据 → 材质（roughness 来源；槽 3 = 子网格序号 = materialId）。
+        const uint metaBase   = clusterId * 4u;
+        const uint vertexBase = g_clusterMeta[metaBase + 0u];
+        const uint localBase  = g_clusterMeta[metaBase + 2u];
+        const uint materialId = g_clusterMeta[metaBase + 3u];
+        // M-WAT1：水体标记守卫（越界禁读；MR 采样照常走槽 0 占位但水体分支
+        // 不消费 roughness——解析法线口径下用固定低粗糙度档）。
+        const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
+        const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
+
+        // vertex pulling 三顶点（8 float/顶点）+ vis 反解（S16-PLAN §58 口径）。
+        float3 pos[3], nrm[3];
+        float2 uv[3];
+        for (uint k = 0u; k < 3u; ++k) {
+            const uint localIdx = g_localIndices[localBase + triId * 3u + k];
+            const uint gv = vertexBase + localIdx;
+            const uint b  = gv * 8u;
+            pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
+            nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
+            uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
+        }
+        const float2 fragPos = float2(pixel) + 0.5f;
+        const float2 size    = float2(width, height);
+        const GBufGeometry gbuf = gbInterpolateVisTriangle(
+            pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
+            uv[0], uv[1], uv[2], g_mvp, g_model, fragPos, g_width, g_height);
+
+        // 粗糙度：材质 MR 纹理 g 通道 × 因子（direct.slang 同式；槽号非一致
+        // → NonUniformResourceIndex，SM6.6）。水体 = 固定低粗糙度（0.10，
+        // 波面 glossy；M-WAT2 折射后随 Jacobian 调制）。
+        float roughness = 0.10f;
+        if (!isWater) {
+            const float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
+                .SampleGrad(g_sampler, gbuf.uv, gbuf.ddxUv, gbuf.ddyUv);
+            roughness = clamp(mrTex.g * mat.mrFactor.y, 0.045f, 1.0f);
+        }
+
+        // M-WAT1：水体起点 = 位移后表面 + 解析法线（与 direct.slang 同一
+        // waterGerstner；deviceZ 已是 VS 位移后的真实深度，反解无需修正）。
+        float3 surfPos = gbuf.worldPos;
+        float3 n = normalize(gbuf.normal);
+        if (isWater) {
+            float3 waterDisp;
+            n = waterGerstner(gbuf.worldPos.xz, g_wcC.x, g_wcA, g_wcB, waterDisp);
+            surfPos = gbuf.worldPos + waterDisp;
+        }
+        const float3 V = normalize(g_eyePos.xyz - surfPos);
+        const float3 R = reflect(-V, n);
+
+        // march 端点：起点 = 表面点沿法线小偏移（防自命中），终点 = R·maxDist。
+        const float3 p0   = surfPos + n * 0.02f;
+        const float3 pEnd = p0 + R * g_eyePos.w;
+        const float  z0   = distance(p0, g_eyePos.xyz);
+        const float  z1   = distance(pEnd, g_eyePos.xyz);
+
+        // UVz 端点（Stachowiak 口径：uv 与 z 都按 k/steps 线性插值）。uv 空间 =
+        // y-down 纹理行序（与 csSSRDepth 写 mip0 / Load 采样同一坐标系）。
+        float2 uv0 = (float2(pixel) + 0.5f) / size;
+        float2 uv1 = uv0;
+        bool endValid = false;
+        const float4 clipEnd = mul(g_fwdViewProj, float4(pEnd, 1.0f));
+        if (clipEnd.w > 1.0e-6f) {
+            const float2 ndc1 = clipEnd.xy / clipEnd.w;
+            uv1 = float2(ndc1.x * 0.5f + 0.5f, 1.0f - (ndc1.y * 0.5f + 0.5f));
+            endValid = true;
+        }
+
+        const uint  steps     = uint(g_march.x);
+        const float band      = g_march.y;
+        const float mipScale  = g_march.z;
+        const uint  pyrMips   = uint(g_march.w);
+        const uint  chainMips = uint(g_chain.x);
+        const uint mipStart  = min(uint(roughness * mipScale), pyrMips - 1u);
+        uint  mip = mipStart;
+        // 场景色链 mip0 不建（免拷贝 hdr）：链从 mip1（2px 均值）起，march 采样
+        // 档位 = mipStart+1（链总 mip 数 = kSsrChainMips+1，clamp 到最细可用层）。
+        const uint colorMip  = min(mipStart + 1u, chainMips - 1u);
+
+        // 屏幕射线总跨度（px）：粗 mip 跳步的 k 步进换算用。
+        const float spanPx = max(length((uv1 - uv0) * size), 1.0f);
+
+        bool   hit = false;
+        bool   uncertain = false;
+        float2 hitUv = uv0;
+        uint   k = 0u;
+        uint   guard = 0u;
+        while (k < steps && guard < 256u) {
+            ++guard;
+            const float f = float(k) / float(steps);
+            const float2 uv   = lerp(uv0, uv1, f);
+            const float  rayZ = lerp(z0, z1, f);
+
+            // 出屏 / 背相机 → miss（UE 远平面拒绝 + 屏幕边界同口径）。
+            if (!endValid) break;
+            if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f) break;
+
+            const uint2 px = uint2(min(uv * size, size - 1.0f));
+            const float rmin = g_ssrPyramid.Load(int3(px, mip));
+
+            if (rayZ >= rmin) {
+                if (mip > 0u) { --mip; continue; }   // 细化：同 k 重试更细层
+                // mip0 穿越判定（容差带）。
+                hit    = true;
+                hitUv  = uv;
+                uncertain = (rayZ - rmin) > band;
+                break;
+            }
+            // rayZ < rmin：射线在本格一切表面之前 → 跳过约一格宽。
+            const uint  cellTexels = 1u << mip;
+            const uint  kAdv = max(1u, uint(float(cellTexels * steps) / spanPx));
+            k += kAdv;
+        }
+
+        if (hit) {
+            // M-WAT2：命中像素是水伪簇 → 场景色该处为黑占位（拍板 A 延迟合成）
+            // → 反射采样无意义，转 sky fallback（与 miss 同口径，权重保留）。
+            const uint2 hitPx = uint2(min(hitUv * size, size - 1.0f));
+            const uint64_t hv = g_visSRV[visIndex(hitPx, width)];
+            if (hv != VIS_EMPTY) {
+                uint hcid, htri;
+                float hz;
+                visUnpack(hv, hcid, htri, hz);
+                if (g_clusterMeta[hcid * 4u + 3u] == NL_WATER_MATERIAL_ID) hit = false;
+            }
+        }
+        if (hit) {
+            // 反射色 = 场景色链在命中 uv 的粗糙度档采样。
+            const float3 refl = g_ssrChain.SampleLevel(g_sampler, hitUv, float(colorMip)).rgb;
+            float w = 1.0f - roughness;
+            if (uncertain) w *= 0.5f;
+            result = float4(refl, saturate(w));
+        } else {
+            // miss → 解析天穹（现有公共函数；场景色已 gamma 编码，反射侧同样
+            // 编码保持合成口径一致）。M-WAT2：水体 miss（含命中占位转 miss）
+            // 权重抬高到 0.85——水面反射以天空镜像为主（Fresnel 掠射增强），
+            // composite 按 Fresnel 再加权，不在此处二次衰减。
+            const float3 sky = skyGradientParams(R, g_ssrZenith.rgb, g_ssrHorizon.rgb);
+            const float3 enc = pow(saturate(sky), 1.0f / 2.2f);
+            result = float4(enc, isWater ? 0.85f : saturate((1.0f - roughness) * 0.35f));
+        }
+    }
+
+    return result;
+}

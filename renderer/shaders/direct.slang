@@ -32,6 +32,10 @@
 //   u0 输出 RGBA32_FLOAT（复用 rtTarget_，不新建资源）
 // SPIR-V 绑定平移与 material.slang 同：b→256, t→0, s→128, u→384。
 // DXIL 需要 SM6.6（NonUniformResourceIndex 选槽 + RayQuery 内联射线，同 rt.slang）。
+//
+// M-RF3 stage 2（方案 A）：函数按域下沉 direct_shade.slangh（实时直光）/
+// direct_ref.slangh（离线参考链），本文件留 IO struct（cbuffer/资源声明）+
+// 入口薄壳；产物名/寄存器/入口全部不变。
 
 #include "visbuf_common.slangh"
 #include "gbuffer_common.slangh"
@@ -144,77 +148,9 @@ StructuredBuffer<GPUMaterial> g_materialTable : register(t40);
 SamplerState               g_sampler          : register(s0);
 RWTexture2D<float4>        g_out              : register(u0);
 
-// ============================================================================
-// 以下四个函数逐字搬移 material.slang:96-153（mode 5 BRDF）。禁任何代数改写 /
-// branch / lerp 化简 —— dxc 可能把「数学恒等式」融成 FMA 造成 1 LSB 漂移。
-// ============================================================================
-static const float kPi = 3.14159265f;
-
-float3 srgbToLinear(float3 c)
-{
-    return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
-}
-
-float D_GGX(float roughness, float NdotH)
-{
-    float a  = NdotH * roughness;
-    float k  = roughness / ((1.0f - NdotH * NdotH) + a * a);
-    return k * k * (1.0f / kPi);
-}
-
-float V_SmithGGXCorrelated(float roughness, float NdotV, float NdotL)
-{
-    float a2      = roughness * roughness;
-    float lambdaV = NdotL * sqrt((NdotV - a2 * NdotV) * NdotV + a2);
-    float lambdaL = NdotV * sqrt((NdotL - a2 * NdotL) * NdotL + a2);
-    return 0.5f / (lambdaV + lambdaL);
-}
-
-float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
-                    float2 ddx_uv, float2 ddy_uv, float shadow)
-{
-    float3 n = normalize(normal);
-    float3 v = normalize(g_cameraPos.xyz - worldPos);
-    float3 l = normalize(g_lightDirW.xyz);
-    float3 h = normalize(l + v);
-    float NdotL = saturate(dot(n, l));
-    float NdotV = max(dot(n, v), 1e-4f);
-    float NdotH = saturate(dot(n, h));
-    float VdotH = saturate(dot(v, h));
-
-    // M7.2：贴图与因子全部走材质间接表；materialId 逐像素非一致，槽号必须
-    // NonUniformResourceIndex（贴图采样用解析导数，无硬件四边形导数依赖）。
-    float4 baseTex = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
-        .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
-    float3 baseColor = mat.baseColorFactor.rgb *
-        (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));
-    float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
-        .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
-    float roughness = clamp(mrTex.g * mat.mrFactor.y, 0.045f, 1.0f);
-    float metallic  = saturate(mrTex.b * mat.mrFactor.x);
-
-    // M-WEA3（Q-W3-1=A2）：引擎级湿化——与 material.slang shadePbrGrad 双处
-    // 同式（运算体逐字符同序，SSC §2.22b；UE 材质层 WetnessMask 的引擎统一
-    // 版，D24 台账）。wetness=0 → wetW=0 → 精确恒等 → bytes 保形。
-    const float wetW = g_directFogA.z * lerp(0.35f, 1.0f, saturate(n.y));
-    roughness  = lerp(roughness, roughness * 0.35f, wetW);
-    baseColor *= lerp(1.0f, 0.65f, wetW);
-
-    float3 F0     = lerp(float3(0.04f, 0.04f, 0.04f), baseColor, metallic);
-    float3 cDiff  = baseColor * (1.0f - metallic);
-    float  D = D_GGX(roughness, NdotH);
-    float  V = V_SmithGGXCorrelated(roughness, NdotV, NdotL);
-    float3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
-    // M9.1：shadow = 1 不被挡 / 0 被挡（朝光源的 RayQuery 命中 TLAS）。环境光
-    // 不乘 shadow（被挡仍保留环境项，符合硬阴影物理语义；直光被挡→0）。
-    float3 radiance = g_lightColor.rgb * g_lightColor.a * NdotL * shadow;
-    float3 diffuse  = cDiff * (1.0f - F) * (1.0f / kPi);
-    float3 specular = D * V * F;
-    float3 ambient  = 0.03f * baseColor;
-    float alpha = mat.baseColorFactor.a * baseTex.a;
-    float3 encoded = pow(saturate((diffuse + specular) * radiance + ambient), 1.0f / 2.2f);
-    return float4(encoded, alpha);
-}
+// M-RF3 stage 2：函数库下沉（include 点在全部资源声明之后，文本序即声明序）。
+#include "direct_shade.slangh"
+#include "direct_ref.slangh"
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -225,98 +161,19 @@ void csDirect(uint3 tid : SV_DispatchThreadID)
     const uint  height = uint(g_height);
     if (pixel.x >= width || pixel.y >= height) return;
 
-    const uint64_t v = g_visSRV[visIndex(pixel, width)];
-    // 空像素：对齐 psMatResolve 的 discard —— present 全屏覆盖，清屏色必须由
-    // UAV 自己提供（见文件头口径 2）。
-    if (v == VIS_EMPTY) {
-        g_out[pixel] = g_clearColor;
-        return;
-    }
+    // vis 反解 → gbuf → 水体黑占位 early-out（共享 prologue，direct_shade.slangh）。
+    DirectShadeCtx ctx;
+    if (!directResolveCtx(pixel, ctx)) return;
 
-    uint clusterId, triId;
-    float deviceZ;
-    visUnpack(v, clusterId, triId, deviceZ);
-
-    // 簇元数据：[vertexBase, triCount, localBase, materialId]。槽 3 = 子网格序号。
-    const uint metaBase   = clusterId * 4u;
-    const uint vertexBase = g_clusterMeta[metaBase + 0u];
-    const uint localBase  = g_clusterMeta[metaBase + 2u];
-    const uint materialId = g_clusterMeta[metaBase + 3u];
-    // M-WAT1：水体伪 cluster 用保留标记（NL_WATER_MATERIAL_ID），不占
-    // GPUMaterial 表——标记命中时读槽 0 占位（值不被水体分支消费），
-    // 禁越界读。水体着色分支在 gbuf 计算后。
-    const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
-    const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
-
-    // vertex pulling：拉三顶点（8 float/顶点：pos/normal/uv）。
-    float3 pos[3], nrm[3];
-    float2 uv[3];
-    for (uint k = 0u; k < 3u; ++k) {
-        const uint localIdx = g_localIndices[localBase + triId * 3u + k];
-        const uint gv = vertexBase + localIdx;
-        const uint b  = gv * 8u;
-        pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
-        nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
-        uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
-    }
-
-    // SV_Position.xy → 像素中心；其余表达式与 psMatResolve 逐字一致。
-    const float2 fragPos = float2(pixel) + 0.5f;
-    const GBufGeometry gbuf = gbInterpolateVisTriangle(
-        pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
-        uv[0], uv[1], uv[2], g_mvp, g_model, fragPos, g_width, g_height);
-
-    // M9.1 阴影射线：从表面沿世界法线偏移 bias（防 proxy 粗代理自遮挡，bevy
-    // initial_path.wesl 同款 ray_origin = worldPos + normal*RAY_T_MIN）发向光源，
-    // 打 M8 的 TLAS（粗代理几何）。命中=被挡→shadow 0（直光乘 0）；未命中=1。
-    // 背向光的面（NdotL<=0）本就无直射，ray 无意义，直接判 0。
-    // M-WAT2（拍板 Q-WA7=A）：水像素黑占位——折射需要「水像素背后的场景色」，
-    // hdrSceneColor_ 水像素必须是占位；csWaterComposite（SSR 后）统一合成
-    // 折射/吸收/Fresnel/反射/泡沫整体替换。M-WAT1 直光逻辑迁移进 composite。
-    // --water 开 ⇒ viewer 强制 SSR 链（fp.ssr = o.ssr || o.water）⇒ composite
-    // 必跑，占位黑不外泄；--water 关 = 无水簇，本分支死代码 = bytes 保形。
-    if (isWater) {
-        g_out[pixel] = float4(0.0f, 0.0f, 0.0f, 1.0f);
-        return;
-    }
-
-    // M-WAT1：水体 per-pixel 重算 Gerstner 位移 + 解析法线（求和定义在未位移
-    // 网格坐标上，iago 口径）；普通材质照旧取插值法线。（M-WAT2 后仅非水路径
-    // 消费；水体 Gerstner 移至 csWaterComposite。）
-    float3 shadePos = gbuf.worldPos;
-    float3 n3 = normalize(gbuf.normal);
+    // M9.1 阴影射线：背向光的面（NdotL<=0）本就无直射，ray 无意义，直接判 0。
     const float3 L  = normalize(g_lightDirW.xyz);
     float shadow = 0.0f;
-    if (dot(n3, L) > 0.0f) {
-        const float3 origin = shadePos + n3 * g_shadowParams.x;
-        RayDesc ray;
-        ray.Origin    = origin;
-        ray.Direction = L;
-        ray.TMin      = 0.0f;
-        ray.TMax      = g_shadowParams.y;
-        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-        q.TraceRayInline(g_tlas,
-                         RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                         0xFF, ray);
-        q.Proceed();
-        shadow = (q.CommittedStatus() != COMMITTED_NOTHING) ? 0.0f : 1.0f;
+    if (dot(ctx.n3, L) > 0.0f) {
+        shadow = traceShadowRay(ctx.shadePos, ctx.n3, L);
     }
 
-    // M-WEA2（Q-W2-1=B2）：直光合成后逐像素高度雾——UE 口径（雾在光照
-    // 合成后按视线到表面深度应用一次）；fogColor = 天穹地平线色（CPU 同源）。
-    // alpha 语义保持（材质 alpha 透传，material.slang shadePbrGrad 返回值）。
-    {
-        // M-WAT2：水体已在函数头黑占位 return（isWater 死分支清除）；
-        // 普通材质照旧 shadePbrGrad。
-        const float4 lit = shadePbrGrad(mat, gbuf.normal, gbuf.worldPos, gbuf.uv,
-                                        gbuf.ddxUv, gbuf.ddyUv, shadow);
-        const float3 toP = shadePos - g_cameraPos.xyz;
-        const float  L   = length(toP);
-        const float3 col = applyHeightFog(lit.rgb, g_cameraPos.y, toP / max(L, 1.0e-4f), L,
-                                          g_directFogA.x, g_directFogA.y,
-                                          g_directFogB.rgb, 1.0e4f);
-        g_out[pixel] = float4(col, lit.a);
-    }
+    // M-WEA2（Q-W2-1=B2）：直光合成后逐像素高度雾（UE 口径）。
+    g_out[pixel] = directLitFogged(ctx, shadow);
 }
 
 // M15.1（S15）：VSM 版直光 pass（--vsm 时渲染端选本入口的 blob/csDirect.csvsm）。
@@ -336,65 +193,13 @@ void csDirectVsm(uint3 tid : SV_DispatchThreadID)
     const uint  height = uint(g_height);
     if (pixel.x >= width || pixel.y >= height) return;
 
-    const uint64_t v = g_visSRV[visIndex(pixel, width)];
-    // 空像素：对齐 psMatResolve 的 discard —— present 全屏覆盖，清屏色必须由
-    // UAV 自己提供（见文件头口径 2）。
-    if (v == VIS_EMPTY) {
-        g_out[pixel] = g_clearColor;
-        return;
-    }
+    // 共享 prologue（与 csDirect 同款，direct_shade.slangh）。
+    DirectShadeCtx ctx;
+    if (!directResolveCtx(pixel, ctx)) return;
 
-    uint clusterId, triId;
-    float deviceZ;
-    visUnpack(v, clusterId, triId, deviceZ);
-
-    // 簇元数据：[vertexBase, triCount, localBase, materialId]。槽 3 = 子网格序号。
-    const uint metaBase   = clusterId * 4u;
-    const uint vertexBase = g_clusterMeta[metaBase + 0u];
-    const uint localBase  = g_clusterMeta[metaBase + 2u];
-    const uint materialId = g_clusterMeta[metaBase + 3u];
-    // M-WAT1：水体伪 cluster 用保留标记（NL_WATER_MATERIAL_ID），不占
-    // GPUMaterial 表——标记命中时读槽 0 占位（值不被水体分支消费），
-    // 禁越界读。水体着色分支在 gbuf 计算后。
-    const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
-    const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
-
-    // vertex pulling：拉三顶点（8 float/顶点：pos/normal/uv）。
-    float3 pos[3], nrm[3];
-    float2 uv[3];
-    for (uint k = 0u; k < 3u; ++k) {
-        const uint localIdx = g_localIndices[localBase + triId * 3u + k];
-        const uint gv = vertexBase + localIdx;
-        const uint b  = gv * 8u;
-        pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
-        nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
-        uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
-    }
-
-    // SV_Position.xy → 像素中心；其余表达式与 psMatResolve 逐字一致。
-    const float2 fragPos = float2(pixel) + 0.5f;
-    const GBufGeometry gbuf = gbInterpolateVisTriangle(
-        pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
-        uv[0], uv[1], uv[2], g_mvp, g_model, fragPos, g_width, g_height);
-
-    // M-WAT2（拍板 Q-WA7=A）：水像素黑占位——折射需要「水像素背后的场景色」，
-    // hdrSceneColor_ 水像素必须是占位；csWaterComposite（SSR 后）统一合成
-    // 折射/吸收/Fresnel/反射/泡沫整体替换。M-WAT1 直光逻辑迁移进 composite。
-    // --water 开 ⇒ viewer 强制 SSR 链（fp.ssr = o.ssr || o.water）⇒ composite
-    // 必跑，占位黑不外泄；--water 关 = 无水簇，本分支死代码 = bytes 保形。
-    if (isWater) {
-        g_out[pixel] = float4(0.0f, 0.0f, 0.0f, 1.0f);
-        return;
-    }
-
-    // M-WAT1：水体 per-pixel 重算 Gerstner 位移 + 解析法线（求和定义在未位移
-    // 网格坐标上，iago 口径）；普通材质照旧取插值法线。（M-WAT2 后仅非水路径
-    // 消费；水体 Gerstner 移至 csWaterComposite。）
-    float3 shadePos = gbuf.worldPos;
-    float3 n3 = normalize(gbuf.normal);
     const float3 L  = normalize(g_lightDirW.xyz);
     float shadow = 0.0f;
-    if (dot(n3, L) > 0.0f) {
+    if (dot(ctx.n3, L) > 0.0f) {
         if (g_vsmParams.x > 0.5f) {
             // M15.0/M15.1（S15）：--vsm —— shadow 因子来源 = VSM 多级页表查表 +
             // 深度比较（vsm_common.slangh::vsmSampleShadow4，UE ProjectionCommon
@@ -404,37 +209,15 @@ void csDirectVsm(uint3 tid : SV_DispatchThreadID)
             // g_vsmParams.x = 0（--vsm-rayref）→ else 分支射线兜底：同 blob 射线
             // 基准渲染（vsm-vs-ray 门的对位渲染，run.bat 口径）。
             shadow = vsmSampleShadow4(g_vsmPagePool, g_vsmPageTable, g_vsmLevelMvp,
-                                      gbuf.worldPos + n3 * g_shadowParams.x,
+                                      ctx.gbuf.worldPos + ctx.n3 * g_shadowParams.x,
                                       g_vsmParams.y, g_vsmParams.z);
         } else {
-            const float3 origin = shadePos + n3 * g_shadowParams.x;
-            RayDesc ray;
-            ray.Origin    = origin;
-            ray.Direction = L;
-            ray.TMin      = 0.0f;
-            ray.TMax      = g_shadowParams.y;
-            RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-            q.TraceRayInline(g_tlas,
-                             RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                             0xFF, ray);
-            q.Proceed();
-            shadow = (q.CommittedStatus() != COMMITTED_NOTHING) ? 0.0f : 1.0f;
+            shadow = traceShadowRay(ctx.shadePos, ctx.n3, L);
         }
     }
 
-    // M-WEA2：与 csDirect 同源同序逐像素高度雾（差异仅 shadow 来源 = VSM 查表）
-    {
-        // M-WAT2：水体已在函数头黑占位 return（isWater 死分支清除）；
-        // 普通材质照旧 shadePbrGrad。
-        const float4 lit = shadePbrGrad(mat, gbuf.normal, gbuf.worldPos, gbuf.uv,
-                                        gbuf.ddxUv, gbuf.ddyUv, shadow);
-        const float3 toP = shadePos - g_cameraPos.xyz;
-        const float  L   = length(toP);
-        const float3 col = applyHeightFog(lit.rgb, g_cameraPos.y, toP / max(L, 1.0e-4f), L,
-                                          g_directFogA.x, g_directFogA.y,
-                                          g_directFogB.rgb, 1.0e4f);
-        g_out[pixel] = float4(col, lit.a);
-    }
+    // M-WEA2：与 csDirect 同源同序逐像素高度雾（差异仅 shadow 来源 = VSM 查表）。
+    g_out[pixel] = directLitFogged(ctx, shadow);
 }
 
 // ============================================================================
@@ -445,64 +228,6 @@ void csDirectVsm(uint3 tid : SV_DispatchThreadID)
 // present（psRefPresent）时 ÷总数 再一次性 gamma —— 与 M9.1 单射线图并排即当硬
 // 阴影 / 直光裁判（本 plan 的用途）。新增 0 个 GBuffer 落盘资源，守 Q4 冻结面。
 // ============================================================================
-
-// 线性空间 BRDF（不 bake gamma）：返回 (diffuse+specular)*radiance + ambient。
-// 与 shadePbrGrad 逐字同源，仅末行去掉 pow(1/2.2)；两者须同步维护，改一改另一。
-float3 shadePbrLinear(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
-                     float2 ddx_uv, float2 ddy_uv, float shadow)
-{
-    float3 n = normalize(normal);
-    float3 v = normalize(g_cameraPos.xyz - worldPos);
-    float3 l = normalize(g_lightDirW.xyz);
-    float3 h = normalize(l + v);
-    float NdotL = saturate(dot(n, l));
-    float NdotV = max(dot(n, v), 1e-4f);
-    float NdotH = saturate(dot(n, h));
-    float VdotH = saturate(dot(v, h));
-
-    float4 baseTex = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
-        .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
-    float3 baseColor = mat.baseColorFactor.rgb *
-        (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));
-    float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
-        .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
-    float roughness = clamp(mrTex.g * mat.mrFactor.y, 0.045f, 1.0f);
-    float metallic  = saturate(mrTex.b * mat.mrFactor.x);
-
-    // M-WEA3（Q-W3-1=A2）：引擎级湿化——与 material.slang shadePbrGrad 双处
-    // 同式（运算体逐字符同序，SSC §2.22b；UE 材质层 WetnessMask 的引擎统一
-    // 版，D24 台账）。wetness=0 → wetW=0 → 精确恒等 → bytes 保形。
-    const float wetW = g_directFogA.z * lerp(0.35f, 1.0f, saturate(n.y));
-    roughness  = lerp(roughness, roughness * 0.35f, wetW);
-    baseColor *= lerp(1.0f, 0.65f, wetW);
-
-    float3 F0     = lerp(float3(0.04f, 0.04f, 0.04f), baseColor, metallic);
-    float3 cDiff  = baseColor * (1.0f - metallic);
-    float  D = D_GGX(roughness, NdotH);
-    float  V = V_SmithGGXCorrelated(roughness, NdotV, NdotL);
-    float3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
-    float3 radiance = g_lightColor.rgb * g_lightColor.a * NdotL * shadow;
-    float3 diffuse  = cDiff * (1.0f - F) * (1.0f / kPi);
-    float3 specular = D * V * F;
-    float3 ambient  = 0.03f * baseColor;
-    return (diffuse + specular) * radiance + ambient;   // LINEAR，未 gamma
-}
-
-// 子像素抖动：每像素每样本一个确定性 [0,1) 偏移（PCG 风格整数 hash）。
-uint pcgHash(uint x)
-{
-    x ^= x >> 16u; x *= 0x7feb352du;
-    x ^= x >> 15u; x *= 0x846ca68bu;
-    x ^= x >> 16u; return x;
-}
-float2 sampleJitter(uint2 pixel, uint sampleIndex)
-{
-    const uint s = pixel.x + 19349663u * pixel.y + 9781u * sampleIndex;
-    const uint a = pcgHash(s);
-    const uint b = pcgHash(s + 0x9e3779b9u);
-    return float2(float(a & 0xffffu) / 65535.0f, float(b & 0xffffu) / 65535.0f);
-}
-
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csReference(uint3 tid : SV_DispatchThreadID)
@@ -522,60 +247,27 @@ void csReference(uint3 tid : SV_DispatchThreadID)
     // = clearLin，与 M9.1 背景一致）；非空像素贡献 spp 条采样之和。
     float3 frameSum = 0.0f;
     if (v != VIS_EMPTY) {
-        uint clusterId, triId;
-        float deviceZ;
-        visUnpack(v, clusterId, triId, deviceZ);
-
-        const uint metaBase   = clusterId * 4u;
-        const uint vertexBase = g_clusterMeta[metaBase + 0u];
-        const uint localBase  = g_clusterMeta[metaBase + 2u];
-        const uint materialId = g_clusterMeta[metaBase + 3u];
-        // M-WAT1：水体标记守卫（越界禁读；GI 入口水体着色 = M-WAT2 域）。
-        const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
-        const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
-
-        float3 pos[3], nrm[3];
-        float2 uv[3];
-        for (uint k = 0u; k < 3u; ++k) {
-            const uint localIdx = g_localIndices[localBase + triId * 3u + k];
-            const uint gv = vertexBase + localIdx;
-            const uint b  = gv * 8u;
-            pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
-            nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
-            uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
-        }
+        RefGeom rg;
+        refResolveCtx(pixel, rg);
 
         const float3 L = normalize(g_lightDirW.xyz);
         for (uint s = 0u; s < g_refSamplesPerFrame; ++s) {
             const float2 jitter  = sampleJitter(pixel, g_refSamplesStart + s);
             const float2 fragPos = float2(pixel) + jitter;   // 像素内子像素点
             const GBufGeometry gbuf = gbInterpolateVisTriangle(
-                pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
-                uv[0], uv[1], uv[2], g_mvp, g_model, fragPos, g_width, g_height);
+                rg.pos[0], rg.pos[1], rg.pos[2], rg.nrm[0], rg.nrm[1], rg.nrm[2],
+                rg.uv[0], rg.uv[1], rg.uv[2], g_mvp, g_model, fragPos, g_width, g_height);
 
-            // M-WAT1：水体 per-pixel 重算 Gerstner 位移 + 解析法线（求和定义在未位移
-    // 网格坐标上，iago 口径）；普通材质照旧取插值法线。
-    // GI 入口（csRef/csRefGi）不接水体分支：refComputeLayout_ 已 6 volatile CB
-    // 槽（M-WEA2 实测上限），b7 加不进——GI 参考图水体像素 = 未位移平面 +
-    // 插值法线（M-WAT2 域；水面着色差异不影响 GI 趋势门用途）。
-    float3 shadePos = gbuf.worldPos;
-    float3 n3 = normalize(gbuf.normal);
+            // M-WAT1：GI 入口（csRef/csRefGi）不接水体分支：refComputeLayout_ 已
+            // 6 volatile CB 槽（M-WEA2 实测上限），b7 加不进——GI 参考图水体像素
+            // = 未位移平面 + 插值法线（M-WAT2 域；水面着色差异不影响 GI 趋势门用途）。
+            float3 shadePos = gbuf.worldPos;
+            float3 n3 = normalize(gbuf.normal);
             float shadow = 0.0f;
             if (dot(n3, L) > 0.0f) {
-                const float3 origin = shadePos + n3 * g_shadowParams.x;
-                RayDesc ray;
-                ray.Origin    = origin;
-                ray.Direction = L;
-                ray.TMin      = 0.0f;
-                ray.TMax      = g_shadowParams.y;
-                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-                q.TraceRayInline(g_tlas,
-                                 RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                                 0xFF, ray);
-                q.Proceed();
-                shadow = (q.CommittedStatus() != COMMITTED_NOTHING) ? 0.0f : 1.0f;
+                shadow = traceShadowRay(shadePos, n3, L);
             }
-            frameSum += shadePbrLinear(mat, gbuf.normal, gbuf.worldPos, gbuf.uv,
+            frameSum += shadePbrLinear(rg.mat, gbuf.normal, gbuf.worldPos, gbuf.uv,
                                        gbuf.ddxUv, gbuf.ddyUv, shadow);
         }
     } else {
@@ -611,7 +303,6 @@ void csReference(uint3 tid : SV_DispatchThreadID)
 // 背景像素 = clearColor（线性 pow 2.2，M9.2 同款）：参考图用于数值对比，
 // --sky-bg 只影响实时画面，参考图背景不参与（python 统计做背景掩膜）。
 // ============================================================================
-
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csReferenceGI(uint3 tid : SV_DispatchThreadID)
@@ -627,28 +318,8 @@ void csReferenceGI(uint3 tid : SV_DispatchThreadID)
 
     float3 frameSum = 0.0f;
     if (v != VIS_EMPTY) {
-        uint clusterId, triId;
-        float deviceZ;
-        visUnpack(v, clusterId, triId, deviceZ);
-
-        const uint metaBase   = clusterId * 4u;
-        const uint vertexBase = g_clusterMeta[metaBase + 0u];
-        const uint localBase  = g_clusterMeta[metaBase + 2u];
-        const uint materialId = g_clusterMeta[metaBase + 3u];
-        // M-WAT1：水体标记守卫（越界禁读；GI 入口水体着色 = M-WAT2 域）。
-        const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
-        const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
-
-        float3 pos[3], nrm[3];
-        float2 uv[3];
-        for (uint k = 0u; k < 3u; ++k) {
-            const uint localIdx = g_localIndices[localBase + triId * 3u + k];
-            const uint gv = vertexBase + localIdx;
-            const uint b  = gv * 8u;
-            pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
-            nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
-            uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
-        }
+        RefGeom rg;
+        refResolveCtx(pixel, rg);
 
         const float3 L = normalize(g_lightDirW.xyz);
         const float3 giAlbedo = g_refGI.rgb;
@@ -658,45 +329,26 @@ void csReferenceGI(uint3 tid : SV_DispatchThreadID)
             const float2 jitter  = sampleJitter(pixel, g_refSamplesStart + s);
             const float2 fragPos = float2(pixel) + jitter;
             const GBufGeometry gbuf = gbInterpolateVisTriangle(
-                pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
-                uv[0], uv[1], uv[2], g_mvp, g_model, fragPos, g_width, g_height);
+                rg.pos[0], rg.pos[1], rg.pos[2], rg.nrm[0], rg.nrm[1], rg.nrm[2],
+                rg.uv[0], rg.uv[1], rg.uv[2], g_mvp, g_model, fragPos, g_width, g_height);
 
-            // M-WAT1：水体 per-pixel 重算 Gerstner 位移 + 解析法线（求和定义在未位移
-    // 网格坐标上，iago 口径）；普通材质照旧取插值法线。
-    // GI 入口不接水体分支（同上：volatile CB 6 槽上限，M-WAT2 域）。
-    float3 shadePos = gbuf.worldPos;
-    float3 n3 = normalize(gbuf.normal);
+            // M-WAT1：GI 入口不接水体分支（同上：volatile CB 6 槽上限，M-WAT2 域）。
+            float3 shadePos = gbuf.worldPos;
+            float3 n3 = normalize(gbuf.normal);
 
             // ---- 直光部分：与 csReference 逐字同款（NEE shadow ray）----
             float shadow = 0.0f;
             if (dot(n3, L) > 0.0f) {
-                const float3 origin = shadePos + n3 * g_shadowParams.x;
-                RayDesc ray;
-                ray.Origin    = origin;
-                ray.Direction = L;
-                ray.TMin      = 0.0f;
-                ray.TMax      = g_shadowParams.y;
-                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-                q.TraceRayInline(g_tlas,
-                                 RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                                 0xFF, ray);
-                q.Proceed();
-                shadow = (q.CommittedStatus() != COMMITTED_NOTHING) ? 0.0f : 1.0f;
+                shadow = traceShadowRay(shadePos, n3, L);
             }
-            frameSum += shadePbrLinear(mat, gbuf.normal, gbuf.worldPos, gbuf.uv,
+            frameSum += shadePbrLinear(rg.mat, gbuf.normal, gbuf.worldPos, gbuf.uv,
                                        gbuf.ddxUv, gbuf.ddyUv, shadow);
 
             // ---- GI 部分：余弦加权半球 1 弹射（pdf=cos/π 消积分因子，期望
             // = albedo_pix × E[L(d)]；探针 trace 无 NdotL 降级口径在 hit 项内）。
-            // Malley 法：disk 均匀 (u,v) → 半球投影 d = t·u + b·v + n·sqrt(1-u²-v²)。
+            // Malley 法：disk 均匀 (u,v) → 半球投影（cosineHemiDir）。
             const float2 gj = sampleJitter(pixel, g_refSamplesStart + s + 0x5bf03635u);
-            const float  r  = sqrt(gj.x);
-            const float  phi = 6.2831853f * gj.y;
-            const float3 t1 = normalize(abs(n3.y) < 0.9f
-                                ? cross(float3(0, 1, 0), n3) : cross(float3(1, 0, 0), n3));
-            const float3 t2 = cross(n3, t1);
-            const float3 d  = normalize(t1 * (r * cos(phi)) + t2 * (r * sin(phi))
-                                        + n3 * sqrt(max(1.0f - gj.x, 0.0f)));
+            const float3 d  = cosineHemiDir(n3, gj);
 
             RayDesc giray;
             giray.Origin    = gbuf.worldPos + n3 * g_shadowParams.x;  // 防粗代理自遮挡
@@ -705,10 +357,7 @@ void csReferenceGI(uint3 tid : SV_DispatchThreadID)
             giray.TMax      = 1.0e4f;                                  // 截太小漏天光（bevy 注释）
             // miss → 天穹（M-WEA1 CB 参数）；M-WEA2：天空项先过沿程高度雾
             //（与探针 miss 同口径 = Q14-1 参考尺同源）
-            float3 lin = applyHeightFog(
-                skyGradientParams(d, g_giZenith.rgb, g_giHorizon.rgb),
-                giray.Origin.y, d, 1.0e4f, g_giFog.x, g_giFog.y,
-                g_giHorizon.rgb, 500.0f); // miss → 天穹（M-WEA1 CB 参数）
+            float3 lin = giMissSky(d, giray.Origin.y);
             // Q11-2b 重开（2026-11-12 用户拍板）：命中面 GI 段原被
             // `g_refSamplesStart == 0xdeadbeefu` 守卫恒 false 跳过（s10-refgi
             // 冻结基线实为纯天穹）。现改 `if (true)` 无条件执行 = 真·单弹射
@@ -767,8 +416,6 @@ void csReferenceGI(uint3 tid : SV_DispatchThreadID)
 // 累积/呈现/清屏背景/抖动种子与 M9.2 完全同机制（rtTarget_ + RefConstants +
 // psRefPresent ÷samplesDone）。
 // ============================================================================
-static const uint kPtMaxBounce = 4u;   // 主命中 + 3 弹射（标尺口径，非无限弹）
-
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csPathTrace(uint3 tid : SV_DispatchThreadID)
@@ -784,27 +431,8 @@ void csPathTrace(uint3 tid : SV_DispatchThreadID)
 
     float3 frameSum = 0.0f;
     if (v != VIS_EMPTY) {
-        uint clusterId, triId;
-        float deviceZ;
-        visUnpack(v, clusterId, triId, deviceZ);
-
-        const uint metaBase   = clusterId * 4u;
-        const uint vertexBase = g_clusterMeta[metaBase + 0u];
-        const uint localBase  = g_clusterMeta[metaBase + 2u];
-        const uint materialId = g_clusterMeta[metaBase + 3u];
-        const bool isWater = (materialId == NL_WATER_MATERIAL_ID);
-        const GPUMaterial mat = isWater ? g_materialTable[0] : g_materialTable[materialId];
-
-        float3 pos[3], nrm[3];
-        float2 uv[3];
-        for (uint k = 0u; k < 3u; ++k) {
-            const uint localIdx = g_localIndices[localBase + triId * 3u + k];
-            const uint gv = vertexBase + localIdx;
-            const uint b  = gv * 8u;
-            pos[k] = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
-            nrm[k] = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
-            uv[k]  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
-        }
+        RefGeom rg;
+        refResolveCtx(pixel, rg);
 
         const float3 L = normalize(g_lightDirW.xyz);
         const float3 bounceAlbedo = g_refGI.rgb;   // M10.3 降级口径（粗代理无命中材质）
@@ -814,8 +442,8 @@ void csPathTrace(uint3 tid : SV_DispatchThreadID)
             const float2 jitter  = sampleJitter(pixel, g_refSamplesStart + s);
             const float2 fragPos = float2(pixel) + jitter;
             const GBufGeometry gbuf = gbInterpolateVisTriangle(
-                pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2],
-                uv[0], uv[1], uv[2], g_mvp, g_model, fragPos, g_width, g_height);
+                rg.pos[0], rg.pos[1], rg.pos[2], rg.nrm[0], rg.nrm[1], rg.nrm[2],
+                rg.uv[0], rg.uv[1], rg.uv[2], g_mvp, g_model, fragPos, g_width, g_height);
 
             // GI 入口同款：不接水体分支（volatile CB 6 槽上限，M-WAT2 域）。
             float3 shadePos = gbuf.worldPos;
@@ -824,23 +452,12 @@ void csPathTrace(uint3 tid : SV_DispatchThreadID)
             // ---- 路径积分：throughput × (每跳 NEE) ，主命中用真实材质 ----
             float shadow = 0.0f;
             if (dot(n3, L) > 0.0f) {
-                const float3 origin = shadePos + n3 * g_shadowParams.x;
-                RayDesc ray;
-                ray.Origin    = origin;
-                ray.Direction = L;
-                ray.TMin      = 0.0f;
-                ray.TMax      = g_shadowParams.y;
-                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-                q.TraceRayInline(g_tlas,
-                                 RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-                                 0xFF, ray);
-                q.Proceed();
-                shadow = (q.CommittedStatus() != COMMITTED_NOTHING) ? 0.0f : 1.0f;
+                shadow = traceShadowRay(shadePos, n3, L);
             }
             float3 throughput = float3(1.0f, 1.0f, 1.0f);
             // 主命中：与 csReferenceGI 直光部分逐字同款（shadePbrLinear 含其小 ambient，
             // M10.3 参考尺构成口径——对拍时两侧同构）。
-            float3 radiance = throughput * shadePbrLinear(mat, gbuf.normal, gbuf.worldPos,
+            float3 radiance = throughput * shadePbrLinear(rg.mat, gbuf.normal, gbuf.worldPos,
                                                           gbuf.uv, gbuf.ddxUv, gbuf.ddyUv,
                                                           shadow);
 
@@ -851,13 +468,7 @@ void csPathTrace(uint3 tid : SV_DispatchThreadID)
                 // Malley 法余弦采样（抖动盐 = b 段独立，逐后端确定性）
                 const float2 gj = sampleJitter(pixel,
                     g_refSamplesStart + s + 0x5bf03635u + b * 0x9e3779b9u);
-                const float  r   = sqrt(gj.x);
-                const float  phi = 6.2831853f * gj.y;
-                const float3 t1 = normalize(abs(sn.y) < 0.9f
-                                    ? cross(float3(0, 1, 0), sn) : cross(float3(1, 0, 0), sn));
-                const float3 t2 = cross(sn, t1);
-                const float3 d  = normalize(t1 * (r * cos(phi)) + t2 * (r * sin(phi))
-                                            + sn * sqrt(max(1.0f - gj.x, 0.0f)));
+                const float3 d = cosineHemiDir(sn, gj);
                 // diffuse 弹射：throughput ×= albedo（cos/π 与 pdf 相消）
                 throughput *= bounceAlbedo;
 
@@ -874,10 +485,7 @@ void csPathTrace(uint3 tid : SV_DispatchThreadID)
 
                 if (bq.CommittedStatus() == COMMITTED_NOTHING) {
                     // miss → 天穹 + 沿程高度雾（M10.3 同式）
-                    radiance += throughput * applyHeightFog(
-                        skyGradientParams(d, g_giZenith.rgb, g_giHorizon.rgb),
-                        bray.Origin.y, d, 1.0e4f, g_giFog.x, g_giFog.y,
-                        g_giHorizon.rgb, 500.0f);
+                    radiance += throughput * giMissSky(d, bray.Origin.y);
                     break;
                 }
 
