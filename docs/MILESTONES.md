@@ -5079,3 +5079,13 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：零波及约束兑现——DX12 + VULKAN 双后端各 30 个 model 产物 vs 拆分前快照**逐字节一致**（两轮独立重编验证）；CMake DEPS 注册后重编仍一致；slangc 编译警告仅既有 E30081 隐式转换（与拆分无关）。
 
 **踩坑**：shaders include 相对源文件目录解析（同 direct.slang visbuf_common 先例），无需加 -I；CMake GLOB 只收 *.slang 不受 slangh 影响。
+
+## RF M-RF3 stage 2 — direct.slang / ssr.slang shader 拆分（主线 master，2026-12-01）
+
+**动作**：REFACTOR-PLAN §M-RF3 方案 A 第二站：direct.slang **924 → ~430 行**——direct_shade.slangh（实时直光域：mode5 BRDF 纯搬移 + traceShadowRay 阴影射线块 ×5 共享提取 + directResolveCtx（csDirect/csDirectVsm 共享 prologue，DirectShadeCtx）+ directLitFogged 尾段 ×2 提取）+ direct_ref.slangh（参考链域：shadePbrLinear/pcgHash/sampleJitter/kPtMaxBounce 纯搬移 + refResolveCtx 三参考入口共享 prologue（RefGeom）+ cosineHemiDir Malley 采样 ×3 提取 + giMissSky ×2 提取）；ssr.slang **672 → ~270 行**——ssr_march.slangh（csSSR march 本体原样提取 ssrMarchPixel）+ ssr_water.slangh（waterSampleDistortedBg 纯搬移 + csWaterComposite 本体提取 waterCompositePixel，bool 返回保「非水不写」透传语义）。入口文件留 IO struct + 入口薄壳。CMake 注册 _DIRECT_SHADE_COMMON/_DIRECT_REF_COMMON/_SSR_MARCH_COMMON/_SSR_WATER_COMMON 进 direct/ssr DEPS。
+
+**提交版本**：`53e84c5a`（tag `rf3s2`，2026-12-01）。
+
+**完成情况**：双后端构建绿 + selftest 29/29 ×2；**验收闸经用户拍板改像素级**（2026-12-01）——产物级逐字节一致在共享段提取下实证不可达（14 产物 × 双后端漂移，[ForceInline] 实验证明与内联决策无关，纯搬移未触碰的 10 产物始终零漂）；像素级回归 bytes 零漂全绿：s9-shadow 2/2 + water-t3 4/4 + ptr-m0 2/2 + s15-vsm / ref-m0 / s10-place 补充回归 + 全量总闸（结果见台账补记）。
+
+**踩坑**：①函数边界提取改变 SSA 构建/调度序 → shader 二进制漂移，双后端漂移模式一致、与语义无关——**「纯搬移=产物逐字节可保；共享段提取=只有像素级可保」**，后续 RF3 轮次开工前先定闸语义；②[ForceInline]（slang IR 级强制内联）对产物零影响（编译器本已全内联），勿再试；③waterCompositePixel 必须返回 bool + out（空/非水像素不写透传），直接 float4 返回会把透传语义改成全屏写。

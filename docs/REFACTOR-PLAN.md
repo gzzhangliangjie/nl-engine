@@ -92,6 +92,15 @@ C（按链路拆多 .slang——产物 stem 变化波及面大一个量级）。
 与 M-RF0 正交（不碰 C++），可穿插排期。原预留 M-RF3「draw() 内联块提函数」候选顺延
 **M-RF4**（仍未立项）。
 
+**stage 2 验收闸拍板（2026-12-01，用户拍板 A）**：stage 2（direct/ssr）引入**共享段提取**
+（traceShadowRay ×5 / cosineHemiDir ×3 / prologue ×5 等重复段单源化），实证产物级逐字节
+一致不可达（14 产物 × 双后端漂移；[ForceInline] 实验排除内联决策因素；纯搬移未触碰的
+10 产物始终零漂 → 漂移严格归因提取改 SSA 调度序）。拍板 = **闸改像素级**：以
+`regression.py` 基线 PNG bytes 零漂为准（s9-shadow / water-t3 / ptr-m0 / s15-vsm /
+ref-m0 / s10-place + 全量总闸）。**stage 1 口径（产物逐字节）只对纯搬移成立；后续
+RF3 轮次含提取时一律走像素级闸**。产物二进制漂移双后端模式一致、与语义无关，不挂
+UE-DIFFS（非 UE 口径偏离）。
+
 ## 排期总闸（2026-11-28 二轮拍板更新；2026-11-30 批 1 执行后进度标记）
 
 M-IBL 补收口 ✅（tag `ibl-done` @ `00afbdf7`，2026-11-30）
@@ -99,7 +108,7 @@ M-IBL 补收口 ✅（tag `ibl-done` @ `00afbdf7`，2026-11-30）
 → M-FT0~3 渲染特性开关层 ✅（tag `ft-m0`~`ft-m3`，2026-12-01 收官，详 `docs/FEATURE-TOGGLES-PLAN.md`）
 → M-RF0（scene.cpp）✅（tag `rf0`，2026-12-01：18650→~5000 行七 TU + scene_internal.hpp 共用 helper，详 MILESTONES RF 节）
 → M-RF1（viewer）✅（tag `rf1`，2026-12-01：main.cpp 8614→544 行 + 六 TU + viewer_internal.hpp，工具链 tools/rf1_split.py+rf1_postfix.py，详 MILESTONES RF 节）→
-M-RF3（shader 拆分）◐ stage 1 ✅ 2026-12-01（model.slang 2033→614：pbr_shade 952 + scene_shade 478 下沉，双后端 30/30 产物逐字节一致，commit 13126619；direct 924/ssr 672 挂账）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
+M-RF3（shader 拆分）◐ stage 1 ✅ 2026-12-01（model.slang 2033→614：pbr_shade 952 + scene_shade 478 下沉，双后端 30/30 产物逐字节一致，commit 13126619；direct 924/ssr 672 挂账）**stage 2 ✅ 2026-12-01**（direct 924→~430：direct_shade + direct_ref 下沉；ssr 672→~270：ssr_march + ssr_water 下沉；验收闸经拍板改像素级，详 §M-RF3 stage 2 拍板记录；tag `rf3s2`）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
 → M-RF2（宏）。EFF2 blink spike 暂缓，RF 收官后重评（EFF2 §6 已补拍板记录）。
 收口按主线口径：annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；
 每步收口后在本文件勾销对应节。COLORSPACE 线插入位见 `docs/COLORSPACE-PLAN.md` §6
