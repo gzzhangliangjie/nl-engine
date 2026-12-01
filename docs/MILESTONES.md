@@ -4825,7 +4825,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：EFF1 增补两项落码。EFF1.6 = hotwatch 扩听 `.slang` 源（enableHotReload 目录级注册 34 个源文件，watch 275）+ **CMake configure_file 生成编译参数表**（`renderer/gen/slang_compile_table.h.in` → 各后端 build 树 `gen/`，行 = 源stem|产物名|entry|stage|dxilExtra——「参数与构建链逐字对齐」从手工承诺变机械保证，NL_TOON_HW_PCF 等 per-entry 差异同源）+ SlangWorker 单线程 worker（queue 去重 / CREATE_NO_WINDOW 直调便携 slangc / stderr 尾部回传 / 产物 mtime 新鲜度闸防「rc=0 假成功」）+ 主线程 drain 调既有 hotReloadShader + 2.5s 抑制窗双通道去重 + `NL_SLANGC_PATH` 覆写旗标；EFF1.7 = core Console 新增 public `pushLog`（「echo 或等价」等价通道）+ hotReloadTick 三处失败出口推 `[hot]` 行进环形日志。renderer selftest 增加交叉校验：kArtifacts 每项必须能在 kSlangRows 找到（漏登 = 源直驱无法重编该产物）。
 
-**提交版本**：tag `efficiency-m2`（内容 commit 见台账回填）。
+**提交版本**：`8bbcbcba`（tag `efficiency-m2`）。
 
 **完成情况**：双后端 BUILD OK + selftest 29/29 ×2；正向（DX12+VULKAN）：运行中改 `sky_bg.slang` 源 → `hot compile ok: sky_bg` → vsskybg/psskybg 双产物 reload → 画面像素变化（sky_bg.slang 的 applyHeightFog 雾色主导机理与 M-EFF1 验收轮一致）；负向：`NL_SLANGC_PATH` 指向不存在路径 → `hot compile failed: sky_bg | CreateProcess failed` 显式报错 + 画面保旧（双后端同构）。默认关零漂：ctest 192/192 ×2（until-pass:3）+ night-demo / ft-m0 回归（结果见锚）。
 
