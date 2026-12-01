@@ -5044,7 +5044,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：FEATURE-TOGGLES-PLAN §5 M-FT3（纯文档固化轮）：① `SHADER-CONVENTIONS.md` 新增 §2.x「M-FT 开关层纪律」六条（L1/L2 分层 + 集中 gate 段 + 挂点逐路径 + userSet dirty 判据 + 验收仪器对准机制 + 运行时可关资源的结构前提）；② `REFACTOR-PLAN.md` T0 表补记「RF0 拆分时 gate 随子系统走」；③ 新建 `docs/FT-TOOLS-GUIDE.md`（r.* 全量清单 + harness 三件套 + 仪器选择口径 + 已知边界挂账）；④ PLAN 状态行收官更新。
 
-**提交版本**：见 tag `ft-m3`（trailing docs commit 回填）。
+**提交版本**：`e394ab22`（SHADER-CONVENTIONS §2.x + REFACTOR-PLAN 补记 + FT-TOOLS-GUIDE + PLAN 收官行，一次提交）；**annotated tag `ft-m3` @ `e394ab22`**（2026-12-01）。
 
 **完成情况**：纯文档轮无新截图（「本轮无新证据图」）、无工具产出（GUIDE 本身即归档件）；无落码无回归需求，`server.py --check` 复验退出 0 确认既有卡无回归。
 
