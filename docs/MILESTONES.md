@@ -5131,3 +5131,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：搬移独立验收——双后端 BUILD+selftest + 三卡（s10-place/s11-update/giv-m2b）bytes 零漂；门控后 ON 双后端+selftest 绿 + 三卡复跑全绿；OFF（-DNL_WITH_GI=OFF 经 NL_CMAKE_EXTRA 透传）BUILD+selftest 绿、产物 **188/188 vs ON 236/236（Δ48 = GI 域 24 入口×双目标精确吻合）**、OFF 下 probe/restir/adaptive 模式显式报错保旧。
 
 **踩坑**：锚断言在手术前全部通过才允许写盘（本轮两次切点漂移被 assert 拦截——行号读数以 sed 实测为准，不凭推算）。
+
+
+## RF M-RF2 RT 刀 + 整轨收官 — NL_WITH_RT_DEBUG RT 调试链裁剪（主线 master，2026-12-02）
+
+**动作**：M-RF2 末刀（零 C++ 接缝刀）：rt.cs（csRt --mode rt 调试射线）+ tlas_probe.cs（M8.1 TLAS 探针）两入口随 NL_WITH_RT_DEBUG（默认 ON）摘除——CMake foreach 条件跳过（tlas_probe 整源跳；rt 源不跳因 vs/psRtPresent = T0 主链呈现骨架）+ _ENTRIES_RT 基座摘 csRt 行 + _SM66 两行条件化 + kArtifacts 两项 #if。OFF 下 --mode rt / --tlas-probe 走既有 blob 读取失败路径 = 显式报错，函数内部零 ifdef（scene_raytrace.cpp/scene.hpp 零改动）。
+
+**提交版本**：tag `rf2-rt`（内容 commit 见台账回填）。**M-RF2 整轨 ✅**（DE/GI/RT 三刀齐，tag `rf2-de`/`rf2-gi`/`rf2-rt`）。
+
+**完成情况**：ON DX12+selftest 绿；OFF（-DNL_WITH_RT_DEBUG=OFF）BUILD+selftest 绿、产物 **232/232 vs ON 236/236（Δ4 = rt.cs+tlas_probe.cs ×双目标精确吻合）**、ON 恢复 236/236、VULKAN ON 绿、s8-tlas 卡 bytes 零漂。
+
+**踩坑**：①**rt 源整跳 vs/psRtPresent 主链骨架一起消失**——首版 foreach 把 rt 整源跳过，OFF selftest 28/29 + "slang table missing artifact: rt.vsrtpresent"（EFF1.6 交叉校验第一次在裁剪场景抓包，机械闸起作用）；修正 = rt 源不跳、_ENTRIES_RT 摘 csRt 行；②**target_compile_definitions 漏第三行**——NL_WITH_RT_DEBUG 宏没注入（只有 DEMO/GI 两行），restore 后 selftest 仍 232/232 暴露；build.ninja 全文宏扫描定位，补 `NL_WITH_RT_DEBUG=$<BOOL:>` 后 OFF/ON 双态命中预期。**教训：三张宏必须同步登记——新增裁剪域时 compile_definitions 列表是最易漏的第三处。**

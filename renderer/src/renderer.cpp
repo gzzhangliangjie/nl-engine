@@ -126,10 +126,14 @@ static const Artifact kArtifacts[] = {
     {"froxel.csfroxeintegrate", true}, {"froxel.csfroxeintegrate", false},
     {"froxel.csfroxeresolve", true}, {"froxel.csfroxeresolve", false},
     {"froxel.csfroxefillshadow", true}, {"froxel.csfroxefillshadow", false},
+#if NL_WITH_RT_DEBUG
     // M8.1：tlas_probe.slang 单 compute 入口（RayQuery 探针）× 双目标 = 2。
+    // M-RF2（RT 刀）：rt.cs/tlas_probe.cs 随 NL_WITH_RT_DEBUG 裁剪（--mode rt /
+    // --tlas-probe OFF 下走既有 blob 读取失败 = 显式报错，零 C++ 接缝）。
     {"tlas_probe.cs", true}, {"tlas_probe.cs", false},
     // M8.2：rt.slang 三入口（RayQuery 每像素射线 compute + 呈现 vs/ps）× 双目标 = 6。
     {"rt.cs", true}, {"rt.cs", false},
+#endif // NL_WITH_RT_DEBUG
     {"rt.vsrtpresent", true}, {"rt.vsrtpresent", false},
     {"rt.psrtpresent", true}, {"rt.psrtpresent", false},
 #if NL_WITH_DEMO

@@ -586,6 +586,11 @@ option(NL_WITH_DEMO "compile in demo extras (mirror/PIP/reference/compare)" ON)
 # velocity prepass——scene_probe.cpp，拍板 C 折衷拆分产物）。SSR/GTAO/froxel 留
 # scene_gi.cpp 不裁（游戏③能力保留）。
 option(NL_WITH_GI "compile in GI sizing chain (probe/restir/cache/filters)" ON)
+# M-RF2（RT 刀，2026-12-02）：RT 调试链裁剪域（rt.cs --mode rt 调试射线 +
+# tlas_probe.cs M8.1 TLAS 探针——两入口 OFF 摘除；BLAS/TLAS 构建主链与 rt
+# vs/psrtpresent T0 呈现骨架不裁。OFF 下 --mode rt/--tlas-probe 走既有
+# blob 读取失败路径 = 显式报错，零 C++ 接缝）。
+option(NL_WITH_RT_DEBUG "compile in RT debug chain (rt.cs / tlas_probe.cs)" ON)
 
 add_library(nl_renderer STATIC
     renderer/src/renderer.cpp
@@ -620,7 +625,8 @@ if(NL_WITH_GI)
 endif()
 target_compile_definitions(nl_renderer PRIVATE
     NL_WITH_DEMO=$<BOOL:${NL_WITH_DEMO}>
-    NL_WITH_GI=$<BOOL:${NL_WITH_GI}>)
+    NL_WITH_GI=$<BOOL:${NL_WITH_GI}>
+    NL_WITH_RT_DEBUG=$<BOOL:${NL_WITH_RT_DEBUG}>)
 target_include_directories(nl_renderer
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/renderer/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/renderer/src
@@ -787,6 +793,10 @@ if(NL_WITH_GI)
                                 # M-GIV2a：csCacheSampleDI/GI 内 RayQuery 追踪 TLAS → SM6.5+（同 update 口径）
                                 "world_cache.cscachesampledi" "world_cache.cscachesamplegi")
 endif()
+# M-RF2（RT 刀）：RT 调试链两 compute 的 SM6.6 白名单行条件化。
+if(NL_WITH_RT_DEBUG)
+    list(APPEND _SM66_ARTIFACTS "tlas_probe.cs" "rt.cs")
+endif()
 # M6.0：hiz.slang 四入口（深度预通道 vs/ps + 金字塔 min 降采样两个 compute +
 # 层级可视化 vs/ps）。两个 compute 入口各出一份产物（hiz.cs / hiz.cstop）。
 set(_ENTRIES_HIZ "vsHizDepth|vshizdepth|vertex" "psHizDepth|pshizdepth|fragment"
@@ -797,7 +807,11 @@ set(_ENTRIES_HIZ "vsHizDepth|vshizdepth|vertex" "psHizDepth|pshizdepth|fragment"
 # 视觉调试射线留 M8.2）。Inline ray query DXIL 要 SM6.5+（进 _SM66_ARTIFACTS）。
 set(_ENTRIES_TLAS_PROBE "csTlasProbe|cs|compute")
 # M8.2：rt.slang 三入口——RayQuery 每像素相机射线 compute + 调试图全屏呈现 vs/ps。
-set(_ENTRIES_RT "csRt|cs|compute" "vsRtPresent|vsrtpresent|vertex" "psRtPresent|psrtpresent|fragment" "psBlitToHdr|psblittohdr|fragment" "psTonemap|pstonemap|fragment" "psBloomExtract|psbloomextract|fragment" "psBloomBlurH|psbloomblurh|fragment" "psBloomBlurV|psbloomblurv|fragment")
+set(_ENTRIES_RT "vsRtPresent|vsrtpresent|vertex" "psRtPresent|psrtpresent|fragment" "psBlitToHdr|psblittohdr|fragment" "psTonemap|pstonemap|fragment" "psBloomExtract|psbloomextract|fragment" "psBloomBlurH|psbloomblurh|fragment" "psBloomBlurV|psbloomblurv|fragment")
+# M-RF2（RT 刀）：csRt 调试射线入口条件化（vs/psRtPresent 主链骨架保留）。
+if(NL_WITH_RT_DEBUG)
+    list(APPEND _ENTRIES_RT "csRt|cs|compute")
+endif()
 # M-RF2（DE 刀）：reference/compare/mirror 三呈现入口条件化（NL_WITH_DEMO=0 时
 # 整入口不烘焙——kSlangRows/kArtifacts/scene 接缝同宏条件化，两侧集合恒一致）。
 if(NL_WITH_DEMO)
@@ -889,6 +903,11 @@ foreach(_SRC ${NL_SHADER_SRCS})
     # M-RF2（GI 刀）：NL_WITH_GI=0 时 GI 尺链八源整源跳过（入口产物/SM66 白名单/
     # kSlangRows 表三处同源摘除，集合恒一致；city_velocity 属 GIV 域不跳）。
     if(NOT NL_WITH_GI AND _SRC_NAME MATCHES "^(probe|probe_trace|probe_gather|restir|world_cache|filter_temporal|filter_spatial|velocity)$")
+        continue()
+    endif()
+    # M-RF2（RT 刀）：NL_WITH_RT_DEBUG=0 时 tlas_probe 整源跳过；rt 源不跳
+    #（vs/psRtPresent = T0 主链呈现骨架保留，仅摘 csRt 调试入口——见 _ENTRIES_RT）。
+    if(NOT NL_WITH_RT_DEBUG AND _SRC_NAME STREQUAL "tlas_probe")
         continue()
     endif()
     if(_SRC_NAME STREQUAL "model")
