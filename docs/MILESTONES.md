@@ -5126,7 +5126,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：用户拍板 C 折衷拆分——scene_gi.cpp 4449 行按域二分：候选名单块（probe/城市 GI 四连/ReSTir/世界缓存/filter 三层 ≈3100 行）纯搬移切出 **scene_probe.cpp**（tools/rf2_gi_split.py 三重锚断言行级手术，切点漂移两次 assert 拦截后修正）；resolve 工具三件（addResolveLayoutItems/addResolveSetItems/writeWaterConstants）搬 scene_shadow.cpp（主链/参考链消费，不进裁剪面）；SSR/GTAO/froxel 留 scene_gi.cpp（1297 行，游戏③能力保留，非候选名单不裁）。门控同 DE 口径：NL_WITH_GI（默认 ON）+ 八 shader 源整源跳过（probe/probe_trace/probe_gather/restir/world_cache/filter_temporal/filter_spatial/velocity——city_velocity 属 GIV 域不裁）+ SM66 四行条件化（probe_trace.cstrace + world_cache update/sampleDI/GI RayQuery 族）+ kArtifacts 五块 #if + 接缝 ifdef：scene.cpp（probe_ 编排块/runCityGi/ensureCityGi/drawProbeDots）、backends×2（init 三分支 OFF 显式报错 + poll 两行）。
 
-**提交版本**：tag `rf2-gi`（内容 commit 见台账回填）。
+**提交版本**：`d00932e6`（tag `rf2-gi`）。
 
 **完成情况**：搬移独立验收——双后端 BUILD+selftest + 三卡（s10-place/s11-update/giv-m2b）bytes 零漂；门控后 ON 双后端+selftest 绿 + 三卡复跑全绿；OFF（-DNL_WITH_GI=OFF 经 NL_CMAKE_EXTRA 透传）BUILD+selftest 绿、产物 **188/188 vs ON 236/236（Δ48 = GI 域 24 入口×双目标精确吻合）**、OFF 下 probe/restir/adaptive 模式显式报错保旧。
 
