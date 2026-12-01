@@ -1,6 +1,14 @@
 # ---- viewer：可见用例 + 程序内截图（--screenshot） ----
 # 2026-11-10 自根 CMakeLists.txt 拆出：新轨道不再改根文件（追加冲突根治）。
-add_executable(viewer main.cpp)
+add_executable(viewer
+    main.cpp
+    viewer_options.cpp      # M-RF1：Options/旗标解析（纯搬移）
+    viewer_selftest.cpp     # M-RF1：selftest（纯搬移）
+    viewer_console.cpp      # M-RF1：registerViewerConsole/cvar 胶水（纯搬移）
+    viewer_editor_embed.cpp # M-RF1：EditorEmbed RPC 桥（纯搬移）
+    viewer_mode_normal.cpp  # M-RF1：runNormal（纯搬移）
+    viewer_mode_scene.cpp   # M-RF1：runScene（纯搬移）
+)
 # M-TR2：RenderDoc in-app API 单头（仅头，零链接；外部启动零代码即可抓帧）
 target_include_directories(viewer PRIVATE ${CMAKE_SOURCE_DIR}/thirdparty/renderdoc)
 # M-E2：nl_editor_bridge = 编辑器 RPC client + SetParent 嵌入（--editor-bridge 时用）
