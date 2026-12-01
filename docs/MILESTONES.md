@@ -5115,7 +5115,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：M-RF2 首刀（方案 A 逐域三刀之一；三处参考实读定口径：UE=UBT 注入 WITH_*+一致性硬闸 / bevy=feature gate / Carrot 无对应物）。CMake option NL_WITH_DEMO（默认 ON，宏恒显式定义 1/0）；scene_demo.cpp 整 TU 条件源；shader 入口表摘 psRefPresent/psCompare/psMirror（rt.slang）+ csReference/csReferenceGI/csPathTrace（direct.slang）+ _SM66 同步摘；kArtifacts 与 EFF1.6 kSlangRows 同宏同集合（含 8bbcbcba 交叉校验的表侧一致性）；接缝 ifdef 六文件：scene.cpp 编排/shutdown、backend_dx12/vulkan（init 分支 + facade loadCompare/Ktx2 stub + render graph 拓扑 OFF 重接 scene.particles→ui.rml→sprite2d）、scene_meshlet 热更纹理账本、scene.hpp 方法声明块（成员句柄保留不 gate）。build-m0.2.bat 增 NL_CMAKE_EXTRA 透传（ASCII 注释，编码闸过）。
 
-**提交版本**：tag `rf2-de`（内容 commit 见台账回填）。
+**提交版本**：`e5295e36`（tag `rf2-de`）。
 
 **完成情况**：默认 ON 双后端 BUILD OK + selftest 29/29 + s8.3 mirror 旗舰卡 2/2 bytes 零漂；OFF（-DNL_WITH_DEMO=OFF）BUILD+selftest 绿、产物 224/224 vs ON 236/236（Δ12 = 6 入口×双目标精确吻合）、scene_demo.cpp 零编译、OFF 下 --mode reference/--compare/--ktx2 显式报错保旧。范围勘误留痕：vs/psRtPresent 实读确认 = T0 主链呈现骨架（initRtPresent 居 scene_postfx.cpp），DE 刀不可裁——计划候选域的「reference 连带骨架」按保留骨架+裁 psRefPresent 落地。
 
