@@ -333,6 +333,15 @@ def regression_case(version: dict, case: dict, backend: str, out_png: Path) -> d
         rec["detail"] = f"{label}（exit {code}，{case.get('expectLog', 'ok')}）"
         return rec
 
+    # M-CS1（K1）：expectPixel 绝对像素断言（机制 6）——独立于基线「变没变」，
+    # 语义与 showcase/server.py expect_pixel 严格一致。
+    if case.get("expectPixel") and out is not None and out.is_file():
+        ok_px, detail_px = show.expect_pixel(out, case["expectPixel"])
+        rec["expectPixel"] = detail_px
+        if not ok_px:
+            rec["verdict"], rec["detail"] = "FAIL", f"expectPixel: {detail_px}"
+            return rec
+
     # M-REF0（2026-11-27 用户拍板融合口径）：validation:"qualitative" 用例 =
     # 外部权威基线（Khronos 官方截图 / Cornell CC0 参考渲染），只做定性对照，
     # 不进字节 diff——外部基线的 IBL 环境/相机位/色调映射与引擎不同，逐像素

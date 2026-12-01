@@ -353,12 +353,13 @@ inline const nl::renderer::ClearColor kColors[] = {
 };
 inline constexpr int kColorCount = static_cast<int>(sizeof(kColors) / sizeof(kColors[0]));
 
-constexpr int kShadingCount = 11;
+constexpr int kShadingCount = 12;
 inline const char* shadingName(int s) {
     static const char* kNames[kShadingCount] =
         { "textured", "normal", "uv", "tri-id", "cluster", "pbr", "toon",
           "diag1", "diag2", "diag3",
-          "diag4" };   // 7 = d1；8/9 = d2/d3（2026-11-30 停用，输出黑）；10 = diag4（GGX atlas lod 扫描）
+          "diag4",
+          "albedo" };   // 7 = d1；8/9 = d2/d3（2026-11-30 停用，输出黑）；10 = diag4（GGX atlas lod 扫描）；11 = albedo（M-CS1 K1 标定卡）
     return (s >= 0 && s < kShadingCount) ? kNames[s] : "?";
 }
 

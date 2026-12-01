@@ -122,6 +122,24 @@ def shot_url(path: Path) -> str:
     return "/shots/" + path.relative_to(EXAMPLES).as_posix()
 
 
+def expect_pixel(path: Path, spec: dict) -> tuple[bool, str]:
+    """M-CS1（K1 标定卡）：绝对像素值断言（机制 6，「对不对」独立于「变没变」）。
+    spec = {x, y, rgb: [r,g,b], tol?: n（缺省 ±1/255）}。PNG 8bit 直读。"""
+    try:
+        from PIL import Image
+        im = Image.open(path).convert("RGB")
+        x, y = int(spec["x"]), int(spec["y"])
+        if not (0 <= x < im.width and 0 <= y < im.height):
+            return False, f"采样点 ({x},{y}) 越界 ({im.width}x{im.height})"
+        want = [int(v) & 0xFF for v in spec["rgb"]]
+        tol = int(spec.get("tol", 1))
+        got = list(im.getpixel((x, y)))
+        if all(abs(g - w) <= tol for g, w in zip(got, want)):
+            return True, f"({x},{y}) rgb={got} 期望={want} tol={tol}"
+        return False, f"({x},{y}) rgb={got} 期望={want} tol={tol}"
+    except Exception as e:  # noqa: BLE001
+        return False, f"expectPixel 异常: {e}"
+
 def compare_pixels(path_a: Path, path_b: Path) -> dict:
     """Compare two PNGs pixel-wise. Pillow is used when available (fast);
     otherwise a small stdlib decoder handles the RGB/RGBA8 non-interlaced PNGs
@@ -421,6 +439,13 @@ def run_one(version: dict, case: dict, backend: str, supplied: dict) -> dict:
     if case.get("expectLog") and case["expectLog"] not in log:
         result["ok"] = False
         result["error"] = f"日志里没找到 {case['expectLog']!r}"
+    # M-CS1（K1）：expectPixel 绝对像素断言（机制 6，独立于基线「变没变」）。
+    if case.get("expectPixel") and out is not None and out.is_file():
+        ok, detail = expect_pixel(out, case["expectPixel"])
+        result["expectPixel"] = detail
+        if not ok:
+            result["ok"] = False
+            result["error"] = (result.get("error", "") + " / " + detail).strip(" /")
 
     if out is not None and kind == "tool":
         # tool 产物非展示对象：确认落盘即删（.nnav 等私有格式，不进 runs 展示面）

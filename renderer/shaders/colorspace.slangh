@@ -1,0 +1,42 @@
+// ============================================================================
+// colorspace.slangh — M-CS1（COLORSPACE-PLAN §5，2026-12-02 拍板全取）：
+// 色彩空间转换**单源函数库**（机制 1，UE GammaCorrectionCommon.ush / bevy
+// color_operations 同构）。全仓 sRGB 解码/编码曲线唯一出处；新增转换一律走
+// 本文件命名函数，手写曲线（pow 2.2 等）由 check-colorspace.py --strict 拦截。
+// 纯函数零副作用；include 点须在资源声明之后的使用点之前（slangh 文本序）。
+// M-CS3（scene color 线性化，待 Q4 拍板）落地时：sceneColorLoad/Store 入口对
+// 改恒等，本文件函数保留（贴图/出口仍有真实转换）。
+// ============================================================================
+
+// 精确分段 sRGB 解码（IEC 61966-2-1）。存量 3 份抄写（model/direct/material）
+// M-CS1 收拢后删除副本，唯一出处 = 本函数。
+float3 csSrgbToLinear(float3 c)
+{
+    return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
+}
+
+// 精确分段 sRGB 编码（解码严格自逆；K1 标定卡 128 灰往返 = 128±1 判据的锚）。
+float3 csLinearToSrgb(float3 c)
+{
+    return select(c <= 0.0031308f, 12.92f * c,
+                  1.055f * pow(c, 1.0f / 2.4f) - 0.055f);
+}
+
+// 2.2 幂解码/编码（mode 0 亮度补偿与 pow(2.2) 存量口径的命名化；两条曲线并存
+// 是 §3.2 病灶 2——本函数只命名化存量语义，不统一曲线；统一 = M-CS3 域）。
+float3 csGamma22Decode(float3 c)
+{
+    return pow(c, 2.2f);
+}
+
+float3 csGamma22Encode(float3 c)
+{
+    return pow(saturate(c), 1.0f / 2.2f);
+}
+
+// mode 0 亮度补偿（`* 2.2f` 存量三处：model.slang 1001/1053、material.slang 272
+// ——M0.4「贴图细节肉眼可见」曝光档，非色彩转换；命名化防后续误当解码删改）。
+float3 csLegacyBrighten22(float3 c)
+{
+    return c * 2.2f;
+}

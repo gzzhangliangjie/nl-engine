@@ -19770,6 +19770,60 @@
      ]
     }
    ]
+  },
+  {
+   "id": "cs-calib",
+   "tag": "cs-calib",
+   "title": "M-CS1 K1 色彩标定卡",
+   "subtitle": "albedo 直出（--shading albedo / mode 11）：常量 50% 灰经「精确解码→精确编码」单次往返，期望像素 128±1（漏解≈187 / 多解≈58——expectPixel 三档判据）。双后端 bytes + 绝对像素双闸；基线/产物为 cs-calib/run.bat 输出。",
+   "source": "example/cs-calib/run.bat",
+   "cases": [
+    {
+     "id": "k1-albedo",
+     "name": "K1 albedo 标定（50% 灰往返）",
+     "kind": "pair",
+     "note": "M-CS1 K1（COLORSPACE-PLAN §5 机制 6）：mode 11 常量 50% 灰单次 sRGB 往返（colorspace.slangh csSrgbToLinear→csLinearToSrgb）。expectPixel 断言模型区 (448,184) rgb≈128±2；bytes 闸走双后端基线。",
+     "baselines": {
+      "dx12": "example/cs-calib/k1-albedo-dx12.png",
+      "vulkan": "example/cs-calib/k1-albedo-vulkan.png"
+     },
+     "args": [
+      "--mode",
+      "probe",
+      "--model",
+      "Suzanne.nmesh",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--yaw",
+      "12",
+      "--pitch",
+      "9",
+      "--dist",
+      "7",
+      "--shading",
+      "albedo",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectPixel": {
+      "x": 448,
+      "y": 184,
+      "rgb": [
+       128,
+       128,
+       128
+      ],
+      "tol": 2
+     }
+    }
+   ],
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   }
   }
  ]
 }

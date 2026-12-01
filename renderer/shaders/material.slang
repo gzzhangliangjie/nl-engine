@@ -38,6 +38,7 @@
 #include "gbuffer_common.slangh"
 #include "sky.slangh"      // M-WEA2：applyHeightFog（raster 直光雾与 compute 同源）
 #include "water_common.slangh"  // M-WAT1：水体 Gerstner + 解析法线（单源）
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 
 // M-WAT1（拍板 A）：水体常量（b5，288B；布局规范见 water_common.slangh 头注）。
 // --water 关时渲染端不建不绑本 CB，水体分支不进（bytes 保形）。
@@ -231,6 +232,12 @@ float4 matResolveShade(const GPUMaterial mat, const bool isWater,
                        const float3 normal, const float3 worldPos, const float2 uvF)
 {
     const uint mode = uint(g_options.x);
+    // M-CS1（Q5=A）：K1 标定卡 albedo 直出——常量 50% 灰单次精确往返（同
+    // model.slang psMain mode 11；probe/nanite 链走本入口）。期望像素 128±1。
+    if (mode == 11u) {
+        const float3 srgb = float3(0.50196078f, 0.50196078f, 0.50196078f);
+        return float4(csLinearToSrgb(csSrgbToLinear(srgb)), 1.0f);
+    }
     if (mode == 1u) {                       // 法线可视化
         return float4(normalize(normal) * 0.5f + 0.5f, 1.0f);
     }

@@ -768,6 +768,8 @@ set(_DIRECT_SHADE_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/direct_sh
 set(_DIRECT_REF_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/direct_ref.slangh")
 set(_SSR_MARCH_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/ssr_march.slangh")
 set(_SSR_WATER_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/ssr_water.slangh")
+# M-CS1：色彩空间单源函数库（csSrgbToLinear/csLinearToSrgb 等；收口后全仓唯一出处）
+set(_COLORSPACE_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/colorspace.slangh")
 # DXIL 需要 SM6.6 的产物白名单（SPIR-V 不需要，spike 实测直通）。
 set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "visbuf.vsvisviz" "visbuf.psvisviz"
@@ -999,14 +1001,14 @@ foreach(_SRC ${NL_SHADER_SRCS})
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
         # 原样（DEPENDS 列表一变，NMake 会把它们全部判为过期重编）。
         if(_SRC_NAME STREQUAL "model")
-            # M-RF3：model.slang include pbr_shade/scene_shade.slangh
-            set(_SHADER_EXTRA_DEPS "${_PBR_SHADE_COMMON}" "${_SCENE_SHADE_COMMON}")
+            # M-RF3：model.slang include pbr_shade/scene_shade.slangh；M-CS1：+colorspace
+            set(_SHADER_EXTRA_DEPS "${_PBR_SHADE_COMMON}" "${_SCENE_SHADE_COMMON}" "${_COLORSPACE_COMMON}")
         elseif(_SRC_NAME STREQUAL "visbuf")
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
         elseif(_SRC_NAME STREQUAL "visbuf_ms")
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
         elseif(_SRC_NAME STREQUAL "material" OR _SRC_NAME STREQUAL "probe")
-            set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}" "${_VSM_COMMON}" "${_WATER_COMMON}")
+            set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}" "${_VSM_COMMON}" "${_WATER_COMMON}" "${_COLORSPACE_COMMON}")
         elseif(_SRC_NAME STREQUAL "direct")
             # M-RF3 stage 2：direct.slang 下沉函数库（实时直光 + 离线参考链）
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}" "${_VSM_COMMON}" "${_WATER_COMMON}"

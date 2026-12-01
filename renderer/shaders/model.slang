@@ -250,12 +250,21 @@ struct PSInputCluster
 // Deterministic integer hash (pcg-style, no float randomness): the same triangle
 // always maps to the same color, so screenshot baselines are reproducible.
 #include "pbr_shade.slangh"  // M-RF3：triIdColor/srgbToLinear/BRDF/IBL/sheen/shadePbr/shadeToon/shade 下沉（方案 A，纯搬移）
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库（csSrgbToLinear/csLinearToSrgb 等）
 float4 psMain(PSInput input) : SV_Target
 {
     uint mode = uint(g_options.x);
     // M-ASG1 §1：逐 prim 着色模式覆盖（b1 toonP2.w，CPU 按 prim 批次写入；
     // 0 = 跟随全局——Scene::draw 每帧覆写，per-prim lightConstants 各写各的）。
     if (g_toonP2.w > 0.5f) mode = uint(g_toonP2.w + 0.5f);
+    // M-CS1（Q5=A）：K1 标定卡 albedo 直出——常量 50% 灰（128/255）经「精确
+    // 解码 → 精确编码」单次往返（colorspace.slangh 单源）。期望像素 128±1；
+    // 漏解 ≈187、多解 ≈58——expectPixel 三档判据。v1 = 常量锚（贴图 fixture
+    // 版随 M-CS2 补）；双后端 bytes 稳定（纯常量运算无采样）。
+    if (mode == 11u) {
+        const float3 srgb = float3(0.50196078f, 0.50196078f, 0.50196078f);
+        return float4(csLinearToSrgb(csSrgbToLinear(srgb)), 1.0f);
+    }
     // pbr-direct: mode 5 lives only on this entry (normal .glb / skin scenes);
     // see the binding-scope note at the top of this file.
     if (mode == 5u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv);
