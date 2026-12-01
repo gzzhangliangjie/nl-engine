@@ -78,4 +78,41 @@ inline bool packRectLightCB(const SceneLightDesc* lights, std::uint32_t lightCou
     }
     return false;
 }
+// M-WAT1：默认波形表（osgw 式显式数组；ω = √(g·k) 深水色散，确定性常量，
+// 任务书 §9b 口径：波向/振幅/波长/陡度 CPU 侧单源）。unused 波 amp=0 恒零贡献。
+inline const WaterWaveParams kWaterWaves[8] = {
+    {{ 1.000f,  0.000f}, 0.140f, 9.0f, 0.28f},
+    {{ 0.454f,  0.891f}, 0.090f, 5.2f, 0.30f},
+    {{ 0.755f, -0.656f}, 0.060f, 3.1f, 0.32f},
+    {{-0.342f,  0.940f}, 0.035f, 1.9f, 0.30f},
+    {{ 0.906f,  0.423f}, 0.020f, 1.2f, 0.26f},
+    {{-0.866f,  0.500f}, 0.012f, 0.8f, 0.20f},
+    {{ 0.174f,  0.985f}, 0.008f, 0.55f, 0.15f},
+    {{ 0.966f, -0.259f}, 0.005f, 0.40f, 0.10f},
+};
+inline const float kWaterBaseColor[3] = {0.05f, 0.23f, 0.30f};  // 深水基色（线性）
+inline constexpr float kWaterAmbient = 0.35f;
+inline constexpr float kWaterSpecPow = 180.0f;
+inline constexpr float kWaterSpecGain = 0.9f;
+// M-WAT2（拍板 Q-WA7=A）：折射/吸收/泡沫参数。吸收口径：红光衰减最快
+//（0.45/m）→ 厚处偏蓝绿（Beer-Lambert 单调渐变，WATER-PLAN §6.2 验收）；
+// 缺省厚度 = bilateral 无邻居（水面中心）fallback。
+inline constexpr float kWaterIor = 1.333f;
+inline constexpr float kWaterRefractStrength = 0.45f;
+inline constexpr float kWaterFoamThreshold = 0.62f;
+inline constexpr float kWaterFoamGain = 0.85f;
+inline const float kWaterAbsorb[3] = {0.45f, 0.16f, 0.08f};
+inline constexpr float kWaterThickMeters = 4.0f;   // M-WAT2：深水 fallback 厚度（bilateral 无邻居时）
+// M-WAT2 池底平面参数（解析折射消费；与 initCull 池底网格生成共用口径）。
+// 池底在 vis 中被水面深度遮挡 → 方案 A copy 无水后内容 → composite 内对折射
+// 光线做 ray-plane 解析求交直接采池底贴图（WATER-PLAN §9c 实现注记）。
+inline constexpr float kWaterFloorY = -1.5f;
+inline constexpr float kWaterFloorHalf = 26.0f;
+// M-WAT3（拍板 A+B）：岸线软化 + 岸线泡沫。fadeDist = 径向差淡出距离（UE
+// DistanceToNearestSurface 同构）；shoreFoam = diff 窄带白沫（UE WaterBody
+// 岸线泡沫同构）。复用 bilateral 邻域 diff，零新 pass/零新资源。
+inline constexpr float kWaterFadeDist = 2.2f;     // 平坦池底 diff~1.5m → fade~0.7 交界可见过渡
+inline constexpr float kWaterShoreFoamDist = 2.5f; // 需 > 池深视线差 1.5m，窄带才打开
+inline constexpr float kWaterShoreFoamGain = 1.0f;
+
 } // namespace nl::renderer::detail
