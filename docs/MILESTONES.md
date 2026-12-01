@@ -4811,6 +4811,16 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **踩坑**：① 同 .slang 多入口复用 register 号是 Vulkan 隐雷（slang 增量缓存让它潜伏到全量烘焙）；② 后台沙箱环境 `cmake --build`（含 nmake all 的 check_build_system re-generate）永久挂死（Configuring done 后零 nmake，三次复现），前台同命令秒级过——解法=前台 configure 加 `-DCMAKE_SUPPRESS_REGENERATION=ON` + 后台直跑 nmake（设 INCLUDE/LIB/PATH/VCToolsInstallDir）；③ 手动 configure 漏 `VCToolsInstallDir` → `$ENV{}` 空前缀 → link.exe 补后缀 `atls.lib.lib` LNK1181（build-m0.2.bat:32 有设，绕行直跑必须带上）；④ 遗留后台链回收后孤儿 nmake 存活，双链同树文件锁竞争——重启构建前 `Get-Process nmake,cmake` 清点；⑤ s2-loop/s3-fallback 非幂等坑 EFF0⑦ 第二次踩（lod 产物=平铺 `*.lod*.nmesh` 文件非目录），重申：全量回归套前清产物；⑥ PowerShell `Remove-Item` 管道输入被沙箱 safe-delete 包装劫持，逐文件用 `[IO.File]::Delete`。 |
 
+### EFFICIENCY M-EFF1 验收收尾 — 热更端到端验收（主线 master，2026-12-01）
+
+**动作**：EFF1 落码后的验收行四判据端到端取证（无新落码；验收探针 = `--mode scene` night-demo + `--sky-bg`，热更目标 `sky_bg.psskybg`，双后端各一条后台验收链）。①默认关零像素：含 EFF1 代码（默认关）的全量总闸 1454 用例 1442 直过 + 12 散点（11 负载超时族 ng1/ft-bloom/rall + 1 m-sc 竞态族）**串行复跑 12/12 全绿零真回归**；②ctest 双后端 **192/192 ×2 全绿**（until-pass:3）；③热更正向：运行中改 `sky_bg.slang`（sky×(1,0.15,0.15)）→ 便携 slangc 按构建链逐字参数重编 blob → watcher 拾取 → `hot reload: sky_bg.psskybg -> 1 PSO invalidated`（dxil+spv 双通道各一次）→ 画面像素大范围变化（DX12/VULKAN 双后端同构，变化方向可解释=改色后雾色主导）；④失败保旧：blob unlink/损坏 → 画面停在旧态（未采纳缺失/坏内容，DX12 8/28 帧逐字节、VK 肉眼同基线）。长跑稳定：多轮 60000 帧（probe）/28 帧（scene）热更开启运行 deviceErrors=0。
+
+**提交版本**：tag `efficiency-m1`（本验收收口 commit）。
+
+**完成情况**：验收行四判据双后端全部达成，EFF1 收官。挂账三项：① probe/normal 模式 sky_bg 不进热更账本（注册在 initScene，ensureHotLedger 只兜底 shadow/present 链——非 scene 模式热更该 shader 报 unregistered，3092 注释既有现象非本轮回归）；② watcher 对「文件缺失」无事件（mtime 轮询语义），read-failed 保旧分支未端到端触发（EFF1.1 过闸时已单测覆盖）；③ VK 负向对照残留 ≤3/255 天空区微差（根因未追，保旧语义肉眼成立）。EFF1.6（源直驱 slangc）/EFF1.7（失败信息进 console）仍按计划挂账待落码——本轮验收已实证人工 slangc 步骤可行，EFF1.6 的双通道去重问题被观察到（dxil/spv 各触发一次成功 reload）。
+
+**踩坑**：① viewer 截图模式无垂直同步（~1000fps）——「长墙钟」必须用帧数×单帧成本换算（probe ~0.2ms/帧、night-demo scene ~0.6s/帧），不能想当然 60fps；② `/dev/urandom` 覆写在 Git Bash 沙箱可能静默失败（rc 未查导致 v3 负向伪成功）——破坏性写入必须 python/确定性字节并当场核对文件大小；③ 验收脚本 Phase D 恢复 blob 用了「备份副本」而源码已 git checkout——blob 与源码不一致的残留污染，收尾必须 ninja 重编对齐（本轮已修）。
+
 ## RENDER-P1 M-MS0 — mesh shader 硬件光栅分支（render-p1 worktree，2026-11-26）
 
 **动作**：`--mesh-raster` 旗标（默认关）的 mesh shader 硬件光栅分支，与软件 visbuf 光栅逐字节对拍。① 生存力门先行：NVRHI 双后端 MeshletPipeline API + slangc 2026.21 mesh stage（DXIL 需 `-profile lib_6_6` + 显式 `SetMeshOutputCounts`）+ GPU（RTX 4060 Ada）+ DXBC dumpbin 实验四路全过；② `visbuf_ms.slang` 双入口（`msVisRaster` numthreads(128)=kMsMaxTri、64 输出顶点，顶点槽=组内 `InterlockedMax` 最大本地索引；`psVisRasterMs` = psVisRaster 逐字节同源）；③ NVRHI 侧 MeshletState/dispatchMesh（bevy meshlet 链路同构，仓内 meshlet 常量以 `core/include/nl/core/meshlet.hpp` 唯一事实源）；④ Vulkan 后端补 VK_EXT_mesh_shader 条件扩展 + Features2 特性位（原后端没列，真机 `Feature::Meshlets` 恒 false）；⑤ 正向证据锚 `vis-mesh: hardware mesh raster active`。

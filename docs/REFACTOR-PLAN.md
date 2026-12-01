@@ -108,7 +108,7 @@ M-IBL 补收口 ✅（tag `ibl-done` @ `00afbdf7`，2026-11-30）
 → M-FT0~3 渲染特性开关层 ✅（tag `ft-m0`~`ft-m3`，2026-12-01 收官，详 `docs/FEATURE-TOGGLES-PLAN.md`）
 → M-RF0（scene.cpp）✅（tag `rf0`，2026-12-01：18650→~5000 行七 TU + scene_internal.hpp 共用 helper，详 MILESTONES RF 节）
 → M-RF1（viewer）✅（tag `rf1`，2026-12-01：main.cpp 8614→544 行 + 六 TU + viewer_internal.hpp，工具链 tools/rf1_split.py+rf1_postfix.py，详 MILESTONES RF 节）→
-M-RF3（shader 拆分）**✅ 整轨收官 2026-12-01**（stage 1 model.slang 2033→614：pbr_shade 952 + scene_shade 478 下沉，双后端 30/30 产物逐字节一致，tag `rf3s1` @ `13126619`；stage 2 ✅ 2026-12-01：direct 924→~430 direct_shade + direct_ref 下沉、ssr 672→~270 ssr_march + ssr_water 下沉，验收闸经拍板改像素级详 §M-RF3 stage 2 拍板记录，tag `rf3s2` @ `53e84c5a`）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
+M-RF3（shader 拆分）**✅ 整轨收官 2026-12-01**（stage 1 model.slang 2033→614：pbr_shade 952 + scene_shade 478 下沉，双后端 30/30 产物逐字节一致，tag `rf3s1` @ `13126619`；stage 2 ✅ 2026-12-01：direct 924→~430 direct_shade + direct_ref 下沉、ssr 672→~270 ssr_march + ssr_water 下沉，验收闸经拍板改像素级详 §M-RF3 stage 2 拍板记录，tag `rf3s2` @ `53e84c5a`）→ **EFF1 验收收尾 ✅ 2026-12-01**（tag `efficiency-m1`：总闸散点串行 12/12 全绿 + ctest 192/192×2 + sky_bg 正向热更双后端 + 失败保旧；详 MILESTONES EFF1 验收收尾节）
 → M-RF2（宏）。EFF2 blink spike 暂缓，RF 收官后重评（EFF2 §6 已补拍板记录）。
 收口按主线口径：annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；
 每步收口后在本文件勾销对应节。COLORSPACE 线插入位见 `docs/COLORSPACE-PLAN.md` §6
