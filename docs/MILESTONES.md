@@ -4821,6 +4821,16 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **踩坑**：① viewer 截图模式无垂直同步（~1000fps）——「长墙钟」必须用帧数×单帧成本换算（probe ~0.2ms/帧、night-demo scene ~0.6s/帧），不能想当然 60fps；② `/dev/urandom` 覆写在 Git Bash 沙箱可能静默失败（rc 未查导致 v3 负向伪成功）——破坏性写入必须 python/确定性字节并当场核对文件大小；③ 验收脚本 Phase D 恢复 blob 用了「备份副本」而源码已 git checkout——blob 与源码不一致的残留污染，收尾必须 ninja 重编对齐（本轮已修）。
 
+### EFFICIENCY M-EFF1.6/1.7 — 源直驱热更 + 失败进 console（主线 master，2026-12-02）
+
+**动作**：EFF1 增补两项落码。EFF1.6 = hotwatch 扩听 `.slang` 源（enableHotReload 目录级注册 34 个源文件，watch 275）+ **CMake configure_file 生成编译参数表**（`renderer/gen/slang_compile_table.h.in` → 各后端 build 树 `gen/`，行 = 源stem|产物名|entry|stage|dxilExtra——「参数与构建链逐字对齐」从手工承诺变机械保证，NL_TOON_HW_PCF 等 per-entry 差异同源）+ SlangWorker 单线程 worker（queue 去重 / CREATE_NO_WINDOW 直调便携 slangc / stderr 尾部回传 / 产物 mtime 新鲜度闸防「rc=0 假成功」）+ 主线程 drain 调既有 hotReloadShader + 2.5s 抑制窗双通道去重 + `NL_SLANGC_PATH` 覆写旗标；EFF1.7 = core Console 新增 public `pushLog`（「echo 或等价」等价通道）+ hotReloadTick 三处失败出口推 `[hot]` 行进环形日志。renderer selftest 增加交叉校验：kArtifacts 每项必须能在 kSlangRows 找到（漏登 = 源直驱无法重编该产物）。
+
+**提交版本**：tag `efficiency-m2`（内容 commit 见台账回填）。
+
+**完成情况**：双后端 BUILD OK + selftest 29/29 ×2；正向（DX12+VULKAN）：运行中改 `sky_bg.slang` 源 → `hot compile ok: sky_bg` → vsskybg/psskybg 双产物 reload → 画面像素变化（sky_bg.slang 的 applyHeightFog 雾色主导机理与 M-EFF1 验收轮一致）；负向：`NL_SLANGC_PATH` 指向不存在路径 → `hot compile failed: sky_bg | CreateProcess failed` 显式报错 + 画面保旧（双后端同构）。默认关零漂：ctest 192/192 ×2（until-pass:3）+ night-demo / ft-m0 回归（结果见锚）。
+
+**踩坑**：① **night-demo 时序三连坑**：帧循环在 init 完成后才 tick（注册早期但首扫 ~13s）——patch/断言时点必须落在 init 之后且留足编译+drain 窗口（本轮 600 帧 + 16s patch 才稳定命中；28 帧运行总时长 ≈ init 13s + 1s 帧循环，事件处理被关停吞掉）；② shaderDir 到仓根是**三级** `../../../`（shaders → DX12 → build → 仓根），写两级 = build/renderer/shaders 不存在（python isdir 逐级探测实锤）；③ 抑制窗在 drain 才登记——编译期间字节码通道先触发一次幂等 reload（无害，三项挂账之一）。
+
 ## RENDER-P1 M-MS0 — mesh shader 硬件光栅分支（render-p1 worktree，2026-11-26）
 
 **动作**：`--mesh-raster` 旗标（默认关）的 mesh shader 硬件光栅分支，与软件 visbuf 光栅逐字节对拍。① 生存力门先行：NVRHI 双后端 MeshletPipeline API + slangc 2026.21 mesh stage（DXIL 需 `-profile lib_6_6` + 显式 `SetMeshOutputCounts`）+ GPU（RTX 4060 Ada）+ DXBC dumpbin 实验四路全过；② `visbuf_ms.slang` 双入口（`msVisRaster` numthreads(128)=kMsMaxTri、64 输出顶点，顶点槽=组内 `InterlockedMax` 最大本地索引；`psVisRasterMs` = psVisRaster 逐字节同源）；③ NVRHI 侧 MeshletState/dispatchMesh（bevy meshlet 链路同构，仓内 meshlet 常量以 `core/include/nl/core/meshlet.hpp` 唯一事实源）；④ Vulkan 后端补 VK_EXT_mesh_shader 条件扩展 + Features2 特性位（原后端没列，真机 `Feature::Meshlets` 恒 false）；⑤ 正向证据锚 `vis-mesh: hardware mesh raster active`。

@@ -32,6 +32,7 @@ enum class Kind : std::uint8_t {
     Scene,     // 场景 json 变化 → World 重反序列化 + GPU 重提交
     Document,  // rml 文档变化 → loadDocument 通道重建
     Other,
+    ShaderSource,  // M-EFF1.6：.slang 源文件变化 → worker 直调 slangc 重编 blob
 };
 
 // 一次已去抖的变化事件（tick 返回时产生）。

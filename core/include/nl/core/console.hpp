@@ -159,6 +159,11 @@ public:
     const std::vector<LogLine>& log() const { return log_; }
     void clearLog() { log_.clear(); }
 
+    // M-EFF1.7：外部子系统（renderer 热更等）直接落环形日志的等价通道（计划
+    // 「echo 或等价」——exec("echo") 依赖 viewer 的命令注册面，无头工具/早期
+    // 初始化不可依赖；本通道直接进 M-C1 滚动区按级别配色）。
+    void pushLog(Severity sev, const std::string& text) { appendLog(sev, text); }
+
 private:
     Console() = default;
     CVar& registerCVar(const std::string& name, CVarValue def, std::string help);

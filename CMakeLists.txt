@@ -845,6 +845,9 @@ set(_ENTRIES_FROXEL "csFroxeFill|csfroxefill|compute"
                     "csFroxeIntegrate|csfroxeintegrate|compute"
                     "csFroxeResolve|csfroxeresolve|compute"
                     "csFroxeFillShadow|csfroxefillshadow|compute")
+# M-EFF1.6：热更源直驱 slangc 编译参数表（循环内逐行累积，循环后 configure_file
+# 生成 renderer/gen 头到本后端 build 树——参数与构建链逐字同源的机械保证）。
+set(NL_SLANG_TABLE "")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
     if(_SRC_NAME STREQUAL "model")
@@ -930,6 +933,9 @@ foreach(_SRC ${NL_SHADER_SRCS})
         if(_SRC_NAME STREQUAL "model" AND (_suffix STREQUAL "pscene" OR _suffix STREQUAL "psceneblend") AND NL_BACKEND_UPPER STREQUAL "DX12")
             set(_DXIL_HW_PCF -DNL_TOON_HW_PCF)
         endif()
+        # M-EFF1.6：热更编译参数表行（每入口一行；spv/dxil 两 blob 由 worker 对
+        # 同一行分别重编，与 ninja 每树双产物同构；dxilExtra 含 profile/defines）。
+        string(APPEND NL_SLANG_TABLE "{\"${_SRC_NAME}\",\"${_SRC_NAME}.${_suffix}\",\"${_entry}\",\"${_stage}\",\"${_DXIL_PROFILE} ${_DXIL_HW_PCF}\"},\n")
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
         # 原样（DEPENDS 列表一变，NMake 会把它们全部判为过期重编）。
         if(_SRC_NAME STREQUAL "model")
@@ -989,6 +995,13 @@ endforeach()
 
 # 改 shader 自动重编字节码；ALL 保证每次 build 都检查过期
 add_custom_target(nl_shaders ALL DEPENDS ${_SHADER_ARTIFACTS})
+
+# M-EFF1.6：生成热更源直驱编译参数表（每后端 build 树各自一份——DX12 树含
+# NL_TOON_HW_PCF 差异；renderer 以 PRIVATE include 消费）。
+set(NL_SLANG_GEN_NOTE "generated for ${NL_BACKEND_UPPER} tree; do not edit")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/renderer/gen/slang_compile_table.h.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/gen/slang_compile_table.h" @ONLY)
+target_include_directories(nl_renderer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen")
 # renderer 经 nl/core/paths.hpp 双层解析读字节码（exe 相对优先 / 编译期绝对路径兜底）。
 # 发版打包（B1 拍板 2026-11-15）：包内布局 bin/<后端>/exe → ../shaders/<后端>、
 # ../assets/{models,meshlets} 可重定位；开发树 exe 布局对不上包内布局 → 走兜底，

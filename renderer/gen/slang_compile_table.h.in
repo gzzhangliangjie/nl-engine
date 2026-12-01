@@ -1,0 +1,25 @@
+// M-EFF1.6：热更源直驱 slangc 编译参数表——CMake configure_file 生成
+//（@NL_SLANG_GEN_NOTE@），禁手改。单一事实源 = CMakeLists shader 循环：
+// worker 运行期用与构建链逐字相同的参数直调便携 slangc（计划落码要点①
+// 「参数漂移 = 运行期产物与构建期不一致」在本表生成时即机械不可能）。
+// 两个后端 build 树各自生成一份（DX12 树的 model.pscene* 带 NL_TOON_HW_PCF
+// 差异；DXC 目录同源注入）。
+#pragma once
+
+namespace nl::renderer::detail {
+
+struct SlangCompileRow {
+    const char* sourceStem;   // renderer/shaders/<stem>.slang
+    const char* artifact;     // blob 产物名（kArtifacts 同款，无扩展名）
+    const char* entry;        // slangc -entry
+    const char* stage;        // slangc -stage
+    const char* dxilExtra;    // DXIL 追加旗标（profile / defines，可为空串）
+};
+
+static constexpr SlangCompileRow kSlangRows[] = {
+@NL_SLANG_TABLE@};
+
+// DXC 目录（构建链 NL_DXC_DIR 同源注入；DXIL 目标 -dxc-path 参数）。
+inline constexpr const char* kSlangDxcDir = "@NL_DXC_DIR@";
+
+} // namespace nl::renderer::detail

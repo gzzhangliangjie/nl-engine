@@ -7,12 +7,25 @@
 #include "nl/core/profiler.hpp"   // M-TR0：renderer 帧提交 zone（OFF 空转）
 #include "nl/core/paths.hpp"  // 发版打包：路径双层解析（B1 拍板 2026-11-15）
 #include "nl/core/hotwatch.hpp"  // M-EFF1：资产热重载监听基建（watcher 在 Impl）
+#include "nl/core/console.hpp"  // M-EFF1.7：热更失败信息进 console 环形日志
+#include "slang_compile_table.h"  // M-EFF1.6：CMake 生成（build/gen/，参数与构建链同源）
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <fstream>
 #include <sstream>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace nl::renderer {
 namespace {
@@ -266,6 +279,19 @@ bool shaderArtifactsSelfTest(std::string& report) {
         static_cast<int>(sizeof(kArtifacts) / sizeof(kArtifacts[0]));
     constexpr std::uint32_t kSpirvMagic = 0x07230203u;
 
+    // M-EFF1.6：热更参数表交叉校验——每个 kArtifacts 产物必须能在 CMake 生成的
+    // kSlangRows 里找到（= 源直驱 worker 可重编任意登记产物；漏登 = M8.1 教训
+    // 的表侧镜像：产物存在但改 .slang 后无法保存即生效）。
+    for (const Artifact& a : kArtifacts) {
+        bool covered = false;
+        for (const auto& row : detail::kSlangRows)
+            if (std::string(row.artifact) == a.name) { covered = true; break; }
+        if (!covered) {
+            report = std::string("slang table missing artifact: ") + a.name;
+            return false;
+        }
+    }
+
     std::ostringstream os;
     int ok = 0;
     for (const Artifact& a : kArtifacts) {
@@ -290,6 +316,178 @@ bool shaderArtifactsSelfTest(std::string& report) {
     return ok == kArtifactCount;
 }
 
+// ============================================================================
+// M-EFF1.6：源直驱 slangc 编译 worker（保存即生效单步化，计划增补拍板 2026-11-29）。
+// 原两步 = 保存 → 手动 slangc/增量构建 → 字节码 watcher 拾取热更；本步 = 源文件
+// 变化事件直接入队 worker，worker 线程按 CMake 生成参数表（构建链逐字同源）直调
+// 便携 slangc 重编 blob，主线程下一 tick 消费结果调 hotReloadShader。反面教材 =
+// Carrot system() 同步重编卡帧——本实现重编全在 worker 线程，NVRHI 调用全在主线程。
+// ============================================================================
+namespace {
+
+struct SlangCompileJob {
+    std::string sourceStem;   // <stem>.slang（kSlangRows.sourceStem 同款）
+    std::string sourcePath;   // 注册路径原样（log 用）
+    bool        ok = false;
+    std::string err;          // 失败时 slangc stderr 尾部（EFF1.7 报错文本）
+};
+
+inline std::string quoteArg(const std::string& s) { return "\"" + s + "\""; }
+
+// slangc 路径：开发树 = shaderDir 两级向上到仓根 + thirdparty 便携副本；
+// NL_SLANGC_PATH 环境变量覆写（负向验收口 + 非标准布局逃生口）。
+std::string slangcPath() {
+    if (const char* env = std::getenv("NL_SLANGC_PATH"); env && *env) return env;
+    return nl::core::paths::shaderDir() + "/../../../thirdparty/slang/dist/bin/slangc.exe";
+}
+
+std::optional<std::int64_t> fileMtimeRep(const std::string& path) {
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(path, ec);
+    if (ec) return std::nullopt;
+    return static_cast<std::int64_t>(t.time_since_epoch().count());
+}
+
+// 隐窗进程直调（CREATE_NO_WINDOW，stderr 落临时文件失败读回尾部）。
+bool runProcessHidden(const std::string& cmd, std::string& errTail) {
+#ifdef _WIN32
+    const std::string errFile =
+        (std::filesystem::temp_directory_path() / "nl_slangc_err.txt").string();
+    SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    HANDLE ef = CreateFileA(errFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nullptr;
+    si.hStdOutput = ef;
+    si.hStdError = ef;
+    PROCESS_INFORMATION pi{};
+    std::vector<char> buf(cmd.begin(), cmd.end());
+    buf.push_back('\0');
+    const BOOL spawned = CreateProcessA(nullptr, buf.data(), nullptr, nullptr, TRUE,
+                                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    if (ef) CloseHandle(ef);
+    if (!spawned) {
+        errTail = "CreateProcess failed (path/权限自查)";
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 60000);   // slangc 单入口 0.4~0.5s 实测，60s 兜底
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    std::ifstream f(errFile, std::ios::binary);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    errTail = ss.str();
+    if (errTail.size() > 800) errTail = errTail.substr(errTail.size() - 800);
+    return code == 0;
+#else
+    (void)cmd;
+    errTail = "platform unsupported";
+    return false;
+#endif
+}
+
+// 重编一行（kSlangRows）的 spv 或 dxil blob。产物新鲜度闸（2026-11-30 实锤坑：
+// slangc 异常退出码不报错外观——mtime 不前进 = 失败，绝不静默吞）。
+bool compileSlangRow(const detail::SlangCompileRow& row, bool spv,
+                     const std::string& slangc, std::string& err) {
+    const std::string src =
+        nl::core::paths::shaderDir() + "/../../../renderer/shaders/" + row.sourceStem + ".slang";
+    const std::string out =
+        nl::core::paths::shaderDir() + "/" + row.artifact + (spv ? ".spv" : ".dxil");
+    const auto before = fileMtimeRep(out);
+    std::string cmd = quoteArg(slangc) + " " + quoteArg(src);
+    if (spv) {
+        cmd += " -target spirv -entry " + std::string(row.entry) + " -stage " + row.stage +
+               " -fvk-b-shift 256 0 -fvk-t-shift 0 0 -fvk-s-shift 128 0 -fvk-u-shift 384 0";
+    } else {
+        cmd += " -dxc-path " + quoteArg(detail::kSlangDxcDir) +
+               " -target dxil -entry " + std::string(row.entry) + " -stage " + row.stage;
+        if (row.dxilExtra[0]) cmd += " " + std::string(row.dxilExtra);
+    }
+    cmd += " -o " + quoteArg(out);
+    std::string tail;
+    if (!runProcessHidden(cmd, tail)) {
+        err = "slangc rc!=0" + (tail.empty() ? std::string() : ": " + tail);
+        return false;
+    }
+    const auto after = fileMtimeRep(out);
+    if (!after.has_value() || before == after) {
+        err = "blob mtime unchanged (stale output guard)";
+        return false;
+    }
+    return true;
+}
+
+// 单线程串行 worker（重编 ~0.5s/入口，队列天然去抖；主线程只入队/drain）。
+class SlangWorker {
+public:
+    void start() {
+        std::lock_guard lk(m_);
+        if (thread_.joinable()) return;
+        quit_ = false;
+        thread_ = std::thread([this] { loop(); });
+    }
+    void stop() {
+        {
+            std::lock_guard lk(m_);
+            quit_ = true;
+        }
+        cv_.notify_all();
+        if (thread_.joinable()) thread_.join();
+    }
+    void enqueue(const std::string& srcPath) {
+        std::lock_guard lk(m_);
+        for (const auto& p : queue_)
+            if (p == srcPath) return;   // 同路径在队 = 去重（编辑器连写由 quiet 去抖兜一层）
+        queue_.push_back(srcPath);
+        cv_.notify_one();
+    }
+    void drain(std::vector<SlangCompileJob>& out) {
+        std::lock_guard lk(m_);
+        out.swap(done_);
+    }
+    ~SlangWorker() { stop(); }
+
+private:
+    void loop() {
+        for (;;) {
+            std::string path;
+            {
+                std::unique_lock lk(m_);
+                cv_.wait(lk, [this] { return quit_ || !queue_.empty(); });
+                if (quit_ && queue_.empty()) return;
+                path = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            SlangCompileJob j;
+            j.sourcePath = path;
+            j.sourceStem = std::filesystem::path(path).stem().string();
+            j.ok = true;
+            const std::string slangc = slangcPath();
+            for (const auto& row : detail::kSlangRows) {
+                if (j.sourceStem != row.sourceStem) continue;
+                for (int spv = 0; spv < 2 && j.ok; ++spv)
+                    j.ok = compileSlangRow(row, spv != 0, slangc, j.err);
+                if (!j.ok) break;
+            }
+            std::lock_guard lk(m_);
+            done_.push_back(std::move(j));
+        }
+    }
+    std::thread thread_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<std::string> queue_;
+    std::vector<SlangCompileJob> done_;
+    bool quit_ = false;
+};
+
+} // namespace
+
 struct Renderer::Impl {
     std::unique_ptr<detail::Backend> backend;
     std::string error;
@@ -298,6 +496,10 @@ struct Renderer::Impl {
     // M-EFF1：资产热重载（--hot-reload 默认关；enableHotReload 后才有实例）。
     std::unique_ptr<nl::core::hotwatch::Watcher> hotWatcher;
     bool hotSceneDirty = false;   // M-EFF1.3：Scene 事件 → viewer 帧边界消费
+    // M-EFF1.6：源直驱编译 worker + 字节码通道抑制窗（双通道去重：源驱动成功后
+    // 同产物 blob 事件 2.5s 内跳过——验收实测双 reload 无害，抑制只为省日志噪音）。
+    SlangWorker slangWorker;
+    std::unordered_map<std::string, double> hotSuppressUntilMs;
     void (*hotSceneCb)(void* user) = nullptr;
     void* hotSceneUser = nullptr;
 };
@@ -332,6 +534,23 @@ bool Renderer::enableHotReload(const char* scenePath) {
         }
     }
     if (w->size() == 0) return false;
+    // M-EFF1.6：扩听 .slang 源文件（开发树 shaderDir 两级向上到仓根）+ 启动编译
+    // worker。源目录不存在（发版包布局）不阻塞——热更回落纯字节码通道。
+    {
+        const std::string srcDir =
+            nl::core::paths::shaderDir() + "/../../../renderer/shaders";
+        std::error_code ec;
+        std::size_t srcCount = 0;
+        for (std::filesystem::directory_iterator it(srcDir, ec), end; !ec && it != end;
+             it.increment(ec)) {
+            if (it->is_regular_file() && it->path().extension() == ".slang") {
+                (void)w->add(it->path().string().c_str(),
+                             nl::core::hotwatch::Kind::ShaderSource, 0);
+                ++srcCount;
+            }
+        }
+        if (srcCount > 0) impl_->slangWorker.start();
+    }
     impl_->hotWatcher = std::move(w);
     nl::core::log::infoCh("renderer", "hot reload enabled: watching ",
                           impl_->hotWatcher->size(), " file(s)");
@@ -364,12 +583,24 @@ void Renderer::hotReloadTick(double nowMs) {
     for (const nl::core::hotwatch::Event& ev : events) {
         switch (ev.kind) {
         case nl::core::hotwatch::Kind::Shader: {
-            // M-EFF1：转发 Scene::hotReloadShader（失败保旧——旧 PSO/画面停在旧态）。
             const std::string stem = std::filesystem::path(ev.path).stem().string();
+            // M-EFF1.6：双通道去重——源直驱成功后 2.5s 内同产物 blob 事件跳过。
+            auto it = impl_->hotSuppressUntilMs.find(stem);
+            if (it != impl_->hotSuppressUntilMs.end() && nowMs < it->second) break;
+            // M-EFF1：转发 Scene::hotReloadShader（失败保旧——旧 PSO/画面停在旧态）。
             std::string err;
             if (!impl_->backend->hotReloadShader(stem.c_str(), err)) {
                 nl::core::log::errorCh("renderer", "hot reload failed: ", err);
+                nl::core::console::Console::get().pushLog(
+                    nl::core::console::Severity::Error,
+                    "[hot] reload failed: " + err);   // M-EFF1.7
             }
+            break;
+        }
+        case nl::core::hotwatch::Kind::ShaderSource: {
+            // M-EFF1.6：源文件变化 → 入队 worker（保存即生效单步；编译完成下一
+            // tick drain 消费）。
+            impl_->slangWorker.enqueue(ev.path);
             break;
         }
         case nl::core::hotwatch::Kind::Scene:
@@ -381,12 +612,45 @@ void Renderer::hotReloadTick(double nowMs) {
             std::string err;
             if (!impl_->backend->hotReloadTexture(ev.path.c_str(), err)) {
                 nl::core::log::errorCh("renderer", "hot reload failed: ", err);
+                nl::core::console::Console::get().pushLog(
+                    nl::core::console::Severity::Error,
+                    "[hot] reload failed: " + err);   // M-EFF1.7
             }
             break;
         }
         default:
             nl::core::log::infoCh("renderer", "hot reload: ", ev.path);
             break;
+        }
+    }
+
+    // M-EFF1.6：消费 worker 编译结果（编译在 worker 线程，本消费全在主线程——
+    // hotReloadShader 内部 NVRHI 调用不能跨线程）。
+    std::vector<SlangCompileJob> jobs;
+    impl_->slangWorker.drain(jobs);
+    for (const SlangCompileJob& j : jobs) {
+        if (j.ok) {
+            nl::core::log::infoCh("renderer", "hot compile ok: ", j.sourceStem);
+            for (const auto& row : detail::kSlangRows) {
+                if (std::string(row.sourceStem) != j.sourceStem) continue;
+                impl_->hotSuppressUntilMs[row.artifact] = nowMs + 2500.0;
+                std::string err;
+                if (impl_->backend->hotReloadShader(row.artifact, err)) {
+                    nl::core::log::infoCh("renderer", "hot reload: ", row.artifact);
+                } else {
+                    nl::core::log::errorCh("renderer", "hot reload failed: ", err);
+                    nl::core::console::Console::get().pushLog(
+                        nl::core::console::Severity::Error,
+                        "[hot] reload failed: " + err);   // M-EFF1.7
+                }
+            }
+        } else {
+            // 计划负面语义：失败显式报错（stderr 尾部带行号/错误码），保旧不变。
+            nl::core::log::errorCh("renderer", "hot compile failed: ", j.sourceStem,
+                                   " | ", j.err);
+            nl::core::console::Console::get().pushLog(
+                nl::core::console::Severity::Error,
+                "[hot] compile failed: " + j.sourceStem + ": " + j.err);   // M-EFF1.7
         }
     }
 }
