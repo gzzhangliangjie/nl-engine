@@ -5069,3 +5069,13 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：双后端构建 + selftest 29/29；抽卡 s8.3/night-demo/ft-m1 全绿；全量总闸 1454 用例 21 散点 FAIL 全部串行复跑 13/13 OK 0 STILL-FAIL（并行负载超时/竞态，同 RF0 口径）；`server.py --check` 退出 0。零行为变化（bytes 口径）。
 
 **踩坑**：①**巨函数文件拆分必须原子脚本一次成型**——手刀/补丁链会让 main.cpp 进入补丁叠补丁的 Franken 态（本轮首次手术受挫整轮回滚重来的根因）；②hpp 自含 ns 时 **TU 不得再自包同 ns**（嵌套 = detail::nl 假名）；③跨 TU struct **只准一份定义**（hpp 持有，TU 用 include）；④hpp include 块**必须 Windows 宏前置 + 顺序 World→Component→System**（EntityID 先决）；⑤**mtime 秒级相同 → ninja 跳过重编喂旧错误**（快迭代期删 obj 强制重编才能看到真实错误面）；⑥大 struct 含 lambda 方法体时 `};` 首次匹配会截断（SpriteDemoState 三轮反复的根因）——**搬移用 brace-count 匹配**。
+
+## RF M-RF3 stage 1 — model.slang shader 拆分（主线 master，2026-12-01）
+
+**动作**：REFACTOR-PLAN §M-RF3 方案 A 首站：model.slang **2033 → 614 行**——pbr_shade.slangh（952 行：triIdColor/srgbToLinear/BRDF/IBL/sheen/shadePbr/shadeToon/shade 下沉）+ scene_shade.slangh（478 行：perturbNormal/shadeToonScene/LTC 矩形面光/shadeScenePBR 下沉）；model.slang 留 IO struct + 资源声明 + 入口函数。CMake 注册 _PBR_SHADE_COMMON/_SCENE_SHADE_COMMON 进 model 全入口 DEPS。direct.slang(924)/ssr.slang(672) 挂账余下轮次。
+
+**提交版本**：`13126619`（2026-12-01）。
+
+**完成情况**：零波及约束兑现——DX12 + VULKAN 双后端各 30 个 model 产物 vs 拆分前快照**逐字节一致**（两轮独立重编验证）；CMake DEPS 注册后重编仍一致；slangc 编译警告仅既有 E30081 隐式转换（与拆分无关）。
+
+**踩坑**：shaders include 相对源文件目录解析（同 direct.slang visbuf_common 先例），无需加 -I；CMake GLOB 只收 *.slang 不受 slangh 影响。

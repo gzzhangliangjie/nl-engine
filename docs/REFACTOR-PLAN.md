@@ -73,7 +73,7 @@ Carrot render/ 按职责拆文件（GBuffer/ClusterManager/Composer…）、UE R
 - 候选裁剪域：GI/ReSTir/cache、RT 调试链、演示杂项（mirror/PIP/reference/compare）。
 - 运行时旗标机制本身保留不动（健康，与回归绑死），本里程碑只加编译期裁剪维度。
 
-## M-RF3 — 核心 shader 拆分（2026-11-28 二轮拍板新增，方案 A）
+## M-RF3 — 核心 shader 拆分（2026-11-28 二轮拍板新增，方案 A；**2026-12-01 stage 1 ✅**：model.slang 2033→614 行，pbr_shade 952 + scene_shade 478 下沉，双后端 30/30 产物逐字节一致 commit `13126619`；direct.slang 924 / ssr.slang 672 挂账余下轮次）
 
 对象：`renderer/shaders/` 三大巨石——model.slang **1623 行/15 入口**、direct.slang **924 行**、
 ssr.slang **672 行**。目标 = **可维护性**（编译非瓶颈：slangc 单入口实测 0.4~0.5s，
@@ -99,7 +99,7 @@ M-IBL 补收口 ✅（tag `ibl-done` @ `00afbdf7`，2026-11-30）
 → M-FT0~3 渲染特性开关层 ✅（tag `ft-m0`~`ft-m3`，2026-12-01 收官，详 `docs/FEATURE-TOGGLES-PLAN.md`）
 → M-RF0（scene.cpp）✅（tag `rf0`，2026-12-01：18650→~5000 行七 TU + scene_internal.hpp 共用 helper，详 MILESTONES RF 节）
 → M-RF1（viewer）✅（tag `rf1`，2026-12-01：main.cpp 8614→544 行 + 六 TU + viewer_internal.hpp，工具链 tools/rf1_split.py+rf1_postfix.py，详 MILESTONES RF 节）→
-M-RF3（shader 拆分，正交可穿插）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
+M-RF3（shader 拆分）◐ stage 1 ✅ 2026-12-01（model.slang 2033→614：pbr_shade 952 + scene_shade 478 下沉，双后端 30/30 产物逐字节一致，commit 13126619；direct 924/ssr 672 挂账）→ **EFF1 验收收尾**（落码已完成只差验收 + tag）
 → M-RF2（宏）。EFF2 blink spike 暂缓，RF 收官后重评（EFF2 §6 已补拍板记录）。
 收口按主线口径：annotated tag + MILESTONES.md 四栏 + 全量总闸 + server --check；
 每步收口后在本文件勾销对应节。COLORSPACE 线插入位见 `docs/COLORSPACE-PLAN.md` §6
