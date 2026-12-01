@@ -5064,7 +5064,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：REFACTOR-PLAN §M-RF1（类不拆纯机械搬移零行为变化）：viewer/main.cpp **8614 → 544 行**，六 TU 落位——viewer_options（旗标解析+Options）/ viewer_selftest / viewer_console（registerViewerConsole+cvar 胶水）/ viewer_editor_embed（EditorEmbed RPC 桥 struct+方法）/ viewer_mode_normal（runNormal）/ viewer_mode_scene（runScene+TOD+script cam）；共享声明收拢 viewer_internal.hpp（ns 自含：Options/kColors/kFixed*/ViewerRmlUiSink/VehicleCVars/EditorEmbed/SpriteDemoState + 全部跨 TU 函数声明）。工具链：tools/rf1_split.py（原子切分）+ tools/rf1_postfix.py（已知修正集：TU 自包 ns / NOMINMAX / 缺省参剥离 / WorldSample 归位）。
 
-**提交版本**：`fcd26628`；**annotated tag `rf1` @ `fcd26628`**（2026-12-01）。
+**提交版本**：`fcd26628`（拆分落码）；**annotated tag `rf1` @ `fcd26628`**（2026-12-01）；docs 勾销 `1628b3dd`。
 
 **完成情况**：双后端构建 + selftest 29/29；抽卡 s8.3/night-demo/ft-m1 全绿；全量总闸 1454 用例 21 散点 FAIL 全部串行复跑 13/13 OK 0 STILL-FAIL（并行负载超时/竞态，同 RF0 口径）；`server.py --check` 退出 0。零行为变化（bytes 口径）。
 
