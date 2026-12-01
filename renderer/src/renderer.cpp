@@ -167,6 +167,7 @@ static const Artifact kArtifacts[] = {
     // M10.0：velocity.slang 双入口（velocity prepass，Q10-1 UE 口径）× 双目标 = 4；
     // probe.slang 单 compute 入口（cascade 探针布点）× 双目标 = 2；
     // probe_viz.slang 双入口（探针点可视化）× 双目标 = 4。
+#if NL_WITH_GI
     {"velocity.vsvelocity", true}, {"velocity.vsvelocity", false},
     {"velocity.psvelocity", true}, {"velocity.psvelocity", false},
     {"probe.csplace", true}, {"probe.csplace", false},
@@ -178,6 +179,7 @@ static const Artifact kArtifacts[] = {
     // 拍板）× 双目标 = 4。
     {"probe_gather.csgather", true}, {"probe_gather.csgather", false},
     {"probe_gather.csgathercompose", true}, {"probe_gather.csgathercompose", false},
+#endif // NL_WITH_GI（velocity/probe/gather 域）
 #if NL_WITH_DEMO
     // M10.3：direct.csrefgi（Q14-1 GI 参考图 compute）× 双目标 = 2 +
     // rt.pscompare（Q14-2 --compare 右半参考图贴片）× 双目标 = 2。
@@ -190,6 +192,7 @@ static const Artifact kArtifacts[] = {
 #endif
     // S11 M11.0：world_cache.slang 三 compute 入口（fill/decay/viz，Q11-0 方案 A）
     // × 双目标 = 6。
+#if NL_WITH_GI
     {"world_cache.cscachefill", true}, {"world_cache.cscachefill", false},
     {"world_cache.cscachedecay", true}, {"world_cache.cscachedecay", false},
     {"world_cache.cscacheviz", true}, {"world_cache.cscacheviz", false},
@@ -200,14 +203,17 @@ static const Artifact kArtifacts[] = {
     {"world_cache.cscachecompact", true}, {"world_cache.cscachecompact", false},
     {"world_cache.cscachesampledi", true}, {"world_cache.cscachesampledi", false},
     {"world_cache.cscachesamplegi", true}, {"world_cache.cscachesamplegi", false},
+#endif // NL_WITH_GI（world_cache 域）
     // S12 M12.0：filter_temporal.slang 单 compute 入口（Q12-A GI 分量独立时域累积）
     // × 双目标 = 2。
+#if NL_WITH_GI
     {"filter_temporal.csfiltertemporal", true}, {"filter_temporal.csfiltertemporal", false},
     // S12 M12.1：filter_spatial.slang 单 compute 入口（Q12-C A）× 双目标 = 2。
     {"filter_spatial.csfilterspatial", true}, {"filter_spatial.csfilterspatial", false},
     // GIV2b（M-GIV2 判定 1=A）：filter_spatial.slang 第二入口——history 并轨 +
     // lumDelta 自适应 × 双目标 = 2（2026-11-28 落码即登记，M15.0 漏登教训前置）。
     {"filter_spatial.csfiltersynchistory", true}, {"filter_spatial.csfiltersynchistory", false},
+#endif // NL_WITH_GI（filter 三层）
     // GIV2b 挂账清偿：city_velocity.slang 单 compute 入口——城市链 velocity
     //（compute 深度反投）× 双目标 = 2（落码即登记，M15.0 漏登教训前置）。
     {"city_velocity.cscityvelocity", true}, {"city_velocity.cscityvelocity", false},
@@ -233,15 +239,19 @@ static const Artifact kArtifacts[] = {
     {"ssr.csssr", true}, {"ssr.csssr", false},
     {"ssr.csssrcompose", true}, {"ssr.csssrcompose", false},
     // M14B1（S14-B）：restir.slang 双 compute 入口（Q-B1~B3 ReSTIR GI）× 双目标 = 4。
+#if NL_WITH_GI
     {"restir.cstemporal", true}, {"restir.cstemporal", false},
     {"restir.csspatial", true}, {"restir.csspatial", false},
+#endif // NL_WITH_GI（restir 域）
     // M14C1（S14-C）：probe.slang 自适应 Mark/Spawn 双 compute 入口（纯反投影
     // 无 RayQuery → 不入 _SM66 白名单，默认 profile）× 双目标 = 4。
+#if NL_WITH_GI
     {"probe.csadaptivemark", true}, {"probe.csadaptivemark", false},
     {"probe.csadaptivespawn", true}, {"probe.csadaptivespawn", false},
     // M14C3（S14-C）：probe.slang csAdaptiveSkyFixup 单 compute 入口（spawn 探针级
     // 天空质量门）× 双目标 = 2（merge 补登——M14C3 漏登，M8.1 教训第四犯）。
     {"probe.csadaptiveskyfixup", true}, {"probe.csadaptiveskyfixup", false},
+#endif // NL_WITH_GI（probe adaptive 域）
     // M-SP0：sprite2d.slang 单对入口（vsMain/psMain）× 双目标 = 4。缺省无
     // sprite 帧数据（pass 不 draw），但产物照常编译并纳入 selftest（M8.1 口径）。
     {"sprite2d.vs", true}, {"sprite2d.vs", false},

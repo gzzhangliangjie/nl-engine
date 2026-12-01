@@ -2705,6 +2705,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // ---- M-CITY-LIT：--gi 城市探针 GI。渲染前 ensure（ambient 置零闸需要
         // cityGiActive_ 提前就位）；渲染后 runCityGi 四连（compose 在 tonemap 前，
         // probe gather 同款契约）。t0Active = 离屏 HDR 目标就绪（velocity_ 同批建）。
+#if NL_WITH_GI
         if (params.cityGi && !cityGiFailed_ && t0Active && cityTlasReady_) {
             std::string giErr;
             const std::uint32_t giW = static_cast<std::uint32_t>(viewport.maxX - viewport.minX);
@@ -2714,6 +2715,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 cityGiFailed_ = true;   // 一次性报错，后续帧静默降级纯直光
             }
         }
+#endif // NL_WITH_GI
         // ---- M-NL1：最强点光源屏幕投影（单光源首版，草案 §M-NL1 拍板口径）。
         // 得分 = intensity × 亮度权重（Rec.709）；clip = mvp·p（列主序，
         // vsScene 的 mul(g_mvp, float4(world,1)) 同式）。视锥外/相机后 → 当帧
@@ -3124,11 +3126,13 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         // 不进，逐字节保形）。present 阶段由 backend 调 presentMirror 贴角落。
         // ---- M-CITY-LIT：城市探针 GI 四连（place→trace→gather→compose），
         // compose RMW hdrSceneColor_，presentTonemap 前完成。
+#if NL_WITH_GI
         if (shouldCityGi(params)) {  // M-FT2：集中裁决（原 params.cityGi && cityGiActive_）
             std::string giErr;
             if (!runCityGi(cmd, params, viewport, giErr))
                 nl::core::log::deviceError("city-gi", giErr);
         }
+#endif // NL_WITH_GI
 #if NL_WITH_DEMO
         if (params.mirrorEnable) {
             std::string mirrorErr;
@@ -3349,6 +3353,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         cmd->setTextureState(gtaoNormal_, allSub,
                                              nvrhi::ResourceStates::ShaderResource);
                     }
+#if NL_WITH_GI
                     // M10.0：probe-place 的 velocity prepass + cascade 布点
                     //（matResolve 之后——布点读的是本帧几何已经画完的状态；
                     // tonemap 之前——布点与本帧 HDR 输出同帧）。
@@ -3390,6 +3395,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         if (!drawCacheViz(cmd, viewport, params, cvErr))
                             nl::core::log::deviceError("cache-viz", cvErr);
                     }
+#endif // NL_WITH_GI（OFF：probe_ 不可能置位，块整体裁除——M-RF2 GI 刀）
                     // M-WAT0（water 轨）：SSR 反射全链——合成叠加写回
                     // hdrSceneColor_（UAV 全替换），presentTonemap 转回 SRV。
                     // 关（缺省）= 一行不执行 = 冻结基线 bytes。
@@ -3419,6 +3425,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                         if (!presentTonemap(cmd, framebuffer, viewport, tmErr))
                             nl::core::log::deviceError("t0", tmErr);
                     }
+#if NL_WITH_GI
                     // M10.0：探针点可视化（tonemap 之后画在 swapchain 上，
                     // 深度关——全探针可见，布点覆盖性证据优先于遮挡正确性）。
                     // M10.2：gather 态跳过（Q13-3 无点叠加）。
@@ -3426,6 +3433,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     if (probe_ && !params.cacheViz && !restirMode_ &&
                         !(params.probeGather && tlasReady_) && !params.probeAtlasDump)
                         drawProbeDots(cmd, framebuffer, viewport, params);
+#endif // NL_WITH_GI
                 } else {
                     // 全屏 viz：读同一块 buffer 的 SRV 视角，解包 → 簇色/三角色。
                     // 深度测试/写入关，整屏覆盖 (4) 的占位输出。

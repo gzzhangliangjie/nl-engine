@@ -1256,4 +1256,85 @@ void Scene::pollVsmHud(HudFrame* hud) const {
 // [0]=(center.xyz, intensity) [1]=(rightUnit.xyz, halfW) [2]=(upUnit.xyz, halfH)
 // [3]=(color.rgb, 0)）。axis 轴防御性归一化（shader 口径 = 单位轴 × 半宽）。
 // 返回是否有面光；无面光时 cb 全 0（shader 分支死码，恒绑定纪律）。
+
+// M-RF2 GI 刀：水体/resolve 常量与布局工具自 scene_gi.cpp 搬入（主链/参考链
+// 消费——scene_shadow/scene_demo 的 binding 布局与 reference 链 b7 恒写；
+// 不进 NL_WITH_GI 裁剪面）。纯机械搬移零行为变化。
+void Scene::addResolveLayoutItems(nvrhi::BindingLayoutDesc& desc) const {
+    desc.setVisibility(nvrhi::ShaderType::All)
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1))
+        .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(0))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(1))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(2))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3))
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(40));
+    for (std::uint32_t slot = 24; slot < 24 + kMaxVisMaterials; ++slot)
+        desc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(slot));  // t24..t31 基色
+    for (std::uint32_t slot = 32; slot < 32 + kMaxVisMaterials; ++slot)
+        desc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(slot));  // t32..t39 MR
+    desc.addItem(nvrhi::BindingLayoutItem::Sampler(0));
+}
+
+void Scene::addResolveSetItems(nvrhi::BindingSetDesc& desc) const {
+    desc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
+        .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lightConstants_))
+        .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, matResolveConstants_))
+        .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0, visBuffer_))
+        .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(1, vertexPool_))
+        .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(2, localIndices_))
+        .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(3, clusterMeta_))
+        .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_));
+    for (std::uint32_t i = 0; i < kMaxVisMaterials; ++i)
+        desc.addItem(nvrhi::BindingSetItem::Texture_SRV(24 + i, matBaseColor_[i]));
+    for (std::uint32_t i = 0; i < kMaxVisMaterials; ++i)
+        desc.addItem(nvrhi::BindingSetItem::Texture_SRV(32 + i, matMR_[i]));
+    desc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(40, materialTable_));
+}
+
+// M-WAT1：WaterConstants（288B）每帧全量覆写（volatile CB 铁律）。波形参数 =
+// kWaterWaves 静态表（确定性常量）；time = params.waterTime（viewer 固定步进
+// 累积，GameClock::kStep 锚）。ω = √(g·k) 深水色散。--water 关不建不写本 CB。
+// 调用点 = visbuf 帧序列 raster 之前（VS 位移消费必须先于首次绑定使用）。
+void Scene::writeWaterConstants(nvrhi::ICommandList* cmd, const FrameParams& params) {
+    // 恒写：DX12 下绑定了 volatile CB 不写 = 「before it was written」错误；
+    // --water 关时内容无消费方（无水簇），time 走 params.waterTime 缺省 0。
+    // M-WAT3：21 → 22 × float4（wcH 岸线软化/泡沫参数；wcE/wcF/wcG 承 M-WAT2）。
+    float wc[88];   // 22 × float4
+    for (int i = 0; i < 8; ++i) {
+        const auto& w = kWaterWaves[i];
+        const float k = 6.2831853f / w.lambda;
+        const float omega = 3.1321f * sqrtf(k);   // √9.81 ≈ 3.1321（√(g·k)）
+        wc[i * 8 + 0] = w.dir[0]; wc[i * 8 + 1] = w.dir[1];
+        wc[i * 8 + 2] = w.amp;    wc[i * 8 + 3] = k;
+        wc[i * 8 + 4] = omega;    wc[i * 8 + 5] = w.steep;
+        wc[i * 8 + 6] = 0.0f;     wc[i * 8 + 7] = 0.0f;
+    }
+    wc[64] = params.waterTime;
+    wc[65] = kWaterBaseColor[0]; wc[66] = kWaterBaseColor[1]; wc[67] = kWaterBaseColor[2];
+    wc[68] = kWaterAmbient; wc[69] = kWaterSpecPow;
+    wc[70] = kWaterSpecGain;
+    float maxAmp = 0.0f;
+    for (const auto& w : kWaterWaves) maxAmp += w.amp;
+    wc[71] = maxAmp;
+    // M-WAT2：wcE = (ior, refractStrength, foamThreshold, foamGain)
+    wc[72] = kWaterIor;             wc[73] = kWaterRefractStrength;
+    wc[74] = kWaterFoamThreshold;   wc[75] = kWaterFoamGain;
+    // wcF = (absorb.rgb, thickMeters)
+    wc[76] = kWaterAbsorb[0]; wc[77] = kWaterAbsorb[1]; wc[78] = kWaterAbsorb[2];
+    wc[79] = kWaterThickMeters;
+    // wcG = (noReflect, floorY, floorHalf, 0)——noReflect = --water-noreflect
+    // 验收旗标（反射项归零）；floorY/Half = composite 池底解析折射平面参数。
+    wc[80] = params.waterNoReflect ? 1.0f : 0.0f;
+    wc[81] = kWaterFloorY; wc[82] = kWaterFloorHalf;
+    wc[83] = params.waterNoRefract ? 1.0f : 0.0f;
+    // wcH = (fadeDist, shoreFoamDist, shoreFoamGain, noShore)——M-WAT3 岸线
+    // 软化/泡沫参数；noShore = --water-noshore 验收旗标（fade 归 1 = 关闭）。
+    wc[84] = kWaterFadeDist;
+    wc[85] = kWaterShoreFoamDist;
+    wc[86] = kWaterShoreFoamGain;
+    wc[87] = params.waterNoShore ? 1.0f : 0.0f;
+    cmd->writeBuffer(waterConstants_, wc, sizeof(wc));
+}
 } // namespace nl::renderer::detail

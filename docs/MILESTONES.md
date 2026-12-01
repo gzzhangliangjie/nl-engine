@@ -5120,3 +5120,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：默认 ON 双后端 BUILD OK + selftest 29/29 + s8.3 mirror 旗舰卡 2/2 bytes 零漂；OFF（-DNL_WITH_DEMO=OFF）BUILD+selftest 绿、产物 224/224 vs ON 236/236（Δ12 = 6 入口×双目标精确吻合）、scene_demo.cpp 零编译、OFF 下 --mode reference/--compare/--ktx2 显式报错保旧。范围勘误留痕：vs/psRtPresent 实读确认 = T0 主链呈现骨架（initRtPresent 居 scene_postfx.cpp），DE 刀不可裁——计划候选域的「reference 连带骨架」按保留骨架+裁 psRefPresent 落地。
 
 **踩坑**：①graph pass parent 参数是多 parent 初始化列表（{"pip.present"}），裸字符串重载解析失败 C2664——重构传参时括号不能丢；②build-m0.2.bat 必须 ASCII 注释（bat 编码闸 194 文件 1 violation 抓获，--fix 前 GBK 中文注释违规）；③直跑 ninja 缺 INCLUDE 环境 = math.h 假错误（build-failure-misattribution 同款第三犯）——全链必须走 bat；④CMake list 字面量中间不能插 if 块（768 行 parse error，if 移到 set() 闭合后）。
+
+
+## RF M-RF2 GI 刀 — NL_WITH_GI GI 尺链候选裁剪域（主线 master，2026-12-02）
+
+**动作**：用户拍板 C 折衷拆分——scene_gi.cpp 4449 行按域二分：候选名单块（probe/城市 GI 四连/ReSTir/世界缓存/filter 三层 ≈3100 行）纯搬移切出 **scene_probe.cpp**（tools/rf2_gi_split.py 三重锚断言行级手术，切点漂移两次 assert 拦截后修正）；resolve 工具三件（addResolveLayoutItems/addResolveSetItems/writeWaterConstants）搬 scene_shadow.cpp（主链/参考链消费，不进裁剪面）；SSR/GTAO/froxel 留 scene_gi.cpp（1297 行，游戏③能力保留，非候选名单不裁）。门控同 DE 口径：NL_WITH_GI（默认 ON）+ 八 shader 源整源跳过（probe/probe_trace/probe_gather/restir/world_cache/filter_temporal/filter_spatial/velocity——city_velocity 属 GIV 域不裁）+ SM66 四行条件化（probe_trace.cstrace + world_cache update/sampleDI/GI RayQuery 族）+ kArtifacts 五块 #if + 接缝 ifdef：scene.cpp（probe_ 编排块/runCityGi/ensureCityGi/drawProbeDots）、backends×2（init 三分支 OFF 显式报错 + poll 两行）。
+
+**提交版本**：tag `rf2-gi`（内容 commit 见台账回填）。
+
+**完成情况**：搬移独立验收——双后端 BUILD+selftest + 三卡（s10-place/s11-update/giv-m2b）bytes 零漂；门控后 ON 双后端+selftest 绿 + 三卡复跑全绿；OFF（-DNL_WITH_GI=OFF 经 NL_CMAKE_EXTRA 透传）BUILD+selftest 绿、产物 **188/188 vs ON 236/236（Δ48 = GI 域 24 入口×双目标精确吻合）**、OFF 下 probe/restir/adaptive 模式显式报错保旧。
+
+**踩坑**：锚断言在手术前全部通过才允许写盘（本轮两次切点漂移被 assert 拦截——行号读数以 sed 实测为准，不凭推算）。

@@ -145,6 +145,7 @@ public:
         // ComputePipeline destroy → nvoglv64）：置位必须先于 initProbe——
         // 非 adaptive 模式（probe/filter/restir）不再创建 Mark/Spawn 的
         // shader/layout/PSO/mask buffer/binding set，只按模式建用得上的资源。
+#if NL_WITH_GI
         else if (probeAdaptiveMode) {
             scene_.setProbeAdaptiveMode(true);
             sceneOk = scene_.initProbe(nvrhiDevice_, "spv", "main", "main", modelFile,
@@ -158,6 +159,12 @@ public:
         else if (probeMode)
             sceneOk = scene_.initProbe(nvrhiDevice_, "spv", "main", "main", modelFile,
                                        outError);
+#else
+        else if (probeAdaptiveMode || restirMode || probeMode) {
+            outError = "GI extras trimmed (NL_WITH_GI=0): probe/restir modes unavailable";
+            sceneOk = false;
+        }
+#endif
         // M9.0：shadow 走 initVisbuf(pulling) 资产链 + 共用 rtTarget_ 呈现，
         // 必须排在 visbufMode 之前（同一条链，但要多建 compute 直光管线）。
         else if (shadowMode)
@@ -543,8 +550,10 @@ private:
         scene_.pollClusterVisible(nvrhiDevice_);
         // M8.1：TLAS 探针 readback（--tlas-probe 才有数据；同样开列表前消费）。
         scene_.pollTlasProbe(nvrhiDevice_);
+#if NL_WITH_GI
         scene_.pollPlaceReadback(nvrhiDevice_);   // M14C1 诊断：place atlas 回读轮询
         scene_.pollCacheEvidence(nvrhiDevice_);   // M-GIV2a：缓存新链执行证据回读
+#endif // NL_WITH_GI
         info_.visibleClusters = scene_.visibleClusters();
         info_.visibleTriangles = scene_.visibleTriangles();   // M5.2
         info_.hizMipCount = scene_.hizMipCount();             // M6.0：hiz 模式非零

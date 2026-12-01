@@ -582,6 +582,10 @@ target_compile_definitions(nl_core PRIVATE NL_BUILD_GIT_SHA="${NL_BUILD_GIT_SHA}
 # 显式定义（$<BOOL> genex → NL_WITH_DEMO=1/0），文件级裁剪——整 TU 条件源 +
 # 注册表/接线点 ifdef，函数内部零 ifdef。
 option(NL_WITH_DEMO "compile in demo extras (mirror/PIP/reference/compare)" ON)
+# M-RF2（GI 刀，2026-12-02）：GI 尺链候选裁剪域（probe/restir/世界缓存/filter 三层/
+# velocity prepass——scene_probe.cpp，拍板 C 折衷拆分产物）。SSR/GTAO/froxel 留
+# scene_gi.cpp 不裁（游戏③能力保留）。
+option(NL_WITH_GI "compile in GI sizing chain (probe/restir/cache/filters)" ON)
 
 add_library(nl_renderer STATIC
     renderer/src/renderer.cpp
@@ -590,7 +594,8 @@ add_library(nl_renderer STATIC
     renderer/src/scene_particles.cpp  # M-RF0：粒子/DebugLines 子系统拆分（纯搬移）
     renderer/src/scene_raytrace.cpp   # M-RF0：BLAS/TLAS/drawRt RT 调试链拆分（纯搬移）
     renderer/src/scene_shadow.cpp     # M-RF0：shadow/VSM 双阴影链拆分（纯搬移）
-    renderer/src/scene_gi.cpp         # M-RF0：probe/cityGi/SSR/GTAO/froxel GI 域拆分（纯搬移）
+    renderer/src/scene_gi.cpp         # M-RF0：SSR/GTAO/froxel GI 域拆分（纯搬移）
+    renderer/src/scene_probe.cpp      # M-RF2 GI 刀：probe/cityGi/ReSTir/cache/filter 候选裁剪域（纯搬移）
     renderer/src/scene_meshlet.cpp    # M-RF0：cluster/DAG/Hi-Z/visbuf/上传族拆分（纯搬移）
     renderer/src/scene_postfx.cpp     # M-RF0：tonemap/bloom/godRays 呈现链拆分（纯搬移）
     renderer/src/hud.cpp
@@ -609,7 +614,13 @@ add_library(nl_renderer STATIC
 if(NL_WITH_DEMO)
     target_sources(nl_renderer PRIVATE renderer/src/scene_demo.cpp)
 endif()
-target_compile_definitions(nl_renderer PRIVATE NL_WITH_DEMO=$<BOOL:${NL_WITH_DEMO}>)
+# M-RF2（GI 刀）：GI 尺链 TU 条件源（NL_WITH_GI=0 时整 TU 不进编译）。
+if(NL_WITH_GI)
+    target_sources(nl_renderer PRIVATE renderer/src/scene_probe.cpp)
+endif()
+target_compile_definitions(nl_renderer PRIVATE
+    NL_WITH_DEMO=$<BOOL:${NL_WITH_DEMO}>
+    NL_WITH_GI=$<BOOL:${NL_WITH_GI}>)
 target_include_directories(nl_renderer
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/renderer/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/renderer/src
@@ -760,10 +771,6 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "rt.cs"
                     "direct.cs"
                     "direct.csvsm"
-                    "probe_trace.cstrace"
-                    "world_cache.cscacheupdate"
-                    # M-GIV2a：csCacheSampleDI/GI 内 RayQuery 追踪 TLAS → SM6.5+（同 update 口径）
-                    "world_cache.cscachesampledi" "world_cache.cscachesamplegi"
                     "ssr.csssr"
                     "ssr.csssrdepth"
                     "restir.cstemporal" "restir.csspatial")
@@ -771,6 +778,14 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
 # NL_WITH_DEMO 摘除，白名单必须同步摘——否则 selftest 找不到产物）。
 if(NL_WITH_DEMO)
     list(APPEND _SM66_ARTIFACTS "direct.csref" "direct.csrefgi" "direct.csrefpt")
+endif()
+# M-RF2（GI 刀）：GI 尺链 RayQuery 四 compute 的 SM6.6 白名单行条件化
+#（probe_trace / world_cache update+sampleDI/GI；NL_WITH_GI=0 时同步摘）。
+if(NL_WITH_GI)
+    list(APPEND _SM66_ARTIFACTS "probe_trace.cstrace"
+                                "world_cache.cscacheupdate"
+                                # M-GIV2a：csCacheSampleDI/GI 内 RayQuery 追踪 TLAS → SM6.5+（同 update 口径）
+                                "world_cache.cscachesampledi" "world_cache.cscachesamplegi")
 endif()
 # M6.0：hiz.slang 四入口（深度预通道 vs/ps + 金字塔 min 降采样两个 compute +
 # 层级可视化 vs/ps）。两个 compute 入口各出一份产物（hiz.cs / hiz.cstop）。
@@ -871,6 +886,11 @@ set(_ENTRIES_FROXEL "csFroxeFill|csfroxefill|compute"
 set(NL_SLANG_TABLE "")
 foreach(_SRC ${NL_SHADER_SRCS})
     get_filename_component(_SRC_NAME "${_SRC}" NAME_WE)   # 源文件名（无扩展名），如 "triangle"
+    # M-RF2（GI 刀）：NL_WITH_GI=0 时 GI 尺链八源整源跳过（入口产物/SM66 白名单/
+    # kSlangRows 表三处同源摘除，集合恒一致；city_velocity 属 GIV 域不跳）。
+    if(NOT NL_WITH_GI AND _SRC_NAME MATCHES "^(probe|probe_trace|probe_gather|restir|world_cache|filter_temporal|filter_spatial|velocity)$")
+        continue()
+    endif()
     if(_SRC_NAME STREQUAL "model")
         set(_ENTRIES "${_ENTRIES_MODEL}")
     elseif(_SRC_NAME STREQUAL "cull")
