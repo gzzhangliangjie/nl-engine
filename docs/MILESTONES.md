@@ -5059,3 +5059,13 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：七刀全绿 + 全量总闸（见收口实测）；`server.py --check` 退出 0；类零改动（scene.hpp 仅 FT 线既有增量，本轮不动）、`draw()` 编排内联块未提函数（范围冻结口径）。
 
 **踩坑**：①**锚型签名要 grep 实证**（ensureHotLedger/runVsmDepthPass 是 void 非 bool、pollCacheEvidence 已被前刀搬走——三次 StopIteration/重叠断言全因凭记忆写锚）；②**块尾用「向前找最后一个 `}`」而非「下个函数前删到空行」**（initProbe 头注释会被误切进上一文件）；③**`inline` 替换误伤函数内 local static**（downsampleMipRGBA8 的 kEncode 查表被改成 inline 报 C7524）；④**多 TU 断链是常态而非例外**：影子 trio 首次删除后脚本中断险些丢失（从 git HEAD 抢救回填）——**拆分类手术必须小步提交**，本轮七刀七提交全程可回退；⑤LSC 教训复用：每刀先 grep 符号消费面再定 include/共享归属。
+
+## RF M-RF1 — viewer/main.cpp 按职责拆文件（主线 master，2026-12-01，tag `rf1`）
+
+**动作**：REFACTOR-PLAN §M-RF1（类不拆纯机械搬移零行为变化）：viewer/main.cpp **8614 → 544 行**，六 TU 落位——viewer_options（旗标解析+Options）/ viewer_selftest / viewer_console（registerViewerConsole+cvar 胶水）/ viewer_editor_embed（EditorEmbed RPC 桥 struct+方法）/ viewer_mode_normal（runNormal）/ viewer_mode_scene（runScene+TOD+script cam）；共享声明收拢 viewer_internal.hpp（ns 自含：Options/kColors/kFixed*/ViewerRmlUiSink/VehicleCVars/EditorEmbed/SpriteDemoState + 全部跨 TU 函数声明）。工具链：tools/rf1_split.py（原子切分）+ tools/rf1_postfix.py（已知修正集：TU 自包 ns / NOMINMAX / 缺省参剥离 / WorldSample 归位）。
+
+**提交版本**：`fcd26628`；**annotated tag `rf1` @ `fcd26628`**（2026-12-01）。
+
+**完成情况**：双后端构建 + selftest 29/29；抽卡 s8.3/night-demo/ft-m1 全绿；全量总闸 1454 用例 21 散点 FAIL 全部串行复跑 13/13 OK 0 STILL-FAIL（并行负载超时/竞态，同 RF0 口径）；`server.py --check` 退出 0。零行为变化（bytes 口径）。
+
+**踩坑**：①**巨函数文件拆分必须原子脚本一次成型**——手刀/补丁链会让 main.cpp 进入补丁叠补丁的 Franken 态（本轮首次手术受挫整轮回滚重来的根因）；②hpp 自含 ns 时 **TU 不得再自包同 ns**（嵌套 = detail::nl 假名）；③跨 TU struct **只准一份定义**（hpp 持有，TU 用 include）；④hpp include 块**必须 Windows 宏前置 + 顺序 World→Component→System**（EntityID 先决）；⑤**mtime 秒级相同 → ninja 跳过重编喂旧错误**（快迭代期删 obj 强制重编才能看到真实错误面）；⑥大 struct 含 lambda 方法体时 `};` 首次匹配会截断（SpriteDemoState 三轮反复的根因）——**搬移用 brace-count 匹配**。
