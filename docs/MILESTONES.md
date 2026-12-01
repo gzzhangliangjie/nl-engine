@@ -5137,7 +5137,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：M-RF2 末刀（零 C++ 接缝刀）：rt.cs（csRt --mode rt 调试射线）+ tlas_probe.cs（M8.1 TLAS 探针）两入口随 NL_WITH_RT_DEBUG（默认 ON）摘除——CMake foreach 条件跳过（tlas_probe 整源跳；rt 源不跳因 vs/psRtPresent = T0 主链呈现骨架）+ _ENTRIES_RT 基座摘 csRt 行 + _SM66 两行条件化 + kArtifacts 两项 #if。OFF 下 --mode rt / --tlas-probe 走既有 blob 读取失败路径 = 显式报错，函数内部零 ifdef（scene_raytrace.cpp/scene.hpp 零改动）。
 
-**提交版本**：tag `rf2-rt`（内容 commit 见台账回填）。**M-RF2 整轨 ✅**（DE/GI/RT 三刀齐，tag `rf2-de`/`rf2-gi`/`rf2-rt`）。
+**提交版本**：`cf0b1d3a`（tag `rf2-rt`）。**M-RF2 整轨 ✅**（DE/GI/RT 三刀齐，tag `rf2-de`/`rf2-gi`/`rf2-rt`）。
 
 **完成情况**：ON DX12+selftest 绿；OFF（-DNL_WITH_RT_DEBUG=OFF）BUILD+selftest 绿、产物 **232/232 vs ON 236/236（Δ4 = rt.cs+tlas_probe.cs ×双目标精确吻合）**、ON 恢复 236/236、VULKAN ON 绿、s8-tlas 卡 bytes 零漂。
 
