@@ -5154,6 +5154,8 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **踩坑**：①slangh 双重 include 无守卫 = E30201 already has a body（slangh 链 include + 宿主直 include 撞车）——colorspace.slangh 加 #ifndef 守卫；②**无 include 的自足 shader**（rt.slang）插入循环静默不插 = undefined identifier——include 插入必须按文件校验落位；③check-colorspace EXACT 定义排除对「多行签名（定义行无 {）」失效（定义体被 CS1 误打）——pending 状态机修复 + selftest 口径保持；④exe 过期门禁对 shader 源粗粒度误报第三犯（exe 不依赖 shader 内容）——touch 解锁 + **闸修当场清偿**：EXE_SOURCE_DIRS 摘 renderer/shaders（模块顶部注释记三犯史），端到端自证 = model.slang 未来 mtime 不触发 + pbr-direct 10/10。
 
+**cs 线全量总闸补跑（2026-12-02，覆盖 cs1/cs2/cs2b/cs2c 四 tag 叠加态）**：1458 用例 1449/1458——9 散点串行复跑定性：m-sc×3 竞态、ft bloom×2 负载超时、ft-m1/ssr-on VK 并行快退（串行绿）——6 处负载/竞态族全绿；**cov-m0/gate 串行稳定挂 = 真问题抓获并当场修复**：RF2 三刀把 _SM66_ARTIFACTS 拆多段（静态 set + if/list(APPEND)），check-shader-coverage/uniformity 双工具 `_extract_set_items` 只读第一个 set() → RayQuery 四入口（probe_trace/world_cache×3）sm66 丢失 → slangc 降 profile 编译失败 → coverage manifest 缺失。修复 = 聚合 set+list(APPEND) 全段（`list\(APPEND\s+` 正则），cov-gate 重跑 PASS（manifests 232）。**教训：①CMake 表拆段重构必须同步审计解析类工具（uniformity/coverage 同源族）；②三 tag（rf2-de/gi/rt）收口时未跑全量总闸（以 OFF 编译型验证替代），本 failing 漏到 cs 线补跑才暴露——「OFF 编译型验证」不能替代总闸对解析类工具的覆盖。**
+
 
 ## RF M-CS2 — 类型化迁移机制层 + direct 链样例（主线 master，2026-12-02）
 

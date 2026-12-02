@@ -48,10 +48,19 @@ def find_dxc_dir():
 
 
 def _extract_set_items(text: str, var: str) -> list:
-    m = re.search(r'set\(' + re.escape(var) + r'\b(.*?)\)', text, re.DOTALL)
-    if not m:
+    """聚合 set(var ...) 静态定义 + 全部 list(APPEND var ...) 追加段。
+
+    M-RF2 起 _SM66_ARTIFACTS 拆为多段（静态 set + if(NL_WITH_DEMO/GI/RT_DEBUG)
+    各自 list(APPEND)）——旧「只读第一个 set()」逻辑漏掉 APPEND 段，RayQuery 四
+    入口 sm66 丢失 → slangc 降 profile 编译失败（cs 线全量总闸补跑抓获；
+    check-shader-uniformity.py 同源同修）。"""
+    items: list = []
+    pat = re.compile(r'(?:set\(|list\(APPEND\s+)' + re.escape(var) + r'\b([^)]*)\)', re.DOTALL)
+    for m in pat.finditer(text):
+        items += re.findall(r'"([^"]+)"', m.group(1))
+    if not items:
         raise SystemExit(f"[cov-m0] CMakeLists.txt 里找不到 {var}")
-    return re.findall(r'"([^"]+)"', m.group(1))
+    return items
 
 
 def parse_artifacts(cmake_text: str) -> list:

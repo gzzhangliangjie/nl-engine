@@ -47,11 +47,18 @@ def find_dxc_dir():
 
 
 def _extract_set_items(text: str, var: str) -> list:
-    """提取 set(_VAR "a|b" "c|d" ...)（可跨行）里的全部引号项。"""
-    m = re.search(r'set\(' + re.escape(var) + r'\b(.*?)\)', text, re.DOTALL)
-    if not m:
+    """提取 set(_VAR "a|b" "c|d" ...)（可跨行）里的全部引号项。
+
+    M-RF2 起表可拆多段（静态 set + if/list(APPEND) 追加）——聚合全部段，
+    只读第一个 set() 会漏 APPEND 段（cs 线全量总闸补跑抓获，coverage 工具
+    同源同修）。"""
+    items: list = []
+    pat = re.compile(r'(?:set\(|list\(APPEND\s+)' + re.escape(var) + r'\b([^)]*)\)', re.DOTALL)
+    for m in pat.finditer(text):
+        items += re.findall(r'"([^"]+)"', m.group(1))
+    if not items:
         raise SystemExit(f"[perf-m0] CMakeLists.txt 里找不到 {var}")
-    return re.findall(r'"([^"]+)"', m.group(1))
+    return items
 
 
 def parse_artifacts(cmake_text: str) -> list:
