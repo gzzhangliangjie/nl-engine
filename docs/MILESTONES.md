@@ -5148,7 +5148,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：COLORSPACE-PLAN §5（2026-12-02 拍板 Q1~Q6 按建议全取，Q3 改口 CS2 独立小轮排 CS1 后）。①K1 标定卡先行：`--shading albedo`（mode 11，常量 50% 灰单次精确往返，判据 128±1 / 漏解≈187 / 多解≈58）双链落地（model.slang psMain + material.slang matResolveShade）+ expectPixel 双侧（regression.py / showcase server.py，CS0 欠账补齐）+ `example/cs-calib` 卡（exe 字段 + expectPixel 内嵌）双后端基线。②单源收口：colorspace.slangh 五函数（csSrgbToLinear/csLinearToSrgb/csGamma22Decode/csGamma22Encode/csLegacyBrighten22）+ 31 处存量收拢（4 份 srgbToLinear 定义删、8 解码调用、11 编码、5 解码、3 legacy；2 处 cs-exempt：probe_viz pow(max) 无上界、probe_atlas_dump Reinhard 特式）——tools/rf2_cs1_fold.py 锚断言手术。③闸转强制：check-colorspace.py 扩容（cs 名进 EXACT/CS3 RE + 多行签名 pending 状态机修复 + cs-exempt 行豁免）+ regression preflight --strict 接入 + pre-commit 接入（NL_CS_ALLOW=1 逃生口）。④固化：SHADER-CONVENTIONS §2.24 + UE-DIFFS D-CS1（t0 不走硬件解码 = 有意简化）。
 
-**提交版本**：tag `cs1`（内容 commit 见台账回填；K1 先行段 fb1d64ff）。
+**提交版本**：`faac1029`（tag `cs1`；K1 先行段 fb1d64ff）。
 
 **完成情况**：lint --strict 存量 **30 → 0**；K1 双闸 2/2（expectPixel + bytes，双后端像素精确 128）；主链零漂四卡 pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 2/2 全 bytes；sceneColorLoad/Store 入口对收口时落地（§3.4 读写点——留 M-CS3 前置，本轮 K1/收拢不含）。
 
