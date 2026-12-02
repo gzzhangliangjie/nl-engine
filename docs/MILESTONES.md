@@ -5182,7 +5182,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：CS2 末批（域锚点折衷形态——每函数类型化主域声明 + 表达式 .v 化，深层全量表达式覆盖挂账如实登记）：①shadePbr（官方对齐域）：baseColor → LinRGB + 8 使用点 .v 化（metalFresnel/lDiffuse/ambient/f0/cDiff/fDiff/finalRefr）；②shadeScenePBR：albedo → makeLin 工厂构造 + F0/cDiff .v 化；③shadeToonScene：albedo → makeLin + lit 两处 .v 化。④colorspace.slangh：LinRGB/SrgbRGB 加 makeLin/makeSrgb 静态工厂（**Slang struct 不支持自定义 ctor 也不支持 explicit 语法**——两轮编译错实锤后工厂形态定型）。
 
-**提交版本**：tag `cs2c`（内容 commit 见台账回填）。**CS2 整轨 ✅**（批一机制 `cs2` + 批二 BRDF 主域 `cs2b` + 批三域锚点 `cs2c`；「域锚点层全覆盖、深层表达式全量 .v 化」残余 = 后续代码自然生长时按约定迁移，不再专项）。
+**提交版本**：`d946d317`（tag `cs2c`）。**CS2 整轨 ✅**（批一机制 `cs2` + 批二 BRDF 主域 `cs2b` + 批三域锚点 `cs2c`；「域锚点层全覆盖、深层表达式全量 .v 化」残余 = 后续代码自然生长时按约定迁移，不再专项）。
 
 **完成情况**：七卡 bytes 全零漂——pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 4/4 + ptr-m0 2/2 + ecs-parallel 8/8（psScene 链 shadeScenePBR/shadeToonScene 消费卡）+ cs-calib 4/4（K1/K2 双闸）；cs2-negative 负向闸 3/3×2 树。**CS3 前置闸（M-CS1+M-CS2）全解锁**——CS3 开工仅余 Q4 重拍面拍板。
 
