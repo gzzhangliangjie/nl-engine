@@ -269,7 +269,7 @@ void csReference(uint3 tid : SV_DispatchThreadID)
                 shadow = traceShadowRay(shadePos, n3, L);
             }
             frameSum += shadePbrLinear(rg.mat, gbuf.normal, gbuf.worldPos, gbuf.uv,
-                                       gbuf.ddxUv, gbuf.ddyUv, shadow);
+                                       gbuf.ddxUv, gbuf.ddyUv, shadow).v;
         }
     } else {
         frameSum = clearLinearRef * spp;
@@ -343,7 +343,7 @@ void csReferenceGI(uint3 tid : SV_DispatchThreadID)
                 shadow = traceShadowRay(shadePos, n3, L);
             }
             frameSum += shadePbrLinear(rg.mat, gbuf.normal, gbuf.worldPos, gbuf.uv,
-                                       gbuf.ddxUv, gbuf.ddyUv, shadow);
+                                       gbuf.ddxUv, gbuf.ddyUv, shadow).v;
 
             // ---- GI 部分：余弦加权半球 1 弹射（pdf=cos/π 消积分因子，期望
             // = albedo_pix × E[L(d)]；探针 trace 无 NdotL 降级口径在 hit 项内）。
@@ -460,7 +460,7 @@ void csPathTrace(uint3 tid : SV_DispatchThreadID)
             // M10.3 参考尺构成口径——对拍时两侧同构）。
             float3 radiance = throughput * shadePbrLinear(rg.mat, gbuf.normal, gbuf.worldPos,
                                                           gbuf.uv, gbuf.ddxUv, gbuf.ddyUv,
-                                                          shadow);
+                                                          shadow).v;
 
             // ---- 弹射段：余弦采样 + NEE + RR（bounce 1..kPtMaxBounce-1）----
             float3 sp = shadePos;

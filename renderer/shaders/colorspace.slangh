@@ -42,4 +42,36 @@ float3 csLegacyBrighten22(float3 c)
 {
     return c * 2.2f;
 }
+
+// ============================================================================
+// M-CS2 类型层（机制 3，plan §4；探针 build/cs-probe 已验证三反例编译失败）：
+// 色彩域进类型——跨域运算/忘转/多转/退回裸 float3 全部编译错误，转换必须显式
+// 调 toLinear / toSrgb。只拦跨域混算，不限制同域运算（与 bevy 运算符宏一致）。
+// CB 字段保持 float3/float4，边界处显式构造（.v 取值 / LinRGB(r,g,b) 包装）。
+#ifndef NL_COLORSPACE_SLANGH
+#error colorspace.slangh must be included with its guard (include it directly)
+#endif
+
+struct LinRGB  { float3 v; };   // 线性域 RGB（光照/积分运算域）
+struct SrgbRGB { float3 v; };   // sRGB 编码域 RGB（贴图 texel / 出口像素域）
+
+// 显式转换（唯一跨域通道；内部走上方单源曲线）
+LinRGB toLinear(SrgbRGB c) { LinRGB r; r.v = csSrgbToLinear(c.v); return r; }
+SrgbRGB toSrgb(LinRGB c)   { SrgbRGB r; r.v = csLinearToSrgb(c.v); return r; }
+
+// 同域运算符（LinRGB 为主运算域）
+LinRGB operator+(LinRGB a, LinRGB b) { LinRGB r; r.v = a.v + b.v; return r; }
+LinRGB operator-(LinRGB a, LinRGB b) { LinRGB r; r.v = a.v - b.v; return r; }
+LinRGB operator*(LinRGB a, LinRGB b) { LinRGB r; r.v = a.v * b.v; return r; }
+LinRGB operator*(LinRGB a, float s)  { LinRGB r; r.v = a.v * s; return r; }
+LinRGB operator*(float s, LinRGB a)  { LinRGB r; r.v = s * a.v; return r; }
+LinRGB operator/(LinRGB a, float s)  { LinRGB r; r.v = a.v / s; return r; }
+
+// 薄封装（plan §5 M-CS2：saturate/lerp/max/min/abs 保持域类型）
+LinRGB saturate(LinRGB c) { LinRGB r; r.v = saturate(c.v); return r; }
+LinRGB lerp(LinRGB a, LinRGB b, float t) { LinRGB r; r.v = lerp(a.v, b.v, t); return r; }
+LinRGB max(LinRGB a, LinRGB b) { LinRGB r; r.v = max(a.v, b.v); return r; }
+LinRGB min(LinRGB a, LinRGB b) { LinRGB r; r.v = min(a.v, b.v); return r; }
+LinRGB abs(LinRGB c) { LinRGB r; r.v = abs(c.v); return r; }
+
 #endif // NL_COLORSPACE_SLANGH

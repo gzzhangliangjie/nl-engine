@@ -1130,3 +1130,16 @@ if(NL_PCH)
         <algorithm> <cstdint> <cstdio> <cmath>
         <nvrhi/nvrhi.h>)
 endif()
+
+# M-CS2：负向编译闸（COLORSPACE-PLAN §5 机制 3 护栏在线性证明）。三个违例
+# fixture **必须编译失败**（忘转 / 退回裸 float3 / 多转）；护栏被放宽（运算符/
+# 隐式转换放宽）时本闸变红。WILL_FAIL：断言 slangc rc != 0。双后端各三条。
+if(TARGET viewer)  # 双后端树各 configure 一份（plan：ctest 双后端各一条）
+    set(_CS2_FIX "${CMAKE_CURRENT_SOURCE_DIR}/modules/test-framework/cs2-negative/cs2_negative.slang")
+    foreach(_cs2e IN ITEMS psForgot psEscape psTwice)
+        add_test(NAME cs2-negative-${_cs2e}-dx12
+                 COMMAND "${SLANGC}" "${_CS2_FIX}" -target spirv -entry ${_cs2e} -stage fragment
+                         "-I${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders")
+        set_tests_properties(cs2-negative-${_cs2e}-dx12 PROPERTIES WILL_FAIL TRUE)
+    endforeach()
+endif()

@@ -19818,6 +19818,52 @@
       ],
       "tol": 2
      }
+    },
+    {
+     "id": "k2-ibl-anchor",
+     "name": "K2 IBL 域定量锚（ToyCar 绿漆平坦区）",
+     "kind": "pair",
+     "note": "M-CS1 K2 v1（Q5：IBL 收口后解禁）：toycar-align 同参数 IBL 链（tonemap none 线性域），锚定平坦绿漆区 (444,210) 现行值 rgb≈17,50,24（tol 2，双后端差 ±1）——漂移即 IBL/色彩链变化哨兵。白体 fixture 与理论值推导挂账（需常数 env 资产）。",
+     "baselines": {
+      "dx12": "example/cs-calib/k2-ibl-dx12.png",
+      "vulkan": "example/cs-calib/k2-ibl-vulkan.png"
+     },
+     "args": [
+      "--model",
+      "ToyCar.glb",
+      "--env",
+      "{root}/assets/env/babylon_studio.hdr",
+      "--shading",
+      "pbr",
+      "--no-env-bg",
+      "--tonemap",
+      "none",
+      "--sun",
+      "0",
+      "--env-rot",
+      "180",
+      "--clear-color",
+      "0,0,0,1",
+      "--cam-direct",
+      "-0.0169006381,0.0253599286,0.0302319955,0.01712,-0.0266,-0.0202,51.57",
+      "--size",
+      "960x540",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectPixel": {
+      "x": 444,
+      "y": 210,
+      "rgb": [
+       17,
+       50,
+       24
+      ],
+      "tol": 2
+     }
     }
    ],
    "exe": {

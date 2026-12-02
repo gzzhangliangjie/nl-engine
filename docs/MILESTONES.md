@@ -5153,3 +5153,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：lint --strict 存量 **30 → 0**；K1 双闸 2/2（expectPixel + bytes，双后端像素精确 128）；主链零漂四卡 pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 2/2 全 bytes；sceneColorLoad/Store 入口对收口时落地（§3.4 读写点——留 M-CS3 前置，本轮 K1/收拢不含）。
 
 **踩坑**：①slangh 双重 include 无守卫 = E30201 already has a body（slangh 链 include + 宿主直 include 撞车）——colorspace.slangh 加 #ifndef 守卫；②**无 include 的自足 shader**（rt.slang）插入循环静默不插 = undefined identifier——include 插入必须按文件校验落位；③check-colorspace EXACT 定义排除对「多行签名（定义行无 {）」失效（定义体被 CS1 误打）——pending 状态机修复 + selftest 口径保持；④exe 过期门禁对 shader 源粗粒度误报第三犯（exe 不依赖 shader 内容）——touch 解锁 + **闸修当场清偿**：EXE_SOURCE_DIRS 摘 renderer/shaders（模块顶部注释记三犯史），端到端自证 = model.slang 未来 mtime 不触发 + pbr-direct 10/10。
+
+
+## RF M-CS2 — 类型化迁移机制层 + direct 链样例（主线 master，2026-12-02）
+
+**动作**：COLORSPACE-PLAN §5 M-CS2（Q3 改口：独立小轮）。①机制层：colorspace.slangh 追加类型库——LinRGB/SrgbRGB struct + 显式转换 toLinear/toSrgb（单源曲线）+ 同域运算符（+−*÷ 标量）+ saturate/lerp/max/min/abs 薄封装；CB 边界保持 float3 显式构造（plan 口径）。②样例迁移：direct_ref.slangh::shadePbrLinear 全类型化（baseColor/F0/cDiff/F/radiance/diffuse/specular/ambient → LinRGB；返回 LinRGB）+ direct.slang 三调用点 .v（csReference/csReferenceGI/csPathTrace）。③负向编译闸：modules/test-framework/cs2-negative/cs2_negative.slang 三违例入口（忘转/退回裸 float3/多转）+ CMake add_test WILL_FAIL ×3（-I 注入 renderer/shaders，SLANGC 单源；DX12/VULKAN 树各 configure 各 3 条）。
+
+**提交版本**：tag `cs2`（内容 commit 见台账回填）。
+
+**完成情况**：ptr-m0 **2/2 bytes 零漂**（类型化迁移「预期零」正向实证——参考链三入口像素不变）；cs2-negative 负向闸 DX12 3/3 + VULKAN 3/3（WILL_FAIL 生效 = 三反例全编译失败，护栏在线）；pbr-direct 10/10 bytes。**批二挂账**：model/scene 链 ≈33 处颜色声明类型化（plan §5 粗估）——逐文件 bytes 验证后收口。
+
+**踩坑**：①bytes 字面量手术路径转义地狱重演（   吃路径 + cam-direct 抄丢分量）——run.bat 重写回 Read/Write 工具正道 + 字节级仅做 CRLF 归一；②cases.json 版本卡双字段：tag（台账名）≠ id（--only/exe_for 内部键）——新卡两个字段都要写；③WILL_FAIL 语义 = 测试失败记 PASS（护栏失效反而变红）——负向闸读数别按正向直觉。
