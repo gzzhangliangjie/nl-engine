@@ -5152,4 +5152,4 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **完成情况**：lint --strict 存量 **30 → 0**；K1 双闸 2/2（expectPixel + bytes，双后端像素精确 128）；主链零漂四卡 pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 2/2 全 bytes；sceneColorLoad/Store 入口对收口时落地（§3.4 读写点——留 M-CS3 前置，本轮 K1/收拢不含）。
 
-**踩坑**：①slangh 双重 include 无守卫 = E30201 already has a body（slangh 链 include + 宿主直 include 撞车）——colorspace.slangh 加 #ifndef 守卫；②**无 include 的自足 shader**（rt.slang）插入循环静默不插 = undefined identifier——include 插入必须按文件校验落位；③check-colorspace EXACT 定义排除对「多行签名（定义行无 {）」失效（定义体被 CS1 误打）——pending 状态机修复 + selftest 口径保持；④exe 过期门禁对 shader 源粗粒度误报第三犯（exe 不依赖 shader 内容）——touch 解锁 + **闸修挂账：.slang/.slangh 源不计入 exe 过期比较**。
+**踩坑**：①slangh 双重 include 无守卫 = E30201 already has a body（slangh 链 include + 宿主直 include 撞车）——colorspace.slangh 加 #ifndef 守卫；②**无 include 的自足 shader**（rt.slang）插入循环静默不插 = undefined identifier——include 插入必须按文件校验落位；③check-colorspace EXACT 定义排除对「多行签名（定义行无 {）」失效（定义体被 CS1 误打）——pending 状态机修复 + selftest 口径保持；④exe 过期门禁对 shader 源粗粒度误报第三犯（exe 不依赖 shader 内容）——touch 解锁 + **闸修当场清偿**：EXE_SOURCE_DIRS 摘 renderer/shaders（模块顶部注释记三犯史），端到端自证 = model.slang 未来 mtime 不触发 + pbr-direct 10/10。

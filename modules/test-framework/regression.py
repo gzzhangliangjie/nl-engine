@@ -116,8 +116,12 @@ SKY_TOL_MAX_PIXELS = 16
 # 工具不链），全局比对会造成「无关源文件 touch → 工具 exe 永不新鲜」死锁。
 SOURCE_EXTS = {".cpp", ".hpp", ".h", ".slang", ".py"}
 EXE_SOURCE_DIRS = {
+    # M-CS1 挂账清偿（2026-12-02，第三犯根治）：viewer.exe **不依赖 shader 源内容**
+    # （EFF1.5 洞①结论：nl_shaders 仅顺序依赖，字节码非链接依赖）——renderer/shaders
+    # 不计入 exe 过期比较（此前 .slang 改动必触发误报，touch 解锁三次：EFF1 验收 /
+    # M-CS1 K1 / cs1z3）。shader 过期由 per-case blob 读失败与 nl_shaders 自身兜底。
     "viewer.exe": ("core/src", "core/include", "renderer/src", "renderer/include",
-                   "renderer/shaders", "viewer"),
+                   "viewer"),
     "nanite-tools.exe": ("core/src", "core/include", "modules/nanite-tools"),
     "material-graph-tools.exe": ("core/src", "core/include", "material-graph-tools"),
 }
