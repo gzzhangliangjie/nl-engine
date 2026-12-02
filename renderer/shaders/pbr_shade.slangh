@@ -359,7 +359,8 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     // g_envP.z=0 的非模型路径保形不缩放）。MR 贴图无 transform，仍用裸 uv。
     const float2 bcUv = (g_envP.z > 0.0f) ? uv * g_envP.z : uv;
     float4 baseTex = g_baseColor.Sample(g_sampler, bcUv);
-    float3 baseColor = g_baseColorF.rgb *
+    LinRGB baseColor;
+    baseColor.v = g_baseColorF.rgb *
         (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));  // z>=0.5 = 误用 UNORM 直读的对照路径
     float4 mrTex = g_metallicRoughness.Sample(g_sampler, uv);
     float perceptualRoughness = clamp(mrTex.g * g_mrF.y, 0.045f, 1.0f);
@@ -381,7 +382,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
 
     // F_Schlick(f0, f90=1, VdotH)（官方 fresnel() 同式）
     const float f5 = schlickPow5(VdotH);
-    const float3 metalFresnel     = baseColor + (1.0f - baseColor) * f5;
+    const float3 metalFresnel     = baseColor.v + (1.0f - baseColor.v) * f5;
     const float3 dielectricFresnel = float3(0.04f, 0.04f, 0.04f) + 0.96f * f5;
 
     // 直射光整段按官方口径 NdotL 闸（pbr.frag if (NdotL > 0.)）：背光面零贡献。
@@ -397,7 +398,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
         const float3 lSpecular = float3(D * V, D * V, D * V);
 
         // BRDF_lambertian：c_diff/π；dielectric = mix(diffuse, spec, F)
-        const float3 lDiffuse = baseColor * (1.0f / kPi);
+        const float3 lDiffuse = baseColor.v * (1.0f / kPi);
         const float3 lDielectric = lerp(lDiffuse, lSpecular, dielectricFresnel);
         const float3 lMetal = metalFresnel * lSpecular;
 
@@ -454,7 +455,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     const float hemi     = saturate(0.5f + 0.5f * n.y);
     const float ambientScale = (g_options.z > 0.5f) ? 0.0f
                              : (sceneAmb * (0.35f + 0.65f * hemi) + 0.03f);
-    float3 ambient  = ambientScale * baseColor;
+    float3 ambient  = ambientScale * baseColor.v;
 
     // M-IBL0：IBL 环境光项（g_envP.x 闸；off = 分支不进，既有输出保形）。
     // 2026-11-27 照抄官方 pbr.frag IBL 合成段：
@@ -501,8 +502,8 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 const float tEho = saturate(1.0f + 1.1f * dot(reflG, ccN));
                 eho = tEho * tEho;
             }
-            const float3 f0 = float3(0.04f, 0.04f, 0.04f) * (1.0f - metallic) + baseColor * metallic;
-            const float3 cDiff = baseColor * (1.0f - metallic);
+            const float3 f0 = float3(0.04f, 0.04f, 0.04f) * (1.0f - metallic) + baseColor.v * metallic;
+            const float3 cDiff = baseColor.v * (1.0f - metallic);
             float3 fSpec = float3(0.0f, 0.0f, 0.0f);
             float3 fDiff = float3(0.0f, 0.0f, 0.0f);
             float3 specRefEff = float3(0.0f, 0.0f, 0.0f); // Babylon 链 colorSpecularEnvironmentReflectance（折射用）
@@ -565,7 +566,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 //   surfaceAlbedo = baseColor×(1−dielectricF0·F0col)×(1−metallic)
                 //   ——(1−metallic) 此前漏乘 → 金属车身多加 diffuse（官方
                 //   metal=1 区域 diffuse=0，颜色全靠绿 F0 金属反射））
-                fDiff = irr * baseColor * (1.0f - metallic) * ccConservation;
+                fDiff = irr * baseColor.v * (1.0f - metallic) * ccConservation;
             } else {
                 const float2 ab = g_iblLut.SampleLevel(g_sampler,
                                     lutUv1024(float2(NdotV, perceptualRoughness)), 0.0f).rg;
@@ -620,7 +621,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                     g_transmissionBg.SampleLevel(g_sampler, sUVT, 0.0f).rgb);
                 const float specRefScalar = max(specRefEff.r,
                                                 max(specRefEff.g, specRefEff.b));
-                finalRefr = envRefr * baseColor * (1.0f - specRefScalar) * tf;
+                finalRefr = envRefr * baseColor.v * (1.0f - specRefScalar) * tf;
                 fDiff *= (1.0f - tf);
             }
 

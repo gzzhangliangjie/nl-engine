@@ -52,8 +52,12 @@ float3 csLegacyBrighten22(float3 c)
 #error colorspace.slangh must be included with its guard (include it directly)
 #endif
 
-struct LinRGB  { float3 v; };   // 线性域 RGB（光照/积分运算域）
-struct SrgbRGB { float3 v; };   // sRGB 编码域 RGB（贴图 texel / 出口像素域）
+struct LinRGB  { float3 v; };   // Slang struct 无自定义 ctor——构造走 makeLin 工厂
+struct SrgbRGB { float3 v; };
+
+// M-CS2 工厂（域锚点构造入口；Slang 不支持 struct ctor / explicit 语法）
+LinRGB makeLin(float3 f)  { LinRGB r; r.v = f; return r; }
+SrgbRGB makeSrgb(float3 f) { SrgbRGB r; r.v = f; return r; }
 
 // 显式转换（唯一跨域通道；内部走上方单源曲线）
 LinRGB toLinear(SrgbRGB c) { LinRGB r; r.v = csSrgbToLinear(c.v); return r; }

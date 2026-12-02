@@ -121,7 +121,7 @@ Carrot 四条都不做，它就是本项目病灶的同款，色彩管理上没�
 |---|---|---|---|
 | **M-CS0** 护栏工具层 | lint 报告模式 + `expectPixel` + 案发登记 | 无 | 零（不碰 shader / C++） |
 | **M-CS1** 标定 + 单源收口 | 标定卡落基线值 → 30 处收进单源头文件 → 闸转强制 | M-CS0 + M-IBL 补收口 | 零（纯搬移） |
-| **M-CS2** 类型化迁移 | 随 M-RF3 逐文件下沉时换 `LinRGB` / `SrgbRGB`（**2026-12-02 改口：RF3 收官窗口失守 → 独立小轮**；机制层 + direct 链样例迁移 + 负向闸已落地 tag `cs2`；**批二 ✅ 2026-12-02：BRDF 主域（shadePbrGrad 双处 + shade() mode0）类型化，六卡 bytes 零漂 + 负向闸 3/3×2 树，tag `cs2b`；批三挂账 = shadePbr 官方对齐域/shadeScenePBR 多灯域/shadeToonScene（类型化专项轮）**） | M-CS1 + M-RF3 排期位 | 预期零（ptr-m0 2/2 + 批二六卡已实测） |
+| **M-CS2** 类型化迁移 | 随 M-RF3 逐文件下沉时换 `LinRGB` / `SrgbRGB`（**2026-12-02 改口：RF3 收官窗口失守 → 独立小轮**；机制层 + direct 链样例迁移 + 负向闸已落地 tag `cs2`；**批二 ✅ tag `cs2b`；批三 ✅ 2026-12-02：域锚点类型化（shadePbr baseColor 8 使用点 + shadeScenePBR/shadeToonScene albedo/F0/cDiff/lit，ecs-parallel 8/8）——**CS2 整轨 ✅ 三批齐（`cs2`/`cs2b`/`cs2c`），CS3 前置闸全解锁**；深层表达式全量 .v 化残余 = 后续代码按 §2.24 约定自然迁移**） | M-CS1 + M-RF3 排期位 | 预期零（ptr-m0 2/2 + 批二六卡已实测） |
 | **M-CS3** scene color 线性化 | producer 写线性，出口编码一次 | M-CS1 + M-CS2 + 无其它在途像素改动 | 全量重拍 |
 
 **M-CS3 立项记录（2026-12-02，Q4=A 拍板「立项挂账，排 RF 收官之后」——RF 已收官，正式立项挂账）**：范围 = §3.4 读写点 14 处语义改线性 + sceneColorLoad/Store 入口对改恒等 + 出口编码一次 + §5 量纲清单逐项核对（bloom 阈值/god rays/邻域 clamp/天空清屏常量/diag 直出）+ 全量基线重拍 + kStage bump。**前置硬闸**：M-CS2 批二完成（类型化迁移先收口）+ 无其它在途像素改动 + K1/K2 跨重拍不变量在线（已就绪）。开工需再次拍板（重拍面确认）。

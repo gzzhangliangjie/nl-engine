@@ -5176,3 +5176,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：六卡 bytes 全零漂——pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 4/4 + ptr-m0 2/2 + cs-calib 4/4（K1/K2 双闸）；cs2-negative 负向闸复验 3/3（护栏在线）。**CS3 前置闸「M-CS2 完成」按批二口径解锁**（批三为官方对齐域专项，不拦 CS3 开工——CS3 另需 Q4 重拍面拍板）。
 
 **踩坑**：①csLegacyBrighten22 返回 float3 直接赋 LinRGB 无隐式转换（E30019）——struct 边界一律显式 `.v` 赋值或构造；②`return float4(lit, 1.0f)` 漏 `.v`（E39999 no overload float4 (LinRGB, float)）——类型化后出口取值点逐个核对；③**裸 cmake -S -B（无 VC 环境）configure 把 $ENV{VCToolsInstallDir} 空值写进缓存 → crashrptdump 重链 atls.lib.lib（LNK1181）**——教训③原样重演第二次，configure 必须走 bat（env 四变量齐）；④分段锚手术（F0 与 radiance 之间隔注释行）比大块锚稳——原大块锚因注释插入失配。
+
+
+## RF M-CS2 批三 — 官方域/多灯域/toon 域域锚点类型化 + CS2 整轨收官（主线 master，2026-12-02）
+
+**动作**：CS2 末批（域锚点折衷形态——每函数类型化主域声明 + 表达式 .v 化，深层全量表达式覆盖挂账如实登记）：①shadePbr（官方对齐域）：baseColor → LinRGB + 8 使用点 .v 化（metalFresnel/lDiffuse/ambient/f0/cDiff/fDiff/finalRefr）；②shadeScenePBR：albedo → makeLin 工厂构造 + F0/cDiff .v 化；③shadeToonScene：albedo → makeLin + lit 两处 .v 化。④colorspace.slangh：LinRGB/SrgbRGB 加 makeLin/makeSrgb 静态工厂（**Slang struct 不支持自定义 ctor 也不支持 explicit 语法**——两轮编译错实锤后工厂形态定型）。
+
+**提交版本**：tag `cs2c`（内容 commit 见台账回填）。**CS2 整轨 ✅**（批一机制 `cs2` + 批二 BRDF 主域 `cs2b` + 批三域锚点 `cs2c`；「域锚点层全覆盖、深层表达式全量 .v 化」残余 = 后续代码自然生长时按约定迁移，不再专项）。
+
+**完成情况**：七卡 bytes 全零漂——pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 4/4 + ptr-m0 2/2 + ecs-parallel 8/8（psScene 链 shadeScenePBR/shadeToonScene 消费卡）+ cs-calib 4/4（K1/K2 双闸）；cs2-negative 负向闸 3/3×2 树。**CS3 前置闸（M-CS1+M-CS2）全解锁**——CS3 开工仅余 Q4 重拍面拍板。
+
+**踩坑**：①**Slang struct 不支持自定义构造函数**（LinRGB() {} 即 E20001 unexpected token）——构造走 makeLin/makeSrgb 静态工厂；②**Slang 无 explicit 语法**（E30015 undefined identifier 'explicit'）——「退回裸 float3」方向的反向隐式不可禁，护栏=无跨域运算符面（负向闸 bad2 仍拦正向赋值）；③cases.json tag≠id 双字段又犯（ecs-e1b.5 是 tag，id=ecs-parallel）——查卡必须两字段都看。
