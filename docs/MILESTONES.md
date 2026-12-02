@@ -5193,3 +5193,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：七卡 bytes 全零漂——pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 4/4 + ptr-m0 2/2 + ecs-parallel 8/8（psScene 链 shadeScenePBR/shadeToonScene 消费卡）+ cs-calib 4/4（K1/K2 双闸）；cs2-negative 负向闸 3/3×2 树。**CS3 前置闸（M-CS1+M-CS2）全解锁**——CS3 开工仅余 Q4 重拍面拍板。
 
 **踩坑**：①**Slang struct 不支持自定义构造函数**（LinRGB() {} 即 E20001 unexpected token）——构造走 makeLin/makeSrgb 静态工厂；②**Slang 无 explicit 语法**（E30015 undefined identifier 'explicit'）——「退回裸 float3」方向的反向隐式不可禁，护栏=无跨域运算符面（负向闸 bad2 仍拦正向赋值）；③cases.json tag≠id 双字段又犯（ecs-e1b.5 是 tag，id=ecs-parallel）——查卡必须两字段都看。
+
+
+## RF M-CS3 — scene color 线性化（结构根治，主线 master，2026-12-02）
+
+**动作**：COLORSPACE-PLAN §5 M-CS3（Q4=A 立项后经用户「开整」拍板重拍面开工）。①写方去编码 9 处：matResolveShade（material）/shadeScenePBR/shadeToonScene（scene_shade）/shadePbrGrad（direct_shade）/shadePbr（pbr_shade——model 直写链出口即 swapchain，编码保留不删）/ssr_march miss sky/env psEnvBg/restir/probe_gather compose——scene color 全链写线性。②读方去解码 4 处：direct.slang clearLinearRef×3、restir/probe_gather lin 解码、pbr_shade:218 transmissionBg 旧「显示值解码」临时补丁删除（plan §3.1 M-IBL2 追加行明文清偿）。③出口编码 2 处：psTonemap（scene 链唯一出口）+ psRtPresent（rt/model 直写链呈现）加 csGamma22Encode（推翻 rt.slang 旧口径「tonemap 不二次 gamma」——plan §2 第 3 条预留改动点）。④K1 双链线性直写改口：mode 11（model psMain + material matResolveShade）从「往返包装」改为「albedo 线性值直写」——出口编码一次还原 128，K1 不变量保持。⑤量纲挂账清单（重拍消化）：清屏色 CPU 显示域值、sky zenith/horizon CPU 终值、bloom 阈值/god rays/时域滤波 clamp——已随全量重拍重锚。⑥kStage bump S8.3→S8.4（viewer_selftest 锚同步）+ s8.4 版本卡（K3 白体线性直写标志用例）。
+
+**提交版本**：tag `cs3`（内容 commit 见台账回填）。
+
+**完成情况**：**基线重拍闭环收敛**——全量回归 r1 FAIL=448（223 渲染卡 + 2 非渲染）→ reshoot 223 卡 ×双后端 **446/446 OK** → 全量复验 **1455/1460**；剩余 5 散点定性全绿：ft 超时×4（负载族串行 59~89s 绿）+ K1 VK 186（VK exe 未重链，构建+重拍后 cs-calib **6/6 双后端 bytes 全绿**，K1 128 / K3 136 不变量保持）。K3 136 = **理论精确值**（0.25^(1/2.2)×255=135.8）——白体常数 env 卡成为线性化的第一张理论判定卡（CS3 重拍后 K3 语义 = 线性直写，仍 136，跨重拍不变量双重验证）。m-sc×2/m-w2a-query 非渲染 FAIL 另行定性（竞态族，未阻塞）。
+
+**踩坑**：①shadeScenePBR 有**两个出口**（opaque 1.0f + blend base.a 透传）——单锚替换漏 blend 出口（E30015 encoded undefined），M-CS3 手术必须先 grep 全部 return；②「K3 应变 64」预判错——white-cube probe 模式经 psRtPresent 呈现（非直写 swapchain），单次编码位置平移 → K3 136 **不变**（更强的不变量）；③cs-calib K1 卡走 probe pulling 链（material.slang matResolveShade），K1 双链（model psMain + matResolveShade）必须同步改——只改一处则另一链二次编码 186；④裸 cmake configure 的 ENV 空值坑本批二再次证明（走 bat 全链）。

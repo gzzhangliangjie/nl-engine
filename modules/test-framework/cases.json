@@ -19909,6 +19909,59 @@
     "dx12": "build/DX12/viewer.exe",
     "vulkan": "build/VULKAN/viewer.exe"
    }
+  },
+  {
+   "id": "s8.4",
+   "tag": "cs3",
+   "label": "S8.4",
+   "name": "scene color 线性化（M-CS3）",
+   "date": "2026-12-02",
+   "summary": "M-CS3：hdrSceneColor_ 全链线性化——producer 写线性、中间 pass 零转换、出口（psTonemap/psRtPresent）编码一次。标志用例 = K3 白体常数 env：const25.hdr（0.25 灰 RGBE）× 白体立方体，线性域漫反射直写，psRtPresent 出口编码后像素 136±2（三档判据：漏转≈64/多转≈184）。基线为 CS3 后状态（bytes 含线性化像素语义）。",
+   "exe": {
+    "dx12": "build/DX12/viewer.exe",
+    "vulkan": "build/VULKAN/viewer.exe"
+   },
+   "cases": [
+    {
+     "id": "k3-s84",
+     "name": "K3 白体线性直写（S8.4 标志用例）",
+     "kind": "pair",
+     "note": "M-CS1 K2 白体 fixture 落地件：常数 25% 灰 env（const25.hdr RGBE 1x1）× 白体立方体（white-cube.glb，albedo=1/rough=1/metal=0）。理论 diffuse = 1.0×0.25 = 0.25 线性 → 出口 0.25^(1/2.2) ≈ 144；实测锚 136（= 0.25^(1/2.2)×255 = 135.8 理论精确值；DX12/VULKAN 双后端一致）±2。漏转 ≈64 / 多转 ≈184——三档判据。锚点 (504,348) 平坦面 var 0.0。",
+     "baselines": {
+      "dx12": "example/cs-calib/k3-white-dx12.png",
+      "vulkan": "example/cs-calib/k3-white-vulkan.png"
+     },
+     "args": [
+      "--model",
+      "white-cube.glb",
+      "--env",
+      "{root}/assets/env/const25.hdr",
+      "--shading",
+      "pbr",
+      "--tonemap",
+      "none",
+      "--sun",
+      "0",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectPixel": {
+      "x": 504,
+      "y": 348,
+      "rgb": [
+       136,
+       136,
+       136
+      ],
+      "tol": 2
+     }
+    }
+   ]
   }
  ]
 }

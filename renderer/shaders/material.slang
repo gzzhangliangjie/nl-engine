@@ -218,8 +218,8 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
                              : (sceneAmb * (0.35f + 0.65f * hemi) + 0.03f);
     LinRGB ambient; ambient.v = ambientScale * baseColor.v;
     float alpha = mat.baseColorFactor.a * baseTex.a;
-    float3 encoded = csGamma22Encode(((diffuse + specular) * radiance + ambient).v);
-    return float4(encoded, alpha);
+    // M-CS3：scene color 线性化——producer 写线性，出口（psTonemap）编码一次
+    return float4(((diffuse + specular) * radiance + ambient).v, alpha);
 }
 
 // M-ASG2：着色主体抽成共享函数（psMatResolve/psMatResolveGtao 双入口共用）。
@@ -231,8 +231,10 @@ float4 matResolveShade(const GPUMaterial mat, const bool isWater,
     // M-CS1（Q5=A）：K1 标定卡 albedo 直出——常量 50% 灰单次精确往返（同
     // model.slang psMain mode 11；probe/nanite 链走本入口）。期望像素 128±1。
     if (mode == 11u) {
+        // M-CS3：线性直写（hdrSceneColor_ 已线性；出口 psTonemap 编码一次
+        // 还原 128±1——K1 不变量保持，语义「albedo 线性值直写」）。
         const float3 srgb = float3(0.50196078f, 0.50196078f, 0.50196078f);
-        return float4(csLinearToSrgb(csSrgbToLinear(srgb)), 1.0f);
+        return float4(csSrgbToLinear(srgb), 1.0f);
     }
     if (mode == 1u) {                       // 法线可视化
         return float4(normalize(normal) * 0.5f + 0.5f, 1.0f);

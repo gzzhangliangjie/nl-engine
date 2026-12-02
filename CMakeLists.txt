@@ -1029,6 +1029,9 @@ foreach(_SRC ${NL_SHADER_SRCS})
             # M-RF3 stage 2：ssr.slang 下沉函数库（march + water composite）
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_GBUFFER_COMMON}" "${_SKY_COMMON}" "${_WATER_COMMON}"
                                     "${_SSR_MARCH_COMMON}" "${_SSR_WATER_COMMON}")
+        elseif(_SRC_NAME STREQUAL "rt")
+            # M-CS3：rt.slang 出口编码用（psTonemap/psRtPresent）
+            set(_SHADER_EXTRA_DEPS "${_COLORSPACE_COMMON}")
         else()
             set(_SHADER_EXTRA_DEPS "")
         endif()

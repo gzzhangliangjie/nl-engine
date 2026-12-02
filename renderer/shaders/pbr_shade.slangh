@@ -614,11 +614,11 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 const float4 clipT = mul(g_mvp, float4(worldPos, 1.0f));
                 const float2 ndcT = clipT.xy / clipT.w;
                 const float2 sUVT = float2(ndcT.x * 0.5f + 0.5f, 0.5f - ndcT.y * 0.5f);
-                // transmissionBg_ 副本存的是**已 gamma 编码的显示值**（实测：该像素副本
-                //   线性读数 0.317，而场景线性只有 0.080 = 0.317^2.2）。当线性用会亮 4×
-                //   且饱和色被放大（前窗泛绿的直接原因），此处先解码回线性。
-                const float3 envRefr = csSrgbToLinear(
-                    g_transmissionBg.SampleLevel(g_sampler, sUVT, 0.0f).rgb);
+                // M-CS3：transmissionBg_ 副本已随 scene color 线性化（psMatResolve
+                //   直写线性），旧「显示值解码」临时补丁删除（plan §3.1 M-IBL2 追加
+                //   行明文「M-CS3 线性化后必须删除」）。直接线性采样。
+                const float3 envRefr =
+                    g_transmissionBg.SampleLevel(g_sampler, sUVT, 0.0f).rgb;
                 const float specRefScalar = max(specRefEff.r,
                                                 max(specRefEff.g, specRefEff.b));
                 finalRefr = envRefr * baseColor.v * (1.0f - specRefScalar) * tf;
@@ -817,7 +817,8 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     if (diagMode > 2.5f) return float4(d3, alpha);
     if (diagMode > 1.5f) return float4(d2, alpha);
     if (diagMode > 0.5f) return float4(d1, alpha);
-    float3 encoded = csGamma22Encode(tc);
+    // M-CS3：model 直写链出口即 swapchain，编码保留（本函数不经 hdrSceneColor_）
+    float3 encoded = tc;
     return float4(encoded, alpha);
 }
 

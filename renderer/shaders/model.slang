@@ -262,8 +262,10 @@ float4 psMain(PSInput input) : SV_Target
     // 漏解 ≈187、多解 ≈58——expectPixel 三档判据。v1 = 常量锚（贴图 fixture
     // 版随 M-CS2 补）；双后端 bytes 稳定（纯常量运算无采样）。
     if (mode == 11u) {
+        // M-CS3：线性直写（rtTarget_ 已线性；出口 psRtPresent 编码一次还原
+        // 128±1——K1 不变量保持，语义从「往返包装」变为「albedo 线性值直写」）。
         const float3 srgb = float3(0.50196078f, 0.50196078f, 0.50196078f);
-        return float4(csLinearToSrgb(csSrgbToLinear(srgb)), 1.0f);
+        return float4(csSrgbToLinear(srgb), 1.0f);
     }
     // pbr-direct: mode 5 lives only on this entry (normal .glb / skin scenes);
     // see the binding-scope note at the top of this file.

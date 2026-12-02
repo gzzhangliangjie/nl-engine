@@ -405,8 +405,8 @@ void csRestirSpatial(uint3 tid : SV_DispatchThreadID)
     const float3 gi = g_rHitMat.rgb * r.radiance
                     * (max(dot(dirSel, n), 0.0f) * kInvPi) * r.unbiasedW;
     const float4 enc = g_rHdr.Load(int3(int2(tid.xy), 0));
-    const float3 lin    = csGamma22Decode(saturate(enc.rgb));
+    const float3 lin    = enc.rgb;   // M-CS3：hdr 已线性
     const float3 outLin = lin + gi;
-    const float3 outEnc = csGamma22Encode(outLin);
+    const float3 outEnc = outLin;   // M-CS3：线性直写
     g_rHdrUAV[int2(tid.xy)] = float4(outEnc, enc.a);
 }

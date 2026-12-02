@@ -122,10 +122,12 @@ Texture2D<float4> g_rtTex : register(t0);
 void psRtPresent(VsOut i, out float4 outColor : SV_Target)
 {
     // Exact-texel readback: no sampler, no filtering, deterministic bytes.
+    // M-CS3：rtTarget_ 已线性化（shadePbr 直写线性）→ 出口编码一次。
     uint w, h;
     g_rtTex.GetDimensions(w, h);
     int2 pix = min(int2(i.uv * float2(w, h)), int2(w, h) - 1);
-    outColor = g_rtTex.Load(int3(pix, 0));
+    float4 rt = g_rtTex.Load(int3(pix, 0));
+    outColor = float4(csGamma22Encode(rt.rgb), rt.a);
 }
 
 // M9.2 参考呈现：读线性 sum buffer（rtTarget_，由 csReference 累积）→ ÷已累积样本数
@@ -188,7 +190,10 @@ void psTonemap(VsOut i, out float4 outColor : SV_Target)
     // M-NL1 godrays 复合：--godrays 关 / 光源不可见时 CPU 侧 g_gr.x=0 → 同款恒等。
     float3 bloom = g_bloomTex.SampleLevel(g_bloomSampler, i.uv, 0.0f).rgb;
     float3 gr = g_grTex.SampleLevel(g_bloomSampler, i.uv, 0.0f).rgb;
-    outColor = float4(hdr.rgb + bloom * g_bloom.y + gr * g_gr.x, hdr.a);
+    // M-CS3：scene color 线性化——出口编码一次（producer 已写线性；推翻
+    // 旧口径「gamma 已在 producer 烤进 scene color，tonemap 不二次 gamma」，
+    // plan §2 第 3 条预留的 M-CS3 改动点）。
+    outColor = float4(csGamma22Encode(saturate(hdr.rgb + bloom * g_bloom.y + gr * g_gr.x)), hdr.a);
 }
 
 // ---- M-NL0 bloom（--bloom，缺省关）：半分辨率 extract + 分离高斯 ping-pong ----

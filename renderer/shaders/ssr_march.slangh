@@ -167,7 +167,7 @@ float4 ssrMarchPixel(uint2 pixel)
             // 权重抬高到 0.85——水面反射以天空镜像为主（Fresnel 掠射增强），
             // composite 按 Fresnel 再加权，不在此处二次衰减。
             const float3 sky = skyGradientParams(R, g_ssrZenith.rgb, g_ssrHorizon.rgb);
-            const float3 enc = csGamma22Encode(sky);
+            const float3 enc = sky;   // M-CS3：线性直写
             result = float4(enc, isWater ? 0.85f : saturate((1.0f - roughness) * 0.35f));
         }
     }

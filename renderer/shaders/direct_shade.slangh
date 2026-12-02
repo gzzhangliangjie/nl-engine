@@ -75,8 +75,7 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     LinRGB specular; specular.v = D * V * F.v;
     LinRGB ambient;  ambient.v  = 0.03f * baseColor.v;
     float alpha = mat.baseColorFactor.a * baseTex.a;
-    float3 encoded = csGamma22Encode(((diffuse + specular) * radiance + ambient).v);
-    return float4(encoded, alpha);
+    return float4(((diffuse + specular) * radiance + ambient).v, alpha);   // M-CS3：线性直写
 }
 
 // M9.1 阴影射线（原 csDirect 内联块的 5 处逐字同款共享提取：csDirect /

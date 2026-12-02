@@ -241,7 +241,7 @@ void csReference(uint3 tid : SV_DispatchThreadID)
     const uint64_t v = g_visSRV[visIndex(pixel, width)];
     // 空像素贡献 = pow(清屏色, 2.2)（线性空间）：present ÷samplesDone 再 pow(1/2.2)
     // 恰好还原 g_clearColor，与 M9.1 单射线空像素（直写清屏色）逐字节一致。
-    const float3 clearLinearRef = csGamma22Decode(g_clearColor.rgb);
+    const float3 clearLinearRef = g_clearColor.rgb;   // M-CS3：线性链
     const float  spp = float(g_refSamplesPerFrame);
 
     // 本帧累积（线性空间）。空像素贡献 clearLin * spp（present ÷samplesDone 后
@@ -314,7 +314,7 @@ void csReferenceGI(uint3 tid : SV_DispatchThreadID)
     if (pixel.x >= width || pixel.y >= height) return;
 
     const uint64_t v = g_visSRV[visIndex(pixel, width)];
-    const float3 clearLinearRef = csGamma22Decode(g_clearColor.rgb);
+    const float3 clearLinearRef = g_clearColor.rgb;   // M-CS3：线性链
     const float  spp = float(g_refSamplesPerFrame);
 
     float3 frameSum = 0.0f;
@@ -427,7 +427,7 @@ void csPathTrace(uint3 tid : SV_DispatchThreadID)
     if (pixel.x >= width || pixel.y >= height) return;
 
     const uint64_t v = g_visSRV[visIndex(pixel, width)];
-    const float3 clearLinearRef = csGamma22Decode(g_clearColor.rgb);
+    const float3 clearLinearRef = g_clearColor.rgb;   // M-CS3：线性链
     const float  spp = float(g_refSamplesPerFrame);
 
     float3 frameSum = 0.0f;

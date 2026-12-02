@@ -357,8 +357,8 @@ void csGatherCompose(uint3 tid : SV_DispatchThreadID)
     const int2 spix = int2(tid.xy);
     const float4 enc = g_hdr.Load(int3(spix, 0));
     const float4 gi  = g_gatherOut.Load(int2(spix));   // RWTexture2D.Load = int2（SRV 才是 int3）
-    const float3 lin    = csGamma22Decode(saturate(enc.rgb));
+    const float3 lin    = enc.rgb;   // M-CS3：hdr 已线性
     const float3 outLin = lin + gi.rgb;
-    const float3 outEnc = csGamma22Encode(outLin);
+    const float3 outEnc = outLin;   // M-CS3：线性直写
     g_hdrUAV[tid.xy] = float4(outEnc, enc.a);
 }

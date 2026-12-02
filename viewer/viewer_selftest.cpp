@@ -124,8 +124,9 @@ int runSelfTest() {
     check(st.backend != nullptr && std::strlen(st.backend) > 0 && !st.deviceReady,
           "backend selected");
     // 锚点跟随当前 kStage 前缀；每次 kStage bump 同步改这里（M-N0 修存量债：
-    // 原硬编码 "S7.2"，M8.0 bump 后从未重跑 selftest，s8-blas 收口漏网）。
-    check(std::strstr(st.stage, "S8.3") != nullptr, "S8.3 stage reported");
+    // 原硬编码 "S7.2"，M8.0 bump 后从未重跑 selftest，s8-blas 收口漏网；
+    // S8.3 → S8.4 随 M-CS3 kStage bump，2026-12-02）。
+    check(std::strstr(st.stage, "S8.4") != nullptr, "S8.4 stage reported");
 
     nl::renderer::FrameParams fp;
     check(fp.cullBack && sizeof(fp.mvp) == 64 && fp.lightDir[3] > 0.0f,

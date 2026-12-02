@@ -35,7 +35,7 @@ constexpr const char* kBackend = "vulkan";
 constexpr const char* kBackend = "dx12";
 #endif
 constexpr const char* kStage =
-    "S8.3 rear-view mirror render-to-texture pass";
+    "S8.4 colorspace linear scene color (M-CS3)";
 
 // M0.7：--model 白名单校验。M-SC7 起实现单源 = nl::scene::validAssetFileName
 //（core/src/scene/AssetName.cpp；本文件为原版语义出处，收编后留薄委托——

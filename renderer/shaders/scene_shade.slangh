@@ -127,8 +127,7 @@ float4 shadeToonScene(PSInputScene input, uint objGroup)
                      + spec * 0.6f * lightTint
                      + rim * 0.25f * lightTint
                      + input.emissiveOcc.xyz;
-    const float3 encoded = csGamma22Encode(lit);
-    return float4(encoded, 1.0f);
+    return float4(lit, 1.0f);   // M-CS3：线性直写（出口 psTonemap 编码）
 }
 
 // ----------------------------------------------------------------------------
@@ -468,12 +467,12 @@ float4 shadeScenePBR(PSInputScene input)
     float3 Lo = skyScale * cDiff * ao * skyTint
               + specSky
               + Lo_dir * invSumIntensity + Lo_point + emissive;
-    float3 encoded = csGamma22Encode(Lo);        // 交换链 UNORM 直写 → gamma 编码
+    return float4(Lo, 1.0f);   // M-CS3：线性直写（出口 psTonemap 编码）
     // G8 足球：alpha 透传 base.a（UNORM 直读，通道原样）——blend 管线入口
     // （psSceneBlend）用 SrcAlpha/InvSrcAlpha 消费；toon 分支（shadeToonScene）
     // 仍返回 1.0f 不动。注意不透明入口不能直接用本返回值：实测 night-demo /
     // ecs-e1b 贴图带 0 alpha 背景（billboard 树卡等），透传会把 PNG alpha 字节
     // 打穿（mirror-scene / asg0shwhw 基线 2026-11-24 实锤）——opaque 走 psScene
     // 包装层强制 1.0f。
-    return float4(encoded, base.a);
+    return float4(Lo, base.a);   // M-CS3：blend 出口同步线性直写
 }
