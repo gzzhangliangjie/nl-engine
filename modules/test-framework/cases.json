@@ -19864,6 +19864,45 @@
       ],
       "tol": 2
      }
+    },
+    {
+     "id": "k3-white-const-env",
+     "name": "K3 白体常数 env 标定（0.25 灰 IBL 往返）",
+     "kind": "pair",
+     "note": "M-CS1 K2 白体 fixture 落地件：常数 25% 灰 env（const25.hdr RGBE 1x1）× 白体立方体（white-cube.glb，albedo=1/rough=1/metal=0）。理论 diffuse = 1.0×0.25 = 0.25 线性 → 出口 0.25^(1/2.2) ≈ 144；实测锚 136（= 0.25^(1/2.2)×255 = 135.8 理论精确值；DX12/VULKAN 双后端一致）±2。漏转 ≈64 / 多转 ≈184——三档判据。锚点 (504,348) 平坦面 var 0.0。",
+     "baselines": {
+      "dx12": "example/cs-calib/k3-white-dx12.png",
+      "vulkan": "example/cs-calib/k3-white-vulkan.png"
+     },
+     "args": [
+      "--model",
+      "white-cube.glb",
+      "--env",
+      "{root}/assets/env/const25.hdr",
+      "--shading",
+      "pbr",
+      "--tonemap",
+      "none",
+      "--sun",
+      "0",
+      "--frames",
+      "8",
+      "--no-hud",
+      "--size",
+      "960x540",
+      "--screenshot",
+      "{out}"
+     ],
+     "expectPixel": {
+      "x": 504,
+      "y": 348,
+      "rgb": [
+       136,
+       136,
+       136
+      ],
+      "tol": 2
+     }
     }
    ],
    "exe": {

@@ -5179,6 +5179,10 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **踩坑**：①csLegacyBrighten22 返回 float3 直接赋 LinRGB 无隐式转换（E30019）——struct 边界一律显式 `.v` 赋值或构造；②`return float4(lit, 1.0f)` 漏 `.v`（E39999 no overload float4 (LinRGB, float)）——类型化后出口取值点逐个核对；③**裸 cmake -S -B（无 VC 环境）configure 把 $ENV{VCToolsInstallDir} 空值写进缓存 → crashrptdump 重链 atls.lib.lib（LNK1181）**——教训③原样重演第二次，configure 必须走 bat（env 四变量齐）；④分段锚手术（F0 与 radiance 之间隔注释行）比大块锚稳——原大块锚因注释插入失配。
 
+**K3 白体常数 env 标定卡补全（同日，K2 白体 fixture 挂账清偿）**：自制两资产入库——const25.hdr（常数 25% 灰 RGBE env，64×32；1×1 会被 env 链 mip downsample 拒：「HDR too small to downsample」）+ white-cube.glb（最小 glTF 白体立方体，首版 GLB 头漏 total length 字段错位）。三档判据精确闭环：白体×0.25 env → 漫反射 0.25 线性 → 精确编码 **136**（=0.25^(1/2.2)×255，双后端一致；探针 150 为 1×1 近似路径值）——cs-calib 卡扩至 3 用例 6/6 bytes+expectPixel 双闸全绿（run.bat K3 段、tools/make_cs1_k2_assets.py 入库）。**CS 线全量总闸补跑**另条（见 M-CS1 节尾）。
+
+**cs 线全量总闸补跑（2026-12-02，覆盖 cs1/cs2/cs2b/cs2c 四 tag 叠加态）**：1458 用例 1449/1458——9 散点串行复跑定性：m-sc×3 竞态、ft bloom×2 负载超时、ft-m1/ssr-on VK 并行快退（串行绿）——6 处负载/竞态族全绿；**cov-m0/gate 串行稳定挂 = 真问题抓获并当场修复**：RF2 三刀把 _SM66_ARTIFACTS 拆多段（静态 set + if/list(APPEND)），check-shader-coverage/uniformity 双工具 `_extract_set_items` 只读第一个 set() → RayQuery 四入口（probe_trace/world_cache×3）sm66 丢失 → slangc 降 profile 编译失败 → coverage manifest 缺失。修复 = 聚合 set+list(APPEND) 全段（`list\(APPEND\s+` 正则），cov-gate 重跑 PASS（manifests 232）。**教训：①CMake 表拆段重构必须同步审计解析类工具（uniformity/coverage 同源族）；②三 tag（rf2-de/gi/rt）收口时未跑全量总闸（以 OFF 编译型验证替代），本 failing 漏到 cs 线补跑才暴露——「OFF 编译型验证」不能替代总闸对解析类工具的覆盖。**
+
 
 ## RF M-CS2 批三 — 官方域/多灯域/toon 域域锚点类型化 + CS2 整轨收官（主线 master，2026-12-02）
 
