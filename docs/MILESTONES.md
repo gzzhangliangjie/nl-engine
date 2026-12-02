@@ -5199,7 +5199,7 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **动作**：COLORSPACE-PLAN §5 M-CS3（Q4=A 立项后经用户「开整」拍板重拍面开工）。①写方去编码 9 处：matResolveShade（material）/shadeScenePBR/shadeToonScene（scene_shade）/shadePbrGrad（direct_shade）/shadePbr（pbr_shade——model 直写链出口即 swapchain，编码保留不删）/ssr_march miss sky/env psEnvBg/restir/probe_gather compose——scene color 全链写线性。②读方去解码 4 处：direct.slang clearLinearRef×3、restir/probe_gather lin 解码、pbr_shade:218 transmissionBg 旧「显示值解码」临时补丁删除（plan §3.1 M-IBL2 追加行明文清偿）。③出口编码 2 处：psTonemap（scene 链唯一出口）+ psRtPresent（rt/model 直写链呈现）加 csGamma22Encode（推翻 rt.slang 旧口径「tonemap 不二次 gamma」——plan §2 第 3 条预留改动点）。④K1 双链线性直写改口：mode 11（model psMain + material matResolveShade）从「往返包装」改为「albedo 线性值直写」——出口编码一次还原 128，K1 不变量保持。⑤量纲挂账清单（重拍消化）：清屏色 CPU 显示域值、sky zenith/horizon CPU 终值、bloom 阈值/god rays/时域滤波 clamp——已随全量重拍重锚。⑥kStage bump S8.3→S8.4（viewer_selftest 锚同步）+ s8.4 版本卡（K3 白体线性直写标志用例）。
 
-**提交版本**：tag `cs3`（内容 commit 见台账回填）。
+**提交版本**：`f6307c37`（tag `cs3`）。
 
 **完成情况**：**基线重拍闭环收敛**——全量回归 r1 FAIL=448（223 渲染卡 + 2 非渲染）→ reshoot 223 卡 ×双后端 **446/446 OK** → 全量复验 **1455/1460**；剩余 5 散点定性全绿：ft 超时×4（负载族串行 59~89s 绿）+ K1 VK 186（VK exe 未重链，构建+重拍后 cs-calib **6/6 双后端 bytes 全绿**，K1 128 / K3 136 不变量保持）。K3 136 = **理论精确值**（0.25^(1/2.2)×255=135.8）——白体常数 env 卡成为线性化的第一张理论判定卡（CS3 重拍后 K3 语义 = 线性直写，仍 136，跨重拍不变量双重验证）。m-sc×2/m-w2a-query 非渲染 FAIL 另行定性（竞态族，未阻塞）。
 
