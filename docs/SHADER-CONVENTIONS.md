@@ -496,3 +496,9 @@ baseColor *= lerp(1.0f, 0.65f, wetW);
 **确定性铁律**：时间源 = `GameClock::kStep` 钉死的固定步进（`--water-t` 类旗标只改常数不改 dt 来源），禁 wall-clock；波形 CB 每帧全量覆写（volatile CB 铁律 §2.x 沿用）。`--water` 缺省关 = 全链 bytes 保形（visbuf/direct/SSR 三段零扰动，水体网格不画、visIndex 段位空置）。
 
 **边界**：水体不碰 GI 冻结基线与 `sky.slangh`（miss 采样复用现有公共函数）；泡沫/折射/反射合成属 M-WAT2（UE SLW 结构域）；水下体积合成远期。
+
+### 2.24 色彩空间约定（M-CS1，2026-12-02）
+1. **单源**：sRGB 解码/编码、2.2 幂、legacy 提亮一律走 `colorspace.slangh` 命名函数（csSrgbToLinear / csLinearToSrgb / csGamma22Decode / csGamma22Encode / csLegacyBrighten22）。手写曲线由 `check-colorspace.py --strict` 拦截（regression preflight + pre-commit 双闸；行内 `// cs-exempt` 显式豁免——现 2 处：probe_viz pow(max) 无上界、probe_atlas_dump Reinhard 特式；逃生口 `NL_CS_ALLOW=1`）。
+2. **t0 不走硬件 sRGB 解码 = 有意简化**（M0.4 冻结基线硬闸，UE-DIFFS D-CS1 条目）；**新增 sRGB 语义贴图一律 `_SRGB` 格式变体 + shader 不手解**（UE/bevy 通例）。
+3. K1 标定卡（`--shading albedo` / mode 11）：常量 50% 灰单次精确往返 = 像素 128±1；漏解 ≈187 / 多解 ≈58——`example/cs-calib` + expectPixel 常驻在线。
+4. **M-CS3 前置约定**：`hdrSceneColor_` 现存「编码域存储」（producer 烤 gamma）收拢为 sceneColorLoad/Store 入口对（M-CS1 待办）——线性化（M-CS3，待 Q4）时入口对改恒等即单一改动点。

@@ -10,6 +10,8 @@
 
 // 精确分段 sRGB 解码（IEC 61966-2-1）。存量 3 份抄写（model/direct/material）
 // M-CS1 收拢后删除副本，唯一出处 = 本函数。
+#ifndef NL_COLORSPACE_SLANGH
+#define NL_COLORSPACE_SLANGH
 float3 csSrgbToLinear(float3 c)
 {
     return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
@@ -40,3 +42,4 @@ float3 csLegacyBrighten22(float3 c)
 {
     return c * 2.2f;
 }
+#endif // NL_COLORSPACE_SLANGH

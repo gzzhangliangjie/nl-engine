@@ -1,4 +1,5 @@
 // ============================================================================
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 // direct_ref.slangh — M-RF3 stage 2（方案 A，REFACTOR-PLAN 2026-11-28 拍板）：
 // 从 direct.slang 下沉的**离线参考链域**函数库（线性 BRDF / PCG 抖动 /
 // cosine 半球采样 / 参考 prologue / GI miss 天穹）。纯搬移 + 共享段提取零
@@ -25,7 +26,7 @@ float3 shadePbrLinear(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv
     float4 baseTex = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
     float3 baseColor = mat.baseColorFactor.rgb *
-        (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));
+        (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));
     float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
     float roughness = clamp(mrTex.g * mat.mrFactor.y, 0.045f, 1.0f);

@@ -4,6 +4,8 @@
 // model.slang 的全局资源声明——include 点在其后，文本序即声明序）。
 // 纯搬移零行为变化；产物名/寄存器/入口全部不变。
 // ============================================================================
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
+
 float3 triIdColor(uint id)
 {
     uint h = id * 747796405u + 2891336453u;
@@ -20,13 +22,6 @@ float3 triIdColor(uint id)
 //   brdf.glsl（glTF spec 路线）一致。
 // glTF channel semantics: metallicRoughness G = roughness, B = metallic
 // (glTF 2.0 spec §3.9.3) — 记反高光会诡异。
-float3 srgbToLinear(float3 c)
-{
-    // Exact piecewise conversion. t0 stays RGBA8_UNORM (mode-0 baseline is
-    // byte-frozen), so pbr mode converts explicitly instead of relying on an
-    // SRGB view format — changing t0's format would shift every old baseline.
-    return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
-}
 
 static const float kPi = 3.14159265f;
 
@@ -220,7 +215,7 @@ float2 aaRoughnessFactors(float3 nrm)
 //（Babylon 离线卷积原 mip，未经任何重采样）；glTF 家族 / 旧烘焙 = 线性直读保形。
 float3 iblPrefilterDecoded(float4 s)
 {
-    return (g_iblChainP.x > 1.5f) ? pow(s.rgb, 2.2f) / max(s.a, 1e-4f) : s.rgb;
+    return (g_iblChainP.x > 1.5f) ? csGamma22Decode(s.rgb) / max(s.a, 1e-4f) : s.rgb;
 }
 
 // M-EXT0：normal 贴图扰动（无 TANGENT 顶点属性 → screen-space TBN，
@@ -365,7 +360,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     const float2 bcUv = (g_envP.z > 0.0f) ? uv * g_envP.z : uv;
     float4 baseTex = g_baseColor.Sample(g_sampler, bcUv);
     float3 baseColor = g_baseColorF.rgb *
-        (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));  // z>=0.5 = 误用 UNORM 直读的对照路径
+        (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));  // z>=0.5 = 误用 UNORM 直读的对照路径
     float4 mrTex = g_metallicRoughness.Sample(g_sampler, uv);
     float perceptualRoughness = clamp(mrTex.g * g_mrF.y, 0.045f, 1.0f);
     float metallic  = saturate(mrTex.b * g_mrF.x);
@@ -621,7 +616,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 // transmissionBg_ 副本存的是**已 gamma 编码的显示值**（实测：该像素副本
                 //   线性读数 0.317，而场景线性只有 0.080 = 0.317^2.2）。当线性用会亮 4×
                 //   且饱和色被放大（前窗泛绿的直接原因），此处先解码回线性。
-                const float3 envRefr = srgbToLinear(
+                const float3 envRefr = csSrgbToLinear(
                     g_transmissionBg.SampleLevel(g_sampler, sUVT, 0.0f).rgb);
                 const float specRefScalar = max(specRefEff.r,
                                                 max(specRefEff.g, specRefEff.b));
@@ -821,7 +816,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     if (diagMode > 2.5f) return float4(d3, alpha);
     if (diagMode > 1.5f) return float4(d2, alpha);
     if (diagMode > 0.5f) return float4(d1, alpha);
-    float3 encoded = pow(saturate(tc), 1.0f / 2.2f);
+    float3 encoded = csGamma22Encode(tc);
     return float4(encoded, alpha);
 }
 
@@ -888,7 +883,7 @@ float4 shadeToon(float3 normal, float3 worldPos, float2 uv)
 
     float4 base = g_baseColor.Sample(g_sampler, uv);
     // 与 mode-0 textured 同款 ×2.2 曝光（Khronos 官方中灰底贴图的可见性锚定）。
-    float3 albedo = base.rgb * 2.2f;
+    float3 albedo = csLegacyBrighten22(base.rgb);
     // b1 光色取色相；强度 2.5 是 Scene::draw 缺省白光——toon 是风格化路径，
     // 把强度压回 1 做染色（saturate(a/2.5)），不追求能量守恒。
     float3 lightTint = g_lightColor.rgb * saturate(g_lightColor.a * 0.4f);
@@ -940,7 +935,7 @@ float4 shade(float3 normal, float2 uv, uint triId, uint mode, float3 clusterColo
     float ndl = abs(dot(n, normalize(g_lightDir.xyz)));
     // Khronos 官方 Suzanne_BaseColor.png 是中灰底；乘一档曝光让贴图细节（含黄色眼睛）
     // 在验收截图里肉眼可见，避免看起来像「没贴图的纯色模型」。
-    float3 albedo = base.rgb * 2.2f;
+    float3 albedo = csLegacyBrighten22(base.rgb);
     // M10.2：g_options.z=1（probe gather 态）时 ambient 因子置零 = 真替换——
     // 间接光由 probe_gather.slang csGatherCompose 补上（Q13-2 防双重计费）。
     // g_options.z 全路径空闲（g_options.y 被 frustumCull clusterCount /

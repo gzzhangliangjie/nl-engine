@@ -36,6 +36,7 @@
 //   两条管线（csGather / csGatherCompose）共用同一 BindingSet。
 
 #include "octahedral.slangh"
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 #include "gbuffer_common.slangh"
 #include "sky.slangh"
 
@@ -356,8 +357,8 @@ void csGatherCompose(uint3 tid : SV_DispatchThreadID)
     const int2 spix = int2(tid.xy);
     const float4 enc = g_hdr.Load(int3(spix, 0));
     const float4 gi  = g_gatherOut.Load(int2(spix));   // RWTexture2D.Load = int2（SRV 才是 int3）
-    const float3 lin    = pow(saturate(enc.rgb), 2.2f);
+    const float3 lin    = csGamma22Decode(saturate(enc.rgb));
     const float3 outLin = lin + gi.rgb;
-    const float3 outEnc = pow(saturate(outLin), 1.0f / 2.2f);
+    const float3 outEnc = csGamma22Encode(outLin);
     g_hdrUAV[tid.xy] = float4(outEnc, enc.a);
 }

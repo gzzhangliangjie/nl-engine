@@ -20,6 +20,7 @@
 // (same shifts as tlas_probe.slang / cull.slang).
 // Inline ray query requires SM6.5+ on DXIL (rt.cs is in _SM66_ARTIFACTS).
 
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 cbuffer RtConstants : register(b0)
 {
     // Inverse view-projection (CPU inverseMat4, column-major like g_mvp).
@@ -149,7 +150,7 @@ void psRefPresent(VsOut i, out float4 outColor : SV_Target)
     float3 sum = g_refTex.Load(int3(pix, 0)).rgb;
     float inv = 1.0f / max(float(g_refSamplesDone), 1.0f);
     // 线性空间平均 → 一次性 gamma（与 M9.1 同映射）；alpha 固定 1（sum.a 恒 0）。
-    outColor = float4(pow(saturate(sum * inv), 1.0f / 2.2f), 1.0f);
+    outColor = float4(csGamma22Encode(sum * inv), 1.0f);
 }
 
 // ---- T0（共享 temporal / post-chain 基建，决策 A + UE 口径）：离屏 HDR + 最小 tonemap ----

@@ -32,6 +32,6 @@ void csIrradDump(uint3 tid : SV_DispatchThreadID)
     const float3 lin = g_src.Load(int3(st, 0)).rgb;
 
     // HDR 显示：reinhard + gamma（与 cache-viz radiance 模式同款观感，便于肉眼看）。
-    const float3 enc = pow(saturate(lin / (1.0f + lin)), 1.0f / 2.2f);
+    const float3 enc = pow(saturate(lin / (1.0f + lin)), 1.0f / 2.2f);  // cs-exempt（Reinhard 后特式，M-CS3 域）
     g_dst[tid.xy] = float4(enc, 1.0f);
 }

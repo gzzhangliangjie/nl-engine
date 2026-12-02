@@ -30,6 +30,7 @@
 //   帧角色固定：pass1 读 A(上帧 spatial 末态) 写 B；pass2 读 B 写 A。
 
 #include "octahedral.slangh"
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 #include "sky.slangh"
 #include "gbuffer_common.slangh"
 
@@ -404,8 +405,8 @@ void csRestirSpatial(uint3 tid : SV_DispatchThreadID)
     const float3 gi = g_rHitMat.rgb * r.radiance
                     * (max(dot(dirSel, n), 0.0f) * kInvPi) * r.unbiasedW;
     const float4 enc = g_rHdr.Load(int3(int2(tid.xy), 0));
-    const float3 lin    = pow(saturate(enc.rgb), 2.2f);
+    const float3 lin    = csGamma22Decode(saturate(enc.rgb));
     const float3 outLin = lin + gi;
-    const float3 outEnc = pow(saturate(outLin), 1.0f / 2.2f);
+    const float3 outEnc = csGamma22Encode(outLin);
     g_rHdrUAV[int2(tid.xy)] = float4(outEnc, enc.a);
 }

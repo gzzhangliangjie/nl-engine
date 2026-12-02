@@ -1,4 +1,5 @@
 // ============================================================================
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 // direct_shade.slangh — M-RF3 stage 2（方案 A，REFACTOR-PLAN 2026-11-28 拍板）：
 // 从 direct.slang 下沉的**实时直光域**函数库（mode 5 BRDF + 阴影射线 + 直光
 // 合成）。纯搬移 + 共享段提取零行为变化；产物名/寄存器/入口全部不变；验收 =
@@ -13,11 +14,6 @@
 static const float kPi = 3.14159265f;
 
 [ForceInline]
-float3 srgbToLinear(float3 c)
-{
-    return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
-}
-
 [ForceInline]
 float D_GGX(float roughness, float NdotH)
 {
@@ -53,7 +49,7 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     float4 baseTex = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
     float3 baseColor = mat.baseColorFactor.rgb *
-        (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));
+        (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));
     float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
     float roughness = clamp(mrTex.g * mat.mrFactor.y, 0.045f, 1.0f);
@@ -78,7 +74,7 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     float3 specular = D * V * F;
     float3 ambient  = 0.03f * baseColor;
     float alpha = mat.baseColorFactor.a * baseTex.a;
-    float3 encoded = pow(saturate((diffuse + specular) * radiance + ambient), 1.0f / 2.2f);
+    float3 encoded = csGamma22Encode((diffuse + specular) * radiance + ambient);
     return float4(encoded, alpha);
 }
 

@@ -33,6 +33,7 @@
 //   vsEnvBg/psEnvBg:  b2 t0 equirect s0（不变）
 
 #include "gbuffer_common.slangh"
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 
 // ---- 资源声明（文件级；per-entry 死剥离）----
 
@@ -527,7 +528,7 @@ float4 psEnvBg(EnvBgOut input) : SV_Target
                -0.10208,  1.10813, -0.00605,
                -0.00327, -0.07276,  1.07602),
         c);
-    return float4(pow(saturate(c), 1.0f / 2.2f), 1.0f);
+    return float4(csGamma22Encode(c), 1.0f);
 }
 
 // ============================================================================

@@ -26,6 +26,7 @@
 //     + u0 hdrSceneColor_（UAV RMW 全替换，同 csGatherCompose 呈现链口径）
 
 #include "gbuffer_common.slangh"
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 #include "sky.slangh"     // M11.1：邻居射线 miss 天穹（csCacheUpdate GI 段）
 
 // ---- 与 gi-tools WorldCacheSim / scene.cpp 逐字同口径的常量 ----
@@ -528,5 +529,5 @@ void csCacheViz(uint3 dtid : SV_DispatchThreadID)
         }
     }
     // matResolve 产出是 gamma 编码的（M10.2 口径）：全替换像素同样回到编码域
-    g_hdrOut[pix] = float4(pow(rgbLin, 1.0f / 2.2f), 1.0f);
+    g_hdrOut[pix] = float4(csGamma22Encode(rgbLin), 1.0f);
 }

@@ -1,4 +1,5 @@
 // ============================================================================
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 // ssr_march.slangh — M-RF3 stage 2（方案 A，REFACTOR-PLAN 2026-11-28 拍板）：
 // 从 ssr.slang 下沉的 **SSR march 本体**（UE SSRT 口径的确定性简化版，csSSR
 // 函数体原样提取成函数，入口留薄壳写 UAV）。零行为变化；产物名/寄存器/入口
@@ -166,7 +167,7 @@ float4 ssrMarchPixel(uint2 pixel)
             // 权重抬高到 0.85——水面反射以天空镜像为主（Fresnel 掠射增强），
             // composite 按 Fresnel 再加权，不在此处二次衰减。
             const float3 sky = skyGradientParams(R, g_ssrZenith.rgb, g_ssrHorizon.rgb);
-            const float3 enc = pow(saturate(sky), 1.0f / 2.2f);
+            const float3 enc = csGamma22Encode(sky);
             result = float4(enc, isWater ? 0.85f : saturate((1.0f - roughness) * 0.35f));
         }
     }

@@ -12,6 +12,16 @@
 # tracked in repo at tools/hooks/pre-commit -- after editing, re-install:
 #   cp tools/hooks/pre-commit .git/hooks/pre-commit
 
+# M-CS1：色彩空间 lint 强制（手写曲线/重复定义存量清零后切拦截；cs-exempt 行豁免；
+# 逃生口 NL_CS_ALLOW=1）。仅 master/main 生效（worktree 提交走分支早退）。
+if [ "${NL_CS_ALLOW}" != "1" ]; then
+  python "$(git rev-parse --show-toplevel)/modules/test-framework/check-colorspace.py" --strict
+  if [ $? -ne 0 ]; then
+    echo "[pre-commit] colorspace lint FAILED (fix or NL_CS_ALLOW=1 to bypass)" >&2
+    exit 1
+  fi
+fi
+
 branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
 case "$branch" in
   master|main) ;;

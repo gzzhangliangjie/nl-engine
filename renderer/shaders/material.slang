@@ -121,11 +121,6 @@ VSOut vsMatResolve(uint vertexId : SV_VertexID)
 // ============================================================================
 static const float kPi = 3.14159265f;
 
-float3 srgbToLinear(float3 c)
-{
-    return select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
-}
-
 // M-GAME-FACADE（2026-11-22 拍板 A）：窗户距离淡出。城市楼体贴图是高频窗户
 // 平铺（tier 玻璃幕墙 12m/Tile × 7~10 格窗），远处一栋楼几十层窗挤进几个像素
 // = 摩尔纹逐帧闪烁（用户报告「远处窗户太密晃眼」）。mip 链（M-SC-MIP）能压
@@ -186,7 +181,7 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
         g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)],
         baseTex.rgb, uv, ddx_uv, ddy_uv);
     float3 baseColor = mat.baseColorFactor.rgb *
-        (g_mrF.z >= 0.5f ? baseTex.rgb : srgbToLinear(baseTex.rgb));
+        (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));
     float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
     float roughness = clamp(mrTex.g * mat.mrFactor.y, 0.045f, 1.0f);
@@ -222,7 +217,7 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
                              : (sceneAmb * (0.35f + 0.65f * hemi) + 0.03f);
     float3 ambient  = ambientScale * baseColor;
     float alpha = mat.baseColorFactor.a * baseTex.a;
-    float3 encoded = pow(saturate((diffuse + specular) * radiance + ambient), 1.0f / 2.2f);
+    float3 encoded = csGamma22Encode((diffuse + specular) * radiance + ambient);
     return float4(encoded, alpha);
 }
 
@@ -276,7 +271,7 @@ float4 matResolveShade(const GPUMaterial mat, const bool isWater,
         base.rgb, uvF, ddx(uvF), ddy(uvF));
     float3 n = normalize(normal);
     float ndl = abs(dot(n, normalize(g_lightDir.xyz)));
-    float3 albedo = base.rgb * 2.2f;
+    float3 albedo = csLegacyBrighten22(base.rgb);
     // M10.2：g_options.z=1（probe gather 态）时 ambient 因子置零 = 真替换——
     // 间接光由 probe_gather.slang csGatherCompose 补上（Q13-2 防双重计费）。
     // probe-viz 场景走本 mode 0 分支（shadePbrGrad 只在 mode 5），开关必须落这；

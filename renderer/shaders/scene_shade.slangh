@@ -1,4 +1,5 @@
 // ============================================================================
+#include "colorspace.slangh"  // M-CS1：色彩空间单源函数库
 // scene_shade.slangh — M-RF3（方案 A）：从 model.slang 下沉的 ECS 场景着色
 // helper（perturbNormal/shadeToonScene/LTC 矩形面光/shadeScenePBR）。引用
 // model.slang 的场景资源声明（t8/b3/t10/objAttrs 等，声明序在前）。纯搬移。
@@ -44,7 +45,7 @@ float4 shadeToonScene(PSInputScene input, uint objGroup)
 {
     const float4 base = g_baseColor.Sample(g_sampler, input.uv);
     // albedo 推导与 psScene PBR 同式（sRGB→线性 × 逐实例 tint）。
-    const float3 albedo = srgbToLinear(base.rgb) * input.tint;
+    const float3 albedo = csSrgbToLinear(base.rgb) * input.tint;
 
     // 键光 = 灯缓冲第一盏「同光照组」方向灯（§2 角色独立打光：物体只吃本组灯；
     // 缺省全 0 组 → 与旧遍历同序同结果）。布局 §2：头 2 float4 + 每灯 4 float4。
@@ -126,7 +127,7 @@ float4 shadeToonScene(PSInputScene input, uint objGroup)
                      + spec * 0.6f * lightTint
                      + rim * 0.25f * lightTint
                      + input.emissiveOcc.xyz;
-    const float3 encoded = pow(saturate(lit), 1.0f / 2.2f);
+    const float3 encoded = csGamma22Encode(lit);
     return float4(encoded, 1.0f);
 }
 
@@ -236,7 +237,7 @@ float4 shadeScenePBR(PSInputScene input)
     // 多灯累加沿用 E1b.2 的「方向灯按 1/ΣI 归一化、点光绝对累加」结构，避免 ΣI≈4.7 过曝、
     // 保住各灯色温差异（归一化只做乘法、倒数 CPU 预算 → 双后端 bytes 逐位一致）。
     float4 base = g_baseColor.Sample(g_sampler, input.uv);
-    float3 albedo = srgbToLinear(base.rgb) * input.tint;   // 贴图 sRGB→线性（t0 保持 UNORM 直读）；tint 线性乘子
+    float3 albedo = csSrgbToLinear(base.rgb) * input.tint;   // 贴图 sRGB→线性（t0 保持 UNORM 直读）；tint 线性乘子
 
     // P9 V2 全 PBR：matFlags 位掩码（batch 级常量，draw 内全实例同值 →
     // uniform 分支）。flags=0 路径与 P9 V1 逐表达式一致（bytes 兼容基线）。
@@ -438,7 +439,7 @@ float4 shadeScenePBR(PSInputScene input)
                   input.emissiveOcc.w);
     float3 emissive = input.emissiveOcc.xyz;
     if (hasEmissive)
-        emissive *= srgbToLinear(g_emissiveTex.Sample(g_sampler, input.uv).rgb);
+        emissive *= csSrgbToLinear(g_emissiveTex.Sample(g_sampler, input.uv).rgb);
     // M-MAT0（拍板 A）：半球天空环境光。原式 = flat ambient（g_lights[0].y，
     // 实测 0.55）× cDiff，而 cDiff 里的 albedo 已 sRGB→线性（tier 贴图均值
     // ~0.09），乘积 ~0.05 → gamma 后仍近黑（M-BLD0 实拍黑块 2/255 实锤）。
@@ -467,7 +468,7 @@ float4 shadeScenePBR(PSInputScene input)
     float3 Lo = skyScale * cDiff * ao * skyTint
               + specSky
               + Lo_dir * invSumIntensity + Lo_point + emissive;
-    float3 encoded = pow(saturate(Lo), 1.0f / 2.2f);        // 交换链 UNORM 直写 → gamma 编码
+    float3 encoded = csGamma22Encode(Lo);        // 交换链 UNORM 直写 → gamma 编码
     // G8 足球：alpha 透传 base.a（UNORM 直读，通道原样）——blend 管线入口
     // （psSceneBlend）用 SrcAlpha/InvSrcAlpha 消费；toon 分支（shadeToonScene）
     // 仍返回 1.0f 不动。注意不透明入口不能直接用本返回值：实测 night-demo /

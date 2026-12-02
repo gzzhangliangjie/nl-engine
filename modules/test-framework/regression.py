@@ -403,6 +403,19 @@ def main() -> int:
         print(bat_check.stdout, file=sys.stderr)
         return 2
 
+    # ---- 色彩空间 lint 强制闸（M-CS1）：手写曲线/重复定义存量清零后切拦截；
+    # 豁免走行内 cs-exempt 标记（工具头部说明）。逃生口 NL_CS_ALLOW=1。
+    import os as _os
+    if not _os.environ.get("NL_CS_ALLOW"):
+        cs_check = subprocess.run(
+            [sys.executable, str(Path(__file__).parent / "check-colorspace.py"), "--strict"],
+            capture_output=True, text=True)
+        if cs_check.returncode != 0:
+            print("[regression] 色彩空间 lint 未过（--strict；详见下述），拒绝运行：",
+                  file=sys.stderr)
+            print(cs_check.stdout, file=sys.stderr)
+            return 2
+
     if args.only:
         vid, _, cid = args.only.partition("/")
         versions = [v for v in show.DATA["versions"] if v["id"] == vid]

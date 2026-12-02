@@ -42,11 +42,13 @@ CS1_PATTERNS = [
 ]
 # 精确 sRGB 定义函数名：这些函数体内的常数不报 CS1（定义归 CS3 管）
 EXACT_FUNC_RE = re.compile(
-    r"^\s*(?:inline\s+)?(?:float[34])\s+(srgbToLinear|linearToSrgb|gamma22Encode|gamma22Decode)\s*\("
+    r"^\s*(?:inline\s+)?(?:float[34])\s+(srgbToLinear|linearToSrgb|gamma22Encode|gamma22Decode"
+    r"|csSrgbToLinear|csLinearToSrgb|csGamma22Encode|csGamma22Decode|csLegacyBrighten22)\s*\("
 )
 # CS3: 重复定义检测（同名同签名）
 CS3_FUNC_RE = re.compile(
-    r"^\s*(?:inline\s+)?float[34]\s+(srgbToLinear|linearToSrgb|gamma22Encode|gamma22Decode)\s*\("
+    r"^\s*(?:inline\s+)?float[34]\s+(srgbToLinear|linearToSrgb|gamma22Encode|gamma22Decode"
+    r"|csSrgbToLinear|csLinearToSrgb|csGamma22Encode|csGamma22Decode|csLegacyBrighten22)\s*\("
 )
 
 
@@ -65,12 +67,22 @@ def scan_file(path: Path, root: Path) -> tuple[list[dict], list[dict]]:
     except OSError:
         return cs1, cs3
 
-    # 跟踪精确转换函数体（大括号深度）
+    # 跟踪精确转换函数体（大括号深度；多行签名 = 定义行无 {，先入 pending
+    # 直到遇到 {——M-CS1 修正：旧逻辑对「签名行 } 计数 0」直接不进排除态，
+    # 定义体被 CS1 误打）。
     in_exact = 0
     depth = 0
+    await_brace = False
     for lineno, raw in enumerate(lines, 1):
+        if "cs-exempt" in raw:
+            continue  # M-CS1：语义差异处（如 pow(max(..)) 无上界 clamp）显式豁免，随代码走
         code = strip_comment(raw)
         if in_exact:
+            if await_brace:
+                if "{" in code:
+                    await_brace = False
+                    depth = code.count("{") - code.count("}")
+                continue
             depth += code.count("{") - code.count("}")
             if depth <= 0:
                 in_exact = 0
@@ -86,9 +98,12 @@ def scan_file(path: Path, root: Path) -> tuple[list[dict], list[dict]]:
                 "text": raw.strip()[:160],
             })
             d = code.count("{") - code.count("}")
-            if d > 0:
+            await_brace = "{" not in code
+            if d > 0 or await_brace:
+                # 多行签名（无同行 {）→ pending 等体；单行完整配平（d==0 且有 {）
+                # 不进入体状态（旧口径：d==0 不置位）。
                 in_exact = 1
-                depth = d
+                depth = max(d, 0)
             # 单行函数（d==0）不进入函数体状态
             continue
         for pat, label in CS1_PATTERNS:

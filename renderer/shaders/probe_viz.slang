@@ -181,7 +181,7 @@ void psProbeDots(VSDotsOutput input, out float4 color : SV_Target)
     {
         // M10.1：辐照度直出（线性值做一次 gamma 提亮——点画在 tonemap 之后的
         // swapchain 上，线性直出对比背景偏暗；viz 是 debug 显示非光照输出）。
-        c = pow(max(input.irradiance, float3(0.0f, 0.0f, 0.0f)), 1.0f / 2.2f);
+        c = pow(max(input.irradiance, float3(0.0f, 0.0f, 0.0f)), 1.0f / 2.2f);  // cs-exempt（pow(max) 无上界 clamp，与 saturate 语义不同）
     }
     else
     {

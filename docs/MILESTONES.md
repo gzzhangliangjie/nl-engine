@@ -5142,3 +5142,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：ON DX12+selftest 绿；OFF（-DNL_WITH_RT_DEBUG=OFF）BUILD+selftest 绿、产物 **232/232 vs ON 236/236（Δ4 = rt.cs+tlas_probe.cs ×双目标精确吻合）**、ON 恢复 236/236、VULKAN ON 绿、s8-tlas 卡 bytes 零漂。
 
 **踩坑**：①**rt 源整跳 vs/psRtPresent 主链骨架一起消失**——首版 foreach 把 rt 整源跳过，OFF selftest 28/29 + "slang table missing artifact: rt.vsrtpresent"（EFF1.6 交叉校验第一次在裁剪场景抓包，机械闸起作用）；修正 = rt 源不跳、_ENTRIES_RT 摘 csRt 行；②**target_compile_definitions 漏第三行**——NL_WITH_RT_DEBUG 宏没注入（只有 DEMO/GI 两行），restore 后 selftest 仍 232/232 暴露；build.ninja 全文宏扫描定位，补 `NL_WITH_RT_DEBUG=$<BOOL:>` 后 OFF/ON 双态命中预期。**教训：三张宏必须同步登记——新增裁剪域时 compile_definitions 列表是最易漏的第三处。**
+
+
+## RF M-CS1 — 色彩空间标定 + 单源收口 + 闸转强制（主线 master，2026-12-02）
+
+**动作**：COLORSPACE-PLAN §5（2026-12-02 拍板 Q1~Q6 按建议全取，Q3 改口 CS2 独立小轮排 CS1 后）。①K1 标定卡先行：`--shading albedo`（mode 11，常量 50% 灰单次精确往返，判据 128±1 / 漏解≈187 / 多解≈58）双链落地（model.slang psMain + material.slang matResolveShade）+ expectPixel 双侧（regression.py / showcase server.py，CS0 欠账补齐）+ `example/cs-calib` 卡（exe 字段 + expectPixel 内嵌）双后端基线。②单源收口：colorspace.slangh 五函数（csSrgbToLinear/csLinearToSrgb/csGamma22Decode/csGamma22Encode/csLegacyBrighten22）+ 31 处存量收拢（4 份 srgbToLinear 定义删、8 解码调用、11 编码、5 解码、3 legacy；2 处 cs-exempt：probe_viz pow(max) 无上界、probe_atlas_dump Reinhard 特式）——tools/rf2_cs1_fold.py 锚断言手术。③闸转强制：check-colorspace.py 扩容（cs 名进 EXACT/CS3 RE + 多行签名 pending 状态机修复 + cs-exempt 行豁免）+ regression preflight --strict 接入 + pre-commit 接入（NL_CS_ALLOW=1 逃生口）。④固化：SHADER-CONVENTIONS §2.24 + UE-DIFFS D-CS1（t0 不走硬件解码 = 有意简化）。
+
+**提交版本**：tag `cs1`（内容 commit 见台账回填；K1 先行段 fb1d64ff）。
+
+**完成情况**：lint --strict 存量 **30 → 0**；K1 双闸 2/2（expectPixel + bytes，双后端像素精确 128）；主链零漂四卡 pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 2/2 全 bytes；sceneColorLoad/Store 入口对收口时落地（§3.4 读写点——留 M-CS3 前置，本轮 K1/收拢不含）。
+
+**踩坑**：①slangh 双重 include 无守卫 = E30201 already has a body（slangh 链 include + 宿主直 include 撞车）——colorspace.slangh 加 #ifndef 守卫；②**无 include 的自足 shader**（rt.slang）插入循环静默不插 = undefined identifier——include 插入必须按文件校验落位；③check-colorspace EXACT 定义排除对「多行签名（定义行无 {）」失效（定义体被 CS1 误打）——pending 状态机修复 + selftest 口径保持；④exe 过期门禁对 shader 源粗粒度误报第三犯（exe 不依赖 shader 内容）——touch 解锁 + **闸修挂账：.slang/.slangh 源不计入 exe 过期比较**。
