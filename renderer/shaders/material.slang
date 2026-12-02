@@ -180,7 +180,8 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     baseTex.rgb = applyFacadeFade(
         g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)],
         baseTex.rgb, uv, ddx_uv, ddy_uv);
-    float3 baseColor = mat.baseColorFactor.rgb *
+    LinRGB baseColor;
+    baseColor.v = mat.baseColorFactor.rgb *
         (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));
     float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
@@ -195,16 +196,16 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     // ⚠️ 与 direct.slang shadePbrGrad 双处同式（运算体逐字符同序，SSC §2.22b）。
     const float wetW = g_rFogA.z * lerp(0.35f, 1.0f, saturate(n.y));
     roughness  = lerp(roughness, roughness * 0.35f, wetW);
-    baseColor *= lerp(1.0f, 0.65f, wetW);
+    baseColor = baseColor * lerp(1.0f, 0.65f, wetW);
 
-    float3 F0     = lerp(float3(0.04f, 0.04f, 0.04f), baseColor, metallic);
-    float3 cDiff  = baseColor * (1.0f - metallic);
+    LinRGB F0;     F0.v     = lerp(float3(0.04f, 0.04f, 0.04f), baseColor.v, metallic);
+    LinRGB cDiff;  cDiff.v  = baseColor.v * (1.0f - metallic);
     float  D = D_GGX(roughness, NdotH);
     float  V = V_SmithGGXCorrelated(roughness, NdotV, NdotL);
-    float3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
-    float3 radiance = g_lightColor.rgb * g_lightColor.a * NdotL;
-    float3 diffuse  = cDiff * (1.0f - F) * (1.0f / kPi);
-    float3 specular = D * V * F;
+    LinRGB F;      F.v      = F0.v + (1.0f - F0.v) * pow(1.0f - VdotH, 5.0f);
+    LinRGB radiance; radiance.v = g_lightColor.rgb * g_lightColor.a * NdotL;
+    LinRGB diffuse;  diffuse.v  = cDiff.v * (1.0f - F.v) * (1.0f / kPi);
+    LinRGB specular; specular.v = D * V * F.v;
     // M10.2：g_options.z=1（probe gather 态）时 ambient 置零 = 真替换——间接光
     // 由 probe_gather.slang csGatherCompose 补上（Q13-2 防双重计费）。probe-viz
     // 场景渲染走本 matResolve 管线（model.slang psMain 不参与），开关必须落在这；
@@ -215,9 +216,9 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     const float hemi     = saturate(0.5f + 0.5f * n.y);
     const float ambientScale = (g_options.z > 0.5f) ? 0.0f
                              : (sceneAmb * (0.35f + 0.65f * hemi) + 0.03f);
-    float3 ambient  = ambientScale * baseColor;
+    LinRGB ambient; ambient.v = ambientScale * baseColor.v;
     float alpha = mat.baseColorFactor.a * baseTex.a;
-    float3 encoded = csGamma22Encode((diffuse + specular) * radiance + ambient);
+    float3 encoded = csGamma22Encode(((diffuse + specular) * radiance + ambient).v);
     return float4(encoded, alpha);
 }
 

@@ -5165,3 +5165,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **踩坑**：①bytes 字面量手术路径转义地狱重演（ 
   吃路径 + cam-direct 抄丢分量）——run.bat 重写回 Read/Write 工具正道 + 字节级仅做 CRLF 归一；②cases.json 版本卡双字段：tag（台账名）≠ id（--only/exe_for 内部键）——新卡两个字段都要写；③WILL_FAIL 语义 = 测试失败记 PASS（护栏失效反而变红）——负向闸读数别按正向直觉。
+
+
+## RF M-CS2 批二 — BRDF 主域类型化迁移（主线 master，2026-12-02）
+
+**动作**：CS2 批二（批一机制层后继）：①direct_shade.slangh::shadePbrGrad 全类型化（baseColor/F0/cDiff/F/radiance/diffuse/specular/ambient → LinRGB；出口 encoded float3 = SrgbRGB 域边界）；②material.slang::shadePbrGrad 同构迁移（mode5 BRDF，fog 尾 .v 边界）；③pbr_shade.slangh::shade() mode0 albedo/lit 类型化。**范围切割**：shadePbr（官方对齐刚收口域）/shadeScenePBR（多灯累加域）/shadeToonScene 挂**批三专项轮**——类型化牵动官方合成段全链与多灯循环，收益/风险比不适宜混入本批。
+
+**提交版本**：tag `cs2b`（内容 commit 见台账回填）。
+
+**完成情况**：六卡 bytes 全零漂——pbr-direct 10/10 + m0.4 10/10 + s10-place 2/2 + water-t3 4/4 + ptr-m0 2/2 + cs-calib 4/4（K1/K2 双闸）；cs2-negative 负向闸复验 3/3（护栏在线）。**CS3 前置闸「M-CS2 完成」按批二口径解锁**（批三为官方对齐域专项，不拦 CS3 开工——CS3 另需 Q4 重拍面拍板）。
+
+**踩坑**：①csLegacyBrighten22 返回 float3 直接赋 LinRGB 无隐式转换（E30019）——struct 边界一律显式 `.v` 赋值或构造；②`return float4(lit, 1.0f)` 漏 `.v`（E39999 no overload float4 (LinRGB, float)）——类型化后出口取值点逐个核对；③**裸 cmake -S -B（无 VC 环境）configure 把 $ENV{VCToolsInstallDir} 空值写进缓存 → crashrptdump 重链 atls.lib.lib（LNK1181）**——教训③原样重演第二次，configure 必须走 bat（env 四变量齐）；④分段锚手术（F0 与 radiance 之间隔注释行）比大块锚稳——原大块锚因注释插入失配。

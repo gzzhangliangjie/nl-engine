@@ -48,7 +48,8 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     // NonUniformResourceIndex（贴图采样用解析导数，无硬件四边形导数依赖）。
     float4 baseTex = g_baseColorTex[NonUniformResourceIndex(mat.baseColorSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
-    float3 baseColor = mat.baseColorFactor.rgb *
+    LinRGB baseColor;
+    baseColor.v = mat.baseColorFactor.rgb *
         (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));
     float4 mrTex = g_mrTex[NonUniformResourceIndex(mat.mrSlot)]
         .SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);
@@ -60,21 +61,21 @@ float4 shadePbrGrad(GPUMaterial mat, float3 normal, float3 worldPos, float2 uv,
     // 版，D24 台账）。wetness=0 → wetW=0 → 精确恒等 → bytes 保形。
     const float wetW = g_directFogA.z * lerp(0.35f, 1.0f, saturate(n.y));
     roughness  = lerp(roughness, roughness * 0.35f, wetW);
-    baseColor *= lerp(1.0f, 0.65f, wetW);
+    baseColor = baseColor * lerp(1.0f, 0.65f, wetW);
 
-    float3 F0     = lerp(float3(0.04f, 0.04f, 0.04f), baseColor, metallic);
-    float3 cDiff  = baseColor * (1.0f - metallic);
+    LinRGB F0;     F0.v     = lerp(float3(0.04f, 0.04f, 0.04f), baseColor.v, metallic);
+    LinRGB cDiff;  cDiff.v  = baseColor.v * (1.0f - metallic);
     float  D = D_GGX(roughness, NdotH);
     float  V = V_SmithGGXCorrelated(roughness, NdotV, NdotL);
-    float3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
+    LinRGB F;      F.v      = F0.v + (1.0f - F0.v) * pow(1.0f - VdotH, 5.0f);
     // M9.1：shadow = 1 不被挡 / 0 被挡（朝光源的 RayQuery 命中 TLAS）。环境光
     // 不乘 shadow（被挡仍保留环境项，符合硬阴影物理语义；直光被挡→0）。
-    float3 radiance = g_lightColor.rgb * g_lightColor.a * NdotL * shadow;
-    float3 diffuse  = cDiff * (1.0f - F) * (1.0f / kPi);
-    float3 specular = D * V * F;
-    float3 ambient  = 0.03f * baseColor;
+    LinRGB radiance; radiance.v = g_lightColor.rgb * g_lightColor.a * NdotL * shadow;
+    LinRGB diffuse;  diffuse.v  = cDiff.v * (1.0f - F.v) * (1.0f / kPi);
+    LinRGB specular; specular.v = D * V * F.v;
+    LinRGB ambient;  ambient.v  = 0.03f * baseColor.v;
     float alpha = mat.baseColorFactor.a * baseTex.a;
-    float3 encoded = csGamma22Encode((diffuse + specular) * radiance + ambient);
+    float3 encoded = csGamma22Encode(((diffuse + specular) * radiance + ambient).v);
     return float4(encoded, alpha);
 }
 
