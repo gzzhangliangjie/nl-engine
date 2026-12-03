@@ -24,24 +24,39 @@ modules/test-framework/cases.json text eol=lf
 
 # ---- 二进制类型显式钉死（防止任何未来的 text=auto 扫描误转换；
 #      dotnet-hosting 的 lib/dll 是故意 vendored 的预编译件）----
-*.png   binary
-*.jpg   binary
-*.jpeg  binary
-*.tga   binary
-*.dds   binary
 *.ico   binary
-*.wav   binary
-*.ttf   binary
-*.otf   binary
-*.pdf   binary
-*.zip   binary
-*.7z    binary
-*.glb   binary
-*.nmesh binary
 *.lib   binary
 *.dll   binary
 *.exe   binary
 *.pdb   binary
+
+# ---- LFS 管理（2026-12-03 推送自建 Gitea 前配置）----
+# 前瞻式（forward-looking）：已提交历史不重写（tag / MILESTONES 台账哈希保持不变），
+# 自此新 git add 的下列扩展名自动转 LFS 指针，对象体走 Gitea LFS 存储。
+# 口径：媒体 / 二进制资产 / 机器生成的大体积转储走 LFS；源码、vendored 文本、
+# 小型 vendored 预编译件（ico/lib/dll/exe/pdb）留在 git。gltf(obj/json) 为文本不进 LFS。
+*.png   filter=lfs diff=lfs merge=lfs -text
+*.jpg   filter=lfs diff=lfs merge=lfs -text
+*.jpeg  filter=lfs diff=lfs merge=lfs -text
+*.tga   filter=lfs diff=lfs merge=lfs -text
+*.dds   filter=lfs diff=lfs merge=lfs -text
+*.ktx2  filter=lfs diff=lfs merge=lfs -text
+*.hdr   filter=lfs diff=lfs merge=lfs -text
+*.exr   filter=lfs diff=lfs merge=lfs -text
+*.ttf   filter=lfs diff=lfs merge=lfs -text
+*.otf   filter=lfs diff=lfs merge=lfs -text
+*.wav   filter=lfs diff=lfs merge=lfs -text
+*.mp3   filter=lfs diff=lfs merge=lfs -text
+*.ogg   filter=lfs diff=lfs merge=lfs -text
+*.mp4   filter=lfs diff=lfs merge=lfs -text
+*.zip   filter=lfs diff=lfs merge=lfs -text
+*.7z    filter=lfs diff=lfs merge=lfs -text
+*.pdf   filter=lfs diff=lfs merge=lfs -text
+*.bin   filter=lfs diff=lfs merge=lfs -text
+*.glb   filter=lfs diff=lfs merge=lfs -text
+*.nmesh filter=lfs diff=lfs merge=lfs -text
+*.engine filter=lfs diff=lfs merge=lfs -text
+*.f32   filter=lfs diff=lfs merge=lfs -text
 
 # ---- cases.json 语义合并驱动（2026-11-10）：并行轨道向 versions 尾部追加不再撞冲突 ----
 modules/test-framework/cases.json merge=nlcases
