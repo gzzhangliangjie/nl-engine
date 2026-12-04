@@ -474,3 +474,18 @@ t10 transmissionBg / t7 shadowMap（psScene）。采样器 s0 共享不动。
 - **附带确认**：19:40 时间戳的 example/weather|water PNG「改动」为 LFS 假阳性
   （status M 但内容无变化，.gitattributes 已知噪音），未混入提交；
   m-sc1/m-sc2 selftest FAIL 为 nl-script.exe 未随本轮重编，补编后复验。
+
+### 11.x 收口轮补遗：重拍顺序依赖与抖动定性（2026-12-04 深夜）
+
+- **s10-refgi/compare 顺序依赖**：批量重拍清单按字典序 sorted，`compare` 排在
+  `refgi` 之前；本卡输出依赖同版本 refgi 卡先跑的产物状态 → 基线用旧状态渲染，
+  回归按 cases.json 定义顺序跑即 FAIL（223491px Δ70 双端稳定复现，非抖动——
+  reg2 与复验两轮逐像素同值实锤确定性）。修法 = 重拍按 refgi→compare 顺序，
+  复验双端逐字节 PASS。**教训：批量重拍的卡序必须与回归执行顺序一致，
+  依赖同版本前序卡产物的卡不能按字典序拍**。
+- **抖动卡复验定性**：nav-n5/n6 selftest 在 reg2 闪挂（exit 1）复跑双端 PASS——
+  STALL 类闪挂；nl1-godrays gr-off VK 17px Δ1 复跑逐字节过——AA 抖动级。
+  均非真回归。
+- **M-CS3 欠账全量清偿**：169 对卡 × 双后端重拍（338/338 OK）+ 复跑全量回归
+  1311 bytes PASS，M-CS3 遗留的 337 张 gamma 欠账基线全部补齐（COLORSPACE-PLAN
+  立项时预告的代价兑现完毕）。

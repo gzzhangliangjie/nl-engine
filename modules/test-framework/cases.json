@@ -8534,7 +8534,7 @@
      "id": "compare",
      "name": "--compare 右半参考图贴片（viewport 裁剪 + PSO 关深度）",
      "kind": "pair",
-     "note": "M10.3 Q14-2：viewer --compare <png> 把参考图贴到右半屏。stb_image RGBA8 解码 → CopyDest 纹理首帧同列表 writeTexture+SRV 转换（两段式上传）；drawCompareImage 懒建 psCompare/set/PSO（vsRtPresent_ 复用），画在 present 之后 HUD 之前。右半呈现 = viewport/scissor 裁剪（PSO 显式关深度——NVRHI 默认 depthTestEnable=true 会用 depth_ 残留深度吞掉全屏 strip quad，纯红实验实锤）+ shader 纯 SampleLevel 无 discard。probe/reference-gi 双链可用（device = probeDevice_ ? : rtDevice_）。基线取自 tag s10-done 构建产物（双后端；跨后端线性采样缩放噪声档约 80 bytes 量级像素差）。case 声明 cwd={root}（--compare 相对仓库根路径；viewer 默认 cwd=exe 目录，stbi_load 失败的 [nl:error] 会被 acceptance 计数器捕获 exit 1）。",
+     "note": "M10.3 Q14-2：viewer --compare <png> 把参考图贴到右半屏。stb_image RGBA8 解码 → CopyDest 纹理首帧同列表 writeTexture+SRV 转换（两段式上传）；drawCompareImage 懒建 psCompare/set/PSO（vsRtPresent_ 复用），画在 present 之后 HUD 之前。右半呈现 = viewport/scissor 裁剪（PSO 显式关深度——NVRHI 默认 depthTestEnable=true 会用 depth_ 残留深度吞掉全屏 strip quad，纯红实验实锤）+ shader 纯 SampleLevel 无 discard。probe/reference-gi 双链可用（device = probeDevice_ ? : rtDevice_）。M-RF5 收口实测：本卡输出依赖同版本 refgi 卡先跑（重拍清单字典序把 compare 排在 refgi 前导致基线用旧 refgi 产物状态渲染，回归按定义顺序跑即 FAIL 223491px Δ70 双端稳定复现；重拍必须按 refgi→compare 顺序）。基线取自 tag s10-done 构建产物（双后端；跨后端线性采样缩放噪声档约 80 bytes 量级像素差）。case 声明 cwd={root}（--compare 相对仓库根路径；viewer 默认 cwd=exe 目录，stbi_load 失败的 [nl:error] 会被 acceptance 计数器捕获 exit 1）。",
      "baselines": {
       "dx12": "example/s10-refgi/compare-dx12.png",
       "vulkan": "example/s10-refgi/compare-vulkan.png"
