@@ -960,6 +960,34 @@ private:
             return false;
         };
 
+        // ---- M-RF5：descriptor indexing（bindless SRV 表硬前提）----
+        // NVRHI immutable bindless layout 走 ePartiallyBound + eUpdateAfterBindPool，
+        // 需要 device 开 runtimeDescriptorArray + sampledImageUpdateAfterBind +
+        // partiallyBound 三位（mutable descriptor type 不需要）。与 atom64 同款
+        // 条件挂法：驱动支持才开，缺则明确报错（§7 R4：不静默回退双口径）。
+        const bool dciAvailable = hasExt(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+        bool descriptorIndexingEnabled = false;
+        VkPhysicalDeviceDescriptorIndexingFeatures dciEnable{};
+        dciEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+        if (dciAvailable) {
+            VkPhysicalDeviceFeatures2 f2q{};
+            f2q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            VkPhysicalDeviceDescriptorIndexingFeatures dq{};
+            dq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+            f2q.pNext = &dq;
+            vkGetPhysicalDeviceFeatures2_(vulkanPhysicalDevice_, &f2q);
+            if (dq.runtimeDescriptorArray && dq.descriptorBindingSampledImageUpdateAfterBind
+                && dq.descriptorBindingPartiallyBound) {
+                dciEnable.runtimeDescriptorArray = VK_TRUE;
+                dciEnable.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                dciEnable.descriptorBindingPartiallyBound = VK_TRUE;
+                deviceExts.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+                descriptorIndexingEnabled = true;
+            }
+        }
+        if (!descriptorIndexingEnabled)
+            nl::core::log::warnCh("renderer", "VK_EXT_descriptor_indexing unavailable; bindless material path unavailable");
+
         // ---- M-MS0：mesh shader 扩展 + feature（--mesh-raster 硬件分支）----
         // 与 atom64 同款条件挂法：驱动支持才开（RTX 4060 实测有 VK_EXT_mesh_shader）。
         // NVRHI 从 DeviceDesc.deviceExtensions 映射 EXT_mesh_shader 内部标志（
@@ -1023,10 +1051,11 @@ private:
         dci.enabledExtensionCount = static_cast<uint32_t>(deviceExts.size());
         dci.ppEnabledExtensionNames = deviceExts.data();
         dci.pEnabledFeatures = &features;
-        // pNext 链：atom64（M7.0，条件挂）→ RT 三兄弟（M8.0，条件挂）
-        // → meshShader（M-MS0，条件挂）。
+        // pNext 链：atom64（M7.0，条件挂）→ descriptorIndexing（M-RF5，条件挂）
+        // → RT 三兄弟（M8.0，条件挂）→ meshShader（M-MS0，条件挂）。
         void* featureChain = nullptr;
         if (atom64Enabled) { atom64Enable.pNext = featureChain; featureChain = &atom64Enable; }
+        if (descriptorIndexingEnabled) { dciEnable.pNext = featureChain; featureChain = &dciEnable; }
         if (bdaEnabled)    { bdaEnable.pNext = featureChain;    featureChain = &bdaEnable; }
         if (meshShaderEnabled) { meshEnable.pNext = featureChain; featureChain = &meshEnable; }
         dci.pNext = featureChain;
