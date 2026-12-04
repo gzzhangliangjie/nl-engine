@@ -61,9 +61,11 @@ add_test(NAME s2-loop-selftest COMMAND nanite-tools selftest loop)
 set_tests_properties(s2-loop-selftest PROPERTIES
     PASS_REGULAR_EXPRESSION "loop selftest: PASS")
 # M2.2：真实资产逐层落盘（L0..LN，每层 .nmesh v2 带 lockedPositions）
+# --fresh：ctest 非幂等修复（2026-12-04）——不带时产物残留走 ALREADY COMPLETE
+# 捷径不打印锚行必挂；强制完整重建使测试幂等（Suzanne 全链秒级，成本可忽略）。
 add_test(NAME s2-loop-suzanne
          COMMAND nanite-tools lod ${CMAKE_CURRENT_BINARY_DIR}/Suzanne.nmesh
-                 -o ${CMAKE_CURRENT_BINARY_DIR}/lod-suzanne --max-levels 6)
+                 -o ${CMAKE_CURRENT_BINARY_DIR}/lod-suzanne --max-levels 6 --fresh)
 set_tests_properties(s2-loop-suzanne PROPERTIES
     PASS_REGULAR_EXPRESSION "lod files   : "
     DEPENDS s1-nmesh-suzanne)
@@ -83,10 +85,10 @@ add_test(NAME s3-fallback-selftest COMMAND nanite-tools selftest fallback)
 set_tests_properties(s3-fallback-selftest PROPERTIES
     PASS_REGULAR_EXPRESSION "fallback selftest: PASS")
 
-# M3.1：真实资产 fallback 落盘（写进 lod0 尾段，输入文件不动）
+# M3.1：真实资产 fallback 落盘（写进 lod0 尾段，输入文件不动；--fresh 幂等修复同上）
 add_test(NAME s3-fallback-suzanne
          COMMAND nanite-tools lod ${CMAKE_CURRENT_BINARY_DIR}/Suzanne.nmesh
-                 -o ${CMAKE_CURRENT_BINARY_DIR}/fb-suzanne --max-levels 6)
+                 -o ${CMAKE_CURRENT_BINARY_DIR}/fb-suzanne --max-levels 6 --fresh)
 set_tests_properties(s3-fallback-suzanne PROPERTIES
     PASS_REGULAR_EXPRESSION "fallback    : "
     DEPENDS s1-nmesh-suzanne)
