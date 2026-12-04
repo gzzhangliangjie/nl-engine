@@ -5204,3 +5204,14 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**：**基线重拍闭环收敛**——全量回归 r1 FAIL=448（223 渲染卡 + 2 非渲染）→ reshoot 223 卡 ×双后端 **446/446 OK** → 全量复验 **1455/1460**；剩余 5 散点定性全绿：ft 超时×4（负载族串行 59~89s 绿）+ K1 VK 186（VK exe 未重链，构建+重拍后 cs-calib **6/6 双后端 bytes 全绿**，K1 128 / K3 136 不变量保持）。K3 136 = **理论精确值**（0.25^(1/2.2)×255=135.8）——白体常数 env 卡成为线性化的第一张理论判定卡（CS3 重拍后 K3 语义 = 线性直写，仍 136，跨重拍不变量双重验证）。m-sc×2/m-w2a-query 非渲染 FAIL 另行定性（竞态族，未阻塞）。
 
 **踩坑**：①shadeScenePBR 有**两个出口**（opaque 1.0f + blend base.a 透传）——单锚替换漏 blend 出口（E30015 encoded undefined），M-CS3 手术必须先 grep 全部 return；②「K3 应变 64」预判错——white-cube probe 模式经 psRtPresent 呈现（非直写 swapchain），单次编码位置平移 → K3 136 **不变**（更强的不变量）；③cs-calib K1 卡走 probe pulling 链（material.slang matResolveShade），K1 双链（model psMain + matResolveShade）必须同步改——只改一处则另一链二次编码 186；④裸 cmake configure 的 ENV 空值坑本批二再次证明（走 bat 全链）。
+
+
+## RF M-EXT0 — KHR_materials_specular + RF0 模型材质域 TU 欠账补齐（主线 master，2026-12-04，tag `ext0`）
+
+**动作**：差距清单 #7。开工闸先失职（按老习惯往 scene.cpp 堆 ~100 行）被用户点破后全量回退，补读 REFACTOR-PLAN / MILESTONES / DEV-PITFALLS 三源 + 修文档，用户「继续」拍板三步走：①draw() b1 LightConstants 写入块提成 `writeModelLightConstants`；②init 材质块提成 `initModelMaterials`（PrimSpan 提升到 scene.hpp 供签名可见）；③四函数整组抽新 TU `scene_material.cpp`（scene.cpp 5031→4438 行，RF0 欠账清偿）。随后接 specular：`mesh_io` 加 4 因子 + 2 贴图 + `extractSpecular`；CB 加独立 `g_specularP`（208→224B）+ t14/t15；`pbr_shade.slangh` 按官方 `getSpecularInfo` 注入 dielectric F0 改写 + specularWeight 双乘点（GGX 出口乘 + Lambertian 内含），无贴图绑 1×1 白兜底恒等、无 enable 旗标；4 处 `LightConstants lc{}` 写点补 (1,1,1,1)。用户质疑「Babylon 链不该被 specular 影响」→ 实读确认 f0 注入在分支前污染 Babylon `R0eff`（:544），拍板「改」→ 拆 `f0Base`（未改写供 Babylon）与 `f0`（改写仅官方链消费），差异清单 #8 原记「Babylon 链不动」不实一并修正。
+
+**提交版本**：`39938efb`（tag `ext0`）。
+
+**完成情况**：双端 cleanobjs 全量 + 增量构建均 BUILD OK；selftest 29/29 + 108 artifacts；slangc 双目标 rc=0、反射确认 g_specularP off208/CB 224B。回归 ref-m0 **26/26 ALL GREEN**（ToyCar dx12/vulkan 双端 qual PASS = 用户 14:54 拍板的验收口径，替代 25 材质逐项对拍）、s8.3 **2/2** bytes 全同、pbr-direct 8/10（hud 两卡 615px 仅 stage 文本行 kStage S8.4 基线过期，3D 区零差异，按既定口径不计入）。4 项验收标准全勾（`EXT0-SPECULAR-DIFFS.md`）。
+
+**踩坑**：①**开工闸失职**——MEMORY.md 的 RF 条目停在 11-28「立项挂账」、REFACTOR-PLAN 头部与文末排期总闸自相矛盾、检索词不含模块名导致没命中收口段；状态只认 MILESTONES + 文末排期总闸 + git tag，落码前必 grep 目标函数所在 TU（DEV-PITFALLS §8）。②**VK 退出 0xC0000005**——specular 两贴图句柄漏进 modelBatches_ shutdown 清单，渲染全程成功、`shutdown ok deviceErrors=0` 后进程退出崩；回归 stderr 里的 `backend->init FAILED` 是 selftest 空窗口预期日志，别误判成根因。③**specularWeight 双重乘**——split-sum 的 GGX 出口与 Lambertian 内含两乘点口径不同，拆 FssEssRaw/FssEss 两变量；Slang 无 `mix` 用 `lerp`。④**CPU 烘贴图不成立**——specTex.a 必须 shader 侧逐像素采样，白兜底恒等即可，无需 enable 位。⑤**家族污染**——f0 注入点在分支前，Babylon 链 R0eff 吃到 specular 改写（半套口径），现有 Babylon 资产无扩展故零漂未暴露，靠用户质疑才发现；现按 f0Base/f0 隔离。⑥master 提交被并行轨 claim 闸拦，主线显式开关 `NL_COMMIT_MAINREPO=1` 放行。
