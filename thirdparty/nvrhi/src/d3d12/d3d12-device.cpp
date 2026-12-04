@@ -711,7 +711,13 @@ namespace nvrhi::d3d12
         HRESULT hr = m_Context.device->GetDeviceRemovedReason();
         if (FAILED(hr))
         {
-            m_Context.messageCallback->message(MessageSeverity::Error, "Device Removed!");
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Device Removed! reason=0x%08lX (%s)",
+                     static_cast<unsigned long>(hr),
+                     hr == 0x887A0006 ? "DEVICE_HUNG/TDR" :
+                     hr == 0x887A0007 ? "DEVICE_RESET" :
+                     hr == 0x887A0005 ? "DRIVER_INTERNAL_ERROR" : "other");
+            m_Context.messageCallback->message(MessageSeverity::Error, msg);
         }
 
         return pQueue->lastSubmittedInstance;

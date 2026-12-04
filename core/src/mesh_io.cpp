@@ -459,6 +459,106 @@ bool extractSpecular(const Model& model, int materialIndex,
     return true;
 }
 
+// M-EXT1：KHR_materials_anisotropy 提取（Status Complete/Ratified）。spec 口径：
+//   anisotropyStrength：有贴图时 × 贴图 B 通道（[0,1] 不 remap），缺省 0
+//   anisotropyRotation：切线/副切线空间逆时针弧度，有贴图时对方向向量追加旋转，缺省 0
+//   anisotropyTexture：RG = 方向 [-1,1]（解码 2×−1），B = strength；linear transfer
+// 缺省 = 无各向异性（strength 0），恒等保形。
+bool extractAnisotropy(const Model& model, int materialIndex,
+                       PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_anisotropy");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("anisotropyStrength") && v.Get("anisotropyStrength").IsNumber())
+        prim.anisotropyStrength =
+            static_cast<float>(v.Get("anisotropyStrength").GetNumberAsDouble());
+    if (v.Has("anisotropyRotation") && v.Get("anisotropyRotation").IsNumber())
+        prim.anisotropyRotation =
+            static_cast<float>(v.Get("anisotropyRotation").GetNumberAsDouble());
+    // anisotropyTexture：整张 RGBA8 原样上传，RG/B 通道解码在 shader 侧做。
+    if (v.Has("anisotropyTexture") && v.Get("anisotropyTexture").IsObject()) {
+        const auto& ct = v.Get("anisotropyTexture");
+        if (ct.Has("index") && ct.Get("index").IsNumber()) {
+            const int texIndex = ct.Get("index").GetNumberAsInt();
+            if (texIndex >= 0 && texIndex < static_cast<int>(model.textures.size())) {
+                const int imageIndex = model.textures[texIndex].source;
+                if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) &&
+                    toRGBA8(model.images[imageIndex], prim.anisoRGBA, outError)) {
+                    prim.hasAnisoTex = true;
+                    prim.anisoWidth = static_cast<std::uint32_t>(model.images[imageIndex].width);
+                    prim.anisoHeight = static_cast<std::uint32_t>(model.images[imageIndex].height);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// M-EXT1：KHR_materials_volume 提取（Status Complete/Ratified）。spec 口径：
+//   thicknessFactor：表面下厚度，0 = thin-walled（沿用薄壁透射链），缺省 0
+//   thicknessTexture：厚度存 G 通道 [0,1]，× thicknessFactor
+//   attenuationDistance：平均交互距离，缺省 +Inf（此处 FLT_MAX，T(x)=c^(x/d)→1 恒等）
+//   attenuationColor：白光走 attenuationDistance 后的颜色，缺省 [1,1,1]
+// 本扩展不定义散射（σs=0）；衰减 T(x) = c^(x/d) 在 shader 透射取样点乘。
+bool extractVolume(const Model& model, int materialIndex,
+                   PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_volume");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("thicknessFactor") && v.Get("thicknessFactor").IsNumber())
+        prim.thicknessFactor =
+            static_cast<float>(v.Get("thicknessFactor").GetNumberAsDouble());
+    if (v.Has("attenuationDistance") && v.Get("attenuationDistance").IsNumber()) {
+        const double d = v.Get("attenuationDistance").GetNumberAsDouble();
+        prim.attenuationDistance = static_cast<float>(d);
+    }
+    if (v.Has("attenuationColor") && v.Get("attenuationColor").IsArray()) {
+        const auto& c = v.Get("attenuationColor");
+        for (int i = 0; i < 3 && i < c.ArrayLen(); ++i)
+            if (c.Get(i).IsNumber())
+                prim.attenuationColor[i] = static_cast<float>(c.Get(i).GetNumberAsDouble());
+    }
+    if (v.Has("thicknessTexture") && v.Get("thicknessTexture").IsObject()) {
+        const auto& ct = v.Get("thicknessTexture");
+        if (ct.Has("index") && ct.Get("index").IsNumber()) {
+            const int texIndex = ct.Get("index").GetNumberAsInt();
+            if (texIndex >= 0 && texIndex < static_cast<int>(model.textures.size())) {
+                const int imageIndex = model.textures[texIndex].source;
+                if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) &&
+                    toRGBA8(model.images[imageIndex], prim.thicknessRGBA, outError)) {
+                    prim.hasThicknessTex = true;
+                    prim.thicknessWidth = static_cast<std::uint32_t>(model.images[imageIndex].width);
+                    prim.thicknessHeight = static_cast<std::uint32_t>(model.images[imageIndex].height);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// M-EXT1：KHR_materials_emissive_strength 提取。spec Implementation Note 原文：
+//   color += emissiveFactor.rgb * sRGB_to_Linear(emissiveTexture.rgb) * emissiveStrength
+// 缺省 1.0 = 恒等保形；>1 影响 reflection/tonemap/bloom。
+bool extractEmissiveStrength(const Model& model, int materialIndex,
+                             PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_emissive_strength");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("emissiveStrength") && v.Get("emissiveStrength").IsNumber())
+        prim.emissiveStrength =
+            static_cast<float>(v.Get("emissiveStrength").GetNumberAsDouble());
+    return true;
+}
+
 // REF-T10：KHR_materials_transmission 因子提取（薄壁路径最小实现）。spec 缺省
 // 0；ToyCar Glass = 1。transmissionTexture / ior / thickness / attenuation 暂不
 // 支持（官方 ToyCar 只用 factor；transmissionTexture 挂 REF 轨后续）。
@@ -574,6 +674,9 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
             if (!extractSheen(model, primGltf.material, prim, outError)) return false;
             if (!extractSpecular(model, primGltf.material, prim, outError)) return false;
             if (!extractTransmission(model, primGltf.material, prim, outError)) return false;
+            if (!extractAnisotropy(model, primGltf.material, prim, outError)) return false;
+            if (!extractVolume(model, primGltf.material, prim, outError)) return false;
+            if (!extractEmissiveStrength(model, primGltf.material, prim, outError)) return false;
             // Babylon 对齐：doubleSided → backFaceCulling=false（PBRMaterial
             // doubleSided setter 原文：_twoSidedLighting=e; backFaceCulling=!e）
             // + TWOSIDEDLIGHTING define（背面法线翻向观察者）。spec 缺省 false。

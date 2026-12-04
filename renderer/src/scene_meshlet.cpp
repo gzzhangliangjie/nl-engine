@@ -3353,7 +3353,8 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
         std::vector<nl::core::PrimitiveMesh> skinMesh(1);
         std::vector<nvrhi::TextureHandle> one(1, texture_), oneMr(1, mrTexture_);
         if (!buildModelMaterialTable(device, skinMesh,
-                                     one, oneMr, one, one, one, one, one, one, outError))
+                                     one, oneMr, one, one, one, one, one, one,
+                                     one, one, outError))  // M-EXT1：+aniso/thickness dummy
             return false;
     }
 

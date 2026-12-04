@@ -214,6 +214,16 @@
 
 ---
 
+## GPU 资源排查纪律（2026-12-05 固化，起因：M-EXT1 BarnLamp TDR 连跑几十轮才定位，详 `docs/DEV-PITFALLS.md` §9）
+
+1. **TDR / device lost 第一动作 = 读全量 debug layer 日志（`grep -i error` 不设过滤）**：M-EXT1 案里 `CreateCommittedResource3: MipLevels must be 0 or <= 1 when Width is 1` 从**第一轮**就在日志里，被当成噪音淹没了几十轮 shader 实验。铁律：挂死类问题开工先拉全量错误行，报错点名什么就先修什么，修完干净了再做二分——**在脏 GPU 状态下做的任何实验结论全是假阴性**。
+2. **TextureDesc 整体复制陷阱**：`td = ad;` 连 `mipLevels` 一并继承——兜底 1×1 纹理配大贴图的 mip 链长 = D3D12 非法 desc（debug layer 点名）。凡 desc 复制后只改 width/height 的，**mipLevels 必须显式重算**（`mipChainCount(w,h)` 或 1）。
+3. **强诊断三炮有硬优先级，先于一切手工二分（按成本/信息量排序，GBV → VK → WARP）**：DX12 挂死/TDR 在读完全量日志后，**第一步就打三炮，按序打**——① **GBV**（`ID3D12Debug1::SetEnableGPUBasedValidation`，逐条校验 GPU descriptor 访问、报错点名资源与操作；GPU 侧证据，一炮定性「CPU 侧 vs GPU descriptor 层」）；② **VK 后端同场景对照**（一份 .slang 双后端零成本切换；VK 绿 = 毒在 DX12 特有层，VK 挂 = 引擎 bug，一炮切掉 API 半边）；③ **WARP**（`EnumWarpAdapter` 软渲染；WARP 过 = DXIL/驱动层无毒，一炮切掉编译层）。三炮各自一运行时（分钟级）就能把问题空间切到 1/8，**禁止在打完三炮之前开始任何 shader/C++ 手工二分实验**。本案这三炮全排在几十轮二分之后才打——任意一炮早打都砍大半轮次。
+4. **实验数据可信三闸（不满足即作废重跑）**：① 构建独占——禁止多个后台 fullbuild 交叠写同一 build 树（本案 dxil 时间戳差 2 分钟=半成品产物，三组数据全废）；② build 尾部必 `grep "error C"`——构建静默失败跑旧 exe 出无效数据（v12 实证）；③ 产物时间戳晚于源文件。
+5. **NVRHI bindless 纹理必须 Scene 成员持有**：command list 只对显式绑定资源持引用，heap-directly-indexed 资源**无人追踪**；descriptor table 也不持引用。init 函数局部 TextureHandle vector 析构后全靠延迟释放窗口侥幸（本案 frame 4 ≈2s=TDR 窗口挂、GBV 持引用救活即此机制铁证）。铁律：模型纹理建完转 `Scene::modelTexKeep_` 类成员 + shutdown 清单释放（先例：VK 退出 139）。
+
+---
+
 ## git 危险操作闸门纪律（2026-11-10 固化，起因：checkout 误还原在途修复）
 
 **还原 / 切换 / 清理类 git 操作一律先过闸门，禁止「顺手一把梭」。** 事故实录（E1b merge 收口轮）：`git checkout -- example/` 本意清音频噪声，把同路径下**未提交的 32 张重拍基线 + cases.json 五处用例修复**一并打回原形，最终闸打出 43 FAIL 假象。

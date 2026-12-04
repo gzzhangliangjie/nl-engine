@@ -111,7 +111,11 @@ struct ModelMaterial
     float4 envP;             // z baseColorUVScale / w ccTexEnable（x/y 全局仍读 b1）
     float4 toonP2;           // w = primShadingMode（x/y/z 全局仍读 b1）
     float4 gbbFactor;        // y/z lodScale/maxLod（x 家族全局仍读 b1）
-    float4 reserved;         // 尾部扩槽，保 16B 对齐
+    // M-EXT1：原 reserved 尾部扩槽启用。x=anisotropyStrength / y=anisotropyRotation /
+    // z=thicknessFactor / w=attenuationDistance（KHR_materials_volume）
+    float4 anisoP;
+    // M-EXT1 新增尾部扩槽：rgb=attenuationColor / w=emissiveStrength
+    float4 attenP;
     uint texBaseColor;
     uint texMR;
     uint texNormal;
@@ -120,6 +124,11 @@ struct ModelMaterial
     uint texCc;
     uint texSpec;
     uint texSpecColor;
+    // M-EXT1：anisotropyTexture（RG 方向 / B strength）与 volume.thicknessTexture（G 厚度）
+    uint texAniso;
+    uint texThickness;
+    // 11×float4+10×uint=216B → StructuredBuffer stride 对齐 16B 补到 224B（CPU 同构）
+    uint2 tailPad;
 };
 
 StructuredBuffer<ModelMaterial> g_modelMaterials : register(t16);

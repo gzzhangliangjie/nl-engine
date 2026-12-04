@@ -171,17 +171,21 @@ bool Scene::buildModelMaterialTable(
     const std::vector<nvrhi::TextureHandle>& cc,
     const std::vector<nvrhi::TextureHandle>& spec,
     const std::vector<nvrhi::TextureHandle>& specColor,
+    const std::vector<nvrhi::TextureHandle>& aniso,
+    const std::vector<nvrhi::TextureHandle>& thickness,
     std::string& outError) {
     if (!ensureModelBindless(device, outError)) return false;
     const size_t n = meshes.size();
     if (baseColor.size() != n || mr.size() != n || normal.size() != n ||
         occl.size() != n || emissive.size() != n || cc.size() != n ||
-        spec.size() != n || specColor.size() != n) {
+        spec.size() != n || specColor.size() != n ||
+        aniso.size() != n || thickness.size() != n) {
         outError = "model material texture arrays size mismatch";
         return false;
     }
-    // 每 prim 连续 8 个 descriptor slot；句柄 = 表首 + slot。
-    const std::uint32_t kTexPerPrim = 8u;
+    // 每 prim 连续 10 个 descriptor slot（M-EXT1：8→10，+aniso/thickness）；
+    // 句柄 = 表首 + slot。
+    const std::uint32_t kTexPerPrim = 10u;
     if (n * kTexPerPrim > kModelBindlessSlots) {
         outError = "model bindless slots overflow (need " + std::to_string(n * kTexPerPrim) + ")";
         return false;
@@ -214,25 +218,33 @@ bool Scene::buildModelMaterialTable(
         m.toonP2[0] = 0.0f; m.toonP2[1] = 0.0f; m.toonP2[2] = 0.0f;
         m.toonP2[3] = 0.0f;  // primShadingMode：init 路径恒 0；M-ASG1 覆盖由 b1 旁路
         std::memset(&m.gbbFactor, 0, sizeof(m.gbbFactor));
-        std::memset(&m.reserved, 0, sizeof(m.reserved));
-        // 8 张贴图句柄：写 descriptor table + 记表内 slot。
+        // M-EXT1：原 reserved 尾部扩槽启用 + 新增 attenP。
+        m.anisoP[0] = prim.anisotropyStrength;
+        m.anisoP[1] = prim.anisotropyRotation;
+        m.anisoP[2] = prim.thicknessFactor;
+        m.anisoP[3] = prim.attenuationDistance;
+        std::memcpy(m.attenP, prim.attenuationColor, 3 * sizeof(float));
+        m.attenP[3] = prim.emissiveStrength;
+        // 10 张贴图句柄：写 descriptor table + 记表内 slot。
         const std::uint32_t slotBase = static_cast<std::uint32_t>(pi) * kTexPerPrim;
-        const nvrhi::TextureHandle tex8[8] = {
+        const nvrhi::TextureHandle tex10[10] = {
             baseColor[pi], mr[pi], normal[pi], occl[pi],
-            emissive[pi], cc[pi], spec[pi], specColor[pi]
+            emissive[pi], cc[pi], spec[pi], specColor[pi],
+            aniso[pi], thickness[pi]
         };
-        std::uint32_t* h8[8] = {
+        std::uint32_t* h10[10] = {
             &m.texBaseColor, &m.texMR, &m.texNormal, &m.texOccl,
-            &m.texEmissive, &m.texCc, &m.texSpec, &m.texSpecColor
+            &m.texEmissive, &m.texCc, &m.texSpec, &m.texSpecColor,
+            &m.texAniso, &m.texThickness
         };
-        for (std::uint32_t t = 0; t < 8u; ++t) {
+        for (std::uint32_t t = 0; t < 10u; ++t) {
             const std::uint32_t slot = slotBase + t;
             if (!device->writeDescriptorTable(modelBindlessTable_,
-                    nvrhi::BindingSetItem::Texture_SRV(slot, tex8[t]))) {
+                    nvrhi::BindingSetItem::Texture_SRV(slot, tex10[t]))) {
                 outError = "writeDescriptorTable failed for model prim " + std::to_string(pi);
                 return false;
             }
-            *h8[t] = modelBindlessBase_ + slot;
+            *h10[t] = modelBindlessBase_ + slot;
         }
     }
     // SSBO：StructuredBuffer<ModelMaterial>（常规 t16，非 heap）。
@@ -262,6 +274,7 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
     std::vector<nvrhi::TextureHandle> bcHandles, mrHandles, normalHandles, ccHandles;
     std::vector<nvrhi::TextureHandle> specHandles, specColorHandles;  // M-EXT0
     std::vector<nvrhi::TextureHandle> occlHandles, emissiveHandles;  // P0-4
+    std::vector<nvrhi::TextureHandle> anisoHandles, thicknessHandles;  // M-EXT1
     // M-RF5 第三刀时序闸：per-prim binding set 引用 t16 SSBO，建集前必须非空
     //（DX12 拒 null buffer binding 即死；VK 静默放行 → shader 读零 → 像素漂移）。
     // 先建空表占槽，贴图句柄收齐后 buildModelMaterialTable 只填内容。
@@ -386,6 +399,35 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             mrDesc.mipLevels = prim.hasMR ? mipChainCount(prim.mrWidth, prim.mrHeight) : 1u;   // 全链（同 bcDesc 注释）。
             mrHandle = device->createTexture(mrDesc);
             if (!mrHandle) { outError = "createTexture failed for metallicRoughness " + suffix; return false; }
+        }
+        // M-EXT1：anisotropyTexture（RG 方向 2×−1 / B strength）与
+        // volume.thicknessTexture（G 厚度）。线性数据单 mip。无贴图退规范默认
+        // texel 兜底：aniso=(1,0.5,1)（方向 (1,0) + B=1 全 strength）、
+        // thickness G=1（×factor；factor 缺省 0 → 关）。strength 缺省 0 时
+        // shader 分支关零采样，逐字节保形。
+        nvrhi::TextureHandle anisoHandle, thicknessHandle;
+        {
+            nvrhi::TextureDesc ad;
+            ad.format = nvrhi::Format::RGBA8_UNORM;
+            ad.initialState = nvrhi::ResourceStates::ShaderResource;
+            ad.keepInitialState = true;
+            // M-EXT1：aniso 走全 mip 链（与 bc/mr/normal 同路径）。
+            ad.mipLevels = prim.hasAnisoTex ? mipChainCount(prim.anisoWidth, prim.anisoHeight) : 1u;
+            ad.width = prim.hasAnisoTex ? prim.anisoWidth : 1;
+            ad.height = prim.hasAnisoTex ? prim.anisoHeight : 1;
+            ad.debugName = (std::string(modelFile) + "Anisotropy" + suffix).c_str();
+            anisoHandle = device->createTexture(ad);
+            if (!anisoHandle) { outError = "createTexture failed for anisotropy " + suffix; return false; }
+            nvrhi::TextureDesc td = ad;
+            td.width = prim.hasThicknessTex ? prim.thicknessWidth : 1;
+            td.height = prim.hasThicknessTex ? prim.thicknessHeight : 1;
+            // 2026-12-05 TDR 根因：td=ad 连 mipLevels 一并继承——aniso 2048²×12mip
+            // 无贴图 thickness 1×1×12mip = D3D12 非法 desc（debug layer 点名
+            // "MipLevels must be 0 or <= 1 when Width is 1"），创建残废→TDR。
+            td.mipLevels = prim.hasThicknessTex ? mipChainCount(prim.thicknessWidth, prim.thicknessHeight) : 1u;
+            td.debugName = (std::string(modelFile) + "Thickness" + suffix).c_str();
+            thicknessHandle = device->createTexture(td);
+            if (!thicknessHandle) { outError = "createTexture failed for thickness " + suffix; return false; }
         }
         // 每 prim 独立 b1（因子不同；光照/相机每帧同值写入各批）。
         nvrhi::BufferHandle lcBuf;
@@ -541,14 +583,32 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
         specColorHandles.push_back(specColorHandle);
         occlHandles.push_back(occlHandle);      // P0-4
         emissiveHandles.push_back(emissiveHandle);
+        anisoHandles.push_back(anisoHandle);        // M-EXT1
+        thicknessHandles.push_back(thicknessHandle);
         if (pi == 0) { prim0BaseColor = bcHandle; prim0MR = mrHandle; }
     }
     // M-RF5 第三刀：按 mesh 列表建 SSBO + bindless 句柄表。必须在所有 8 张
     // 贴图 handle 收集完成后调用（数组与 meshData.meshes 同序）。
     if (!buildModelMaterialTable(device, meshData.meshes, bcHandles, mrHandles,
                                  normalHandles, occlHandles, emissiveHandles,
-                                 ccHandles, specHandles, specColorHandles, outError))
+                                 ccHandles, specHandles, specColorHandles,
+                                 anisoHandles, thicknessHandles, outError))
         return false;
+    // M-EXT1：全 per-prim 纹理句柄转 Scene 持有（含 RF5 起就裸奔的 8 老槽位
+    // 纹理——init 局部 vector 析构后 NVRHI 无人持引用，仅靠延迟释放窗口侥幸）。
+    {
+        modelTexKeep_.reserve(modelTexKeep_.size() + bcHandles.size() * 10);
+        for (const auto& h : bcHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : mrHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : normalHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : occlHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : emissiveHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : ccHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : specHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : specColorHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : anisoHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : thicknessHandles) modelTexKeep_.push_back(h);
+    }
 
     // 老 fields 指向 prim 0（既有消费者/日志语义不变）。
     texture_ = prim0BaseColor;
@@ -706,6 +766,34 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             const size_t emisRow = prim.hasEmissiveTex ? static_cast<size_t>(prim.emissiveWidth) * 4u : 4u;
             upload->writeTexture(occlHandles[pi], 0, 0, occlData, occlRow);
             upload->writeTexture(emissiveHandles[pi], 0, 0, emisData, emisRow);
+        }
+        // M-EXT1：anisotropy/thickness 上传（线性数据，rowPitch 单行字节）。
+        // 无贴图兜底 = 规范默认 texel：aniso (1,0.5,1)→(255,128,255,255)（方向 (1,0)
+        // + B=1）；thickness G=1→(0,255,0,255)（thickness texel=1，×factor）。
+        {
+            const std::uint8_t anisoDefault[4] = {255u, 128u, 255u, 255u};
+            const std::uint8_t thickDefault[4] = {0u, 255u, 0u, 255u};
+            // 全 mip 链上传（同 normal 段式样；desc.mipLevels 见创建段）。
+            const std::uint8_t* aData0 = prim.hasAnisoTex ? prim.anisoRGBA.data() : anisoDefault;
+            const auto aChain = buildMipChainRGBA8(aData0,
+                prim.hasAnisoTex ? prim.anisoWidth : 1,
+                prim.hasAnisoTex ? prim.anisoHeight : 1, /*srgb=*/false);
+            for (std::uint32_t am = 0; am < aChain.size(); ++am) {
+                const std::uint32_t amw = std::max(1u,
+                    (prim.hasAnisoTex ? prim.anisoWidth : 1u) >> am);
+                upload->writeTexture(anisoHandles[pi], 0, am, aChain[am].data(),
+                                     static_cast<size_t>(amw) * 4u);
+            }
+            const std::uint8_t* tData0 = prim.hasThicknessTex ? prim.thicknessRGBA.data() : thickDefault;
+            const auto tChain = buildMipChainRGBA8(tData0,
+                prim.hasThicknessTex ? prim.thicknessWidth : 1,
+                prim.hasThicknessTex ? prim.thicknessHeight : 1, /*srgb=*/false);
+            for (std::uint32_t tm = 0; tm < tChain.size(); ++tm) {
+                const std::uint32_t tmw = std::max(1u,
+                    (prim.hasThicknessTex ? prim.thicknessWidth : 1u) >> tm);
+                upload->writeTexture(thicknessHandles[pi], 0, tm, tChain[tm].data(),
+                                     static_cast<size_t>(tmw) * 4u);
+            }
         }
     }
     upload->close();

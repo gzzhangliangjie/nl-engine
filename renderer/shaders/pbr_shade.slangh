@@ -47,6 +47,26 @@ float V_SmithGGXCorrelated(float roughness, float NdotV, float NdotL)
     return 0.5f / (lambdaV + lambdaL);
 }
 
+// M-EXT1：KHR_materials_anisotropy 双轴 GGX（bevy pbr_lighting.wesl:169-207
+// 逐式同构；bevy 注明公式源自 KHR spec Individual-lights 节，抄思路不抄代码）。
+// 注意 a2 = at·ab（双轴乘积，非平方）；f = (ab·TdotH, at·BdotH, a2·NdotH)。
+float D_GGX_anisotropic(float at, float ab, float NdotH, float TdotH, float BdotH)
+{
+    const float a2 = at * ab;
+    const float3 f = float3(ab * TdotH, at * BdotH, a2 * NdotH);
+    const float w2 = a2 / max(dot(f, f), 1e-12f);
+    return a2 * w2 * w2 * (1.0f / kPi);
+}
+
+// 双轴 Smith（bevy V_GGX_anisotropic 原式）：GGXV/GGXL 各按轴加权 length。
+float V_GGX_anisotropic(float at, float ab, float NdotL, float NdotV,
+                        float BdotV, float TdotV, float TdotL, float BdotL)
+{
+    const float ggxV = NdotL * length(float3(at * TdotV, ab * BdotV, NdotV));
+    const float ggxL = NdotV * length(float3(at * TdotL, ab * BdotL, NdotL));
+    return saturate(0.5f / (ggxV + ggxL));
+}
+
 // Cook-Torrance direct light, single directional light + constant ambient.
 // Only reachable on the normal .glb scene (viewer forces mode 4 on nmesh scenes).
 // M-IBL0：方向 → equirect uv（env.slang csIblPrefilter 正映射的严格逆）。
@@ -396,9 +416,45 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     float3 direct = float3(0.0f, 0.0f, 0.0f);
     float ccW = 0.0f;
     if (NdotL > 0.0f) {
-        // BRDF_specularGGX：D·V（F 由调用侧乘）；D/V 都吃 α=perceptual²
-        const float D = D_GGX(alphaR, NdotH);
-        const float V = V_SmithGGXCorrelated(alphaR, NdotV, NdotL);
+        // M-EXT1：anisotropy 直射瓣分支（bevy specular_anisotropy 口径）。
+        // strength=0 时精确走原单轴 D/V（逐字节保形）。TBN 由屏幕空间导数派生
+        // （顶点布局禁动口径，用户 2026-12-04 L2016 拍板）——TANGENT 属性不读。
+        float D;
+        float V;
+        if (m.anisoP.x > 0.0f) {
+            // 方向 = mat2x2(cos,sin;−sin,cos) × normalize(tex.rg×2−1)（bevy
+            // pbr_fragment.wesl:664-668 原式；无贴图 dummy (1,0.5,1) → (1,0)）。
+            const float4 aTex = getModelTex(m.texAniso).Sample(g_sampler, uv);
+            float2 dir = normalize(aTex.rg * 2.0f - 1.0f);
+            const float cosR = cos(m.anisoP.y);
+            const float sinR = sin(m.anisoP.y);
+            dir = float2(cosR * dir.x - sinR * dir.y, sinR * dir.x + cosR * dir.y);
+            const float strength = m.anisoP.x * aTex.b;
+            // TBN 派生：T = (duv2.y·dp1 − duv1.y·dp2)·sign(det)；B=cross(n,T)；
+            // T 再正交化回 cross(B,n)（mikkTStyle 派生标准式）。顶点布局禁动
+            // 口径（用户 2026-12-04 L2016 拍板）——TANGENT 属性不读。
+            // 注：导数提升到函数顶一致流的方案 2026-12-05 B2 实证有害
+            // （320无env 原本通过，提升后同口径 TDR），已回退分支内原式。
+            const float3 dp1 = ddx(worldPos);
+            const float3 dp2 = ddy(worldPos);
+            const float2 duv1 = ddx(uv);
+            const float2 duv2 = ddy(uv);
+            const float det = duv1.x * duv2.y - duv2.x * duv1.y;
+            float3 T = normalize((duv2.y * dp1 - duv1.y * dp2) * sign(det));
+            float3 B = normalize(cross(n, T));
+            T = normalize(cross(B, n));
+            const float3 Ta = normalize(dir.x * T + dir.y * B);
+            const float3 Ba = normalize(cross(n, Ta));
+            const float abA = alphaR;
+            const float atA = lerp(abA, 1.0f, strength * strength);
+            D = D_GGX_anisotropic(atA, abA, NdotH, dot(Ta, h), dot(Ba, h));
+            V = V_GGX_anisotropic(atA, abA, NdotL, NdotV,
+                                  dot(Ba, v), dot(Ta, v), dot(Ta, l), dot(Ba, l));
+        } else {
+            // BRDF_specularGGX：D·V（F 由调用侧乘）；D/V 都吃 α=perceptual²
+            D = D_GGX(alphaR, NdotH);
+            V = V_SmithGGXCorrelated(alphaR, NdotV, NdotL);
+        }
         const float3 lSpecular = float3(D * V, D * V, D * V);
 
         // BRDF_lambertian：c_diff/π；dielectric = mix(diffuse, spec, F)
@@ -585,6 +641,45 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 //   metal=1 区域 diffuse=0，颜色全靠绿 F0 金属反射））
                 fDiff = irr * baseColor.v * (1.0f - metallic) * ccConservation;
             } else {
+                // M-EXT1：官方 bent normal 链（KHR spec IBL non-normative 四步；
+                // bevy bend_normal_for_anisotropy 逐式同构）。只进 glTF 官方链，
+                // Babylon 链零消费（家族隔离，f0Base 先例）。顶点布局禁动 →
+                // TBN 屏幕空间导数派生，与直射瓣分支同式。
+                float3 preUse = pre;
+                float3 irrUse = irr;
+                if (m.anisoP.x > 0.0f) {
+                    const float4 aTexI = getModelTex(m.texAniso).Sample(g_sampler, uv);
+                    float2 dirI = normalize(aTexI.rg * 2.0f - 1.0f);
+                    const float cosRI = cos(m.anisoP.y);
+                    const float sinRI = sin(m.anisoP.y);
+                    dirI = float2(cosRI * dirI.x - sinRI * dirI.y,
+                                  sinRI * dirI.x + cosRI * dirI.y);
+                    const float strengthI = m.anisoP.x * aTexI.b;
+                    const float3 dp1I = ddx(worldPos);
+                    const float3 dp2I = ddy(worldPos);
+                    const float2 duv1I = ddx(uv);
+                    const float2 duv2I = ddy(uv);
+                    const float detI = duv1I.x * duv2I.y - duv2I.x * duv1I.y;
+                    float3 TI = normalize((duv2I.y * dp1I - duv1I.y * dp2I) * sign(detI));
+                    float3 BI = normalize(cross(n, TI));
+                    TI = normalize(cross(BI, n));
+                    const float3 TaI = normalize(dirI.x * TI + dirI.y * BI);
+                    const float3 BaI = normalize(cross(n, TaI));
+                    // 四步：bent = norm(cross(cross(Ba,V),Ba))；bendFactor =
+                    // 1−strength·(1−rough)；bent = norm(mix(bent, N, bf⁴))；
+                    // R = norm(mix(reflect(−V,bent), bent, rough²))；PMREM 仍用
+                    // 基础 roughness（=perceptualRoughness，现状即 ab 轴）。
+                    float3 bentN = normalize(cross(cross(BaI, v), BaI));
+                    const float bendFactor = 1.0f - strengthI * (1.0f - perceptualRoughness);
+                    const float bfp4 = bendFactor * bendFactor * bendFactor * bendFactor;
+                    bentN = normalize(lerp(bentN, n, bfp4));
+                    const float3 rB = normalize(lerp(reflect(-v, bentN), bentN,
+                                             perceptualRoughness * perceptualRoughness));
+                    preUse = iblPrefilterDecoded(samplePrefilter(
+                        rotateEnvDir(rB, envAng), iblChainLod(perceptualRoughness, aaBase.y)));
+                    irrUse = g_iblIrradiance.SampleLevel(g_sampler,
+                        dirToCubeAtlasUv(rotateEnvDir(bentN, envAng)), 0.0f).rgb;
+                }
                 const float2 ab = g_iblLut.SampleLevel(g_sampler,
                                     lutUv1024(float2(NdotV, perceptualRoughness)), 0.0f).rg;
                 const float3 kS = f0 + (max(float3(1.0f - perceptualRoughness), f0) - f0) * nv5;
@@ -599,9 +694,9 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 const float3 Favg = specularWeight * (f0 + (1.0f - f0) / 21.0f);
                 const float3 FmsEms = Ems * FssEss * Favg / (1.0f - Favg * Ems);
                 const float3 kD = cDiff * (1.0f - FssEss + FmsEms);
-                fSpec = specularWeight * pre * FssEssRaw;
+                fSpec = specularWeight * preUse * FssEssRaw;
                 // Lambertian diffuse：官方 getDiffuseLight(u_EnvRotation * n)
-                fDiff = (FmsEms + kD) * irr;
+                fDiff = (FmsEms + kD) * irrUse;
             }
             // KHR_materials_transmission（家族分支 2026-11-29 段二全量抄）：
             //   glTF 家族：diffuse = mix(diffuse, 屏幕背景×baseColor, tf)（保形）
@@ -646,6 +741,21 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                                                 max(specRefEff.g, specRefEff.b));
                 finalRefr = envRefr * baseColor.v * (1.0f - specRefScalar) * tf;
                 fDiff *= (1.0f - tf);
+                // M-EXT1 KHR_materials_volume：透射取样点 Beer 吸收衰减。
+                // T(x) = c^(x/d)（spec σt=−log(c)/d → e^(−σt·x) 化简原文）；
+                // x = thicknessTexture.g × thicknessFactor，d = attenuationDistance。
+                // thicknessFactor=0（缺省）→ x=0 → pow(c,0)=1 精确恒等（保形）；
+                // d 缺省 FLT_MAX → x/d 下溢 0 同恒等。c 下限 1e-6 防 pow(0,0)=NaN
+                // （HLSL pow = exp2(y·log2 x)，x=0 时 log2=−inf）。
+                // 注：薄壁透射链（REF-T10）无折射 microfacet/TIR 分支，spec 的
+                // 「TIR 时 F90 不被 specular 缩放」在本链无落点（REF-T10 复用口径）。
+                if (m.anisoP.z > 0.0f) {
+                    const float thickTex = getModelTex(m.texThickness).Sample(g_sampler, uv).g;
+                    const float xVol = thickTex * m.anisoP.z;
+                    const float dVol = max(m.anisoP.w, 1e-8f);
+                    const float3 cVol = max(m.attenP.rgb, float3(1e-6f, 1e-6f, 1e-6f));
+                    finalRefr *= pow(cVol, xVol / dVol);
+                }
             }
 
             // clearcoat IBL = getIBLRadianceGGX(ccN,v,ccR,F0=0.04) × factor ← 官方乘 LUT 权重
@@ -789,7 +899,10 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     // Babylon pbrBlockEmissive 的 GAMMAEMISSIVE 分支不定义 → 纹素**按线性直用**。
     // 此前无条件 srgbToLinear 解码 → 车灯/发光区系统性压暗（车头 0.85 的贡献项之一）。
     const float3 emissiveTex = getModelTex(m.texEmissive).Sample(g_sampler, uv).rgb;
-    const float3 fEmissive = m.emissiveP.rgb * emissiveTex;
+    // M-EXT1 KHR_materials_emissive_strength：官方伪代码
+    //   color += emissiveFactor.rgb × sRGB_to_Linear(emissiveTexture.rgb) × strength
+    // 缺省 1.0 → ×1 精确恒等（保形）；>1 参与 bloom/tonemap（HDR 灯丝）。
+    const float3 fEmissive = m.emissiveP.rgb * emissiveTex * m.attenP.w;
     ambient += fEmissive;
 
     float alpha = m.baseColorFactor.a * baseTex.a;

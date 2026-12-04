@@ -98,3 +98,18 @@
 
 > 本条与 `AGENTS.md`「决策前置铁律」「开工闸」同源：三处实读 + 开发历史缺一不可。
 > 精简/重构后的仓库，**「函数在哪个文件」是事实问题，必须实测，不是从计划文档推断**。
+
+---
+
+## 9. GPU 资源排查纪律（2026-12-05 固化，起因：M-EXT1 BarnLamp TDR，AGENTS.md 同名节为速查）
+
+**案情**：M-EXT1 KHR_materials_anisotropy，BarnLamp 采样 aniso 纹理即 TDR（0x887A0006，frame 4≈2s），连跑几十轮 shader 级二分全假阴性。终局两个真根因，全是资源层、零 shader 关系。
+
+| 现象 | 根因 | 处理 / 预防 |
+|---|---|---|
+| BarnLamp 近距/远距全挂（Suzanne 全过），shader 怎么改都挂 | thickness 纹理 `td = ad;` 连 `mipLevels=12` 继承，prim0 thickness 无贴图 → **1×1×12mip = D3D12 非法 desc** → 纹理创建残废 → 上传 CopyTextureRegion 非法 → GPU hang | ① **第一轮 debug layer 日志里就有报错**（`CreateCommittedResource3: MipLevels must be 0 or <= 1 when Width is 1`），被当噪音淹没几十轮——TDR 开工先 `grep -i error` 全量拉错误行；② desc 复制后 width/height 改了、mipLevels 必须显式重算 |
+| 修复一后仍挂（v2/v5/v6/v7/v10/v12b/v13 全 frame 4），同一二进制后来又连续 6 次全过 | 早期实验全在 thickness 非法 desc 的脏状态下跑，**假说全被假阴性错误证伪**；多个后台 fullbuild 交叠写同一 build/DX12（dxil 时间戳差 2 分钟）、build 静默失败跑旧 exe——数据源三次不可信 | ① 脏状态下的实验结论一律作废，先修已知报错再二分；② 构建独占 + build 尾 `grep "error C"` + 产物时间戳三闸；③ 强诊断三炮前置：GBV（GPUVA 逐条校验 descriptor）/ VK 对照 / WARP，任何一炮早打都能砍掉大半轮次 |
+| GBV 一开 8 帧全过 GPUVA 零违规；v12b 持纹理句柄仍挂 frame 4；bc 纹理同样局部句柄却长期没出事 | **NVRHI command list 只对显式绑定资源持引用，heap-directly-indexed 资源无人追踪**；descriptor table 不持引用。局部句柄析构 → 延迟释放队列数帧后 destroy → 采样悬垂资源 → TDR（frame 4≈2s 时序吻合）；GBV 持全部资源引用所以救活；RF5 老 8 槽位纯属侥幸 | 模型纹理建完**必须转 Scene 成员持有**（`Scene::modelTexKeep_` 先例，含老 8 槽位一并收编）+ shutdown 清单释放；新 GPU 对象进 shutdown 清单铁律（VK 退出 139 同源） |
+| 排查中两次误判「驱动劣化/硬件问题」被用户骂回 | 证据不全就往环境甩锅 | restore 形态 + Suzanne 复跑通过即证伪驱动假说——**甩锅前先跑最小对照**（已知好配置 + 被测变量） |
+
+**方法论教训**：本案「几十轮」主要耗在顺序反了——假说驱动 + 污染数据上精确二分。正确顺序（已固化 AGENTS.md 同名节第 3 条为硬序）：全量日志 → **GBV → VK → WARP 三炮按序打完**（每炮分钟级、各自切掉 1/8 问题空间）→ 才允许进入干净状态的针对性二分。实验矩阵全景见 `.workbuddy/memory/2026-12-05.md`。

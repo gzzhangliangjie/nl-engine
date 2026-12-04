@@ -4315,6 +4315,8 @@ void Scene::shutdown() {
     modelBindlessLayout_ = nullptr;
     modelMaterialTable_ = nullptr;
     modelBindlessBase_ = 0;
+    // M-EXT1：模型 per-prim 纹理持有者（含 RF5 起裸奔的老 8 槽位）——漏释 = VK 退出 139。
+    for (auto& t : modelTexKeep_) t = nullptr;
     // M7.1：材质反解资源同上——漏掉会让 PSO 活到 device 析构之后，
     // RootSignature 释放时摸 device 内部已释放的缓存（ASan 实锤 UAF）。
     vsMatResolve_ = nullptr;

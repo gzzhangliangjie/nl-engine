@@ -43,6 +43,16 @@ struct MaterialParams {
     float specularColorFactor[3] = {1.f, 1.f, 1.f};
     // KHR_materials_transmission（spec 缺省 0 = 不透射）
     float transmissionFactor = 0.0f;
+    // M-EXT1 KHR_materials_anisotropy（spec 缺省 0/0 = 无各向异性）
+    float anisotropyStrength = 0.0f;
+    float anisotropyRotation = 0.0f;  // 切线/副切线空间逆时针弧度
+    // M-EXT1 KHR_materials_volume（spec 缺省 thicknessFactor=0 = thin-walled；
+    // attenuationDistance=+Inf→FLT_MAX 保 T(x)=c^(x/d)→1 恒等；attenuationColor=[1,1,1]）
+    float thicknessFactor     = 0.0f;
+    float attenuationDistance = 3.4e38f;
+    float attenuationColor[3] = {1.f, 1.f, 1.f};
+    // M-EXT1 KHR_materials_emissive_strength（spec 缺省 1.0 = 恒等）
+    float emissiveStrength = 1.0f;
     // glTF doubleSided（缺省 false）→ 渲染侧 backFaceCulling=!doubleSided
     bool doubleSided = false;
     // normal / occlusion / emissive 因子
@@ -85,6 +95,17 @@ struct PrimitiveMesh : MaterialParams {
     std::uint32_t specColorWidth = 0;
     std::uint32_t specColorHeight = 0;
     std::vector<std::uint8_t> specColorRGBA;
+    // M-EXT1：anisotropyTexture（RG=方向 [-1,1] 解码 2×−1、B=strength [0,1] 不
+    // remap）与 KHR_materials_volume.thicknessTexture（G 通道 × thicknessFactor）。
+    // 无贴图 has*=false，shader 侧用规范默认 texel（aniso (1,0.5,1)、thickness G=1）兜底。
+    bool hasAnisoTex = false;
+    std::uint32_t anisoWidth = 0;
+    std::uint32_t anisoHeight = 0;
+    std::vector<std::uint8_t> anisoRGBA;
+    bool hasThicknessTex = false;
+    std::uint32_t thicknessWidth = 0;
+    std::uint32_t thicknessHeight = 0;
+    std::vector<std::uint8_t> thicknessRGBA;
     // P9 V2 全 PBR：法线 / 遮挡 / 自发光贴图与对应因子。与 baseColor 同一
     // image 解码路径，均解码成 RGBA8 原样上传（法线是切线空间 RGB，遮挡在
     // R 通道，自发光为线性 RGB）。无对应贴图 has*=false，由渲染侧绑定中性

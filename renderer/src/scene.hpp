@@ -110,7 +110,11 @@ struct ModelMaterial {
     float envP[4];             // 原 b1 g_envP（z baseColorUVScale / w ccTexEnable；x/y 全局仍读 b1）
     float toonP2[4];           // 原 b1 g_toonP2（w = primShadingMode；x/y/z 全局仍读 b1）
     float gbbFactor[4];        // 原 b1 g_iblChainP（y/z lodScale/maxLod；x 家族全局仍读 b1）
-    float reserved[4];         // 尾部扩槽（未来新参数，先预留保 16B 对齐）
+    // M-EXT1：原 reserved 尾部扩槽启用。x=anisotropyStrength / y=anisotropyRotation /
+    // z=thicknessFactor（KHR_materials_volume）/ w=attenuationDistance
+    float anisoP[4];
+    // M-EXT1 新增尾部扩槽：rgb=attenuationColor / w=emissiveStrength
+    float attenP[4];
     std::uint32_t texBaseColor;  // bindless descriptor index（表首 + 本值 = shader 句柄）
     std::uint32_t texMR;
     std::uint32_t texNormal;
@@ -119,10 +123,17 @@ struct ModelMaterial {
     std::uint32_t texCc;
     std::uint32_t texSpec;
     std::uint32_t texSpecColor;
+    // M-EXT1：anisotropyTexture（RG 方向 / B strength）与 volume.thicknessTexture（G 厚度）
+    std::uint32_t texAniso;
+    std::uint32_t texThickness;
+    // 11×float4(176B)+10×uint(40B)=216B → HLSL StructuredBuffer stride 对齐 16B
+    // 补到 224B；C++ sizeof 必须同构，否则 writeBuffer 逐条错位。
+    std::uint32_t tailPad[2];
 };
-static_assert(sizeof(ModelMaterial) == 192, "ModelMaterial must be 192B and match shader");
-// bindless 表容量：单模型 glb 内嵌贴图去重上界（含 dummy），512 足够且留 2x 余量。
-inline constexpr std::uint32_t kModelBindlessSlots = 512;
+static_assert(sizeof(ModelMaterial) == 224, "ModelMaterial must be 224B and match shader");
+// bindless 表容量：单模型 glb 内嵌贴图去重上界（含 dummy）。M-EXT1 每 prim
+// 8→10 张（+aniso/thickness），512→1024 保持 2x 余量（BarnLamp 全模型 ~5 prim）。
+inline constexpr std::uint32_t kModelBindlessSlots = 1024;
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
 // visbuf_common.slangh——两处 static_assert 锁 32B，漂移编译期就爆）。
@@ -1050,6 +1061,8 @@ public:
                                  const std::vector<nvrhi::TextureHandle>& cc,
                                  const std::vector<nvrhi::TextureHandle>& spec,
                                  const std::vector<nvrhi::TextureHandle>& specColor,
+                                 const std::vector<nvrhi::TextureHandle>& aniso,
+                                 const std::vector<nvrhi::TextureHandle>& thickness,
                                  std::string& outError);
   public:
   private:
@@ -1244,6 +1257,12 @@ private:
     nvrhi::DescriptorTableHandle  modelBindlessTable_;
     nvrhi::BufferHandle           modelMaterialTable_;
     std::uint32_t                 modelBindlessBase_ = 0;  // getFirstDescriptorIndexInHeap()
+    // M-EXT1：模型 per-prim 纹理统一持有者（bc/mr/normal/cc/spec/specColor/
+    // occl/emissive/aniso/thickness 全套）。RF5 起就是局部句柄裸奔（NVRHI
+    // command list 不追踪 heap-directly-indexed 资源、descriptor table 也不持
+    // 引用），init 返回后仅靠延迟释放窗口侥幸存活；显式持有 + shutdown 释放
+    // 才符合「Scene 新增 GPU 对象必进 shutdown 清单」纪律。
+    std::vector<nvrhi::TextureHandle> modelTexKeep_;
     float pbrBaseColorFactor_[4] = {1.f, 1.f, 1.f, 1.f};
     float pbrMetallicFactor_     = 1.0f;
     float pbrRoughnessFactor_    = 1.0f;
