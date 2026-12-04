@@ -243,3 +243,234 @@ slot 静态分配、空槽绑 1×1 dummy、NVRHI 拒空纹理）——**bindless
   （`-fvk-b/t/s/u-shift`，无 `-fvk-bind-resource-heap`）编译 probe.slang，
   `__slang_resource_heap` 仍自动落在 Binding 2 / DescriptorSet 1，与普通 SRV/UAV 的
   shift 互不干扰——slangc 自动分配 bindless heap 绑定，**CMake 无需加任何参数**。
+
+### 9.3 第二刀前半落地（✅ VK descriptor indexing feature；2026-12-04）
+- `renderer/src/backend_vulkan.cpp` createDevice：`deviceExts` 条件加
+  `VK_EXT_descriptor_indexing`；pNext 链挂 `VkPhysicalDeviceDescriptorIndexingFeatures`
+  三项（sampledImageUpdateAfterBind / partiallyBound / runtimeDescriptorArray），
+  照 atom64/mesh 的条件挂法。
+- 验证：增量 3/3 RC=0 + `pbr-direct` bytes 4/4 保形，设备创建正常（唯一 hud FAIL 为已知 kStage）。
+
+## 十、第三刀段一：全量差异清单（2026-12-04，落码闸）
+> 依 AGENTS.md 对齐纪律第 3 条「段一」：一次读全三处参考 + 本引擎全部消费点，
+> 产出差异清单后才允许落码。清单完整性判据：model.slang 全部 3 个 include
+> （pbr_shade / colorspace / scene_shade）+ 14 个 b1 槽 + 8 张逐 prim 贴图全部在表。
+
+### 10.1 三处参考形态（实读）
+| 来源 | 参数 | 贴图 | 句柄结构 |
+|---|---|---|---|
+| bevy `pbr_types.wesl:3-30` / `pbr_bindings.wesl:3-40` | `StandardMaterial` 单 struct（含 flags 位域 + alpha_mode 高位） | `@if(BINDLESS)`：`material_indices: array<StandardMaterialBindings>`（material u32 + 每种贴图/采样器各一 u32）+ `material_array: array<StandardMaterial>` 分两个 storage buffer | 贴图与采样器**分开两个 u32 句柄**（:5-35） |
+| Carrot `MaterialSystem.h:24-35,96-98` | `MaterialData` 单 struct（baseColor vec4 + emissive vec4 + mr vec2 + 3 个 uint 索引） | `MaxTextures=1024` 大 descriptor array，uint 索引动态取 | 只存 texture uint（采样器系统统一） |
+| 本引擎 visbuf 链 `GPUMaterial` | 已有 SSBO 材质表先例 | `g_baseColorTex[8]` + 固定槽数组 | 固定槽上限 8，扩展性不足 |
+
+### 10.2 b1 `LightConstants` 14 槽逐字段归属（CPU 写入实测 `scene_material.cpp:552-665`）
+| 槽 | shader 名 | CPU 来源 | 逐 prim? | 第三刀归属 |
+|---|---|---|---|---|
+| 0 | g_lightDirW | params.lightDir | ❌ 全局/帧 | **留 b1** |
+| 1 | g_lightColor | 常量 (1,1,1,2.5·sun) | ❌ 全局/帧 | **留 b1** |
+| 2 | g_cameraPos | params.eye | ❌ 全局/帧 | **留 b1** |
+| 3 | g_baseColorF | b.baseColorFactor | ✅ 逐 prim | → SSBO（material.slang 短声明**只读 g_mrF.z**，见 10.4 保形处理） |
+| 4 | g_mrF | b.metallic/roughness/transmission + params.options[0] | ✅ 逐 prim（.z 是全局 debug） | → SSBO；**g_mrF.z 必须另留 b1 旁路**给 material.slang 短声明 |
+| 5 | g_toonP | params.toonSoft/tint | ❌ 全局 | **留 b1** |
+| 6 | g_toonP2 | params.tintStrength/ramp + primShadingModes_[primIdx] | 混合（.w 逐 prim） | **留 b1**（.w 逐 prim 值继续每批写自己的 b1，不进表） |
+| 7 | g_envP | envOn/强度（全局）+ b.baseColorUVScale/hasCcTex（逐 prim） | 混合 | 逐 prim 分量 → SSBO；全局分量留 b1（拆槽，见 10.4） |
+| 8 | g_ccP | b.clearcoat/ccRough/normalScale/normalUVScale | ✅ 逐 prim | → SSBO |
+| 9 | g_sheenP | b.sheenColor[3]/roughness | ✅ 逐 prim | → SSBO |
+| 10 | g_tonemapP | toneMapMode/exposure/envRotRad | ❌ 全局 | **留 b1** |
+| 11 | g_emissiveP | b.emissiveFactor[3]/occlStrength | ✅ 逐 prim | → SSBO |
+| 12 | g_iblChainP | envIblNative_/Babylon_（**全局 env 设定**） | ❌ 全局 | **留 b1**；家族隔离沿用 f0Base 先例，零改动 |
+| 13 | g_specularP | b.specularColor[3]/factor | ✅ 逐 prim | → SSBO |
+
+**关键实测纠正（两条）**：
+1. 文档 §2.6 写「家族 `g_iblChainP.x` 跟资产走」是**错的**——CPU
+   `lc.iblChainP[0]` 来自全局 `envIblNative_/envIblBabylon_`，全场景同值。因此家族字段
+   **留 b1 不动**，家族隔离分支（pbr_shade.slangh:104/166/186/529/764/757）一行不改。
+2. **「冻结面冲突」是误判（2026-12-04 二次核实）**：`material.slang`/`direct.slang`/
+   `ssr.slang` 的 b1 短声明只读**前 5 槽**（g_mrF.z 是全局 debug 开关
+   `params.options[0]`，非逐 prim）。§2.1 本来就写「保留前 5 槽」——短声明零改动，
+   **无需解冻**。上一轮据此把参数 struct 化整个砍掉是错的（把「前 5 槽保留」误等同于
+   「参数不进 SSBO」）。用户拍板口径：**代价算未来**——参数进 SSBO 是彻底方案，
+   现在多改 model 链一处，换来未来加 anisotropy/iridescence 等新参数时 b1 与短声明
+   永远不碰。本刀回到方案 A 全做。
+
+**最终归属（方案 A 全做）**：逐 prim 参数（槽 3 baseColorF / 4 mrF / 6.toonP2.w /
+7.zw envP / 8 ccP / 9 sheenP / 11 emissiveP / 13 specularP）→ 全进 ModelMaterial SSBO；
+b1 前 5 槽**冗余保留**喂短声明（写同值，不删）；全局槽（0/1/2/5/6.xyz/7.xy/10/12）留 b1。
+
+### 10.3 逐 prim 贴图 8 张（shader register → bindless 句柄）
+| register | shader 名 | CPU 来源 | 句柄字段 |
+|---|---|---|---|
+| t0 | g_baseColor | b 的 baseColor SRV | mat.texBaseColor |
+| t1 | g_metallicRoughness | b 的 MR SRV | mat.texMR |
+| t2 | g_normalTex | b 的 normal SRV | mat.texNormal |
+| t3 | g_occlusionTex | 同 MR（R 通道）或独立 | mat.texOccl |
+| t4 | g_emissiveTex | b 的 emissive SRV | mat.texEmissive |
+| t9 | g_ccMask | b 的 ccMask SRV | mat.texCc |
+| t14 | g_specTex | b 的 spec SRV | mat.texSpec |
+| t15 | g_specColorTex | b 的 specColor SRV | mat.texSpecColor |
+
+全局贴图 **不动**（保留固定槽）：t5 toonRamp / t6 iblPrefilter / t7 iblLut /
+t8 iblIrradiance / t12 babylonLut / t13 iblPrefilterCube / t11 charlieAtlas /
+t10 transmissionBg / t7 shadowMap（psScene）。采样器 s0 共享不动。
+
+### 10.4 保形处理（差异项，逐条对应上表；方案 A 全做）
+1. **material.slang / direct.slang / ssr.slang 短声明**：三者只读 b1 **前 5 槽**
+   （`g_mrF.z` = 全局 debug 开关 `params.options[0]`）。方案 §2.1 本就保留前 5 槽——
+   **冗余写同值，三个文件一行不改**。短声明不进 SSBO，model 链 psMain 改读 SSBO。
+2. **g_envP 混合槽**：xy 全局留 b1；zw 逐 prim（baseColorUVScale / ccTexEnable）进 SSBO。
+3. **g_toonP2.w 逐 prim**（primShadingModes）进 SSBO；xyz 全局留 b1。
+4. **g_mrF**：x/y 逐 prim 进 SSBO；z 是全局 debug 开关，前 5 槽冗余保留喂短声明。
+5. **家族 g_iblChainP.x** 全局 env 设定，留 b1，隔离分支一行不改。
+6. **收益口径（用户 2026-12-04 拍板「代价算未来」）**：逐 prim 参数全进 SSBO 后，
+   未来加 anisotropy rotation/direction、iridescence 等**任何新材质参数**，只需
+   struct 加字段 + 一处 extract + shader 读 struct 新字段——b1 布局、`static_assert`、
+   9 个 shader 的 cbuffer 短声明**永远不再碰**。这是 RF5「积重难返」根治的核心。
+   上一轮按「现在改动面」收窄到只做贴图是临时方案，已推翻。
+
+### 10.5 段一结论 → 第三刀落码范围（方案 A 全做，用户拍板）
+| 原计划（§2.1/§5） | 段一核实后 | 理由 |
+|---|---|---|
+| 参数进 SSBO + b1 收缩 | **全做**：逐 prim 参数进 ModelMaterial SSBO，b1 前 5 槽冗余保留喂短声明 | 代价算未来：根治「加参数改 9 shader 短声明」；短声明只读前 5 槽无需解冻 |
+| shader 逐 prim 参数引用改读表 | **全做**：model 链 psMain 全部 g_xxxP 改按 materialId 索引 struct | 一次改 model 链，未来新参数只改 struct + 消费点 |
+| family 隔离改读表 | **不改**：g_iblChainP 全局，留 b1，隔离分支零改动 | 家族是全局 env 设定，非逐资产 |
+| 8 张贴图进 bindless 表 | **全做**：本刀核心 | 消灭扩展时加 register/binding/shutdown 的痛点 |
+| material/direct/ssr 短声明 | **零改动**：只读前 5 槽，冗余保留 | §2.1 本就保留前 5 槽，无冲突 |
+
+> **方案 A 全做**：参数 SSBO + 贴图 bindless 一次收敛。一次性代价 = model 链 shader
+> 接线 + 布局头全量重编；未来收益 = 加任何新材质扩展只碰 struct + extract + 消费点，
+> b1 / 短声明 / binding layout / shutdown 清单全部永久冻结。当前 EXE 已 commit `533f9636`
+> / tag `rf5-m0` 作回退检查点。
+
+---
+
+## 十一、第三刀段二落码实况（2026-12-04）
+
+### 11.1 开工闸探针（PS 端 bindless，实产物验证）
+- `.workbuddy/tmp/bindless-probe/psprobe.slang`：模拟 PS 入口 + `StructuredBuffer<ModelMaterial>`
+  动态索引 + `ResourceDescriptorHeap` 动态句柄 + 常规 t0/b0/s0 共存。slangc SPIR-V 实产物：
+  `ArrayStride 192`（= CPU struct 192B）、`g_modelMaterials @ set0/binding16`、
+  `__slang_resource_heap @ set1/binding2`、`OpAccessChain %mid` 动态索引正常、无 binding 冲突。
+- **编译坑（探针抓到）**：`ResourceDescriptorHeap[h]` 返回 `UntypedResourceHandle`，
+  不能直接 `.Sample()`——必须先显式赋给 `Texture2D<float4>` 局部变量（shader 侧
+  `getModelTex(h)` helper 即此故）。
+- CMake 编译链零改动：`-fvk-b/t/s/u-shift` 下 slangc 自动把 heap 落 set1/binding2，
+  无需 `-fvk-bind-resource-heap`（与 §9.2 compute 探针一致，PS 端再验一次）。
+- VK device 前置（§9.3 descriptor indexing + 半成品补的 `VK_EXT_mutable_descriptor_type`）
+  是 MutableSrvUavCbv layout 的硬前提（`vulkan-resource-bindings.cpp:124` 实读）。
+
+### 11.2 落码文件清单（段二一次落全）
+| 文件 | 改动 |
+|---|---|
+| `renderer/shaders/model.slang` | 新增 `ModelMaterial`(192B) + `g_modelMaterials @ t16` + `getModelMaterial()`（materialId=g_iblChainP.w）+ `getModelTex(h)` |
+| `renderer/shaders/pbr_shade.slangh` | `shadePbr` 开头取 `m`，函数体内逐 prim 参数/8 贴图全改读 `m.*` / `getModelTex(m.tex*)`；全局槽（iblChainP/envP.xy/mrF.z/tonemapP/lightColor）保留 b1；`shade()`/`shadeToon()` 一行未动 |
+| `renderer/src/scene.hpp` | `ModelMaterial`(192B)+kModelBindlessSlots(512)+3 handle 字段+`ensureModelBindless`/`buildModelMaterialTable` 声明（半成品字段补齐） |
+| `renderer/src/scene_material.cpp` | 两函数实现（bindless layout/table/句柄基址、SSBO 填充、8 贴图写表）；`initModelMaterials` 循环末尾调建表；`bindingLayout_` 加 t16 + 两处 setDesc 加 t16；`writeModelLightConstants` 写 `iblChainP[3]=primIdx` |
+| `renderer/src/scene_meshlet.cpp` | skin 建 1 条目表；skin bindingLayout_/setDesc 加 t16；model pipeline `.addBindingLayout(modelBindlessLayout_)` |
+| `renderer/src/scene.cpp` | 两处 model draw 加 `.addBindingSet(modelBindlessTable_)`；shutdown 清三件套 |
+| `renderer/src/backend_vulkan.cpp` | 半成品：`VK_EXT_mutable_descriptor_type` 条件挂 deviceExts（§9.3 补） |
+
+### 11.3 关键设计判定（落码时实锤，非新拍板）
+- **shadePbr 内部读表、shade/shadeToon 不动**：`pbr_shade.slangh` 唯一消费者是 model.slang；
+  mode 0-4 走 `shade()`（psCluster/psCull 共用）必须保留固定 t0，mode 5+ 才走 shadePbr。
+  每入口死剥离 → cull pipeline 无 bindless binding（t14/t15 先例同款），无需改 cull layout。
+- **materialId 走 g_iblChainP.w**：b1 是 per-prim 每批写，家族/lod 读 x/y/z 全局槽，w 作为
+  per-prim 索引写 primIdx；skin 恒 0（已建 1 条目表兜底）。
+- **b1 逐 prim 参数冗余保留**：writeModelLightConstants 原样写同值，短声明零改动（§10.4）。
+- **SSBO 全模型共享一张表**：每批 set 绑同一 `modelMaterialTable_` 句柄，descriptor table
+  也是全局一张（句柄 = 表首 + primIdx*8 + texIdx）。
+
+### 11.4 待验收闸（尚未执行，禁止提前宣称完成）
+- [x] 布局头改动 → DX12/VK 全量清 obj 重编（DX12 799 + VK 801 obj 全清；第一刀 ABI 混链教训：ninja depfile 追踪不到间接 include）
+- [x] 双端 build rc=0 + selftest 29/29（`_rf5_viewer_fullbuild_j2.bat` 低并行；DX12 VIEWER_BUILD_OK / VK VIEWER_BUILD_OK，2026-12-04）
+- [ ] `pbr-direct` bytes 保形（pbr/naive/textured/selftest）+ hud 卡 kStage 文本过期非回归
+- [ ] `s8.3`/`ref-m0` 回归零漂（本刀影响 model 链全场景）
+- [ ] 四项自查 + 三要素表 → 收口
+
+### 11.5 构建链实测补录（2026-12-04 首轮 DX12 全量）
+- **dxc 挂 `ResourceDescriptorHeap`（已修）**：slangc `-target dxil` 无 profile 时把
+  `ResourceDescriptorHeap` 原文透传 dxc 1.7，dxc 默认 HLSL<2021 → `use of undeclared
+  identifier`（SPIR-V 全程无此问题）。动态资源本身是 SM6.6 引入的 DXIL 特性，
+  **model.ps 必须进 `_SM66_ARTIFACTS` 白名单**（CMakeLists.txt 已加一行，热更表
+  NL_SLANG_TABLE 自动继承）。psMain 独占新代码 → 白名单只需 `model.ps` 一条。
+- **并行编译 OOM（实证）**：全量重编时 5 个重型 TU（scene/scene_meshlet/backend_dx12/
+  viewer main/viewer_options）同时 FAILED 且**零错误输出**——cl.exe 被 OOM 杀掉不是
+  编译错误。应对 = `scripts/_rf5_viewer_fullbuild_j2.bat`（`--parallel 2`，纯 ASCII+CRLF）。
+  mesh_io.cpp.obj 首轮也是同因瞬态失败，j2 重跑即过。
+- **可执行探针复核**：`model.ps` DXIL 手动 `slangc -profile sm_6_6 -target dxil` 出
+  27400B cso；SPIR-V 产物 set0/binding16 SSBO（ArrayStride 192）+ set1/binding2 heap
+  与探针一致。
+
+### 11.6 时序闸首败与修复（2026-12-04 回归二轮排障）
+- **症状**：首轮回归 DX12 全线 exit 1 秒挂（`createBindingSet failed for prim 0`，
+  NVRHI 报 "Null resource bindings are not allowed for buffers"）；VK 静默跑通但
+  pbr/naive maxDelta 255、textured/s8.3 maxDelta 73。
+- **根因（单因双症）**：`initModelMaterials` 里 per-prim binding set 引用 t16 SSBO
+  的创建发生在 `buildModelMaterialTable` 之前——建 set 时 `modelMaterialTable_`
+  还是空句柄。DX12 校验拒 null buffer 即死；VK 静默放行 → shader 读零因子 → 漂移。
+  又一次实证「DX12 即死、VK 带病绿≠真对」。
+- **修复**：新增 `beginModelMaterialTable(n)`（贴图循环前建空 SSBO 占槽 + 重入
+  尺寸校验）；`buildModelMaterialTable` 改条件建（已有表只填内容+写 descriptor）。
+  skin 单条目路径时序本来就对，不受影响。
+- **教训**：bindless/SSBO 这类「set 引用 + 后填内容」结构，**set 创建时资源句柄
+  必须已非空**——DX12 是硬闸、VK 是静默毒药，双后端开发必须 DX12 先跑通再对 VK。
+- **第二层：descriptor table 容量**：`createDescriptorTable` 新建表容量为 0，
+  `writeDescriptorTable` 写 slot 0 即拒（"writeDescriptorTable failed for model
+  prim 0"）。必须紧跟 `resizeDescriptorTable(table, kModelBindlessSlots)`
+  （nvrhi.h:3924，void 返回）。已补进 `ensureModelBindless`。
+- **流程坑复验**：bash 里直调 cmake 缺 MSVC INCLUDE → C1083 找不到 cstdint；
+  过期门禁会正确拒跑旧 exe（rc=0 但零用例执行——看用时/报告行数识别，别当全绿）。
+
+### 11.7 三层修复：heap 直索引旗标 + VK mutable feature（2026-12-04 回归四轮排障）
+- **症状**：时序/容量修复+重编后，DX12 pbr 卡 deviceErrors=24（`Root Signature
+  doesn't match Pixel Shader: Shader uses resource descriptor heap indexing, but
+  root signature is missing D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED`，
+  model pipeline 创建失败→模型残帧）；VK deviceErrors=0 但模型全黑剪影、背景变浅
+  （maxDelta 252，bindless 采样空 descriptor 的典型死相）。
+- **修复①（DX12）**：SM6.6 `ResourceDescriptorHeap` 要求 root signature 带
+  `CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED`，NVRHI 由 `DeviceDesc.enableHeapDirectlyIndexed`
+  开关控制（d3d12-device.cpp:545 检测 SM66+Tier3 后自动加旗标，d3d12-resource-bindings.cpp:743）。
+  默认 false——`backend_dx12.cpp` 补 `desc.enableHeapDirectlyIndexed = true`。
+- **修复②（VK）**：`VK_EXT_mutable_descriptor_type` 此前只 push 了扩展名，
+  **`VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT`（mutableDescriptorType=VK_TRUE）
+  没挂进 VkDeviceCreateInfo pNext 链**——VK 规范要求扩展与 feature 同时声明，
+  否则 descriptor set layout 类型无效 → bindless heap 采样空 descriptor（静默全黑，
+  无任何 validation 报错）。已在 backend_vulkan.cpp 补挂链（与 atom64/dci/bda 同款条件挂法）。
+- **教训**：bindless 全链四大件缺一即挂/黑——①shader SM66 profile 产物 ②DX12 root
+  旗标（enableHeapDirectlyIndexed）③VK mutable feature struct（只加扩展名≠启用）
+  ④set 创建时序+table 容量。**VK 的「跑通且无报错」完全不可信，必须像素对拍**。
+- **第五层（VK heap binding 错位）**：slang 产物 `__slang_resource_heap` 固定落
+  **set1/binding2**（slang 无 `-fvk-bind-resource-heap` 等价参数、不参与 -fvk-t-shift，
+  是 Emit 硬编码 ABI）；NVRHI VK mutable bindless layout 上游硬编码 `bindingPoint = 0`
+  （假定 dxc 编译口径），layout 声明与 writeDescriptorTable 的 DstBinding 共用该变量
+  → shader binding2 vs layout binding0 错位 → 采样空 descriptor 全黑。已 vendor patch：
+  `vulkan-resource-bindings.cpp` 按 layoutType 对齐（SrvUavCbv→2 / Sampler→3）。
+- **第六层（基线预存漂移，HEAD 实验判定）**：r6 回归 DX12 整帧 maxDelta 70-240 疑似
+  代码造成 → stash 第三刀 + 全量重编 HEAD(rf5-m0) 对拍 → **HEAD 输出 == 第三刀输出
+  （textured/pbr 哈希逐字节一致）≠ 仓库基线**。时间线：11-30 基线重拍至 M-IBL0 ACES
+  口径（f35025b8）→ 12-02 M-CS3 改 model 直写链出口编码（f6307c37，声称「基线重拍
+  闭环收敛」但漏拍 pbr-direct 8 张）→ 基线停在旧口径。**gamma 断 = M-CS3 遗留欠账，
+  第三刀对全部 mode 路径保形成立**。基线重拍属 M-CS3 欠账补齐，波及面（pbr-direct/
+  s8.3/ref-m0 字节型基线）报用户拍板。
+
+### 11.x 第七层：meshlet cluster 链 NULL bindless layout crash（全量回归暴露）
+
+- **症状**：重拍基线后的全量回归（NL_REG_FULL=1）暴露 20 张 crash（AV 0xC0000005），
+  全部集中在 s2.0/s3.2/s5.0 三个 meshlet 链版本、双后端同挂。ctest 不覆盖这些
+  `--mode lod/dag` GPU 路径，只有回归暴露。
+- **现场**：`DEVICE/NVRHI: Binding layout in slot 1 is NULL`——第三刀给 model 管线
+  `addBindingLayout(modelBindlessLayout_)`，但 lod/dag 路径未走 ensureModelBindless，
+  layout 为 NULL 仍挂进管线 → NVRHI 建 pipeline 直接 crash。
+- **修复**：model 管线创建段（scene_meshlet.cpp）幂等 ensure——
+  `if (!modelBindlessLayout_) ensureModelBindless()` 前置在 layout 挂载前；
+  cluster 链（lod/dag）binding set 无 t16/b1 项，本就不进 shadePbr 的 pbr 分支，
+  无需占默认条目，layout 建好后管线即可合法引用（SSBO 槽 shader 侧按
+  g_iblChainP.w=0 → 读第 0 条默认 PrimitiveMesh 因子，行为与第三刀前一致）。
+- **复验**：双端 build rc=0 + selftest 29/29；`--mode lod --lod 0` 复现卡
+  双端 rc=0 出图（此前双端 AV crash）。
+- **教训**：给共享管线加 binding layout 时，必须 `grep` 所有挂该 layout 的创建点，
+  确认每条路径都已先建基建；「skin/init 建了」≠「cluster 链也建了」。
+  时序闸（NULL 基建 → 建管线）在 DX12 是硬 crash、不是静默，算幸存者——
+  若是 VK 静默放行类问题只能靠像素对拍。
+- **附带确认**：19:40 时间戳的 example/weather|water PNG「改动」为 LFS 假阳性
+  （status M 但内容无变化，.gitattributes 已知噪音），未混入提交；
+  m-sc1/m-sc2 selftest FAIL 为 nl-script.exe 未随本轮重编，补编后复验。

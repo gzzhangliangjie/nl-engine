@@ -86,6 +86,55 @@ cbuffer LightConstants : register(b1)
                              // 贴图逐像素乘子在 shader 侧采样（无贴图白兜底恒等）。
 };
 
+// ============================================================================
+// M-RF5 第三刀：逐 prim 材质表 + bindless 贴图（方案 A 全做，2026-12-04 拍板）
+// ----------------------------------------------------------------------------
+// 逐 prim 材质参数从 b1 抄进 SSBO，8 张逐 prim 贴图改走 bindless 句柄表。
+// 未来加 anisotropy/iridescence 等新扩展 = struct 加字段 + CPU extract 一处 +
+// 消费点读 struct；b1 布局 / 9 个 shader 短声明 / binding layout / shutdown
+// 永久冻结。b1 前 5 槽冗余保留喂 material/direct/ssr 短声明（§10.4）。
+// 布局与 CPU 侧 scene.hpp::ModelMaterial 同构（192B，10×float4 + 8×uint 句柄）。
+// materialId 走 b1 g_iblChainP.w（per-prim 每批写 primIdx；skin 恒 0）。
+// ----------------------------------------------------------------------------
+// per-entry 纪律：只有 psMain 的 shadePbr 调用图引用本表 + ResourceDescriptorHeap；
+// psCluster/psCull 走 shade()（mode 0-4）不引用 → 死剥离后其 pipeline 无 bindless
+// binding（与 t14/t15 先例同款，无需给 cull layout 绑 bindless）。
+// ============================================================================
+struct ModelMaterial
+{
+    float4 baseColorFactor;  // 原 b1 g_baseColorF（rgb factor / a alpha）
+    float4 mrFactor;         // x metallic / y roughness / z 未用 / w transmission
+    float4 ccP;              // 原 b1 g_ccP（x clearcoat / y ccRough / z normalScale / w normalUVScale）
+    float4 sheenP;           // 原 b1 g_sheenP（rgb sheenColor / w sheenRoughness）
+    float4 emissiveP;        // 原 b1 g_emissiveP（rgb emissive / a occlStrength）
+    float4 specularP;        // 原 b1 g_specularP（rgb specColor / w specFactor）
+    float4 envP;             // z baseColorUVScale / w ccTexEnable（x/y 全局仍读 b1）
+    float4 toonP2;           // w = primShadingMode（x/y/z 全局仍读 b1）
+    float4 gbbFactor;        // y/z lodScale/maxLod（x 家族全局仍读 b1）
+    float4 reserved;         // 尾部扩槽，保 16B 对齐
+    uint texBaseColor;
+    uint texMR;
+    uint texNormal;
+    uint texOccl;
+    uint texEmissive;
+    uint texCc;
+    uint texSpec;
+    uint texSpecColor;
+};
+
+StructuredBuffer<ModelMaterial> g_modelMaterials : register(t16);
+
+// materialId → 材质条目。b1 g_iblChainP.w 每批写 primIdx；skin 恒 0。
+ModelMaterial getModelMaterial()
+{
+    uint mid = uint(g_iblChainP.w + 0.5f);
+    return g_modelMaterials[mid];
+}
+
+// bindless 贴图句柄 → Texture2D。必须先显式转型（ResourceDescriptorHeap[h]
+// 返回 UntypedResourceHandle，直接 .Sample 编译失败——PS 探针实锤）。
+Texture2D<float4> getModelTex(uint handle) { return ResourceDescriptorHeap[handle]; }
+
 // M-E1b.4：ECS 方向灯 2D 阴影——psScene 专用（shadePbr 不声明不读，pbr-direct 零波及）。
 // 正交 lightViewProj 由 CPU 侧按场景联合包围球预算；R32F 阴影图 t7（4 层
 // Texture2DArray，1024x1024 POT，§2.8 精神），整数 Load 采样 → 无采样器状态、

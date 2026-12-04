@@ -141,6 +141,10 @@ public:
         desc.pGraphicsCommandQueue = queue_.Get();
         desc.enableDxrClusters = false;   // 不依赖预览版 Agility SDK
         desc.enableNvapiClusters = false;
+        // RF5 第三刀：model.ps 走 SM6.6 ResourceDescriptorHeap 动态索引，root signature
+        // 必须带 CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED 旗标（NVRHI 由该开关 + SM66 支持
+        // 检测后自动加，d3d12-device.cpp:545 / d3d12-resource-bindings.cpp:743）。
+        desc.enableHeapDirectlyIndexed = true;
         rawDevice_ = nvrhi::d3d12::createDevice(desc);
         if (!rawDevice_) { outError = "nvrhi::d3d12::createDevice returned null"; return false; }
         device_ = nvrhi::validation::createValidationLayer(rawDevice_);

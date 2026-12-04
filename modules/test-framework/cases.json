@@ -3849,7 +3849,7 @@
      "id": "pbr",
      "name": "Suzanne Cook-Torrance PBR（正确 sRGB 路径）",
      "kind": "pair",
-     "note": "glTF metallic=0.98 全金属 + roughness=0.32：无 IBL（plan 边界）直射光下金属只剩 GGX 高光，身体深色是物理正确行为（S9 IBL 的活教材）；眼睛金色高光清晰。两后端逐字节相同。",
+     "note": "glTF metallic=0.98 全金属 + roughness=0.32：无 IBL（plan 边界）直射光下金属只剩 GGX 高光，身体深色是物理正确行为（S9 IBL 的活教材）；眼睛金色高光清晰。两后端逐字节相同。（2026-12-04 基线重拍：M-CS3 出口编码欠账补拍——f6307c37 改 shadePbr 出口 pow(1/2.2) 时漏拍本卡，漂移=精确一次 gamma；RF5 收口经拍板重拍，与 HEAD stash 实验逐像素一致确认漂移非第三刀引入）",
      "baselines": {
       "dx12": "example/pbr-direct/pbr-dx12.png",
       "vulkan": "example/pbr-direct/pbr-vulkan.png"
@@ -3880,7 +3880,7 @@
      "id": "naive",
      "name": "sRGB 对照：--pbr-naive 误用 UNORM 直读",
      "kind": "pair",
-     "note": "验收判据 3 的证据对：跳过 sRGB->linear 后整体泛灰偏亮、高光对比糊掉——「过亮的错误」一目了然。与 pbr 用例并排看。",
+     "note": "验收判据 3 的证据对：跳过 sRGB->linear 后整体泛灰偏亮、高光对比糊掉——「过亮的错误」一目了然。与 pbr 用例并排看。（2026-12-04 基线重拍：M-CS3 出口编码欠账，同 pbr 卡）",
      "baselines": {
       "dx12": "example/pbr-direct/naive-dx12.png",
       "vulkan": "example/pbr-direct/naive-vulkan.png"
@@ -3912,7 +3912,7 @@
      "id": "hud",
      "name": "HUD shading combo 显示 pbr（面板不裁底）",
      "kind": "pair",
-     "note": "HUD combo 加 pbr 项；stage 行显示 pbr-direct。960x540 实拍确认面板底部（reset camera + 帮助行）完整。两张 PNG 不同是 backend/debug 文本，3D 部分一致。",
+     "note": "HUD combo 加 pbr 项；stage 行显示 pbr-direct。960x540 实拍确认面板底部（reset camera + 帮助行）完整。两张 PNG 不同是 backend/debug 文本，3D 部分一致。（2026-12-04 基线重拍：M-CS3 出口编码欠账，3D 区同 pbr 卡口径）",
      "baselines": {
       "dx12": "example/pbr-direct/hud-dx12.png",
       "vulkan": "example/pbr-direct/hud-vulkan.png"
@@ -3943,7 +3943,7 @@
      "id": "textured",
      "name": "不变量：textured 基线逐字节不变",
      "kind": "pair",
-     "note": "验收判据 2 的机械证据：不带新参数的 Suzanne --no-hud 输出 MD5 = 7e528087…，与 example/m0.4 冻结基线逐字节一致（M0.8 行为完全未动）。两后端同 MD5。",
+     "note": "验收判据 2 的机械证据：不带新参数的 Suzanne --no-hud 输出 MD5 = 7e528087…，与 example/m0.4 冻结基线逐字节一致（M0.8 行为完全未动）。两后端同 MD5。（2026-12-04 基线重拍：M-CS3 出口编码欠账——本卡原是「逐字节不变」不变量，出口编码变更后该不变量由基线同步 bump 承接，见 RF5-MATERIAL-CONSOLIDATION §11）",
      "baselines": {
       "dx12": "example/pbr-direct/textured-dx12.png",
       "vulkan": "example/pbr-direct/textured-vulkan.png"
@@ -15844,7 +15844,7 @@
      "id": "mirror-scene",
      "name": "后视镜：真后向相机 + 右下角镜像贴片（night-demo 场景）",
      "kind": "pair",
-     "note": "--mode scene + --mirror：主 pass 后以 yaw+180 后向相机重画 sceneBatches_ 到半分辨率 RT，present 贴右下 1/4。log 锚 mirror pass ready 首帧一次。双后端 PNG 各自基线。",
+     "note": "--mode scene + --mirror：主 pass 后以 yaw+180 后向相机重画 sceneBatches_ 到半分辨率 RT，present 贴右下 1/4。log 锚 mirror pass ready 首帧一次。双后端 PNG 各自基线。（2026-12-04 基线重拍：M-CS3 出口编码欠账补拍，同 pbr-direct 口径；RF5 收口经拍板重拍）",
      "baselines": {
       "dx12": "example/s8.3/mirror-scene-dx12.png",
       "vulkan": "example/s8.3/mirror-scene-vulkan.png"

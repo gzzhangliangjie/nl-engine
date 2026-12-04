@@ -309,28 +309,32 @@ float3 rotateEnvDir(float3 d, float ang)
 }
 
 float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float diagMode = 0.0f)
-{    float3 n = normalize(normal);
+{
+    // M-RF5 第三刀：逐 prim 参数从 SSBO 取（materialId = b1 g_iblChainP.w）。
+    // b1 冗余抄本保留给 material/direct/ssr 短声明；本函数一律读 m。
+    const ModelMaterial m = getModelMaterial();
+    float3 n = normalize(normal);
     // DIAG 通道：d1 在官方 IBL 合成块赋值；d2/d3 自 2026-11-30 起停用
     // （无赋值，选中输出黑，保留号位避免破坏既有 --shading 数值）。
     //   d1 = (baseColor.r, irr.r, pre.r)
     float3 d1 = float3(0.0f, 0.0f, 0.0f);
     float3 d2 = float3(0.0f, 0.0f, 0.0f);
     float3 d3 = float3(0.0f, 0.0f, 0.0f);
-    // M-EXT0：normal 贴图扰动（g_ccP.z=0 = 无贴图关，兜底纹理零采样分支不进）。
-    if (g_ccP.z > 0.0f) {
+    // M-EXT0：normal 贴图扰动（m.ccP.z=0 = 无贴图关，兜底纹理零采样分支不进）。
+    if (m.ccP.z > 0.0f) {
         // Babylon pbrBlockNormalFinal BUMP 分支：背面 TBN UV 取反
         // （TBNUV = select(-vBumpUV, vBumpUV, frontFacing)）。
-        const float2 nuv = uv * g_ccP.w;
+        const float2 nuv = uv * m.ccP.w;
         const float2 nuvF = isFront ? nuv : -nuv;
         // 官方口径 1:1（2026-11-28）：裸 Sample 零 mip bias——M-EXT0 时代的
         // +2 bias 是 IBL 未对齐时压 glint 过曝的 hack，PMREM 链对齐后即残留
         // 失真（flake 被拉粗 16 倍纹素 → 大团颗粒 + 分界粗噪点）。
-        const float3 texN = g_normalTex.Sample(g_sampler, nuvF).rgb * 2.0f - 1.0f;
+        const float3 texN = getModelTex(m.texNormal).Sample(g_sampler, nuvF).rgb * 2.0f - 1.0f;
         // Babylon glTF loader 缺省 invertNormalMapX=true（CDP 实况：ToyCar/Fabric
         //   均 true）→ tangent-space x 取反；glTF 家族（gsr 参照）保持原样。
         const float3 texNe = (g_iblChainP.x > 0.5f)
             ? float3(-texN.x, texN.y, texN.z) : texN;
-        n = perturbNormal(worldPos, n, nuvF, texNe, g_ccP.z);
+        n = perturbNormal(worldPos, n, nuvF, texNe, m.ccP.z);
     }
     // Babylon TWOSIDEDLIGHTING（pbrBlockNormalFinal 非镜像分支原文）：
     //   normalW = select(-normalW, normalW, frontFacing)——doubleSided 材质
@@ -356,15 +360,15 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     float VdotH = saturate(dot(v, h));
 
     // M-IBL1：baseColor KHR_texture_transform UV 平铺（ToyCar Fabric [3,3]；
-    // g_envP.z=0 的非模型路径保形不缩放）。MR 贴图无 transform，仍用裸 uv。
-    const float2 bcUv = (g_envP.z > 0.0f) ? uv * g_envP.z : uv;
-    float4 baseTex = g_baseColor.Sample(g_sampler, bcUv);
+    // m.envP.z=0 的非模型路径保形不缩放）。MR 贴图无 transform，仍用裸 uv。
+    const float2 bcUv = (m.envP.z > 0.0f) ? uv * m.envP.z : uv;
+    float4 baseTex = getModelTex(m.texBaseColor).Sample(g_sampler, bcUv);
     LinRGB baseColor;
-    baseColor.v = g_baseColorF.rgb *
-        (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));  // z>=0.5 = 误用 UNORM 直读的对照路径
-    float4 mrTex = g_metallicRoughness.Sample(g_sampler, uv);
-    float perceptualRoughness = clamp(mrTex.g * g_mrF.y, 0.045f, 1.0f);
-    float metallic  = saturate(mrTex.b * g_mrF.x);
+    baseColor.v = m.baseColorFactor.rgb *
+        (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));  // z>=0.5 = 误用 UNORM 直读的对照路径（全局 debug 开关，留 b1）
+    float4 mrTex = getModelTex(m.texMR).Sample(g_sampler, uv);
+    float perceptualRoughness = clamp(mrTex.g * m.mrFactor.y, 0.045f, 1.0f);
+    float metallic  = saturate(mrTex.b * m.mrFactor.x);
 
     // ---- 2026-11-27 照抄官方 glTF-Sample-Renderer（用户拍板「人家的参数抄」）----
     // 权威 = source/Renderer/shaders/{pbr,brdf,punctual,ibl,material_info,tonemapping}。
@@ -407,12 +411,12 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
         // MATERIAL_CLEARCOAT 直射瓣：NdotL·D(αcc)·V(αcc)，αcc=ccR²（官方
         // getPunctualRadianceClearCoat 传 clearcoatRoughness² 进 BRDF_specularGGX）；
         // Fresnel 不进瓣——进 mix 权重 ccFresnel = F_Schlick(0.04, 1, NdotV)。
-        if (g_ccP.x > 0.0f) {
+        if (m.ccP.x > 0.0f) {
             // 官方 getPunctualRadianceClearCoat：瓣内 NdotL/V/H 全用 clearcoatNormal
             const float ccNdotL = saturate(dot(ccN, l));
             const float ccNdotV = max(dot(ccN, v), 1e-4f);
             const float ccNdotH = saturate(dot(ccN, h));
-            const float ccR = clamp(g_ccP.y, 0.0f, 1.0f);
+            const float ccR = clamp(m.ccP.y, 0.0f, 1.0f);
             // 2026-11-28 轮廓黑点破案：ccR=0 → aCc=0 → V_SmithGGXCorrelated 的
             // λv/λl 无下限，掠射 ccNdotL<~1e-38 时 λ 下溢 → Vc=0.5/(λ和)=inf →
             // Dc(0守卫)×inf=NaN → direct=NaN → ×lc.a=NaN → saturate 全 0 黑。
@@ -427,22 +431,22 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             const float ccFres = 0.04f + 0.96f * schlickPow5(ccNdotV);
             // M-IBL1 clearcoatTexture 遮罩（glTF spec：R × clearcoatFactor）。
             // ToyCar 车漆 53% 像素遮罩=0，缺它全车强制清漆 + 镜面爆炸白化。
-            const float ccMask = (g_envP.w > 0.5f)
-                ? g_ccMask.Sample(g_sampler, uv).r : 1.0f;
-            ccW = g_ccP.x * ccMask * ccFres;
+            const float ccMask = (m.envP.w > 0.5f)
+                ? getModelTex(m.texCc).Sample(g_sampler, uv).r : 1.0f;
+            ccW = m.ccP.x * ccMask * ccFres;
             direct = lerp(direct, float3(Dc * Vc, Dc * Vc, Dc * Vc), ccW);
         }
         // M-IBL1：KHR_materials_sheen 直射瓣（官方 pbr.frag：
         // l_sheen = NdotL·BRDF_specularSheen；l_albedoSheenScaling 抑制底色）。
         // ToyCar Fabric sheenColor=[1,0,0] 红，掠射边亮红边的唯一来源。
-        if (g_sheenP.x + g_sheenP.y + g_sheenP.z > 0.0f) {
-            const float3 sheenColor = g_sheenP.rgb;
-            const float sheenRough = g_sheenP.w;
+        if (m.sheenP.x + m.sheenP.y + m.sheenP.z > 0.0f) {
+            const float3 sheenColor = m.sheenP.rgb;
+            const float sheenRough = m.sheenP.w;
             const float3 lSheen = NdotL *
                 brdfSpecularSheen(sheenColor, sheenRough, NdotL, NdotV, NdotH);
             // 官方 albedoSheenScalingLUT 解析近似（无 LUT 贴图时官方 spec 推荐
             // 退化为 1 - max(sheenColor)；掠射随 NdotV 增强 suppression）。
-            const float maxSheen = max(g_sheenP.x, max(g_sheenP.y, g_sheenP.z));
+            const float maxSheen = max(m.sheenP.x, max(m.sheenP.y, m.sheenP.z));
             const float sheenScale = 1.0f - maxSheen * (0.5f + 0.5f * schlickPow5(NdotV));
             direct = lSheen + direct * sheenScale;
         }
@@ -469,8 +473,8 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     {
         const float nv5 = schlickPow5(NdotV);
         const float envAng = g_tonemapP.w;
-        const float ao = g_occlusionTex.Sample(g_sampler, uv).r;
-        const float aoStrength = g_emissiveP.a;
+        const float ao = getModelTex(m.texOccl).Sample(g_sampler, uv).r;
+        const float aoStrength = m.emissiveP.a;
 
         // C3（2026-11-30 拍板）：IM 合成唯一走官方 1:1 链，不再由 tonemap 模式分叉。
         {
@@ -497,7 +501,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             const float seo = saturate((NdotVU + ambMono) * (NdotVU + ambMono)
                                        - 1.0f + ambMono);
             float eho = 1.0f;
-            if (g_ccP.z > 0.0f) {
+            if (m.ccP.z > 0.0f) {
                 const float3 reflG = reflect(-v, n);
                 const float tEho = saturate(1.0f + 1.1f * dot(reflG, ccN));
                 eho = tEho * tEho;
@@ -510,11 +514,11 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             // 家族隔离：f0Base 是未改写的原 F0，Babylon 链(g_iblChainP.x>0.5)的 R0eff
             //   只用 f0Base（specular 扩展不跨家族）；改写后 f0 / specularWeight 仅官方链消费。
             const float3 f0Base = float3(0.04f, 0.04f, 0.04f) * (1.0f - metallic) + baseColor.v * metallic;
-            const float3 specColorTexRgb = g_specColorTex.Sample(g_sampler, uv).rgb;
-            const float3 dielectricF0 = min(f0Base * g_specularP.rgb * specColorTexRgb,
+            const float3 specColorTexRgb = getModelTex(m.texSpecColor).Sample(g_sampler, uv).rgb;
+            const float3 dielectricF0 = min(f0Base * m.specularP.rgb * specColorTexRgb,
                                             float3(1.0f, 1.0f, 1.0f));
             const float3 f0 = lerp(dielectricF0, baseColor.v, metallic);
-            const float specularWeight = g_specularP.w * g_specTex.Sample(g_sampler, uv).a;
+            const float specularWeight = m.specularP.w * getModelTex(m.texSpec).Sample(g_sampler, uv).a;
             const float3 cDiff = baseColor.v * (1.0f - metallic);
             float3 fSpec = float3(0.0f, 0.0f, 0.0f);
             float3 fDiff = float3(0.0f, 0.0f, 0.0f);
@@ -546,12 +550,12 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 // M-EXT0：Babylon 链不消费 specular 扩展，用未改写的 f0Base。
                 float3 R0eff = f0Base;
                 float ccConservation = 1.0f;
-                if (g_ccP.x > 0.0f) {
+                if (m.ccP.x > 0.0f) {
                     // Fresnel 项（pbrBlockClearcoat 原式 fresnelSchlickGGX：
                     //   F0+(F90-F0)·pow5(1-NdotV)——掠射角才趋 1，
                     //   2026-11-29 实锤此前误抄成 pow5(NdotV) 致正对面 conservation≈0）
                     const float fresnelCc =
-                        (0.04f + 0.96f * schlickPow5(saturate(1.0f - dot(ccN, v)))) * g_ccP.x;
+                        (0.04f + 0.96f * schlickPow5(saturate(1.0f - dot(ccN, v)))) * m.ccP.x;
                     ccConservation = 1.0f - fresnelCc;
                 }
                 // base 镜面 IBL（pbrBlockReflectance height-correlated + conservation）
@@ -612,7 +616,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             //     refractionSampler 对应物 = ref-T10 两趟绘制的 t10（不透明场景+天空
             //     副本；官方运行时实际回落 env cube，此处按视觉验收选场景副本）
             float3 finalRefr = float3(0.0f, 0.0f, 0.0f);
-            if (g_mrF.w > 0.001f) {
+            if (m.mrFactor.w > 0.001f) {
                 // 折射源 = 场景色副本 t10（薄壁同位置采样，2026-11-30 用户视觉验收）。
                 // 官方 A/B 实锤（勿再翻案）：材质绑定读的 _refractionTexture 为 null
                 //   → PBRBaseMaterial 回落 scene.environmentTexture（cube，3D 分支
@@ -625,7 +629,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 //   两者抵消 ⇒ 屏幕 UV；我方 t10 同为低端原点、无额外翻转。
                 // RTT 的 HALF_FLOAT+mip 链与 refractionAlphaG=alphaG（LOD≈4.35）
                 //   只在 _refractionTexture 真正被绑定时相关，不是当前官方输出口径。
-                const float tf = saturate(g_mrF.w);
+                const float tf = saturate(m.mrFactor.w);
                 // 官方 pbrBlockSubSurface 出口：environmentRefraction
                 //   × refractionTransmittance × vLightingIntensity.z
                 //   × (1 − specEnvRefl)；SS_ALBEDOFORREFRACTIONTINT 再乘 surfaceAlbedo；
@@ -647,15 +651,15 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             // clearcoat IBL = getIBLRadianceGGX(ccN,v,ccR,F0=0.04) × factor ← 官方乘 LUT 权重
             float3 fCc = float3(0.0f, 0.0f, 0.0f);
             float ccFactorEff = 0.0f;
-            if (g_ccP.x > 0.0f) {
-                const float ccR = clamp(g_ccP.y, 0.0f, 1.0f);
+            if (m.ccP.x > 0.0f) {
+                const float ccR = clamp(m.ccP.y, 0.0f, 1.0f);
                 const float3 rC = rotateEnvDir(reflect(-v, ccN), envAng);
                 // 恢复官方 zflip（r32 的 yflip 让车顶过冲 1.53、door 退化 0.88）
                 const float3 preC = iblPrefilterDecoded(samplePrefilter(rC,
                                     iblChainLod(ccR, aaCc.y)));
-                const float ccMaskI = (g_envP.w > 0.5f)
-                    ? g_ccMask.Sample(g_sampler, uv).r : 1.0f;
-                ccFactorEff = g_ccP.x * ccMaskI;
+                const float ccMaskI = (m.envP.w > 0.5f)
+                    ? getModelTex(m.texCc).Sample(g_sampler, uv).r : 1.0f;
+                ccFactorEff = m.ccP.x * ccMaskI;
                 if (g_iblChainP.x > 0.5f) {
                     // Babylon：2 参 height-correlated mix(x,y,F0)，F0=0.04（ior1.5）
                     const float2 abC = g_babylonLut.SampleLevel(g_sampler,
@@ -699,8 +703,8 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             //     = 官方绒布均匀深红的来源。
             float3 fSheen = float3(0.0f, 0.0f, 0.0f);
             float sheenScale = 1.0f;
-            if (g_sheenP.x + g_sheenP.y + g_sheenP.z > 0.0f) {
-                const float sheenRough = clamp(g_sheenP.w, 0.0f, 1.0f);
+            if (m.sheenP.x + m.sheenP.y + m.sheenP.z > 0.0f) {
+                const float sheenRough = clamp(m.sheenP.w, 0.0f, 1.0f);
                 const float3 rS = rotateEnvDir(reflect(-v, n), envAng);
                 float3 sheenEnv;
                 if (g_iblChainP.x > 0.5f) {
@@ -724,13 +728,13 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                     const float brdfC = g_babylonLut.SampleLevel(g_sampler,
                         lutUv256(float2(NdotV, sheenRough)), 0.0f).b;
                     const float sheenIntensity = 1.0f;   // albedoScaling on → 无 (1−reflectance)
-                    fSheen = sheenEnv * g_sheenP.rgb * sheenIntensity * brdfC * seo * eho;
-                    const float maxSheenC = max(max(g_sheenP.x, g_sheenP.y), g_sheenP.z);
+                    fSheen = sheenEnv * m.sheenP.rgb * sheenIntensity * brdfC * seo * eho;
+                    const float maxSheenC = max(max(m.sheenP.x, m.sheenP.y), m.sheenP.z);
                     sheenScale = 1.0f - sheenIntensity * maxSheenC * brdfC;
                 } else {
                     const float brdfC = g_babylonLut.SampleLevel(g_sampler,
                         lutUv256(float2(NdotV, sheenRough)), 0.0f).b;
-                    fSheen = sheenEnv * g_sheenP.rgb * brdfC;
+                    fSheen = sheenEnv * m.sheenP.rgb * brdfC;
                     // 官方 pbr.frag:390 IBL 路径 albedoSheenScaling（glTF 家族保形）：
                     //   albedoSheenScaling = 1 - max3(sheenColor) × albedoSheenScalingLUT(
                     //   NdotV, sheenRoughness)——material_info.glsl:454 采样
@@ -743,7 +747,7 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                     // LUT 缺文件时 .a=1.0 → sheenScale=1-max(sheenP.rgb)，退化安全。
                     const float sheenE = g_iblLut.SampleLevel(g_sampler,
                         float2(NdotV, sheenRough), 0.0f).a;
-                    sheenScale = 1.0f - max(max(g_sheenP.x, g_sheenP.y), g_sheenP.z) * sheenE;
+                    sheenScale = 1.0f - max(max(m.sheenP.x, m.sheenP.y), m.sheenP.z) * sheenE;
                 }
             }
 
@@ -784,11 +788,11 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     // 2026-11-30 实锤：官方 emissiveTexture 的 gammaSpace=false（dump_mat 贴图表），
     // Babylon pbrBlockEmissive 的 GAMMAEMISSIVE 分支不定义 → 纹素**按线性直用**。
     // 此前无条件 srgbToLinear 解码 → 车灯/发光区系统性压暗（车头 0.85 的贡献项之一）。
-    const float3 emissiveTex = g_emissiveTex.Sample(g_sampler, uv).rgb;
-    const float3 fEmissive = g_emissiveP.rgb * emissiveTex;
+    const float3 emissiveTex = getModelTex(m.texEmissive).Sample(g_sampler, uv).rgb;
+    const float3 fEmissive = m.emissiveP.rgb * emissiveTex;
     ambient += fEmissive;
 
-    float alpha = g_baseColorF.a * baseTex.a;
+    float alpha = m.baseColorFactor.a * baseTex.a;
     // 输出端：官方 toneMap()（GltfSVApp.js:3455 tonemappingShader）：
     //   color *= u_Exposure（默认 1）→ [可选 ACES] → linearTosRGB(pow 1/2.2)。
     // 2026-11-28 review 实锤：官方 bundle 默认 toneMap=NONE（枚举无 LINEAR 成员，

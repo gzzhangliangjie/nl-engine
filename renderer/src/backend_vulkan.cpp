@@ -960,11 +960,14 @@ private:
             return false;
         };
 
-        // ---- M-RF5：descriptor indexing（bindless SRV 表硬前提）----
-        // NVRHI immutable bindless layout 走 ePartiallyBound + eUpdateAfterBindPool，
-        // 需要 device 开 runtimeDescriptorArray + sampledImageUpdateAfterBind +
-        // partiallyBound 三位（mutable descriptor type 不需要）。与 atom64 同款
-        // 条件挂法：驱动支持才开，缺则明确报错（§7 R4：不静默回退双口径）。
+        // ---- M-RF5：descriptor indexing + mutable descriptor type（bindless SRV 表硬前提）----
+        // slangc ResourceDescriptorHeap 产物 = NVRHI MutableSrvUavCbv layout（§9.2 实读），
+        // VK 端 NVRHI 需两项：① descriptor indexing 三位（runtimeDescriptorArray /
+        // sampledImageUpdateAfterBind / partiallyBound）；② VK_EXT_mutable_descriptor_type
+        //（vulkan-resource-bindings.cpp:124 硬检查，缺则 createBindlessLayout 报错）。
+        // 两者都由 NVRHI 从 DeviceDesc.deviceExtensions 名单映射内部标志（vulkan-device.cpp
+        // extensionStringMap），只需把扩展名加进 deviceExts，feature 结构由 NVRHI 开。
+        // 与 atom64 同款条件挂法：驱动支持才开，缺则明确报错（§7 R4：不静默回退双口径）。
         const bool dciAvailable = hasExt(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
         bool descriptorIndexingEnabled = false;
         VkPhysicalDeviceDescriptorIndexingFeatures dciEnable{};
@@ -985,6 +988,21 @@ private:
                 descriptorIndexingEnabled = true;
             }
         }
+        // Mutable bindless 硬前提：VK_EXT_mutable_descriptor_type。RTX 4060 /驱动 551+
+        // 实测支持；缺则明确报错（不静默回退——§7 R4）。
+        // 注意：启用该扩展必须同时挂 VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT
+        // （mutableDescriptorType=VK_TRUE）进 pNext 链，否则 device 创建后 descriptor
+        // set layout 类型无效 → bindless heap 采样空 descriptor（模型全黑、无报错）。
+        VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT mutableEnable{};
+        mutableEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT;
+        bool mutableDescriptorEnabled = false;
+        if (hasExt(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME)
+            && descriptorIndexingEnabled) {
+            mutableEnable.mutableDescriptorType = VK_TRUE;
+            deviceExts.push_back(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+            mutableDescriptorEnabled = true;
+        } else
+            nl::core::log::warnCh("renderer", "VK_EXT_mutable_descriptor_type unavailable; bindless material path unavailable");
         if (!descriptorIndexingEnabled)
             nl::core::log::warnCh("renderer", "VK_EXT_descriptor_indexing unavailable; bindless material path unavailable");
 
@@ -1056,6 +1074,7 @@ private:
         void* featureChain = nullptr;
         if (atom64Enabled) { atom64Enable.pNext = featureChain; featureChain = &atom64Enable; }
         if (descriptorIndexingEnabled) { dciEnable.pNext = featureChain; featureChain = &dciEnable; }
+        if (mutableDescriptorEnabled) { mutableEnable.pNext = featureChain; featureChain = &mutableEnable; }
         if (bdaEnabled)    { bdaEnable.pNext = featureChain;    featureChain = &bdaEnable; }
         if (meshShaderEnabled) { meshEnable.pNext = featureChain; featureChain = &meshEnable; }
         dci.pNext = featureChain;

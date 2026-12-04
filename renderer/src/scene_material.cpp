@@ -90,6 +90,8 @@ void Scene::rebuildModelBindingSets(nvrhi::IDevice* device) {
           .addItem(nvrhi::BindingSetItem::Texture_SRV(13, envGgxCube_))
           .addItem(nvrhi::BindingSetItem::Texture_SRV(14, b.srvSpec))      // M-EXT0
           .addItem(nvrhi::BindingSetItem::Texture_SRV(15, b.srvSpecColor))
+          // M-RF5 第三刀：t16 材质 SSBO（重建 set 时绑同一句柄）
+          .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(16, modelMaterialTable_))
           .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
           .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
           .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, b.lightConstants));
@@ -97,6 +99,154 @@ void Scene::rebuildModelBindingSets(nvrhi::IDevice* device) {
         if (ns) b.set = ns;
     }
     bindingSet_ = modelBatches_[0].set;   // 930 惯例：fields 指向 prim 0
+}
+
+// ============================================================================
+// M-RF5 第三刀（2026-12-04）：bindless 材质表基建（CPU 侧）
+// ----------------------------------------------------------------------------
+// 与 shader 侧 model.slang::ModelMaterial（192B）同构。逐 prim 参数 + 8 张
+// 贴图句柄存进 StructuredBuffer<ModelMaterial> SSBO（常规 t16 槽）；8 张贴图
+// 本身写进 MutableSrvUavCbv descriptor table，shader 句柄 = 表首 + 表内 slot。
+// 未来加新扩展只动 struct 字段 + 本文件 extract + shader 消费点，b1/短声明/
+// binding layout/shutdown 永久冻结（方案 A 全做的核心收益）。
+// ============================================================================
+bool Scene::ensureModelBindless(nvrhi::IDevice* device, std::string& outError) {
+    if (modelBindlessLayout_ && modelBindlessTable_) return true;
+    nvrhi::BindlessLayoutDesc bld;
+    bld.setVisibility(nvrhi::ShaderType::Pixel)
+       .setLayoutType(nvrhi::BindlessLayoutDesc::LayoutType::MutableSrvUavCbv)
+       .setMaxCapacity(kModelBindlessSlots);
+    // MutableSrvUavCbv 硬规则（nvrhi.h:2132-2171 + validation-device.cpp）：
+    // 必须无 registerSpaces；slangc ResourceDescriptorHeap 产物自动落
+    // set1/binding2（CMake 编译链无需额外参数，PS 探针实锤）。
+    modelBindlessLayout_ = device->createBindlessLayout(bld);
+    if (!modelBindlessLayout_) {
+        outError = "createBindlessLayout failed for model materials";
+        return false;
+    }
+    modelBindlessTable_ = device->createDescriptorTable(modelBindlessLayout_);
+    if (!modelBindlessTable_) {
+        outError = "createDescriptorTable failed for model materials";
+        return false;
+    }
+    // 新建表容量为 0，必须显式扩容后 writeDescriptorTable 才能写 slot
+    //（二轮实证：不扩容 → "writeDescriptorTable failed for model prim 0"）。
+    device->resizeDescriptorTable(modelBindlessTable_, kModelBindlessSlots);
+    modelBindlessBase_ = modelBindlessTable_->getFirstDescriptorIndexInHeap();
+    return true;
+}
+
+bool Scene::beginModelMaterialTable(nvrhi::IDevice* device, size_t primCount,
+                                    std::string& outError) {
+    if (!ensureModelBindless(device, outError)) return false;
+    if (modelMaterialTable_) {
+        // 重入（同 Scene 换模型重 init）：尺寸同则复用，异则重建。
+        const size_t need = primCount * sizeof(ModelMaterial);
+        if (modelMaterialTable_->getDesc().byteSize == need) return true;
+        modelMaterialTable_ = nullptr;
+    }
+    // 先建空 SSBO 占住槽位（binding set 引用非空句柄），内容循环后 fill。
+    nvrhi::BufferDesc bd;
+    bd.byteSize = primCount * sizeof(ModelMaterial);
+    bd.structStride = sizeof(ModelMaterial);
+    bd.initialState = nvrhi::ResourceStates::ShaderResource;
+    bd.keepInitialState = true;
+    bd.debugName = "ModelMaterialTable";
+    modelMaterialTable_ = device->createBuffer(bd);
+    if (!modelMaterialTable_) {
+        outError = "createBuffer failed for model material table";
+        return false;
+    }
+    return true;
+}
+
+bool Scene::buildModelMaterialTable(
+    nvrhi::IDevice* device,
+    const std::vector<nl::core::PrimitiveMesh>& meshes,
+    const std::vector<nvrhi::TextureHandle>& baseColor,
+    const std::vector<nvrhi::TextureHandle>& mr,
+    const std::vector<nvrhi::TextureHandle>& normal,
+    const std::vector<nvrhi::TextureHandle>& occl,
+    const std::vector<nvrhi::TextureHandle>& emissive,
+    const std::vector<nvrhi::TextureHandle>& cc,
+    const std::vector<nvrhi::TextureHandle>& spec,
+    const std::vector<nvrhi::TextureHandle>& specColor,
+    std::string& outError) {
+    if (!ensureModelBindless(device, outError)) return false;
+    const size_t n = meshes.size();
+    if (baseColor.size() != n || mr.size() != n || normal.size() != n ||
+        occl.size() != n || emissive.size() != n || cc.size() != n ||
+        spec.size() != n || specColor.size() != n) {
+        outError = "model material texture arrays size mismatch";
+        return false;
+    }
+    // 每 prim 连续 8 个 descriptor slot；句柄 = 表首 + slot。
+    const std::uint32_t kTexPerPrim = 8u;
+    if (n * kTexPerPrim > kModelBindlessSlots) {
+        outError = "model bindless slots overflow (need " + std::to_string(n * kTexPerPrim) + ")";
+        return false;
+    }
+    std::vector<ModelMaterial> table(n);
+    for (size_t pi = 0; pi < n; ++pi) {
+        const nl::core::PrimitiveMesh& prim = meshes[pi];
+        ModelMaterial& m = table[pi];
+        // 逐 prim 参数：与 batch.extract 同口径（白模/MR factor 烘贴图 → 因子恒等）。
+        static const float kIdentity[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        const float* bcFactor = prim.hasBaseColor ? prim.baseColorFactor : kIdentity;
+        std::memcpy(m.baseColorFactor, bcFactor, sizeof(m.baseColorFactor));
+        m.mrFactor[0] = prim.hasMR ? prim.metallicFactor : 1.0f;
+        m.mrFactor[1] = prim.hasMR ? prim.roughnessFactor : 1.0f;
+        m.mrFactor[2] = 0.0f;  // 未用
+        m.mrFactor[3] = prim.transmissionFactor;
+        m.ccP[0] = prim.clearcoatFactor;
+        m.ccP[1] = prim.ccRoughnessFactor;
+        m.ccP[2] = prim.hasNormalTex ? prim.normalScale : 0.0f;
+        m.ccP[3] = prim.normalUVScale;
+        std::memcpy(m.sheenP, prim.sheenColorFactor, 3 * sizeof(float));
+        m.sheenP[3] = prim.sheenRoughnessFactor;
+        std::memcpy(m.emissiveP, prim.emissiveFactor, 3 * sizeof(float));
+        m.emissiveP[3] = prim.occlStrength;
+        std::memcpy(m.specularP, prim.specularColorFactor, 3 * sizeof(float));
+        m.specularP[3] = prim.specularFactor;
+        m.envP[0] = 0.0f; m.envP[1] = 0.0f;  // x/y 全局仍读 b1
+        m.envP[2] = prim.baseColorUVScale;
+        m.envP[3] = prim.hasCcTex ? 1.0f : 0.0f;
+        m.toonP2[0] = 0.0f; m.toonP2[1] = 0.0f; m.toonP2[2] = 0.0f;
+        m.toonP2[3] = 0.0f;  // primShadingMode：init 路径恒 0；M-ASG1 覆盖由 b1 旁路
+        std::memset(&m.gbbFactor, 0, sizeof(m.gbbFactor));
+        std::memset(&m.reserved, 0, sizeof(m.reserved));
+        // 8 张贴图句柄：写 descriptor table + 记表内 slot。
+        const std::uint32_t slotBase = static_cast<std::uint32_t>(pi) * kTexPerPrim;
+        const nvrhi::TextureHandle tex8[8] = {
+            baseColor[pi], mr[pi], normal[pi], occl[pi],
+            emissive[pi], cc[pi], spec[pi], specColor[pi]
+        };
+        std::uint32_t* h8[8] = {
+            &m.texBaseColor, &m.texMR, &m.texNormal, &m.texOccl,
+            &m.texEmissive, &m.texCc, &m.texSpec, &m.texSpecColor
+        };
+        for (std::uint32_t t = 0; t < 8u; ++t) {
+            const std::uint32_t slot = slotBase + t;
+            if (!device->writeDescriptorTable(modelBindlessTable_,
+                    nvrhi::BindingSetItem::Texture_SRV(slot, tex8[t]))) {
+                outError = "writeDescriptorTable failed for model prim " + std::to_string(pi);
+                return false;
+            }
+            *h8[t] = modelBindlessBase_ + slot;
+        }
+    }
+    // SSBO：StructuredBuffer<ModelMaterial>（常规 t16，非 heap）。
+    // beginModelMaterialTable 已建（initModelMaterials 时序闸）则只填内容；
+    // initSkin 单条目直调时才在此新建。
+    if (!modelMaterialTable_) {
+        if (!beginModelMaterialTable(device, n, outError)) return false;
+    }
+    nvrhi::CommandListHandle up = device->createCommandList();
+    up->open();
+    up->writeBuffer(modelMaterialTable_, table.data(), table.size() * sizeof(ModelMaterial));
+    up->close();
+    device->executeCommandList(up);
+    return true;
 }
 
 // M-RF0 欠账补（2026-12-04）：模型材质域从 init() 提成成员函数，纯机械搬移。
@@ -112,6 +262,11 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
     std::vector<nvrhi::TextureHandle> bcHandles, mrHandles, normalHandles, ccHandles;
     std::vector<nvrhi::TextureHandle> specHandles, specColorHandles;  // M-EXT0
     std::vector<nvrhi::TextureHandle> occlHandles, emissiveHandles;  // P0-4
+    // M-RF5 第三刀时序闸：per-prim binding set 引用 t16 SSBO，建集前必须非空
+    //（DX12 拒 null buffer binding 即死；VK 静默放行 → shader 读零 → 像素漂移）。
+    // 先建空表占槽，贴图句柄收齐后 buildModelMaterialTable 只填内容。
+    if (!beginModelMaterialTable(device, meshData.meshes.size(), outError))
+        return false;
     for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
         const nl::core::PrimitiveMesh& prim = meshData.meshes[pi];
         const std::string suffix = std::to_string(pi);
@@ -288,6 +443,8 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                 // shadePbr 专属；其他调用图 dead-strip 互不见面，t1/t5/t9 先例同款）。
                 .addItem(nvrhi::BindingLayoutItem::Texture_SRV(14))
                 .addItem(nvrhi::BindingLayoutItem::Texture_SRV(15))
+                // M-RF5 第三刀：t16 逐 prim 材质 SSBO（ StructuredBuffer<ModelMaterial>）
+                .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(16))
                 .addItem(nvrhi::BindingLayoutItem::Sampler(0))
                 .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
                 .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));
@@ -316,6 +473,8 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                // M-EXT0：specular 两张贴图（无贴图材质绑 1×1 白兜底 → 恒等）
                .addItem(nvrhi::BindingSetItem::Texture_SRV(14, specHandle))
                .addItem(nvrhi::BindingSetItem::Texture_SRV(15, specColorHandle))
+               // M-RF5 第三刀：t16 材质 SSBO（全模型共享一张表，每批 set 绑同一句柄）
+               .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(16, modelMaterialTable_))
                .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
                .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lcBuf));
@@ -384,6 +543,13 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
         emissiveHandles.push_back(emissiveHandle);
         if (pi == 0) { prim0BaseColor = bcHandle; prim0MR = mrHandle; }
     }
+    // M-RF5 第三刀：按 mesh 列表建 SSBO + bindless 句柄表。必须在所有 8 张
+    // 贴图 handle 收集完成后调用（数组与 meshData.meshes 同序）。
+    if (!buildModelMaterialTable(device, meshData.meshes, bcHandles, mrHandles,
+                                 normalHandles, occlHandles, emissiveHandles,
+                                 ccHandles, specHandles, specColorHandles, outError))
+        return false;
+
     // 老 fields 指向 prim 0（既有消费者/日志语义不变）。
     texture_ = prim0BaseColor;
     mrTexture_ = prim0MR;
@@ -642,6 +808,9 @@ void Scene::writeModelLightConstants(nvrhi::ICommandList* cmd, const FrameParams
         lc.iblChainP[1] = envIblLodGenScale_;
         lc.iblChainP[2] = static_cast<float>(
             envIblBabylon_ ? (envIblMipCount_ - 1) : (kIblMipLevels - 1));
+        // M-RF5 第三刀：w = materialId（primIdx），shadePbr 按此索引 SSBO。
+        // 家族/ lod 仍读 x/y/z 全局槽——本槽 per-prim 写，与 b1 批次语义一致。
+        lc.iblChainP[3] = static_cast<float>(primIdx);
         // M-EXT0：KHR_materials_specular（rgb=colorFactor 改 F0，w=factor 乘 specularWeight）。
         lc.specularP[0] = b.specularColorFactor[0];
         lc.specularP[1] = b.specularColorFactor[1];

@@ -116,7 +116,17 @@ namespace nvrhi::vulkan
     {
         desc.visibility = bindlessDesc.visibility;
         vk::ShaderStageFlagBits shaderStageFlags = convertShaderTypeToShaderStageFlagBits(bindlessDesc.visibility);
+        // NL vendor patch (M-RF5, 2026-12-04): Slang emits __slang_resource_heap at a
+        // FIXED (set1, binding2) with no -fvk-bind-resource-heap equivalent, so the
+        // descriptor-set layout must declare the array at binding 2 to match the
+        // shader. Upstream assumes dxc-compiled shaders (-fvk-bind-resource-heap 1 0)
+        // and hardcodes bindingPoint = 0 here. writeDescriptorTable() reuses this same
+        // variable as DstBinding, so one constant keeps layout and writes aligned.
         uint32_t bindingPoint = 0;
+        if (bindlessDesc.layoutType == BindlessLayoutDesc::LayoutType::MutableSrvUavCbv)
+            bindingPoint = 2;   // Slang resource heap ABI
+        else if (bindlessDesc.layoutType == BindlessLayoutDesc::LayoutType::MutableSampler)
+            bindingPoint = 3;   // Slang sampler heap ABI
         uint32_t arraySize = bindlessDesc.maxCapacity;
         
         if (bindlessDesc.layoutType != BindlessLayoutDesc::LayoutType::Immutable)

@@ -2315,6 +2315,17 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
     pipelineNone_ = nullptr;
     pipelineWireBack_ = nullptr;
     pipelineWireNone_ = nullptr;
+    // M-RF5 第三刀补时序闸（2026-12-04 回归 s2.0/s3.2/s5.0 AV 实证）：本段管线
+    // 的 ps（model.ps）静态引用材质 SSBO(t16) 与 ResourceDescriptorHeap
+    // （set1/binding2），addBindingLayout(modelBindlessLayout_) 要求 layout 非空。
+    // model 链 initModelMaterials 已 ensure 则复用；cluster 链（lod/dag/pulling）
+    // 不走 model 材质域（binding set 无 b1/t16，shading=normal 不进 pbr 分支，
+    // SSBO/heap 运行期不被访问），这里懒建空表保管线创建合法。
+    std::string bindlessErr;
+    if (!ensureModelBindless(device, bindlessErr)) {
+        outError = bindlessErr;
+        return false;
+    }
     // M0.8：2×2 组合——fill(solid/wireframe) × cull(back/none)。着色模式走 cbuffer，
     // 不进 pipeline；四套共用同一对 shader。
     for (int wire = 0; wire < 2; ++wire) {
@@ -2324,7 +2335,11 @@ bool Scene::ensurePipelines(nvrhi::IDevice* device, const nvrhi::FramebufferInfo
                 .setInputLayout(inputLayout_)
                 .setVertexShader(vs_)
                 .setFragmentShader(ps_)
-                .addBindingLayout(bindingLayout_);
+                .addBindingLayout(bindingLayout_)
+                // M-RF5 第三刀：psMain 的 shadePbr 引用 ResourceDescriptorHeap
+                //（set1/binding2）。bindless layout 排在常规 layout 之后，与
+                // GraphicsState 的 addBindingSet 顺序一一对应（draw 侧补 table）。
+                .addBindingLayout(modelBindlessLayout_);
             // glTF 外表面是 CCW（NDC），视口 Y 向下后 framebuffer 里为 CW；但 Slang 生成的
             // DXIL/SPIR-V 与 NVRHI 的 Vulkan 视口换算叠加后，实测外表面被判成 back-face
             // （cull=back 会剔掉正脸、只剩内壁）。故统一把 CCW 指定为正面，两后端一致。
@@ -3324,11 +3339,23 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(11))   // charlie atlas
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(12))   // Babylon MSBRDF LUT（set 绑定面）
         .addItem(nvrhi::BindingLayoutItem::Texture_SRV(13))   // 真 TextureCube（set 绑定面）
+        .addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(16))   // M-RF5：材质 SSBO
         .addItem(nvrhi::BindingLayoutItem::Sampler(0))
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
         .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));   // b1 LightConstants
     bindingLayout_ = device->createBindingLayout(layoutDesc);
     if (!bindingLayout_) { outError = "createBindingLayout failed"; return false; }
+
+    // M-RF5 第三刀：skin 同走 psMain（materialId=0），建 1 条目 SSBO + bindless
+    // 表，避免 g_modelMaterials[0] 索引空缓冲。skin 从不走 mode 5（pbr），
+    // 参数值不参与着色；8 张贴图绑现有 1x1 dummy 即可。
+    {
+        std::vector<nl::core::PrimitiveMesh> skinMesh(1);
+        std::vector<nvrhi::TextureHandle> one(1, texture_), oneMr(1, mrTexture_);
+        if (!buildModelMaterialTable(device, skinMesh,
+                                     one, oneMr, one, one, one, one, one, one, outError))
+            return false;
+    }
 
     nvrhi::BindingSetDesc setDesc;
     setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, texture_))
@@ -3346,6 +3373,7 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
            .addItem(nvrhi::BindingSetItem::Texture_SRV(10, texture_))
            .addItem(nvrhi::BindingSetItem::Texture_SRV(11,
                envCharlieAtlas_ ? envCharlieAtlas_ : texture_))
+           .addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(16, modelMaterialTable_))  // M-RF5
            .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
            .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
            .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lightConstants_));

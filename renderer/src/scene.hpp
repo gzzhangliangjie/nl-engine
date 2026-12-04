@@ -95,6 +95,35 @@ struct LightConstants {
 };
 static_assert(sizeof(LightConstants) == 224, "cbuffer layout must match shader");
 
+// M-RF5 第三刀：model 链逐 prim 材质表条目（shader 侧 ModelMaterial 同布局，
+// pbr_shade.slangh + model.slang 两处 static_assert 锁尺寸）。全部逐 prim 参数
+// 从 b1 冗余抄进本表——b1 保留不改（前 5 槽喂 material/direct/ssr 短声明），
+// 未来加新材质参数只加本 struct 字段 + extract 赋值，b1 永久冻结。
+// 布局按 float4（16B）对齐，10 个 float4 + 8 个 uint 句柄 = 192B。
+struct ModelMaterial {
+    float baseColorFactor[4];  // 原 b1 g_baseColorF（rgb factor / a alpha）
+    float mrFactor[4];         // 原 b1 g_mrF（x metallic / y roughness / z naive debug / w transmission）
+    float ccP[4];              // 原 b1 g_ccP（x clearcoat / y ccRough / z normalScale / w normalUVScale）
+    float sheenP[4];           // 原 b1 g_sheenP（rgb sheenColor / w sheenRoughness）
+    float emissiveP[4];        // 原 b1 g_emissiveP（rgb emissive / a occlStrength）
+    float specularP[4];        // 原 b1 g_specularP（rgb specColor / w specFactor）
+    float envP[4];             // 原 b1 g_envP（z baseColorUVScale / w ccTexEnable；x/y 全局仍读 b1）
+    float toonP2[4];           // 原 b1 g_toonP2（w = primShadingMode；x/y/z 全局仍读 b1）
+    float gbbFactor[4];        // 原 b1 g_iblChainP（y/z lodScale/maxLod；x 家族全局仍读 b1）
+    float reserved[4];         // 尾部扩槽（未来新参数，先预留保 16B 对齐）
+    std::uint32_t texBaseColor;  // bindless descriptor index（表首 + 本值 = shader 句柄）
+    std::uint32_t texMR;
+    std::uint32_t texNormal;
+    std::uint32_t texOccl;
+    std::uint32_t texEmissive;
+    std::uint32_t texCc;
+    std::uint32_t texSpec;
+    std::uint32_t texSpecColor;
+};
+static_assert(sizeof(ModelMaterial) == 192, "ModelMaterial must be 192B and match shader");
+// bindless 表容量：单模型 glb 内嵌贴图去重上界（含 dummy），512 足够且留 2x 余量。
+inline constexpr std::uint32_t kModelBindlessSlots = 512;
+
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
 // visbuf_common.slangh——两处 static_assert 锁 32B，漂移编译期就爆）。
 // 归属链：.nmesh NSUB 段（子网格 → 簇区间）→ clusterMeta 槽 3 = materialId
@@ -1000,6 +1029,28 @@ public:
     // model 绑定集（t6/t7/t8 IBL + t9 cc + t10 透射背景）。init 期这两组纹理
     // 尚为 null，先绑 dummy 让 NVRHI 通过，就绪后调本函数换真句柄。
     void rebuildModelBindingSets(nvrhi::IDevice* device);
+    // M-RF5 第三刀：bindless 材质表基建（幂等，init/initSkin 共用）。
+    // ensureModelBindless 建 MutableSrvUavCbv layout + descriptor table + 句柄基址；
+    // buildModelMaterialTable 按 mesh 列表建 SSBO（逐 prim 参数 + 8 张贴图句柄），
+    // 并把 8 张逐 prim 贴图写进 descriptor table。materialId = primIdx，
+    // 由 writeModelLightConstants 写进 b1 iblChainP.w。
+    bool ensureModelBindless(nvrhi::IDevice* device, std::string& outError);
+    // 时序闸：per-prim binding set 引用 t16 SSBO，创建集前 SSBO 必须已非空
+    // （DX12 校验拒绝 null buffer binding；VK 静默放行 → shader 读零因子漂移）。
+    // initModelMaterials 在贴图循环前调本函数，循环后再 fill。
+    bool beginModelMaterialTable(nvrhi::IDevice* device, size_t primCount,
+                                 std::string& outError);
+    bool buildModelMaterialTable(nvrhi::IDevice* device,
+                                 const std::vector<nl::core::PrimitiveMesh>& meshes,
+                                 const std::vector<nvrhi::TextureHandle>& baseColor,
+                                 const std::vector<nvrhi::TextureHandle>& mr,
+                                 const std::vector<nvrhi::TextureHandle>& normal,
+                                 const std::vector<nvrhi::TextureHandle>& occl,
+                                 const std::vector<nvrhi::TextureHandle>& emissive,
+                                 const std::vector<nvrhi::TextureHandle>& cc,
+                                 const std::vector<nvrhi::TextureHandle>& spec,
+                                 const std::vector<nvrhi::TextureHandle>& specColor,
+                                 std::string& outError);
   public:
   private:
     bool ensureTlasProbe(nvrhi::ICommandList* cmd);
@@ -1186,6 +1237,13 @@ private:
     // 不引用它们（t1 在那边是 StructuredBuffer，同槽异型是 Vulkan 布局非法）。
     nvrhi::TextureHandle          mrTexture_;
     nvrhi::BufferHandle           lightConstants_;
+    // M-RF5 第三刀：model 链 bindless 材质表。bindlessLayout_/bindlessTable_ 一组，
+    // materialTable_ 是 StructuredBuffer<ModelMaterial> SSBO（常规 t 槽，非 heap）。
+    // 句柄 = bindlessTable_ 表首 descriptor index + 表内 slot；materialId 走 b1 iblChainP.w。
+    nvrhi::BindingLayoutHandle    modelBindlessLayout_;
+    nvrhi::DescriptorTableHandle  modelBindlessTable_;
+    nvrhi::BufferHandle           modelMaterialTable_;
+    std::uint32_t                 modelBindlessBase_ = 0;  // getFirstDescriptorIndexInHeap()
     float pbrBaseColorFactor_[4] = {1.f, 1.f, 1.f, 1.f};
     float pbrMetallicFactor_     = 1.0f;
     float pbrRoughnessFactor_    = 1.0f;

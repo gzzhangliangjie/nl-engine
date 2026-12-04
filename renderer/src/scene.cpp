@@ -3412,6 +3412,8 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         state.setPipeline(pipeline)
              .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
              .addBindingSet(bindingSet_)
+             // M-RF5 第三刀：model pipeline 第二 layout = bindless 材质表（skin 兜底路径）
+             .addBindingSet(modelBindlessTable_)
              .addVertexBuffer(nvrhi::VertexBufferBinding()
                  .setBuffer(vertexBuffer_).setSlot(0).setOffset(0))
              .setIndexBuffer(nvrhi::IndexBufferBinding()
@@ -3466,6 +3468,8 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             state.setPipeline(b.doubleSided ? pipelineDS : pipeline)
                  .setFramebuffer(sceneFb)   // T0 T2：场景渲到离屏 HDR（t0Active=false 回落 swapchain）
                  .addBindingSet(b.set)
+                 // M-RF5 第三刀：model pipeline 第二 layout = bindless 材质表
+                 .addBindingSet(modelBindlessTable_)
                  .addVertexBuffer(nvrhi::VertexBufferBinding()
                      .setBuffer(vertexBuffer_).setSlot(0).setOffset(0))
                  .setIndexBuffer(nvrhi::IndexBufferBinding()
@@ -4306,6 +4310,11 @@ void Scene::shutdown() {
     // pbr-direct：新资源句柄同样要在 device 存活期间释放。
     mrTexture_ = nullptr;
     lightConstants_ = nullptr;
+    // M-RF5 第三刀：bindless 材质表三件套（漏释 = VK 退出 UAF/139，先例同 lightConstants_）。
+    modelBindlessTable_ = nullptr;
+    modelBindlessLayout_ = nullptr;
+    modelMaterialTable_ = nullptr;
+    modelBindlessBase_ = 0;
     // M7.1：材质反解资源同上——漏掉会让 PSO 活到 device 析构之后，
     // RootSignature 释放时摸 device 内部已释放的缓存（ASan 实锤 UAF）。
     vsMatResolve_ = nullptr;

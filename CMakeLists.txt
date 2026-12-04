@@ -782,7 +782,8 @@ set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "direct.csvsm"
                     "ssr.csssr"
                     "ssr.csssrdepth"
-                    "restir.cstemporal" "restir.csspatial")
+                    "restir.cstemporal" "restir.csspatial"
+                    "model.ps")   # M-RF5：psMain 走 bindless（ResourceDescriptorHeap=SM6.6 动态资源，DXIL 必须 sm_6_6）
 # M-RF2（DE 刀）：离线参考链三 compute 的 SM6.6 白名单行条件化（入口随
 # NL_WITH_DEMO 摘除，白名单必须同步摘——否则 selftest 找不到产物）。
 if(NL_WITH_DEMO)
