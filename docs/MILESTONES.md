@@ -5222,6 +5222,6 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **提交版本**：`261879ba`（落码 + 基线 + cases.json note + RF5 文档）；收口配套（台账 + 顺序依赖 note + 抖动定性）为相邻提交；**annotated tag `rf5-m0`**（2026-12-04，重打自检查点 `533f9636`）。
 
-**完成情况**（四项自查）：①双后端 BUILD OK + selftest **29/29** ×2；②ctest DX12 **195/195** / VULKAN **195/195**（nanite-tools lod 两测试非幂等坑：ALREADY COMPLETE 捷径不打印 log 锚，产物残留必挂，清产物单轮跑绿，待拍板项记档）；③全量回归终态 **1311 bytes PASS + 3 near + 10 qual + 0 FAIL**——M-CS3 gamma 欠账 337 张全量重拍清偿（169 对 ×2 = 338/338 OK，约 14 分钟）+ s10-refgi/compare 按回归顺序重拍（依赖同版本 refgi 先跑，字典序错序基线为另一状态输出，教训入卡 note）+ nav/nl1 三张抖动复验过；④`server.py --check` 退出 0（kStage 保持 S8.3，穿插项惯例）。基线为 M-IBL0 ACES + M-CS3 出口编码现行口径，LFS 禁滤通道提交（索引 blob 实证真实内容非指针）。
+**完成情况**（四项自查）：①双后端 BUILD OK + selftest **29/29** ×2；②ctest DX12 **195/195** / VULKAN **195/195**（nanite-tools lod 两测试非幂等坑：ALREADY COMPLETE 捷径不打印 log 锚，产物残留必挂，清产物单轮跑绿，待拍板项记档）；③全量回归终态 **1311 bytes PASS + 3 near + 10 qual + 0 FAIL**——M-CS3 gamma 欠账 337 张全量重拍清偿（169 对 ×2 = 338/338 OK，约 14 分钟）+ s10-refgi/compare 按回归顺序重拍（依赖同版本 refgi 先跑，字典序错序基线为另一状态输出，教训入卡 note）+ nav/nl1 三张抖动复验过；④`server.py --check` 退出 0（showcase stage=S8.4 现行口径，M-EXT0 轮已 bump）。基线为 M-IBL0 ACES + M-CS3 出口编码现行口径，LFS 禁滤通道提交（索引 blob 实证真实内容非指针）。
 
 **踩坑**：①bindless 全链四大件缺一即挂/黑，VK「跑通且无报错」完全不可信必须像素对拍；②共享管线加 binding layout 必须 grep 全部创建点确认基建已建（时序闸 DX12 硬 crash 是幸存者）；③LFS 假阳性三件套（status M + diff 空 + cmp SAME）：nmesh/engine/大 PNG 提交必须 `cmp` 实证后走禁滤 add；④批量重拍卡序 = 回归执行序，依赖前序卡产物的卡按字典序拍必出稳定假 FAIL；⑤全量回归收尾清理触发 safe-delete 批量确认拦截可杀链——回归输出直落完整文件、分链分步可续跑。
