@@ -596,6 +596,7 @@ add_library(nl_renderer STATIC
     renderer/src/renderer.cpp
     renderer/src/png_writer.cpp
     renderer/src/scene.cpp
+    renderer/src/scene_material.cpp    # M-RF0 欠账补：模型材质域拆分（纯搬移）
     renderer/src/scene_particles.cpp  # M-RF0：粒子/DebugLines 子系统拆分（纯搬移）
     renderer/src/scene_raytrace.cpp   # M-RF0：BLAS/TLAS/drawRt RT 调试链拆分（纯搬移）
     renderer/src/scene_shadow.cpp     # M-RF0：shadow/VSM 双阴影链拆分（纯搬移）

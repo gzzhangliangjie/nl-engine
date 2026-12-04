@@ -27,6 +27,11 @@ struct SceneVertex {
 };
 static_assert(sizeof(SceneVertex) == 32, "SceneVertex must be tightly packed");
 
+// M-RF0 欠账补（2026-12-04）：init 的逐 prim 索引区间。原为 Scene::init 内局部
+// struct，材质块提函数（initModelMaterials）后跨函数边界需要，提升到此处（与
+// SceneVertex 同 TU 可见域；第三刀抽 scene_material.cpp 后仍复用）。
+struct PrimSpan { std::uint32_t firstIndex; std::uint32_t indexCount; };
+
 // M1.3：cluster 场景的顶点 = SceneVertex + 烘好的簇色（CPU 端用与 shader tri-id
 // 同一个 pcg hash，从 .nmesh 的簇窗口归属算出，两后端字节一致、截图可复现）。
 // 每个顶点条目只属于一个簇窗口（邻簇共享顶点在 .nmesh 里本就按窗口复制），
@@ -82,8 +87,13 @@ struct LightConstants {
                                // y = lodGenerationScale（Babylon .env 头 0.8），
                                // z = GGX PMREM 最大 lod（= 级数-1：gltf 5 / babylon 8），
                                // w = 折射 ior（KHR 缺省 1.5）。192→208B 尾部扩槽（先例同款）。
+    float specularP[4];        // M-EXT0：KHR_materials_specular（208→224B 尾部扩槽）。
+                               // rgb = specularColorFactor（缺省 1，改写 dielectric F0），
+                               // w = specularFactor（缺省 1，specularWeight 乘子）。
+                               // specTex.a / specColorTex.rgb 逐像素乘子在 shader 侧采样
+                               //（无贴图绑白兜底 1,1,1,1 → 恒等保形）。
 };
-static_assert(sizeof(LightConstants) == 208, "cbuffer layout must match shader");
+static_assert(sizeof(LightConstants) == 224, "cbuffer layout must match shader");
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
 // visbuf_common.slangh——两处 static_assert 锁 32B，漂移编译期就爆）。
@@ -456,6 +466,17 @@ public:
     bool init(nvrhi::IDevice* device, const char* shaderSuffix,
               const char* vsEntry, const char* psEntry,
               const char* modelFile, std::string& outError);
+
+    // M-RF0 欠账补（2026-12-04）：模型材质域（逐 prim 建纹/绑定集/批次 + 纹理
+    // 上传）从 init() 提成成员函数，纯机械搬移零行为变化。第 3 刀抽 scene_material.cpp
+    // 后作为该 TU 主入口。所有输入来自 init 的局部变量，通过参数传入；输出写回成员。
+    bool initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
+                            const nl::core::SceneMeshData& meshData,
+                            const std::vector<SceneVertex>& vertices,
+                            const std::vector<std::uint32_t>& indices,
+                            const std::vector<PrimSpan>& primSpans,
+                            const nl::core::PrimitiveMesh& prim0,
+                            std::string& outError);
 
     // M-ASG0：toon ramp LUT 文件（--toon-ramp；必须在 init/initSkin 之前调用——
     // 只存路径，init 期 ensureToonRampTexture 一次性建纹理。缺省空 = 旧三段 ramp
@@ -1038,6 +1059,10 @@ public:
     void draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
               const nvrhi::Viewport& viewport, const FrameParams& params);
 
+    // M-RF0 欠账补（2026-12-04）：模型批次 b1 LightConstants 逐帧写入，从 draw()
+    // 提函数，纯机械搬移零行为变化。skin 分支 + per-prim 批次循环两路都在内。
+    void writeModelLightConstants(nvrhi::ICommandList* cmd, const FrameParams& params);
+
     // T0：backend 注入共享场景深度（D32 keepInitialState）；离屏 HDR fb 的 depth
     // attachment 复用它，overlay（dbgLines/particles）深度测试语义回到 pre-T0。
     // resize 重建 depth_ 后须重调（内部置空 hdrSceneFb_ 触发整组重建）。
@@ -1295,8 +1320,12 @@ private:
         float                   baseColorUVScale = 1.0f;   // M-IBL1：baseColor UV 平铺
         float                   sheenColorFactor[3] = {0.f, 0.f, 0.f};  // M-IBL1
         float                   sheenRoughnessFactor = 0.0f;
+        float                   specularFactor = 1.0f;  // M-EXT0：KHR_materials_specular
+        float                   specularColorFactor[3] = {1.f, 1.f, 1.f};
         float                   transmissionFactor = 0.0f;  // REF-T10：KHR_materials_transmission
         bool                    hasCcTex = false;   // M-IBL1：clearcoatTexture 遮罩启用
+        bool                    hasSpecTex = false;      // M-EXT0：specularTexture（t14）
+        bool                    hasSpecColorTex = false; // M-EXT0：specularColorTexture（t15）
         // Babylon 对齐：doubleSided → backFaceCulling=false（本批画批时选
         // cull=none pipeline）+ shader 背面法线翻向观察者（TWOSIDEDLIGHTING）。
         bool                    doubleSided = false;
@@ -1307,6 +1336,8 @@ private:
         nvrhi::TextureHandle    srvMr;
         nvrhi::TextureHandle    srvNormal;
         nvrhi::TextureHandle    srvCc;   // M-IBL1：clearcoatTexture 遮罩（t9）
+        nvrhi::TextureHandle    srvSpec;      // M-EXT0：specularTexture（t14）
+        nvrhi::TextureHandle    srvSpecColor; // M-EXT0：specularColorTexture（t15）
         nvrhi::TextureHandle    srvOccl;    // P0-4：occlusion（t3）
         nvrhi::TextureHandle    srvEmissive; // P0-4：emissive（t4）
         float                   emissiveFactor[3] = {0.f, 0.f, 0.f};

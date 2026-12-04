@@ -403,6 +403,62 @@ bool extractSheen(const Model& model, int materialIndex,
     return true;
 }
 
+// M-EXT0：KHR_materials_specular 提取。官方 getSpecularInfo 口径：
+//   dielectric F0 = min(f0 × specularColorFactor × specColorTex.rgb, 1)
+//   specularWeight = specularFactor × specTex.a
+// spec 缺省 factor=1 / colorFactor=[1,1,1] / 无贴图 = 恒等保形。
+bool extractSpecular(const Model& model, int materialIndex,
+                     PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_specular");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("specularFactor") && v.Get("specularFactor").IsNumber())
+        prim.specularFactor =
+            static_cast<float>(v.Get("specularFactor").GetNumberAsDouble());
+    if (v.Has("specularColorFactor") && v.Get("specularColorFactor").IsArray()) {
+        const auto& c = v.Get("specularColorFactor");
+        for (int i = 0; i < 3 && i < c.ArrayLen(); ++i)
+            if (c.Get(i).IsNumber())
+                prim.specularColorFactor[i] = static_cast<float>(c.Get(i).GetNumberAsDouble());
+    }
+    // specularTexture：取 .a 作 specularWeight 乘子（glTF spec：texture 的 alpha 通道）。
+    if (v.Has("specularTexture") && v.Get("specularTexture").IsObject()) {
+        const auto& ct = v.Get("specularTexture");
+        if (ct.Has("index") && ct.Get("index").IsNumber()) {
+            const int texIndex = ct.Get("index").GetNumberAsInt();
+            if (texIndex >= 0 && texIndex < static_cast<int>(model.textures.size())) {
+                const int imageIndex = model.textures[texIndex].source;
+                if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) &&
+                    toRGBA8(model.images[imageIndex], prim.specRGBA, outError)) {
+                    prim.hasSpecTex = true;
+                    prim.specWidth = static_cast<std::uint32_t>(model.images[imageIndex].width);
+                    prim.specHeight = static_cast<std::uint32_t>(model.images[imageIndex].height);
+                }
+            }
+        }
+    }
+    // specularColorTexture：取 .rgb 改写 dielectric F0（glTF spec：RGB 通道）。
+    if (v.Has("specularColorTexture") && v.Get("specularColorTexture").IsObject()) {
+        const auto& ct = v.Get("specularColorTexture");
+        if (ct.Has("index") && ct.Get("index").IsNumber()) {
+            const int texIndex = ct.Get("index").GetNumberAsInt();
+            if (texIndex >= 0 && texIndex < static_cast<int>(model.textures.size())) {
+                const int imageIndex = model.textures[texIndex].source;
+                if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) &&
+                    toRGBA8(model.images[imageIndex], prim.specColorRGBA, outError)) {
+                    prim.hasSpecColorTex = true;
+                    prim.specColorWidth = static_cast<std::uint32_t>(model.images[imageIndex].width);
+                    prim.specColorHeight = static_cast<std::uint32_t>(model.images[imageIndex].height);
+                }
+            }
+        }
+    }
+    return true;
+}
+
 // REF-T10：KHR_materials_transmission 因子提取（薄壁路径最小实现）。spec 缺省
 // 0；ToyCar Glass = 1。transmissionTexture / ior / thickness / attenuation 暂不
 // 支持（官方 ToyCar 只用 factor；transmissionTexture 挂 REF 轨后续）。
@@ -516,6 +572,7 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
             if (!extractNormal(model, primGltf.material, prim, outError)) return false;
             if (!extractClearcoat(model, primGltf.material, prim, outError)) return false;
             if (!extractSheen(model, primGltf.material, prim, outError)) return false;
+            if (!extractSpecular(model, primGltf.material, prim, outError)) return false;
             if (!extractTransmission(model, primGltf.material, prim, outError)) return false;
             // Babylon 对齐：doubleSided → backFaceCulling=false（PBRMaterial
             // doubleSided setter 原文：_twoSidedLighting=e; backFaceCulling=!e）

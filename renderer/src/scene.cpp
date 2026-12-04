@@ -39,50 +39,6 @@ namespace nl::renderer::detail {
 
 // M1.3：与 model.slang triIdColor 完全相同的 pcg 整数 hash——簇色在 CPU 端算好
 // 烘进顶点，两后端字节一致，不引入任何新 GPU 资源类型。
-bool Scene::ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError)
-{
-    if (toonRampTex_) return true;
-    std::vector<std::uint8_t> px;
-    std::uint32_t w = 256;
-    if (!toonRampFile_.empty()) {
-        std::vector<std::uint8_t> data;
-        if (!readFileBytes(toonRampFile_.c_str(), data) ||
-            data.size() < 4 || (data.size() % 4) != 0 || data.size() / 4 > 4096u) {
-            outError = "invalid toon ramp file '" + toonRampFile_ +
-                       "' (expect raw N x RGBA8, 1..4096 entries)";
-            return false;
-        }
-        px = std::move(data);
-        w = static_cast<std::uint32_t>(px.size() / 4);
-    } else {
-        px.resize(256u * 4u);
-        for (std::uint32_t i = 0; i < 256u; ++i) {
-            const float x = static_cast<float>(i) / 255.0f;
-            const float v = (x < 0.5f) ? 0.35f : ((x < 0.85f) ? 0.70f : 1.0f);
-            const std::uint8_t b = static_cast<std::uint8_t>(v * 255.0f + 0.5f);
-            px[i * 4 + 0] = b;
-            px[i * 4 + 1] = b;
-            px[i * 4 + 2] = b;
-            px[i * 4 + 3] = 255;
-        }
-    }
-    nvrhi::TextureDesc rd;
-    rd.width = w;
-    rd.height = 1;
-    rd.format = nvrhi::Format::RGBA8_UNORM;
-    rd.initialState = nvrhi::ResourceStates::ShaderResource;
-    rd.keepInitialState = true;
-    rd.debugName = "ToonRampLUT";
-    toonRampTex_ = device->createTexture(rd);
-    if (!toonRampTex_) { outError = "createTexture failed for toon ramp LUT"; return false; }
-    nvrhi::CommandListHandle up = device->createCommandList();
-    up->open();
-    up->writeTexture(toonRampTex_, 0, 0, px.data(), px.size());
-    up->close();
-    device->executeCommandList(up);
-    toonRampWidth_ = w;
-    return true;
-}
 
 // ---- M-IBL0+效果对齐：官方 PMREM 全链参数（2026-11-28，gtsr-ref 实锤）----
 // ibl_sampler.js：textureSize=256, ggxSampleCount=1024, lambertianSampleCount=
@@ -96,37 +52,6 @@ constexpr std::uint32_t kIblLambertSamples = 2048;        // 官方 lambertianSa
 constexpr std::uint32_t kIblLutSamples = 512;             // 官方 LUT u_sampleCount=512
 } // namespace
 
-// REF-T10：env 链就绪 / transmissionBg_ 懒建后重建 model 绑定集。init 期
-// IBL 组与透射背景均为 null，先绑 dummy/thread-local 占位让 NVRHI 通过；
-// 这里凭 batch.srv* 换真句柄（M-IBL0 640 行段抽成函数，新增 t10 调用点共用）。
-void Scene::rebuildModelBindingSets(nvrhi::IDevice* device) {
-    if (modelBatches_.empty()) return;
-    nvrhi::ITexture* t10 = transmissionBg_ ? transmissionBg_.Get() : transmissionDummy_.Get();
-    for (ModelPrimBatch& b : modelBatches_) {
-        nvrhi::BindingSetDesc sd;
-        sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, b.srvBc))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(1, b.srvMr))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(2, b.srvNormal))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(3, b.srvOccl))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(4, b.srvEmissive))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(12, babylonBrdfLut_))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(9, b.srvCc))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(10, t10))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(11,
-              envCharlieAtlas_ ? envCharlieAtlas_.Get() : transmissionDummy_.Get()))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(13, envGgxCube_))
-          .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
-          .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
-          .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, b.lightConstants));
-        nvrhi::BindingSetHandle ns = device->createBindingSet(sd, bindingLayout_);
-        if (ns) b.set = ns;
-    }
-    bindingSet_ = modelBatches_[0].set;   // 930 惯例：fields 指向 prim 0
-}
 
 bool Scene::ensureEnvResources(nvrhi::IDevice* device, std::string& outError) {
     if (envReady_) return true;
@@ -1231,6 +1156,7 @@ void Scene::dumpEnvDebug(nvrhi::IDevice* device) {
     }
 }
 
+
 bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
                  const char* vsEntry, const char* psEntry,
                  const char* modelFile, std::string& outError) {
@@ -1295,8 +1221,7 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
     vertices.reserve(vertexCount);
     std::vector<std::uint32_t> indexAccum;
     indexAccum.reserve(totalIndexCount);
-    struct PrimSpan { std::uint32_t firstIndex; std::uint32_t indexCount; };
-    std::vector<PrimSpan> primSpans;
+    std::vector<PrimSpan> primSpans;   // M-RF0 欠账补：PrimSpan 提升到 scene.hpp
     primSpans.reserve(meshData.meshes.size());
     for (const auto& p : meshData.meshes) {
         const std::uint32_t base = static_cast<std::uint32_t>(vertices.size());
@@ -1409,394 +1334,8 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         if (!transmissionDummy_) { outError = "createTexture failed for transmission dummy"; return false; }
     }
     modelBatches_.clear();
-    nvrhi::TextureHandle prim0BaseColor, prim0MR;
-    std::vector<nvrhi::TextureHandle> bcHandles, mrHandles, normalHandles, ccHandles;
-    std::vector<nvrhi::TextureHandle> occlHandles, emissiveHandles;  // P0-4
-    for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
-        const nl::core::PrimitiveMesh& prim = meshData.meshes[pi];
-        const std::string suffix = std::to_string(pi);
-        nvrhi::TextureHandle bcHandle;
-        {
-            nvrhi::TextureDesc bcDesc;
-            if (prim.hasBaseColor) {
-                bcDesc.width = prim.texWidth;
-                bcDesc.height = prim.texHeight;
-            } else {
-                bcDesc.width = 1;
-                bcDesc.height = 1;
-            }
-            bcDesc.format = nvrhi::Format::RGBA8_UNORM;
-            bcDesc.debugName = (std::string(modelFile) + "BaseColor" + suffix).c_str();
-            bcDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-            bcDesc.keepInitialState = true;
-            // 2026-11-28：显式全链（NVRHI 本版拒 mipLevels=0）——flakes/极点无
-            // mip 时单纹素糊 30px 大星斑（官方样例同资产有 mip 平滑）。
-            bcDesc.mipLevels = prim.hasBaseColor ? mipChainCount(prim.texWidth, prim.texHeight) : 1u;
-            bcHandle = device->createTexture(bcDesc);
-            if (!bcHandle) { outError = "createTexture failed for base color " + suffix; return false; }
-        }
-        // M-EXT0：normal 贴图（t2）。无贴图材质退 1×1 中性兜底（0.5,0.5,1），
-        // shader 按 g_ccP.z=0 关分支零采样（psScene P9 V2 兜底惯例同源）。
-        nvrhi::TextureHandle normalHandle;
-        {
-            nvrhi::TextureDesc ntDesc;
-            if (prim.hasNormalTex) {
-                ntDesc.width = prim.normalWidth;
-                ntDesc.height = prim.normalHeight;
-            } else {
-                ntDesc.width = 1;
-                ntDesc.height = 1;
-            }
-            ntDesc.format = nvrhi::Format::RGBA8_UNORM;
-            ntDesc.debugName = (std::string(modelFile) + "Normal" + suffix).c_str();
-            ntDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-            ntDesc.keepInitialState = true;
-            ntDesc.mipLevels = prim.hasNormalTex ? mipChainCount(prim.normalWidth, prim.normalHeight) : 1u;   // 全链：极点缩小采样必须走 mip（同 bcDesc 注释）。
-            normalHandle = device->createTexture(ntDesc);
-            if (!normalHandle) { outError = "createTexture failed for normal " + suffix; return false; }
-        }
-        // M-IBL1：clearcoatTexture 遮罩（t9）。无贴图退 1×1 白兜底（=1，遮罩恒开），
-        // shader 按 g_envP.w<0.5 关分支零采样。
-        nvrhi::TextureHandle ccHandle;
-        {
-            nvrhi::TextureDesc ccDesc;
-            ccDesc.width = prim.hasCcTex ? prim.ccWidth : 1;
-            ccDesc.height = prim.hasCcTex ? prim.ccHeight : 1;
-            ccDesc.format = nvrhi::Format::RGBA8_UNORM;
-            ccDesc.debugName = (std::string(modelFile) + "CcMask" + suffix).c_str();
-            ccDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-            ccDesc.keepInitialState = true;
-            ccDesc.mipLevels = 1u;   // 遮罩线性采样，无需 mip 链
-            ccHandle = device->createTexture(ccDesc);
-            if (!ccHandle) { outError = "createTexture failed for cc mask " + suffix; return false; }
-        }
-        // P0-4：occlusion (t3) / emissive (t4)。无贴图退 1×1 中性兜底
-        // （occl=白=1 无遮蔽，emissive=黑=0 无自发光），shader 恒采样。
-        nvrhi::TextureHandle occlHandle, emissiveHandle;
-        {
-            nvrhi::TextureDesc od;
-            od.width = prim.hasOcclTex ? prim.occlWidth : 1;
-            od.height = prim.hasOcclTex ? prim.occlHeight : 1;
-            od.format = nvrhi::Format::RGBA8_UNORM;
-            od.debugName = (std::string(modelFile) + "Occlusion" + suffix).c_str();
-            od.initialState = nvrhi::ResourceStates::ShaderResource;
-            od.keepInitialState = true;
-            od.mipLevels = 1u;
-            occlHandle = device->createTexture(od);
-            if (!occlHandle) { outError = "createTexture failed for occlusion " + suffix; return false; }
-            nvrhi::TextureDesc ed = od;
-            ed.width = prim.hasEmissiveTex ? prim.emissiveWidth : 1;
-            ed.height = prim.hasEmissiveTex ? prim.emissiveHeight : 1;
-            ed.debugName = (std::string(modelFile) + "Emissive" + suffix).c_str();
-            emissiveHandle = device->createTexture(ed);
-            if (!emissiveHandle) { outError = "createTexture failed for emissive " + suffix; return false; }
-        }
-        // pbr-direct：metallicRoughness 贴图（t1）。RGBA8_UNORM——MR 是线性数据
-        // （G=roughness B=metallic，glTF 2.0 spec §3.9.3），千万别学 baseColor 上
-        // SRGB 视图格式。无 MR 贴图的材质退 1x1 dummy（roughness=1, metallic=0）。
-        nvrhi::TextureHandle mrHandle;
-        {
-            nvrhi::TextureDesc mrDesc;
-            mrDesc.format = nvrhi::Format::RGBA8_UNORM;
-            mrDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-            mrDesc.keepInitialState = true;
-            if (prim.hasMR) {
-                mrDesc.width = prim.mrWidth;
-                mrDesc.height = prim.mrHeight;
-            } else {
-                mrDesc.width = 1;
-                mrDesc.height = 1;
-            }
-            mrDesc.debugName = (std::string(modelFile) + "MetallicRoughness" + suffix).c_str();
-            mrDesc.mipLevels = prim.hasMR ? mipChainCount(prim.mrWidth, prim.mrHeight) : 1u;   // 全链（同 bcDesc 注释）。
-            mrHandle = device->createTexture(mrDesc);
-            if (!mrHandle) { outError = "createTexture failed for metallicRoughness " + suffix; return false; }
-        }
-        // 每 prim 独立 b1（因子不同；光照/相机每帧同值写入各批）。
-        nvrhi::BufferHandle lcBuf;
-        {
-            nvrhi::BufferDesc lcDesc;
-            lcDesc.byteSize = sizeof(LightConstants);
-            lcDesc.isConstantBuffer = true;
-            lcDesc.isVolatile = true;
-            lcDesc.maxVersions = 16;
-            lcDesc.debugName = ("LightConstants" + suffix).c_str();
-            lcBuf = device->createBuffer(lcDesc);
-            if (!lcBuf) { outError = "createBuffer failed for light constants " + suffix; return false; }
-        }
-
-        // 布局槽位与 model.slang 的 register(b0/t0/t1/s0/b0/b1) 一致；
-        // Vulkan 侧由 NVRHI 默认 VulkanBindingOffsets 映射为 CB=256 / SRV=0 / Sampler=128，
-        // 与 slangc 的 -fvk-b-shift 256 -fvk-s-shift 128 严格对应。b1 = LightConstants
-        //（slot 1，pbr-direct 新开；SceneConstants 160 B 老规矩不动）。
-        if (!bindingLayout_) {
-            nvrhi::BindingLayoutDesc layoutDesc;
-            layoutDesc.setVisibility(nvrhi::ShaderType::All)
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
-                // M-EXT0：t2 normal 贴图（shadePbr 扰动分支引用；psScene 调用图
-                // 同名槽位是另一条编译调用图——t1/t5/t6 先例互不见面）。
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
-                // P0-4：t3 occlusion / t4 emissive（psMain shadePbr P0-4 引用）
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(4))
-                // M-ASG0：t5 toon ramp LUT（psMain shadeToon 引用；ECS 段的
-                // t5 instanceData StructuredBuffer 是另一条编译调用图——t1 先例）。
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(5))
-                // M-IBL0：t6 prefilter mip 链 / t7 BRDF LUT（psMain shadePbr env
-                // 分支引用；t7 在 psScene 调用图是 shadowMap Texture2DArray——
-                // 同文件跨入口 dead-strip，t1/t5 先例同款互不见面）。
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(6))
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(7))
-                // M-IBL1：t8 irradiance（shadePbr env 分支引用；t8 在 toon
-                // 调用图是 toonRampScene——跨入口 dead-strip 互不见面）。
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(8))
-                // M-IBL1：t9 clearcoatTexture 遮罩（psMain 调用图未用 t9，
-                // psScene 的 g_objAttrs 是另一条编译调用图——t1/t5 先例同款）。
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(9))
-                // REF-T10：t10 透射背景（psMain shadePbr 引用；psScene 的
-                // g_ltcLut 是另一条编译调用图——t1/t5/t8/t9 先例同款）。
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(10))
-                // P0-3：t11 Charlie sheen PMREM（psMain shadePbr sheen 分支）
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(11))
-                // Babylon 家族：t12 官方 correlatedMSBRDF LUT（psMain shadePbr
-                // babylon 分支引用；其他调用图互不见面——t1/t5/t8/t9 先例同款）
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(12))
-                // 2026-11-29：t13 真 TextureCube（原生 .env 直传，替代 atlas 渗色）
-                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(13))
-                .addItem(nvrhi::BindingLayoutItem::Sampler(0))
-                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
-                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1));
-            bindingLayout_ = device->createBindingLayout(layoutDesc);
-            if (!bindingLayout_) { outError = "createBindingLayout failed"; return false; }
-        }
-        nvrhi::BindingSetDesc setDesc;
-        setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, bcHandle))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(1, mrHandle))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(2, normalHandle))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(3, occlHandle))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(4, emissiveHandle))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(5, toonRampTex_))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(13, envGgxCube_))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(7, brdfLut_))
-          .addItem(nvrhi::BindingSetItem::Texture_SRV(12, babylonBrdfLut_))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(8, envLambertAtlas_))
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(9, ccHandle))
-               // REF-T10：init 期 transmissionBg_ 尚未懒建（ensureRtTargets
-               // 在首帧才跑），绑 1x1 dummy 让 createBindingSet 通过；真纹理
-               // 就绪后 rebuildModelBindingSets 换真句柄。
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(10, transmissionDummy_))
-               // P0-3：Charlie atlas 同 t10 懒建（setEnvFile 后）——init 期绑 dummy
-               .addItem(nvrhi::BindingSetItem::Texture_SRV(11, transmissionDummy_))
-               .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
-               .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, constants_))
-               .addItem(nvrhi::BindingSetItem::ConstantBuffer(1, lcBuf));
-        ModelPrimBatch batch;
-        batch.set = device->createBindingSet(setDesc, bindingLayout_);
-        if (!batch.set) { outError = "createBindingSet failed for prim " + suffix; return false; }
-        batch.lightConstants = lcBuf;
-        batch.srvBc = bcHandle;
-        batch.srvMr = mrHandle;
-        batch.srvNormal = normalHandle;
-        batch.srvCc = ccHandle;
-        batch.srvOccl = occlHandle;
-        batch.srvEmissive = emissiveHandle;
-        for (int c = 0; c < 3; ++c) batch.emissiveFactor[c] = prim.emissiveFactor[c];
-        batch.occlStrength = prim.occlStrength;
-        batch.hasCcTex = prim.hasCcTex;
-        batch.startIndex = primSpans[pi].firstIndex;
-        batch.indexCount = primSpans[pi].indexCount;
-        // M-IBL0：白模兜底（无 baseColor 贴图）时 factor 已烘进 1×1 贴图
-        //（下方上传分支），batch 因子置恒等 1 防 pbr 分支 factor×texel 双重计费
-        //（ECS 路径 11775 惯例同源：贴图是唯一颜色源）。有贴图 = 因子照传。
-        if (prim.hasBaseColor) {
-            std::memcpy(batch.baseColorFactor, prim.baseColorFactor,
-                        sizeof(batch.baseColorFactor));
-        } else {
-            const float identity[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-            std::memcpy(batch.baseColorFactor, identity, sizeof(identity));
-        }
-        if (prim.hasMR) {
-            // 有 MR 贴图：因子照传（贴图值 × factor 双乘，spec 口径）。
-            batch.metallicFactor = prim.metallicFactor;
-            batch.roughnessFactor = prim.roughnessFactor;
-        } else {
-            // M-EXT0：factor-only 材质 MR 因子烘 1×1 贴图（下方上传分支），
-            // 批因子置恒等 1 防双乘（baseColorFactor 烘贴图惯例同源；旧 dummy
-            // G=255/B=0 会把 metallicFactor 压成 0——红球金属项丢失根因之二）。
-            batch.metallicFactor = 1.0f;
-            batch.roughnessFactor = 1.0f;
-        }
-        // M-EXT0：清漆层/normal 参数进批（每帧写 b1 g_ccP；normalScale=0 关）。
-        batch.clearcoatFactor = prim.clearcoatFactor;
-        batch.ccRoughnessFactor = prim.ccRoughnessFactor;
-        batch.normalScale = prim.hasNormalTex ? prim.normalScale : 0.0f;
-        batch.normalUVScale = prim.normalUVScale;
-        batch.baseColorUVScale = prim.baseColorUVScale;
-        std::memcpy(batch.sheenColorFactor, prim.sheenColorFactor,
-                    sizeof(batch.sheenColorFactor));
-        batch.sheenRoughnessFactor = prim.sheenRoughnessFactor;
-        batch.transmissionFactor = prim.transmissionFactor;  // REF-T10
-        batch.doubleSided = prim.doubleSided;  // Babylon：backFaceCulling=!doubleSided
-        modelBatches_.push_back(batch);
-        bcHandles.push_back(bcHandle);
-        mrHandles.push_back(mrHandle);
-        normalHandles.push_back(normalHandle);
-        ccHandles.push_back(ccHandle);
-        occlHandles.push_back(occlHandle);      // P0-4
-        emissiveHandles.push_back(emissiveHandle);
-        if (pi == 0) { prim0BaseColor = bcHandle; prim0MR = mrHandle; }
-    }
-    // 老 fields 指向 prim 0（既有消费者/日志语义不变）。
-    texture_ = prim0BaseColor;
-    mrTexture_ = prim0MR;
-    lightConstants_ = modelBatches_[0].lightConstants;
-    bindingSet_ = modelBatches_[0].set;
-    std::memcpy(pbrBaseColorFactor_, prim0.baseColorFactor, sizeof(pbrBaseColorFactor_));
-    if (!prim0.hasBaseColor) {
-        // M-IBL0：白模兜底 prim0 同款恒等（factor 烘贴图，resolve 链防双重计费）。
-        const float identity[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        std::memcpy(pbrBaseColorFactor_, identity, sizeof(identity));
-    }
-    pbrMetallicFactor_  = prim0.metallicFactor;
-    pbrRoughnessFactor_ = prim0.roughnessFactor;
-
-    nvrhi::VertexAttributeDesc attrs[3] = {
-        nvrhi::VertexAttributeDesc().setName("POSITION")
-            .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(0)
-            .setBufferIndex(0).setElementStride(sizeof(SceneVertex)),
-        nvrhi::VertexAttributeDesc().setName("NORMAL")
-            .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(12)
-            .setBufferIndex(0).setElementStride(sizeof(SceneVertex)),
-        nvrhi::VertexAttributeDesc().setName("TEXCOORD")
-            .setFormat(nvrhi::Format::RG32_FLOAT).setOffset(24)
-            .setBufferIndex(0).setElementStride(sizeof(SceneVertex)),
-    };
-    inputLayout_ = device->createInputLayout(attrs, 3, vs_);
-    if (!inputLayout_) { outError = "createInputLayout failed for model"; return false; }
-
-    // ---- 4. 一次性上传：staging → VB/IB/Texture ----
-    // NVRHI 的 writeBuffer/writeTexture 内部走 upload manager 的 staging buffer +
-    // CopyBufferRegion / CopyTextureRegion（Vulkan 是 vkCmdCopyBufferToImage），
-    // 并按自动 barrier 跟踪把资源转到 VertexBuffer / IndexBuffer / ShaderResource；
-    // 这就是 M0.4 要「看懂」的那层转换，不需要手写 VkImageMemoryBarrier。
-    nvrhi::CommandListHandle upload = device->createCommandList();
-    upload->open();
-    upload->beginTrackingBufferState(vertexBuffer_, nvrhi::ResourceStates::CopyDest);
-    upload->writeBuffer(vertexBuffer_, vertices.data(), vertices.size() * sizeof(SceneVertex));
-    upload->setPermanentBufferState(vertexBuffer_, nvrhi::ResourceStates::VertexBuffer);
-    upload->beginTrackingBufferState(indexBuffer_, nvrhi::ResourceStates::CopyDest);
-    upload->writeBuffer(indexBuffer_, indices.data(), indices.size() * sizeof(std::uint32_t));
-    upload->setPermanentBufferState(indexBuffer_, nvrhi::ResourceStates::IndexBuffer);
-    // pbr-direct：MR 贴图同一命令列表上传（线性数据，无 gamma 语义）；M7.2
-    // 起 per-prim 贴图逐套上传（句柄由创建循环的 bcHandles/mrHandles 给出）。
-    for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
-        const nl::core::PrimitiveMesh& prim = meshData.meshes[pi];
-        // M-SC-MIP 同款（ECS 13097 惯例）：CPU 预烤整链逐级上传。writeTexture
-        // 参数序 = (arraySlice, mipLevel)。baseColor sRGB 语义 gamma 正确滤波；
-        // MR/normal 线性数据直接均值。1×1 兜底链长 1，写法统一。
-        {
-            std::vector<std::uint8_t> bc1x1;
-            const std::uint8_t* bcData = prim.baseColorRGBA.data();
-            std::uint32_t bcW = prim.texWidth;
-            if (!prim.hasBaseColor) {
-                // 烘 sRGB 编码值：shader 对 baseColor texel 统一 srgbToLinear
-                // 解码一次 → 还原线性 factor。此前烘线性值被再解码一次 =
-                // 双重解码（ToyCar Fabric 0.15 → 0.0196，7.7x 暗灰，绒布
-                // 暗斑/整体发灰根因，2026-11-29 GPU 探针实锤）。alpha 保持
-                // 线性（混合语义不经 sRGB）。
-                const auto encSrgb = [](float f) -> std::uint8_t {
-                    const float s = std::min(1.0f, std::max(0.0f, f));
-                    const float e = (s <= 0.0031308f)
-                        ? 12.92f * s
-                        : 1.055f * std::pow(s, 1.0f / 2.4f) - 0.055f;
-                    return static_cast<std::uint8_t>(std::lround(e * 255.0f));
-                };
-                const auto encLin = [](float f) -> std::uint8_t {
-                    return static_cast<std::uint8_t>(std::lround(
-                        std::min(1.0f, std::max(0.0f, f)) * 255.0f));
-                };
-                bc1x1 = {encSrgb(prim.baseColorFactor[0]), encSrgb(prim.baseColorFactor[1]),
-                         encSrgb(prim.baseColorFactor[2]), encLin(prim.baseColorFactor[3])};
-                bcData = bc1x1.data();
-                bcW = 1;
-            }
-            const auto chain = buildMipChainRGBA8(bcData, bcW,
-                prim.hasBaseColor ? prim.texHeight : 1, /*srgb=*/true);
-            for (std::uint32_t m = 0; m < chain.size(); ++m) {
-                const std::uint32_t mw = std::max(1u, bcW >> m);
-                upload->writeTexture(bcHandles[pi], 0, m, chain[m].data(),
-                                     static_cast<size_t>(mw) * 4u);
-            }
-        }
-        {
-            std::vector<std::uint8_t> mr1x1;
-            const std::uint8_t* mrData = prim.metallicRoughnessRGBA.data();
-            std::uint32_t mrW = prim.mrWidth;
-            if (!prim.hasMR) {
-                const auto encL = [](float f) -> std::uint8_t {
-                    return static_cast<std::uint8_t>(
-                        std::lround(std::min(1.0f, std::max(0.0f, f)) * 255.0f));
-                };
-                // G=roughness B=metallic（批因子已置恒等防双乘）。
-                mr1x1 = {0u, encL(prim.roughnessFactor), encL(prim.metallicFactor), 255u};
-                mrData = mr1x1.data();
-                mrW = 1;
-            }
-            const auto chain = buildMipChainRGBA8(mrData, mrW,
-                prim.hasMR ? prim.mrHeight : 1, /*srgb=*/false);
-            for (std::uint32_t m = 0; m < chain.size(); ++m) {
-                const std::uint32_t mw = std::max(1u, mrW >> m);
-                upload->writeTexture(mrHandles[pi], 0, m, chain[m].data(),
-                                     static_cast<size_t>(mw) * 4u);
-            }
-        }
-        {
-            std::vector<std::uint8_t> nt1x1;
-            const std::uint8_t* ntData = prim.normalRGBA.data();
-            std::uint32_t ntW = prim.normalWidth;
-            if (!prim.hasNormalTex) {
-                nt1x1 = {128u, 128u, 255u, 255u};   // (0.5,0.5,1) 中性兜底
-                ntData = nt1x1.data();
-                ntW = 1;
-            }
-            const auto chain = buildMipChainRGBA8(ntData, ntW,
-                prim.hasNormalTex ? prim.normalHeight : 1, /*srgb=*/false);
-            for (std::uint32_t m = 0; m < chain.size(); ++m) {
-                const std::uint32_t mw = std::max(1u, ntW >> m);
-                upload->writeTexture(normalHandles[pi], 0, m, chain[m].data(),
-                                     static_cast<size_t>(mw) * 4u);
-            }
-        }
-        // M-IBL1：clearcoatTexture 遮罩上传（线性数据，单 mip）。无贴图白兜底
-        // （R=255 → 遮罩恒 1，配合 g_envP.w=0 关分支）。
-        {
-            const std::uint8_t ccWhite[4] = {255u, 255u, 255u, 255u};
-            const std::uint8_t* ccData = prim.hasCcTex ? prim.ccRGBA.data() : ccWhite;
-            // writeTexture 第 5 参是 rowPitch（每行字节数），不是总字节数——
-            // 传总字节 1024×1024×4=4MB 会让 NVRHI 按 1024 行×4MB 算 staging
-            // → 越界 segfault（2026-11-28 实锤 rc=139，ToyCar ccTexture 专属）。
-            const size_t ccRowPitch = prim.hasCcTex
-                ? static_cast<size_t>(prim.ccWidth) * 4u : 4u;
-            if (ccData) {
-                upload->writeTexture(ccHandles[pi], 0, 0, ccData, ccRowPitch);
-            }
-        }
-        // P0-4：occlusion/emissive 上传（线性数据，单 mip，rowPitch 单行字节）。
-        {
-            const std::uint8_t occlWhite[4] = {255u, 255u, 255u, 255u};
-            const std::uint8_t emisBlack[4] = {0u, 0u, 0u, 255u};
-            const std::uint8_t* occlData = prim.hasOcclTex ? prim.occlRGBA.data() : occlWhite;
-            const std::uint8_t* emisData = prim.hasEmissiveTex ? prim.emissiveRGBA.data() : emisBlack;
-            const size_t occlRow = prim.hasOcclTex ? static_cast<size_t>(prim.occlWidth) * 4u : 4u;
-            const size_t emisRow = prim.hasEmissiveTex ? static_cast<size_t>(prim.emissiveWidth) * 4u : 4u;
-            upload->writeTexture(occlHandles[pi], 0, 0, occlData, occlRow);
-            upload->writeTexture(emissiveHandles[pi], 0, 0, emisData, emisRow);
-        }
-    }
-    upload->close();
-    device->executeCommandList(upload);
+    if (!initModelMaterials(device, modelFile, meshData, vertices, indices,
+                            primSpans, prim0, outError)) return false;
 
     // M0.7：模型名与三角形数带回给 backend（DeviceInfo）→ viewer（HUD 自证）。
     modelName_ = modelFile;
@@ -2613,6 +2152,7 @@ bool Scene::drawNaniteStatic(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* swap
     return true;
 }
 
+
 void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                  const nvrhi::Viewport& viewport, const FrameParams& params) {
     if (!ready() || !framebuffer) return;
@@ -2980,6 +2520,9 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         lc.toonP2[0] = params.toonTintStrength;
         lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
         lc.toonP2[2] = static_cast<float>(toonRampWidth_);
+        // M-EXT0：specularP 恒等值（零初始化会清零走 shadePbr 的模型探针 F0/weight）。
+        lc.specularP[0] = 1.0f; lc.specularP[1] = 1.0f;
+        lc.specularP[2] = 1.0f; lc.specularP[3] = 1.0f;
         cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
 
         // M-LTC0：b3 矩形面光 CB 每帧写一版（volatile 恒绑定纪律；无面光 =
@@ -3812,110 +3355,8 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         cb.options[3] = params.outlineScreen ? -params.outlineWidth : params.outlineWidth;
     cmd->writeBuffer(constants_, &cb, sizeof(cb));   // volatile CB 每帧写一版（maxVersions=16）
 
-    // pbr-direct：b1 LightConstants 同款 volatile 每帧写。M7.2：per-prim 批次
-    // 各写各的 b1（光照/相机同值，因子按批不同）。只有 init/initSkin 的绑定集
-    // 携带 b1（psMain 引用）；initCluster 场景（lod 模式同样走这里）没有 b1
-    // 槽位、modelBatches_ 为空，绝不能碰——写空句柄 = NVRHI 内部空指针段错误。
-    if (skinMode_) {
-        // M8.2 修漏（pbr-direct merge 起的既有回归）：initSkin 的绑定集同样
-        // 携带 b1（psMain 引用），但 skin 不走 per-prim 批次（modelBatches_
-        // 为空）——下面的循环写不到 skin 绑定的 lightConstants_ 成员，NVRHI
-        // 每帧报「volatile CB before written into」（gl1 双卡 120/100 帧各
-        // 计 1 次 deviceError，验收闸直接挂）。skin 补写成员句柄，口径与
-        // 批次路径一致（rigged 资产无 PBR 材质 → 因子用 dummy MR 值）。
-        LightConstants lc{};
-        lc.lightDirW[0] = params.lightDir[0];
-        lc.lightDirW[1] = params.lightDir[1];
-        lc.lightDirW[2] = params.lightDir[2];
-        lc.lightColor[0] = 1.0f; lc.lightColor[1] = 1.0f; lc.lightColor[2] = 1.0f;
-        lc.lightColor[3] = 2.5f;
-        lc.cameraPos[0] = params.eye[0];
-        lc.cameraPos[1] = params.eye[1];
-        lc.cameraPos[2] = params.eye[2];
-        lc.mrFactor[1] = 1.0f;   // roughness=1 / metallic=0（skin dummy MR 同款）
-        lc.mrFactor[2] = params.options[0];
-        lc.toonParams[0] = params.toonSoft;   // toon 软过渡半宽（psMain mode6 消费）
-        // M-ASG0：暗部偏色 + ramp LUT（psMain mode6 消费；缺省 = 恒等保形）
-        lc.toonParams[1] = params.toonTint[0];
-        lc.toonParams[2] = params.toonTint[1];
-        lc.toonParams[3] = params.toonTint[2];
-        lc.toonP2[0] = params.toonTintStrength;
-        lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
-        lc.toonP2[2] = static_cast<float>(toonRampWidth_);
-        cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
-    }
-    std::size_t primIdx = 0;
-    for (const ModelPrimBatch& b : modelBatches_) {
-        LightConstants lc{};
-        lc.lightDirW[0] = params.lightDir[0];   // 方向沿用 b0 g_lightDir 的口径与缺省值
-        lc.lightDirW[1] = params.lightDir[1];
-        lc.lightDirW[2] = params.lightDir[2];
-        lc.lightColor[0] = 1.0f; lc.lightColor[1] = 1.0f; lc.lightColor[2] = 1.0f;
-        lc.lightColor[3] = 2.5f * params.weatherSunIntensity;   // M-E7：--sun 显式调光（缺省 1.0 = 原值保形）                // 白光强度 2.5：金属体无 IBL 只剩直射高光
-        lc.cameraPos[0] = params.eye[0];
-        lc.cameraPos[1] = params.eye[1];
-        lc.cameraPos[2] = params.eye[2];
-        // M7.2：因子按批取各自材质（建批时从 glTF 提取存进批次）；mrFactor.z =
-        // --pbr-naive 对照开关。
-        std::memcpy(lc.baseColorFactor, b.baseColorFactor, sizeof(lc.baseColorFactor));
-        lc.mrFactor[0] = b.metallicFactor;
-        lc.mrFactor[1] = b.roughnessFactor;
-        lc.mrFactor[2] = params.options[0];
-        lc.mrFactor[3] = b.transmissionFactor;  // REF-T10：薄壁透射因子（0=关保形）
-        lc.toonParams[0] = params.toonSoft;   // toon 软过渡半宽（psMain mode6 消费）
-        // M-ASG0：暗部偏色 + ramp LUT（psMain mode6 消费；缺省 = 恒等保形）
-        lc.toonParams[1] = params.toonTint[0];
-        lc.toonParams[2] = params.toonTint[1];
-        lc.toonParams[3] = params.toonTint[2];
-        lc.toonP2[0] = params.toonTintStrength;
-        lc.toonP2[1] = params.toonRamp ? 1.0f : 0.0f;
-        lc.toonP2[2] = static_cast<float>(toonRampWidth_);
-        // M-ASG1 §1：逐 prim 着色模式覆盖（psMain 读 toonP2.w；0 = 跟随全局）。
-        lc.toonP2[3] = (primIdx < primShadingModes_.size())
-                           ? static_cast<float>(primShadingModes_[primIdx]) : 0.0f;
-        // M-IBL0：IBL 环境开关/强度（shadePbr env 分支闸；off = 逐字节保形）。
-        // M-FT2：params.iblEnable（r.ibl）与 envOn_（--env 装载）同闸——缺省
-        // true = 恒等；关 = envP.x=0，shader env 分支不进（退缺省常数环境光）。
-        lc.envP[0] = (envOn_ && params.iblEnable) ? 1.0f : 0.0f;
-        lc.envP[1] = envIntensity_;
-        lc.envP[2] = b.baseColorUVScale;  // M-IBL1：baseColor KHR_texture_transform UV 平铺
-        lc.envP[3] = b.hasCcTex ? 1.0f : 0.0f;  // M-IBL1：clearcoatTexture 遮罩启用
-        // M-EXT0：清漆层/normal 参数（shadePbr 第二镜面瓣 + 扰动分支）。
-        lc.ccP[0] = b.clearcoatFactor;
-        lc.ccP[1] = b.ccRoughnessFactor;
-        lc.ccP[2] = b.normalScale;
-        lc.ccP[3] = b.normalUVScale;
-        // M-IBL1：sheen 因子（ToyCar Fabric 红绒布；0 = 无 sheen 保形）。
-        lc.sheenP[0] = b.sheenColorFactor[0];
-        lc.sheenP[1] = b.sheenColorFactor[1];
-        lc.sheenP[2] = b.sheenColorFactor[2];
-        lc.sheenP[3] = b.sheenRoughnessFactor;
-        // P0-1：tonemap 模式 + exposure（默认 0=NONE 仅 gamma，官方口径）。
-        lc.tonemapP[0] = static_cast<float>(toneMapMode_);
-        lc.tonemapP[1] = exposure_;
-        lc.tonemapP[2] = 1.0f;  // C3：槽位保留（CB 布局不变），shader 起不再读取。
-        lc.tonemapP[3] = envRotRad_;    // 效果对齐：环境旋转弧度（官方 90°）
-        // IBL 链参数化（2026-11-29）：家族/lodGenScale/最大 lod 跟 env 资产走。
-        // w 槽保留（未消费）。
-        lc.iblChainP[0] = envIblNative_ ? 2.0f : (envIblBabylon_ ? 1.0f : 0.0f);
-        lc.iblChainP[1] = envIblLodGenScale_;
-        lc.iblChainP[2] = static_cast<float>(
-            envIblBabylon_ ? (envIblMipCount_ - 1) : (kIblMipLevels - 1));
-        // P0-4：emissive factor + occlusion strength（逐 prim）。
-        lc.emissiveP[0] = b.emissiveFactor[0];
-        lc.emissiveP[1] = b.emissiveFactor[1];
-        lc.emissiveP[2] = b.emissiveFactor[2];
-        lc.emissiveP[3] = b.occlStrength;
-        // M-E1b.3 同源：模型路径 b1 补 cameraPos（此前漏写 = 零初始化原点 →
-        // shader v = normalize(origin−worldPos) 全错 → NdotV/掠射 fresnel/eho/
-        // sheen LUT 采样全链歪（2026-11-29 dm6 探针实锤 roof n.y=0.978 而
-        // dot(n,v)=0.005）。writeResolveConstants 10911 同字段对齐。
-        lc.cameraPos[0] = params.eye[0];
-        lc.cameraPos[1] = params.eye[1];
-        lc.cameraPos[2] = params.eye[2];
-        ++primIdx;
-        cmd->writeBuffer(b.lightConstants, &lc, sizeof(lc));
-    }
+    // M-RF0 欠账补：模型批次 b1 逐帧写入（原 draw() 内联块，纯机械提函数）。
+    writeModelLightConstants(cmd, params);
 
     // toon 穿插项：描边壳先画并写深度（CullMode::Front 背面壳，世界空间等宽外扩），
     // 正常面后画盖掉内侧，只露轮廓（TOON-PLAN §2 绘制顺序契约）。单批兜底与
@@ -4987,6 +4428,10 @@ void Scene::shutdown() {
         b.srvCc = nullptr;
         b.srvOccl = nullptr;
         b.srvEmissive = nullptr;
+        // M-EXT0：specular t14/t15 句柄同批清（铁律：Scene 新增 GPU 对象必进
+        // shutdown 清单，漏 = VK 退出 0xC0000005；2026-12-04 实测复现）。
+        b.srvSpec = nullptr;
+        b.srvSpecColor = nullptr;
     }
     constants_ = nullptr;
     indexBuffer_ = nullptr;

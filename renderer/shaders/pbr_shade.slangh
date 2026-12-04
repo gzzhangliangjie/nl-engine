@@ -502,7 +502,19 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 const float tEho = saturate(1.0f + 1.1f * dot(reflG, ccN));
                 eho = tEho * tEho;
             }
-            const float3 f0 = float3(0.04f, 0.04f, 0.04f) * (1.0f - metallic) + baseColor.v * metallic;
+            // M-EXT0 KHR_materials_specular：官方 getSpecularInfo 口径逐行照抄。
+            //   dielectricF0 = min(f0 × colorFactor × specColorTex.rgb, 1)
+            //   f0 = mix(dielectricF0, baseColor, metallic)
+            //   specularWeight = specularFactor × specTex.a
+            // 无贴图时 t14/t15 绑白兜底 (1,1,1,1) → 各乘子恒 1 → 逐字节保形。
+            // 家族隔离：f0Base 是未改写的原 F0，Babylon 链(g_iblChainP.x>0.5)的 R0eff
+            //   只用 f0Base（specular 扩展不跨家族）；改写后 f0 / specularWeight 仅官方链消费。
+            const float3 f0Base = float3(0.04f, 0.04f, 0.04f) * (1.0f - metallic) + baseColor.v * metallic;
+            const float3 specColorTexRgb = g_specColorTex.Sample(g_sampler, uv).rgb;
+            const float3 dielectricF0 = min(f0Base * g_specularP.rgb * specColorTexRgb,
+                                            float3(1.0f, 1.0f, 1.0f));
+            const float3 f0 = lerp(dielectricF0, baseColor.v, metallic);
+            const float specularWeight = g_specularP.w * g_specTex.Sample(g_sampler, uv).a;
             const float3 cDiff = baseColor.v * (1.0f - metallic);
             float3 fSpec = float3(0.0f, 0.0f, 0.0f);
             float3 fDiff = float3(0.0f, 0.0f, 0.0f);
@@ -528,10 +540,11 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 const float f0s = lerp(0.04f, 1.0f, metallic);
                 // CLEARCOAT_REMAP_F0 = 关（glTF loader configureCoat 显设
                 //   remapF0OnInterfaceChange=false，loaders.min.js 原文实锤
-                //   2026-11-29）→ R0eff = f0 原值不 remap（此前错误按官方缺省
+                //   2026-11-29）→ R0eff = f0Base 原值不 remap（此前错误按官方缺省
                 //   true 落 remap，介电 0.04 → saturate(−0.013)=0，漆面镜面
                 //   被压黑 = hood 0.76 残差根因）。
-                float3 R0eff = f0;
+                // M-EXT0：Babylon 链不消费 specular 扩展，用未改写的 f0Base。
+                float3 R0eff = f0Base;
                 float ccConservation = 1.0f;
                 if (g_ccP.x > 0.0f) {
                     // Fresnel 项（pbrBlockClearcoat 原式 fresnelSchlickGGX：
@@ -571,12 +584,18 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 const float2 ab = g_iblLut.SampleLevel(g_sampler,
                                     lutUv1024(float2(NdotV, perceptualRoughness)), 0.0f).rg;
                 const float3 kS = f0 + (max(float3(1.0f - perceptualRoughness), f0) - f0) * nv5;
-                const float3 FssEss = kS * ab.x + ab.y;
+                // M-EXT0 specularWeight 乘点（ref_ibl_official.glsl 官方两段原文）：
+                //   本合并块 = GGX(19-37) + Lambertian(101-122) 共用 split-sum。
+                //   GGX:     FssEssRaw = kS*ab.x + ab.y;  出口 × specularWeight
+                //   Lambert:FssEss = specularWeight*kS*ab.x + ab.y; Favg × weight
+                //   两段各自口径：spec 走 GGX 出口乘，diffuse/多散射走 Lambertian 内含。
+                const float3 FssEssRaw = kS * ab.x + ab.y;
+                const float3 FssEss = specularWeight * kS * ab.x + ab.y;
                 const float Ems = 1.0f - (ab.x + ab.y);
-                const float3 Favg = f0 + (1.0f - f0) / 21.0f;
+                const float3 Favg = specularWeight * (f0 + (1.0f - f0) / 21.0f);
                 const float3 FmsEms = Ems * FssEss * Favg / (1.0f - Favg * Ems);
                 const float3 kD = cDiff * (1.0f - FssEss + FmsEms);
-                fSpec = pre * FssEss;
+                fSpec = specularWeight * pre * FssEssRaw;
                 // Lambertian diffuse：官方 getDiffuseLight(u_EnvRotation * n)
                 fDiff = (FmsEms + kD) * irr;
             }

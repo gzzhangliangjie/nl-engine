@@ -1,7 +1,11 @@
 # REFACTOR-PLAN — scene.cpp / viewer 拆分与功能裁剪宏（M-RF0~2，2026-11-27 立项挂账）
 
-> 状态：**已拍板待开工**（用户 2026-11-27「这必须得做 不然积重难返」+ 排期确认「先记一下」；
-> **2026-11-28 二轮拍板**：排期更新 + M-RF3 shader 拆分立项，见文末「排期总闸」）。
+> 状态：**M-RF0/1/2/3 已全部收官（2026-12-01/02）**——权威收口在文末「排期总闸」与
+> `docs/MILESTONES.md` RF 节（tag `rf0`/`rf1`/`rf2-de`/`rf2-gi`/`rf2-rt`/`rf3s1`/`rf3s2`）。
+> ⚠ 原文「已拍板待开工」是 2026-11-27 立项快照，**2026-12-04 修正**：状态判断一律以文末排期总闸
+> + MILESTONES + git tag 为准，不许引用本段旧描述（2026-12-04 specular 轮因此误判，详 `DEV-PITFALLS.md` §8）。
+> 立项背景（保留）：用户 2026-11-27「这必须得做 不然积重难返」+ 排期确认「先记一下」；
+> **2026-11-28 二轮拍板**：排期更新 + M-RF3 shader 拆分立项。
 > 前置硬闸：**已解除（2026-11-30）**——M-IBL 补收口完成：tag `ibl-done` + MILESTONES
 > 三节四栏（M-IBL0 / M-IBL2 / M-CS0）+ 双后端全量总闸绿（685/687 + 并发假失败串行复验全绿）
 > + `server.py --check` 退出 0；工作区 mesh_io +56 行在途改动随 `aef30012` 清理轮确认收编。
@@ -46,6 +50,16 @@ Carrot render/ 按职责拆文件（GBuffer/ClusterManager/Composer…）、UE R
 | scene.cpp（留） | ensureToonRamp/ensureEnv(IBL0)/init/initSkin/initScene/updateObjects/`draw()` 编排/ensurePipelines/热重载/shutdown | ~3000 |
 
 行号段为立项时快照，M-IBL0 合入后以实际内容为准重新核对，机械执行不照抄本表。
+
+**收口后落码归属补记（2026-12-04，specular 轮踩坑）**：
+- 收口实测：scene.cpp 18650→~5031 行，七个子系统 TU 已独立；**但「模型材质域」没有独立 TU**——
+  `rebuildModelBindingSets` / `initSkin` / 材质 CB 写入（`lc.sheenP` / `lc.ccP` 等）仍留 scene.cpp 编排层。
+  这是 RF0 留下的欠账，**不是「可以往 scene.cpp 继续堆材质代码」的许可**。
+- **新参数落码规则**：落码前先 `grep -rln <目标函数> renderer/src/*.cpp` 确认函数当前所在 TU，
+  禁止按本表立项快照猜落点——本表只记「当时拆到哪里」，不记「现在代码在哪」。
+- 2026-12-04 事故：KHR_materials_specular 轮未做此核对，直接往 scene.cpp / mesh_io 加了 ~100 行
+  （CB 208→224B / t14/t15 绑定），被用户当场拦下并全量 `git checkout` 回退。教训同步
+  `docs/DEV-PITFALLS.md` §8 与 `.workbuddy/memory/MEMORY.md`。
 
 **工程约束**：
 - CMake 加源文件（renderer/CMakeLists.txt）；匿名 namespace static 函数随其唯一消费者走，

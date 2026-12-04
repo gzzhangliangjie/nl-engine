@@ -59,6 +59,19 @@ struct PrimitiveMesh {
     // Fabric = sheenColor[1,0,0] 红 + roughness 0.5，红绒布掠射边的唯一来源。
     float sheenColorFactor[3] = {0.f, 0.f, 0.f};
     float sheenRoughnessFactor = 0.0f;
+    // M-EXT0：KHR_materials_specular（spec 缺省：factor=1 / colorFactor=[1,1,1] = 恒等）。
+    // 两个作用点：colorFactor 改写 dielectric F0，factor 是 specularWeight 全局乘子。
+    float specularFactor = 1.0f;
+    float specularColorFactor[3] = {1.f, 1.f, 1.f};
+    // specularTexture.a × factor（M2）；specularColorTexture.rgb × colorFactor（M4/M6）。
+    bool hasSpecTex = false;
+    std::uint32_t specWidth = 0;
+    std::uint32_t specHeight = 0;
+    std::vector<std::uint8_t> specRGBA;
+    bool hasSpecColorTex = false;
+    std::uint32_t specColorWidth = 0;
+    std::uint32_t specColorHeight = 0;
+    std::vector<std::uint8_t> specColorRGBA;
     // M-IBL1/REF-T10：KHR_materials_transmission 因子（spec 缺省 0 = 不透射）。
     // ToyCar Glass = transmissionFactor 1 / roughness 0 / ior 缺省 1.5 /
     // thickness 缺省 0（薄壁路径）。只取 factor，透射背景来自场景色 copy pass。

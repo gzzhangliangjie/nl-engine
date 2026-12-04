@@ -1277,6 +1277,9 @@ void Scene::writeResolveConstants(nvrhi::ICommandList* cmd, const FrameParams& p
     lc.mrFactor[0] = pbrMetallicFactor_;
     lc.mrFactor[1] = pbrRoughnessFactor_;
     lc.mrFactor[2] = params.options[0];     // --pbr-naive 对照开关
+    // M-EXT0：specularP 恒等值（224B CB 写全，本链不读但保下游消费端安全）。
+    lc.specularP[0] = 1.0f; lc.specularP[1] = 1.0f;
+    lc.specularP[2] = 1.0f; lc.specularP[3] = 1.0f;
     cmd->writeBuffer(lightConstants_, &lc, sizeof(lc));
 
     // M-GAME-FACADE：mc[2]/mc[3] = 窗户距离淡出 LOD 区间（缺省 0/0 = 关保形）。

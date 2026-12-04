@@ -80,6 +80,10 @@ cbuffer LightConstants : register(b1)
                              // x = 家族（0=glTF 官方链保形，1=Babylon .env 口径），
                              // y = lodGenerationScale（Babylon 0.8），z = GGX 最大 lod，
                              // w = 保留（未消费；原折射 ior 已无读者）。192→208B 尾部扩槽。
+    float4   g_specularP;    // M-EXT0：KHR_materials_specular（208→224B 尾部扩槽）。
+                             // rgb = specularColorFactor（缺省 1，改写 dielectric F0），
+                             // w = specularFactor（缺省 1，specularWeight 乘子）。
+                             // 贴图逐像素乘子在 shader 侧采样（无贴图白兜底恒等）。
 };
 
 // M-E1b.4：ECS 方向灯 2D 阴影——psScene 专用（shadePbr 不声明不读，pbr-direct 零波及）。
@@ -144,6 +148,11 @@ Texture2D<float4> g_transmissionBg : register(t10);
 // P0-3：Charlie sheen PMREM（mip0..5，采样 lod=sr·4）。t11 在 psScene 无声明——
 // 跨入口 dead-strip 互不见面（t1/t5/t8/t9/t10 先例同款）。
 Texture2D<float4> g_charlieAtlas : register(t11);
+// M-EXT0：KHR_materials_specular 两张贴图（psMain shadePbr 专属；t14/t15 在
+// psScene 无声明——跨入口 dead-strip 互不见面，t1/t5/t8/t9 先例同款）。
+// specularTexture.a = specularWeight 乘子；specularColorTexture.rgb = F0 改写。
+Texture2D<float4> g_specTex      : register(t14);
+Texture2D<float4> g_specColorTex : register(t15);
 // M1.3 entry points (two pairs, one source file):
 //   vsMain / psMain        - 3-attribute signature (normal scene). D3D12's debug
 //                            layer treats "VS input not provided by the input
