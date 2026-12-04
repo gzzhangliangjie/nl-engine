@@ -173,19 +173,22 @@ bool Scene::buildModelMaterialTable(
     const std::vector<nvrhi::TextureHandle>& specColor,
     const std::vector<nvrhi::TextureHandle>& aniso,
     const std::vector<nvrhi::TextureHandle>& thickness,
+    const std::vector<nvrhi::TextureHandle>& irid,
+    const std::vector<nvrhi::TextureHandle>& iridThick,
     std::string& outError) {
     if (!ensureModelBindless(device, outError)) return false;
     const size_t n = meshes.size();
     if (baseColor.size() != n || mr.size() != n || normal.size() != n ||
         occl.size() != n || emissive.size() != n || cc.size() != n ||
         spec.size() != n || specColor.size() != n ||
-        aniso.size() != n || thickness.size() != n) {
+        aniso.size() != n || thickness.size() != n ||
+        irid.size() != n || iridThick.size() != n) {
         outError = "model material texture arrays size mismatch";
         return false;
     }
-    // 每 prim 连续 10 个 descriptor slot（M-EXT1：8→10，+aniso/thickness）；
-    // 句柄 = 表首 + slot。
-    const std::uint32_t kTexPerPrim = 10u;
+    // 每 prim 连续 12 个 descriptor slot（M-EXT1：8→10 +aniso/thickness；
+    // #9：10→12 +irid/iridThick）；句柄 = 表首 + slot。
+    const std::uint32_t kTexPerPrim = 12u;
     if (n * kTexPerPrim > kModelBindlessSlots) {
         outError = "model bindless slots overflow (need " + std::to_string(n * kTexPerPrim) + ")";
         return false;
@@ -225,26 +228,33 @@ bool Scene::buildModelMaterialTable(
         m.anisoP[3] = prim.attenuationDistance;
         std::memcpy(m.attenP, prim.attenuationColor, 3 * sizeof(float));
         m.attenP[3] = prim.emissiveStrength;
-        // 10 张贴图句柄：写 descriptor table + 记表内 slot。
+        // M-EXT1 #9：iridescence 因子族 + KHR_materials_ior（#7）。
+        m.iridP[0] = prim.iridescenceFactor;
+        m.iridP[1] = prim.iridescenceIor;
+        m.iridP[2] = prim.iridescenceThicknessMin;
+        m.iridP[3] = prim.iridescenceThicknessMax;
+        m.iorP[0] = prim.materialIor;
+        m.iorP[1] = 0.0f; m.iorP[2] = 0.0f; m.iorP[3] = 0.0f;
+        // 12 张贴图句柄：写 descriptor table + 记表内 slot。
         const std::uint32_t slotBase = static_cast<std::uint32_t>(pi) * kTexPerPrim;
-        const nvrhi::TextureHandle tex10[10] = {
+        const nvrhi::TextureHandle tex12[12] = {
             baseColor[pi], mr[pi], normal[pi], occl[pi],
             emissive[pi], cc[pi], spec[pi], specColor[pi],
-            aniso[pi], thickness[pi]
+            aniso[pi], thickness[pi], irid[pi], iridThick[pi]
         };
-        std::uint32_t* h10[10] = {
+        std::uint32_t* h12[12] = {
             &m.texBaseColor, &m.texMR, &m.texNormal, &m.texOccl,
             &m.texEmissive, &m.texCc, &m.texSpec, &m.texSpecColor,
-            &m.texAniso, &m.texThickness
+            &m.texAniso, &m.texThickness, &m.texIrid, &m.texIridThick
         };
-        for (std::uint32_t t = 0; t < 10u; ++t) {
+        for (std::uint32_t t = 0; t < 12u; ++t) {
             const std::uint32_t slot = slotBase + t;
             if (!device->writeDescriptorTable(modelBindlessTable_,
-                    nvrhi::BindingSetItem::Texture_SRV(slot, tex10[t]))) {
+                    nvrhi::BindingSetItem::Texture_SRV(slot, tex12[t]))) {
                 outError = "writeDescriptorTable failed for model prim " + std::to_string(pi);
                 return false;
             }
-            *h10[t] = modelBindlessBase_ + slot;
+            *h12[t] = modelBindlessBase_ + slot;
         }
     }
     // SSBO：StructuredBuffer<ModelMaterial>（常规 t16，非 heap）。
@@ -275,11 +285,21 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
     std::vector<nvrhi::TextureHandle> specHandles, specColorHandles;  // M-EXT0
     std::vector<nvrhi::TextureHandle> occlHandles, emissiveHandles;  // P0-4
     std::vector<nvrhi::TextureHandle> anisoHandles, thicknessHandles;  // M-EXT1
+    std::vector<nvrhi::TextureHandle> iridHandles, iridThickHandles;   // M-EXT1 #9
     // M-RF5 第三刀时序闸：per-prim binding set 引用 t16 SSBO，建集前必须非空
     //（DX12 拒 null buffer binding 即死；VK 静默放行 → shader 读零 → 像素漂移）。
     // 先建空表占槽，贴图句柄收齐后 buildModelMaterialTable 只填内容。
     if (!beginModelMaterialTable(device, meshData.meshes.size(), outError))
         return false;
+    // M-EXT1：KHR_lights_punctual 资产方向灯（官方 usePunctual 缺省 true 的口径）。
+    modelPunctualLight_ = meshData.hasPunctualLight;
+    modelPunctualDirW_[0] = meshData.punctualDirW[0];
+    modelPunctualDirW_[1] = meshData.punctualDirW[1];
+    modelPunctualDirW_[2] = meshData.punctualDirW[2];
+    modelPunctualColor_[0] = meshData.punctualColor[0];
+    modelPunctualColor_[1] = meshData.punctualColor[1];
+    modelPunctualColor_[2] = meshData.punctualColor[2];
+    modelPunctualIntensity_ = meshData.punctualIntensity;
     for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
         const nl::core::PrimitiveMesh& prim = meshData.meshes[pi];
         const std::string suffix = std::to_string(pi);
@@ -428,6 +448,34 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             td.debugName = (std::string(modelFile) + "Thickness" + suffix).c_str();
             thicknessHandle = device->createTexture(td);
             if (!thicknessHandle) { outError = "createTexture failed for thickness " + suffix; return false; }
+        }
+        // M-EXT1 #9：iridescenceTexture（R=factor）与 iridescenceThicknessTexture
+        // （G=厚度 mix(min,max)）。线性数据全 mip 链（aniso 同款）。无贴图退
+        // 规范默认 texel 兜底：irid R=1（factor 恒等）、thickness G=1
+        // （→ lerp(min,max,1)=max，官方无贴图口径同值）。
+        nvrhi::TextureHandle iridHandle, iridThickHandle;
+        {
+            nvrhi::TextureDesc rd;
+            rd.format = nvrhi::Format::RGBA8_UNORM;
+            rd.initialState = nvrhi::ResourceStates::ShaderResource;
+            rd.keepInitialState = true;
+            rd.mipLevels = prim.hasIridTex ? mipChainCount(prim.iridWidth, prim.iridHeight) : 1u;
+            rd.width = prim.hasIridTex ? prim.iridWidth : 1;
+            rd.height = prim.hasIridTex ? prim.iridHeight : 1;
+            rd.debugName = (std::string(modelFile) + "Iridescence" + suffix).c_str();
+            iridHandle = device->createTexture(rd);
+            if (!iridHandle) { outError = "createTexture failed for iridescence " + suffix; return false; }
+            nvrhi::TextureDesc rtd;
+            rtd.format = nvrhi::Format::RGBA8_UNORM;
+            rtd.initialState = nvrhi::ResourceStates::ShaderResource;
+            rtd.keepInitialState = true;
+            // mipLevels 独立算（td=ad 连继承的 D3D12 非法 desc 坑，2026-12-05 TDR 教训）。
+            rtd.mipLevels = prim.hasIridThickTex ? mipChainCount(prim.iridThickWidth, prim.iridThickHeight) : 1u;
+            rtd.width = prim.hasIridThickTex ? prim.iridThickWidth : 1;
+            rtd.height = prim.hasIridThickTex ? prim.iridThickHeight : 1;
+            rtd.debugName = (std::string(modelFile) + "IridescenceThickness" + suffix).c_str();
+            iridThickHandle = device->createTexture(rtd);
+            if (!iridThickHandle) { outError = "createTexture failed for iridescence thickness " + suffix; return false; }
         }
         // 每 prim 独立 b1（因子不同；光照/相机每帧同值写入各批）。
         nvrhi::BufferHandle lcBuf;
@@ -585,6 +633,8 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
         emissiveHandles.push_back(emissiveHandle);
         anisoHandles.push_back(anisoHandle);        // M-EXT1
         thicknessHandles.push_back(thicknessHandle);
+        iridHandles.push_back(iridHandle);          // M-EXT1 #9
+        iridThickHandles.push_back(iridThickHandle);
         if (pi == 0) { prim0BaseColor = bcHandle; prim0MR = mrHandle; }
     }
     // M-RF5 第三刀：按 mesh 列表建 SSBO + bindless 句柄表。必须在所有 8 张
@@ -592,12 +642,13 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
     if (!buildModelMaterialTable(device, meshData.meshes, bcHandles, mrHandles,
                                  normalHandles, occlHandles, emissiveHandles,
                                  ccHandles, specHandles, specColorHandles,
-                                 anisoHandles, thicknessHandles, outError))
+                                 anisoHandles, thicknessHandles,
+                                 iridHandles, iridThickHandles, outError))
         return false;
     // M-EXT1：全 per-prim 纹理句柄转 Scene 持有（含 RF5 起就裸奔的 8 老槽位
     // 纹理——init 局部 vector 析构后 NVRHI 无人持引用，仅靠延迟释放窗口侥幸）。
     {
-        modelTexKeep_.reserve(modelTexKeep_.size() + bcHandles.size() * 10);
+        modelTexKeep_.reserve(modelTexKeep_.size() + bcHandles.size() * 12);
         for (const auto& h : bcHandles) modelTexKeep_.push_back(h);
         for (const auto& h : mrHandles) modelTexKeep_.push_back(h);
         for (const auto& h : normalHandles) modelTexKeep_.push_back(h);
@@ -608,6 +659,8 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
         for (const auto& h : specColorHandles) modelTexKeep_.push_back(h);
         for (const auto& h : anisoHandles) modelTexKeep_.push_back(h);
         for (const auto& h : thicknessHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : iridHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : iridThickHandles) modelTexKeep_.push_back(h);
     }
 
     // 老 fields 指向 prim 0（既有消费者/日志语义不变）。
@@ -795,6 +848,33 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                                      static_cast<size_t>(tmw) * 4u);
             }
         }
+        // M-EXT1 #9：iridescence 两张贴图上传（线性数据全 mip 链）。无贴图兜底 =
+        // 规范默认 texel：irid R=1→(255,255,255,255)（factor 恒等）、
+        // thickness G=1→(0,255,0,255)（→ lerp(min,max,1)=max）。
+        {
+            const std::uint8_t iridDefault[4] = {255u, 255u, 255u, 255u};
+            const std::uint8_t iridThickDefault[4] = {0u, 255u, 0u, 255u};
+            const std::uint8_t* irData0 = prim.hasIridTex ? prim.iridRGBA.data() : iridDefault;
+            const auto irChain = buildMipChainRGBA8(irData0,
+                prim.hasIridTex ? prim.iridWidth : 1,
+                prim.hasIridTex ? prim.iridHeight : 1, /*srgb=*/false);
+            for (std::uint32_t im = 0; im < irChain.size(); ++im) {
+                const std::uint32_t imw = std::max(1u,
+                    (prim.hasIridTex ? prim.iridWidth : 1u) >> im);
+                upload->writeTexture(iridHandles[pi], 0, im, irChain[im].data(),
+                                     static_cast<size_t>(imw) * 4u);
+            }
+            const std::uint8_t* irtData0 = prim.hasIridThickTex ? prim.iridThickRGBA.data() : iridThickDefault;
+            const auto irtChain = buildMipChainRGBA8(irtData0,
+                prim.hasIridThickTex ? prim.iridThickWidth : 1,
+                prim.hasIridThickTex ? prim.iridThickHeight : 1, /*srgb=*/false);
+            for (std::uint32_t itm = 0; itm < irtChain.size(); ++itm) {
+                const std::uint32_t itmw = std::max(1u,
+                    (prim.hasIridThickTex ? prim.iridThickWidth : 1u) >> itm);
+                upload->writeTexture(iridThickHandles[pi], 0, itm, irtChain[itm].data(),
+                                     static_cast<size_t>(itmw) * 4u);
+            }
+        }
     }
     upload->close();
     device->executeCommandList(upload);
@@ -847,6 +927,18 @@ void Scene::writeModelLightConstants(nvrhi::ICommandList* cmd, const FrameParams
         lc.lightDirW[2] = params.lightDir[2];
         lc.lightColor[0] = 1.0f; lc.lightColor[1] = 1.0f; lc.lightColor[2] = 1.0f;
         lc.lightColor[3] = 2.5f * params.weatherSunIntensity;   // M-E7：--sun 显式调光（缺省 1.0 = 原值保形）                // 白光强度 2.5：金属体无 IBL 只剩直射高光
+        // M-EXT1：KHR_lights_punctual 资产方向灯覆写（官方 usePunctual 缺省 true）。
+        // 强度仍乘 weatherSunIntensity → --sun 0 保留「纯 IBL 对照」能力、--sun 2 调光；
+        // 无灯资产 hasPunctualLight=false → 原值保形零回归。
+        if (modelPunctualLight_) {
+            lc.lightDirW[0] = modelPunctualDirW_[0];
+            lc.lightDirW[1] = modelPunctualDirW_[1];
+            lc.lightDirW[2] = modelPunctualDirW_[2];
+            lc.lightColor[0] = modelPunctualColor_[0];
+            lc.lightColor[1] = modelPunctualColor_[1];
+            lc.lightColor[2] = modelPunctualColor_[2];
+            lc.lightColor[3] = modelPunctualIntensity_ * params.weatherSunIntensity;
+        }
         lc.cameraPos[0] = params.eye[0];
         lc.cameraPos[1] = params.eye[1];
         lc.cameraPos[2] = params.eye[2];

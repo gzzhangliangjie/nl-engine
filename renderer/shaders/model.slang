@@ -116,6 +116,11 @@ struct ModelMaterial
     float4 anisoP;
     // M-EXT1 新增尾部扩槽：rgb=attenuationColor / w=emissiveStrength
     float4 attenP;
+    // M-EXT1 #9：x=iridescenceFactor / y=iridescenceIor / z=thickMin / w=thickMax
+    //（KHR_materials_iridescence，spec 缺省 factor=0 = 关）
+    float4 iridP;
+    // M-EXT1 #7：x=materialIor（KHR_materials_ior，官方链介质 F0 注入；y/z/w 未用）
+    float4 iorP;
     uint texBaseColor;
     uint texMR;
     uint texNormal;
@@ -127,8 +132,10 @@ struct ModelMaterial
     // M-EXT1：anisotropyTexture（RG 方向 / B strength）与 volume.thicknessTexture（G 厚度）
     uint texAniso;
     uint texThickness;
-    // 11×float4+10×uint=216B → StructuredBuffer stride 对齐 16B 补到 224B（CPU 同构）
-    uint2 tailPad;
+    // M-EXT1 #9：iridescenceTexture（R=factor）与 iridescenceThicknessTexture（G=厚度）
+    uint texIrid;
+    uint texIridThick;
+    // 13×float4(208B)+12×uint(48B)=256B（16B 对齐，无尾 pad；CPU 同构）
 };
 
 StructuredBuffer<ModelMaterial> g_modelMaterials : register(t16);

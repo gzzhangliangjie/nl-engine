@@ -78,8 +78,8 @@ exit /b 0
 
 :iridescencesuzanne
 echo === M-REF0 IridescenceSuzanne (external ref: screenshot.png) ===
-"%DX%" --screenshot %OUT%\ref-m0-iridescencesuzanne-DX12.png --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --cull back --model IridescenceSuzanne.glb || exit /b 1
-"%VK%" --screenshot %OUT%\ref-m0-iridescencesuzanne-VULKAN.png --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --cull back --model IridescenceSuzanne.glb || exit /b 1
+"%DX%" --screenshot %OUT%\ref-m0-iridescencesuzanne-DX12.png --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env %ROOT%\assets\env\neutral.hdr --model IridescenceSuzanne.glb || exit /b 1
+"%VK%" --screenshot %OUT%\ref-m0-iridescencesuzanne-VULKAN.png --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env %ROOT%\assets\env\neutral.hdr --model IridescenceSuzanne.glb || exit /b 1
 exit /b 0
 
 :metalroughspheres

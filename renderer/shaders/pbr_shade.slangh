@@ -270,6 +270,80 @@ float schlickPow5(float d)
     return x * x * x * x * x;
 }
 
+// ---- M-EXT1 #9：KHR_materials_iridescence 薄膜干涉 Fresnel ----
+// 权威 = glTF-Sample-Renderer source/Renderer/shaders/iridescence.glsl 逐行移植
+//（Belcour/Barla 2017 近似；XYZ 敏感度高斯拟合 + REC709 矩阵）。与 UE
+// ThinFilmBSDF.ush 的差异（只读对照实证）：UE 用 CIE 1931 RGB 矩阵 + m=1..3 +
+// 微米单位，官方用 REC709 矩阵 + m=1..2 + 纳米单位——对齐以官方为准。
+// XYZ_TO_REC709：GLSL mat3 列主序 → slang 行主序构造 = 转置（ACES 矩阵同惯例）。
+float3 evalSensitivity(float opd, float3 shift)
+{
+    const float phase = 2.0f * kPi * opd * 1.0e-9f;
+    const float3 val = float3(5.4856e-13f, 4.4201e-13f, 5.2481e-13f);
+    const float3 pos = float3(1.6810e+06f, 1.7953e+06f, 2.2084e+06f);
+    const float3 var = float3(4.3278e+09f, 9.3046e+09f, 6.6121e+09f);
+    float3 xyz = val * sqrt(2.0f * kPi * var) * cos(pos * phase + shift)
+               * exp(-phase * phase * var);
+    xyz.x += 9.7470e-14f * sqrt(2.0f * kPi * 4.5282e+09f)
+           * cos(2.2399e+06f * phase + shift.x)
+           * exp(-4.5282e+09f * phase * phase);
+    xyz /= 1.0685e-7f;
+    const float3x3 kXYZToRec709 = float3x3(
+         3.2404542f, -1.5371385f, -0.4985314f,
+        -0.9692660f,  1.8760108f,  0.0415560f,
+         0.0556434f, -0.2040259f,  1.0572252f);
+    return mul(kXYZToRec709, xyz);
+}
+
+float3 evalIridescence(float outsideIor, float eta2, float cosTheta1,
+                       float thinFilmThickness, float3 baseF0)
+{
+    // Force iridescenceIor -> outsideIOR when thickness -> 0（官方原文）
+    const float iridIor = lerp(outsideIor, eta2,
+                               smoothstep(0.0f, 0.03f, thinFilmThickness));
+    const float iorRatio = outsideIor / iridIor;
+    const float sinTheta2Sq = iorRatio * iorRatio * (1.0f - cosTheta1 * cosTheta1);
+    const float cosTheta2Sq = 1.0f - sinTheta2Sq;
+    if (cosTheta2Sq < 0.0f) return float3(1.0f, 1.0f, 1.0f);   // TIR（官方原文）
+    const float cosTheta2 = sqrt(cosTheta2Sq);
+    // 第一界面（空气→膜，标量）
+    const float r0 = (iridIor - outsideIor) / (iridIor + outsideIor);
+    const float r0sq = r0 * r0;
+    // F_Schlick(R0, cosTheta1) = R0 + (1−R0)·(1−cos)^5；本文件 schlickPow5(d)
+    // 返回 (1−d)^5 → 传 cosTheta1 本身。
+    const float r12 = r0sq + (1.0f - r0sq) * schlickPow5(cosTheta1);
+    const float t121 = 1.0f - r12;
+    const float phi12 = (iridIor < outsideIor) ? kPi : 0.0f;
+    const float phi21 = kPi - phi12;
+    // 第二界面（膜→基材，逐通道；Fresnel0ToIor 防 f0=1：clamp 0.9999 原文）
+    const float3 f0c = clamp(baseF0, float3(0.0f, 0.0f, 0.0f), float3(0.9999f, 0.9999f, 0.9999f));
+    const float3 sqrtF0 = sqrt(f0c);
+    const float3 baseIor = (1.0f + sqrtF0) / (1.0f - sqrtF0);
+    const float3 rr = (baseIor - iridIor) / (baseIor + iridIor);
+    const float3 r1 = rr * rr;
+    const float3 r23 = r1 + (1.0f - r1) * schlickPow5(cosTheta2);
+    float3 phi23 = float3(0.0f, 0.0f, 0.0f);
+    if (baseIor.x < iridIor) phi23.x = kPi;
+    if (baseIor.y < iridIor) phi23.y = kPi;
+    if (baseIor.z < iridIor) phi23.z = kPi;
+    // 相位 + 多重反射级数（m=0 DC 项 + m=1..2，官方原文）
+    const float opd = 2.0f * iridIor * thinFilmThickness * cosTheta2;
+    const float3 phi = float3(phi21, phi21, phi21) + phi23;
+    const float3 r123 = clamp(r12 * r23, float3(1e-5f, 1e-5f, 1e-5f),
+                              float3(0.9999f, 0.9999f, 0.9999f));
+    const float3 r123sqrt = sqrt(r123);
+    const float3 rs = t121 * t121 * r23 / (float3(1.0f, 1.0f, 1.0f) - r123);
+    float3 ir = float3(r12, r12, r12) + rs;            // C0（DC 项）
+    float3 cm = rs - t121;
+    [unroll]
+    for (int m = 1; m <= 2; ++m) {
+        cm *= r123sqrt;
+        ir += cm * (2.0f * evalSensitivity(float(m) * opd, float(m) * phi));
+    }
+    // 谱计算可出负值/超出色域（官方原文 max clamp）
+    return max(ir, float3(0.0f, 0.0f, 0.0f));
+}
+
 // ---- M-IBL1：KHR_materials_sheen（官方 brdf.glsl D_Charlie / V_Sheen 逐行）----
 // 红绒布掠射边高光的唯一来源。slang 无 3 参 max，嵌套写。
 float lambdaSheenNumericHelper(float x, float alphaG)
@@ -390,6 +464,37 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     float perceptualRoughness = clamp(mrTex.g * m.mrFactor.y, 0.045f, 1.0f);
     float metallic  = saturate(mrTex.b * m.mrFactor.x);
 
+    // ---- M-EXT1 #7 KHR_materials_ior：官方 getIorInfo 原式 ----
+    //   f0_dielectric = pow((ior−1)/(ior+1), 2)。缺省 1.5 → 0.04 精确恒等
+    //   （0.2f² 经 IEEE 舍入 = 0.04f 逐位同值，存量资产 bytes 零漂）。
+    const float matIor = m.iorP.x;
+    const float iorRatio = (matIor - 1.0f) / (matIor + 1.0f);
+    const float iorF0 = iorRatio * iorRatio;
+
+    // ---- M-EXT1 #9 KHR_materials_iridescence：逐像素一次（官方 pbr.frag 原文，
+    // cosTheta1 = NdotV 非 VdotH）。factor×tex.r、thickness=mix(min,max,tex.g)
+    // （getIridescenceInfo 原式；无贴图兜底 texel R=1/G=1 → 与官方隐式 1.0 同值）。
+    // thickness==0 → factor=0 短路（pbr.frag 原文）。Babylon 链资产无该扩展 →
+    // iridF 恒 0 → 全分支恒等（家族隔离，f0Base 先例）。
+    float3 iridFMetal = float3(0.0f, 0.0f, 0.0f);
+    float3 iridFDiel = float3(0.0f, 0.0f, 0.0f);
+    float iridF = 0.0f;
+    if (m.iridP.x > 0.0f) {
+        const float iridThickTex = getModelTex(m.texIridThick).Sample(g_sampler, uv).g;
+        const float iridThick = lerp(m.iridP.z, m.iridP.w, iridThickTex);
+        iridF = (iridThick == 0.0f)
+            ? 0.0f
+            : m.iridP.x * getModelTex(m.texIrid).Sample(g_sampler, uv).r;
+        if (iridF > 0.0f) {
+            // f0_dielectric = getSpecularInfo 原式（min(f0×colorFactor×specColorTex,1)）
+            const float3 specColTexI = getModelTex(m.texSpecColor).Sample(g_sampler, uv).rgb;
+            const float3 f0DielEff = min(float3(iorF0, iorF0, iorF0) * m.specularP.rgb * specColTexI,
+                                         float3(1.0f, 1.0f, 1.0f));
+            iridFDiel = evalIridescence(1.0f, m.iridP.y, NdotV, iridThick, f0DielEff);
+            iridFMetal = evalIridescence(1.0f, m.iridP.y, NdotV, iridThick, baseColor.v);
+        }
+    }
+
     // ---- 2026-11-27 照抄官方 glTF-Sample-Renderer（用户拍板「人家的参数抄」）----
     // 权威 = source/Renderer/shaders/{pbr,brdf,punctual,ibl,material_info,tonemapping}。
     // 关键口径差异（此前自造版的病根）：
@@ -407,7 +512,10 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     // F_Schlick(f0, f90=1, VdotH)（官方 fresnel() 同式）
     const float f5 = schlickPow5(VdotH);
     const float3 metalFresnel     = baseColor.v + (1.0f - baseColor.v) * f5;
-    const float3 dielectricFresnel = float3(0.04f, 0.04f, 0.04f) + 0.96f * f5;
+    // M-EXT1 #7：介质 F0 由 0.04 常数改 iorF0（KHR_materials_ior 注入；
+    // 缺省 1.5 → 同值恒等）。
+    const float3 dielectricFresnel = float3(iorF0, iorF0, iorF0)
+                                   + (1.0f - iorF0) * f5;
 
     // 直射光整段按官方口径 NdotL 闸（pbr.frag if (NdotL > 0.)）：背光面零贡献。
     // 不加闸时背光 NdotL=0 且 aCc=ccR²=0 → Vc=0.5/(0+0)=inf → Dc×Vc=0×inf=NaN
@@ -458,9 +566,22 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
         const float3 lSpecular = float3(D * V, D * V, D * V);
 
         // BRDF_lambertian：c_diff/π；dielectric = mix(diffuse, spec, F)
+        // 非 const——iridescence 合成需回写（官方 pbr.frag 同构）。
         const float3 lDiffuse = baseColor.v * (1.0f / kPi);
-        const float3 lDielectric = lerp(lDiffuse, lSpecular, dielectricFresnel);
-        const float3 lMetal = metalFresnel * lSpecular;
+        float3 lDielectric = lerp(lDiffuse, lSpecular, dielectricFresnel);
+        float3 lMetal = metalFresnel * lSpecular;
+
+        // M-EXT1 #9 iridescence 直射臂（官方 pbr.frag 原式，metallic mix 前逐
+        // 路径替换）：metal = l_specular × iridFMetal（fresnel 整替）；
+        // dielectric = rgb_mix(l_diffuse, l_specular, iridFDiel)
+        //            = (1−max(α.r,α.g,α.b))·base + α·spec（max 分量防反色原文）。
+        if (iridF > 0.0f) {
+            const float maxD = max(iridFDiel.r, max(iridFDiel.g, iridFDiel.b));
+            const float3 lMetalIrid = lSpecular * iridFMetal;
+            const float3 lDielIrid = (1.0f - maxD) * lDiffuse + iridFDiel * lSpecular;
+            lMetal = lerp(lMetal, lMetalIrid, iridF);
+            lDielectric = lerp(lDielectric, lDielIrid, iridF);
+        }
 
         direct = lerp(lDielectric, lMetal, metallic);
 
@@ -569,7 +690,8 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             // 无贴图时 t14/t15 绑白兜底 (1,1,1,1) → 各乘子恒 1 → 逐字节保形。
             // 家族隔离：f0Base 是未改写的原 F0，Babylon 链(g_iblChainP.x>0.5)的 R0eff
             //   只用 f0Base（specular 扩展不跨家族）；改写后 f0 / specularWeight 仅官方链消费。
-            const float3 f0Base = float3(0.04f, 0.04f, 0.04f) * (1.0f - metallic) + baseColor.v * metallic;
+            const float3 f0Base = float3(iorF0, iorF0, iorF0) * (1.0f - metallic)
+                                + baseColor.v * metallic;
             const float3 specColorTexRgb = getModelTex(m.texSpecColor).Sample(g_sampler, uv).rgb;
             const float3 dielectricF0 = min(f0Base * m.specularP.rgb * specColorTexRgb,
                                             float3(1.0f, 1.0f, 1.0f));
@@ -697,6 +819,17 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 fSpec = specularWeight * preUse * FssEssRaw;
                 // Lambertian diffuse：官方 getDiffuseLight(u_EnvRotation * n)
                 fDiff = (FmsEms + kD) * irrUse;
+                // M-EXT1 #9 iridescence IBL 臂（官方 pbr.frag 原式逐项对应到本
+                // 函数「统一 F0」合并式）：metal = pre × iridFMetal（分裂和
+                // fresnel 整替）；dielectric = rgb_mix(fDiff, pre, iridFDiel)；
+                // mix(diel, metal, metallic) 展开到 fDiff/fSpec 两项。
+                // 官方 iridescent 路径不乘 specularWeight（fresnel 已整替）——
+                // 无 specular 扩展资产 sw=1 恒等；有则按官方原文不乘。
+                if (iridF > 0.0f) {
+                    const float maxD = max(iridFDiel.r, max(iridFDiel.g, iridFDiel.b));
+                    fDiff = (1.0f - metallic) * (1.0f - maxD) * fDiff;
+                    fSpec = preUse * lerp(iridFDiel, iridFMetal, metallic);
+                }
             }
             // KHR_materials_transmission（家族分支 2026-11-29 段二全量抄）：
             //   glTF 家族：diffuse = mix(diffuse, 屏幕背景×baseColor, tf)（保形）

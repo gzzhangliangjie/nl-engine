@@ -559,6 +559,85 @@ bool extractEmissiveStrength(const Model& model, int materialIndex,
     return true;
 }
 
+// M-EXT1 #9：KHR_materials_iridescence 提取（Status Complete/Ratified）。spec 口径：
+//   iridescenceFactor：强度因子，有贴图时 × 贴图 R 通道，缺省 0（关）
+//   iridescenceIor：介电薄膜层折射率，缺省 1.3
+//   iridescenceThicknessMinimum/Maximum：薄膜厚度 nm，缺省 100/400
+//   iridescenceTexture：R = factor [0,1]；iridescenceThicknessTexture：
+//   G = 厚度 [0,1]，thickness = mix(min, max, g)。贴图整张 RGBA8 原样上传，
+//   通道解码在 shader 侧（anisotropy 同口径）。
+bool extractIridescence(const Model& model, int materialIndex,
+                        PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_iridescence");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("iridescenceFactor") && v.Get("iridescenceFactor").IsNumber())
+        prim.iridescenceFactor =
+            static_cast<float>(v.Get("iridescenceFactor").GetNumberAsDouble());
+    if (v.Has("iridescenceIor") && v.Get("iridescenceIor").IsNumber())
+        prim.iridescenceIor =
+            static_cast<float>(v.Get("iridescenceIor").GetNumberAsDouble());
+    if (v.Has("iridescenceThicknessMinimum") &&
+        v.Get("iridescenceThicknessMinimum").IsNumber())
+        prim.iridescenceThicknessMin =
+            static_cast<float>(v.Get("iridescenceThicknessMinimum").GetNumberAsDouble());
+    if (v.Has("iridescenceThicknessMaximum") &&
+        v.Get("iridescenceThicknessMaximum").IsNumber())
+        prim.iridescenceThicknessMax =
+            static_cast<float>(v.Get("iridescenceThicknessMaximum").GetNumberAsDouble());
+    if (v.Has("iridescenceTexture") && v.Get("iridescenceTexture").IsObject()) {
+        const auto& ct = v.Get("iridescenceTexture");
+        if (ct.Has("index") && ct.Get("index").IsNumber()) {
+            const int texIndex = ct.Get("index").GetNumberAsInt();
+            if (texIndex >= 0 && texIndex < static_cast<int>(model.textures.size())) {
+                const int imageIndex = model.textures[texIndex].source;
+                if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) &&
+                    toRGBA8(model.images[imageIndex], prim.iridRGBA, outError)) {
+                    prim.hasIridTex = true;
+                    prim.iridWidth = static_cast<std::uint32_t>(model.images[imageIndex].width);
+                    prim.iridHeight = static_cast<std::uint32_t>(model.images[imageIndex].height);
+                }
+            }
+        }
+    }
+    if (v.Has("iridescenceThicknessTexture") &&
+        v.Get("iridescenceThicknessTexture").IsObject()) {
+        const auto& ct = v.Get("iridescenceThicknessTexture");
+        if (ct.Has("index") && ct.Get("index").IsNumber()) {
+            const int texIndex = ct.Get("index").GetNumberAsInt();
+            if (texIndex >= 0 && texIndex < static_cast<int>(model.textures.size())) {
+                const int imageIndex = model.textures[texIndex].source;
+                if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) &&
+                    toRGBA8(model.images[imageIndex], prim.iridThickRGBA, outError)) {
+                    prim.hasIridThickTex = true;
+                    prim.iridThickWidth = static_cast<std::uint32_t>(model.images[imageIndex].width);
+                    prim.iridThickHeight = static_cast<std::uint32_t>(model.images[imageIndex].height);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// M-EXT1 #7：KHR_materials_ior 提取。官方 getIorInfo 口径：
+//   f0_dielectric = pow((ior − 1) / (ior + 1), 2)，材质 ior 缺省 1.5 → 0.04 精确恒等。
+// 消费点 = 官方链介质 Fresnel（直射 + IBL）与 iridescence 的 baseF0。
+bool extractIor(const Model& model, int materialIndex,
+                PrimitiveMesh& prim, std::string& outError) {
+    (void)outError;
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return true;
+    auto it = model.materials[materialIndex].extensions.find("KHR_materials_ior");
+    if (it == model.materials[materialIndex].extensions.end()) return true;
+    const auto& v = it->second;
+    if (v.Has("ior") && v.Get("ior").IsNumber())
+        prim.materialIor = static_cast<float>(v.Get("ior").GetNumberAsDouble());
+    return true;
+}
+
 // REF-T10：KHR_materials_transmission 因子提取（薄壁路径最小实现）。spec 缺省
 // 0；ToyCar Glass = 1。transmissionTexture / ior / thickness / attenuation 暂不
 // 支持（官方 ToyCar 只用 factor；transmissionTexture 挂 REF 轨后续）。
@@ -677,6 +756,8 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
             if (!extractAnisotropy(model, primGltf.material, prim, outError)) return false;
             if (!extractVolume(model, primGltf.material, prim, outError)) return false;
             if (!extractEmissiveStrength(model, primGltf.material, prim, outError)) return false;
+            if (!extractIridescence(model, primGltf.material, prim, outError)) return false;
+            if (!extractIor(model, primGltf.material, prim, outError)) return false;
             // Babylon 对齐：doubleSided → backFaceCulling=false（PBRMaterial
             // doubleSided setter 原文：_twoSidedLighting=e; backFaceCulling=!e）
             // + TWOSIDEDLIGHTING define（背面法线翻向观察者）。spec 缺省 false。
@@ -695,6 +776,45 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
 }
 
 } // namespace
+
+// M-EXT1：KHR_lights_punctual 资产方向灯提取（官方 sample viewer usePunctual
+// 缺省 true——资产灯是官方口径照明的一部分）。只取 directional（点光/聚光
+// 不在模型链光照模型内，遇到跳过不改写）。方向 = 灯 node 局部 -Z 轴（glTF
+// spec 口径），换算成「指向光源」约定存 dirW；旋转用 node.rotation 四元数
+// （资产灯均为无父变换根节点，matrix/scale 变体暂不支持——遇到按无旋转处理）。
+static void extractPunctualLight(const Model& gltf, SceneMeshData& out) {
+    for (const auto& node : gltf.nodes) {
+        auto lit = node.extensions.find("KHR_lights_punctual");
+        if (lit == node.extensions.end()) continue;
+        if (!lit->second.Has("light") || !lit->second.Get("light").IsNumber())
+            continue;
+        const int lightIndex =
+            static_cast<int>(lit->second.Get("light").GetNumberAsDouble());
+        if (lightIndex < 0 || lightIndex >= static_cast<int>(gltf.lights.size()))
+            continue;
+        const auto& light = gltf.lights[lightIndex];
+        if (light.type != "directional") continue;
+        if (light.color.size() >= 3) {
+            out.punctualColor[0] = static_cast<float>(light.color[0]);
+            out.punctualColor[1] = static_cast<float>(light.color[1]);
+            out.punctualColor[2] = static_cast<float>(light.color[2]);
+        }
+        out.punctualIntensity = static_cast<float>(light.intensity);
+        // travel = q·(0,0,-1)·q⁻¹（R(q) 第三列取负项）；dirTo = -travel（指向光源）。
+        // R(q) 列主序第三列 = (2(xz+wy), 2(yz-wx), 1-2(x²+y²))，v=(0,0,-1) 时
+        // travel = -该列 → dirTo = 该列。恒等 q=(0,0,0,1) → dirTo=(0,0,1) ✓。
+        double x = 0.0, y = 0.0, z = 0.0, w = 1.0;
+        if (node.rotation.size() >= 4) {
+            x = node.rotation[0]; y = node.rotation[1];
+            z = node.rotation[2]; w = node.rotation[3];
+        }
+        out.punctualDirW[0] = static_cast<float>(2.0 * (x * z + w * y));
+        out.punctualDirW[1] = static_cast<float>(2.0 * (y * z - w * x));
+        out.punctualDirW[2] = static_cast<float>(1.0 - 2.0 * (x * x + y * y));
+        out.hasPunctualLight = true;
+        return;   // 单灯资产口径：取首个 directional
+    }
+}
 
 bool loadGltfScene(const char* path, SceneMeshData& out, std::string& outError) {
     out.meshes.clear();
@@ -722,6 +842,7 @@ bool loadGltfScene(const char* path, SceneMeshData& out, std::string& outError) 
     const Mat4 identity = matIdentity();
     for (int nodeIndex : gltf.scenes[sceneIndex].nodes)
         if (!visitNode(gltf, nodeIndex, identity, out, outError, 0)) return false;
+    extractPunctualLight(gltf, out);   // M-EXT1：资产方向灯（官方 usePunctual 缺省 true）
     return true;
 }
 

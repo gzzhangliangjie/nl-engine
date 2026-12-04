@@ -17424,8 +17424,11 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC0",
      "refImage": "assets/thirdparty/gltf-sample-assets/Models/IridescenceSuzanne/screenshot/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：iridescence 扩展引擎未实现，退化为纯色 PBR。不进字节 diff（regression qual 档）。",
-     "baselines": {},
+     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + 资产灯）。M-EXT1 #9 已实现 iridescence（官方 sample renderer evalIridescence 逐行移植 + ior 注入）+ KHR_lights_punctual 资产方向灯提取（官方 usePunctual 缺省 true）。已知差异：官方 viewer 缺省 tonemap = KHR_PBR_NEUTRAL（引擎暂无此模式，挂账，用 none 定性）；不进字节 diff（regression qual 档）。",
+     "baselines": {
+      "dx12": "example/ref-m0/iridescencesuzanne-dx12.png",
+      "vulkan": "example/ref-m0/iridescencesuzanne-vulkan.png"
+     },
      "args": [
       "--screenshot",
       "{out}",
@@ -17434,16 +17437,24 @@
       "--no-hud",
       "--size",
       "960x540",
-      "--yaw",
-      "12",
-      "--pitch",
-      "9",
       "--cull",
       "back",
+      "--shading",
+      "pbr",
+      "--tonemap",
+      "none",
+      "--yaw",
+      "0",
+      "--pitch",
+      "0",
+      "--dist",
+      "5.4",
+      "--env",
+      "{root}/assets/env/neutral.hdr",
       "--model",
       "IridescenceSuzanne.glb"
      ],
-     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --cull back --model IridescenceSuzanne.glb",
+     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env {root}/assets/env/neutral.hdr --model IridescenceSuzanne.glb",
      "script": "example/ref-m0/run.bat iridescencesuzanne"
     },
     {

@@ -115,6 +115,11 @@ struct ModelMaterial {
     float anisoP[4];
     // M-EXT1 新增尾部扩槽：rgb=attenuationColor / w=emissiveStrength
     float attenP[4];
+    // M-EXT1 #9：x=iridescenceFactor / y=iridescenceIor / z=thickMin / w=thickMax
+    //（KHR_materials_iridescence，spec 缺省 factor=0 = 关）
+    float iridP[4];
+    // M-EXT1 #7：x=materialIor（KHR_materials_ior，官方链介质 F0 注入；y/z/w 未用）
+    float iorP[4];
     std::uint32_t texBaseColor;  // bindless descriptor index（表首 + 本值 = shader 句柄）
     std::uint32_t texMR;
     std::uint32_t texNormal;
@@ -126,13 +131,16 @@ struct ModelMaterial {
     // M-EXT1：anisotropyTexture（RG 方向 / B strength）与 volume.thicknessTexture（G 厚度）
     std::uint32_t texAniso;
     std::uint32_t texThickness;
-    // 11×float4(176B)+10×uint(40B)=216B → HLSL StructuredBuffer stride 对齐 16B
-    // 补到 224B；C++ sizeof 必须同构，否则 writeBuffer 逐条错位。
-    std::uint32_t tailPad[2];
+    // M-EXT1 #9：iridescenceTexture（R=factor）与 iridescenceThicknessTexture（G=厚度）
+    std::uint32_t texIrid;
+    std::uint32_t texIridThick;
+    // 13×float4(208B)+12×uint(48B)=256B，16B 对齐（无尾 pad）。
+    // C++ sizeof 必须与 shader 侧同构，否则 writeBuffer 逐条错位。
 };
-static_assert(sizeof(ModelMaterial) == 224, "ModelMaterial must be 224B and match shader");
+static_assert(sizeof(ModelMaterial) == 256, "ModelMaterial must be 256B and match shader");
 // bindless 表容量：单模型 glb 内嵌贴图去重上界（含 dummy）。M-EXT1 每 prim
-// 8→10 张（+aniso/thickness），512→1024 保持 2x 余量（BarnLamp 全模型 ~5 prim）。
+// 8→10 张（+aniso/thickness），512→1024；M-EXT1 #9 再 +2（irid/iridThick）→12，
+// 1024 容量保持余量（Suzanne 全模型 3 prim）。
 inline constexpr std::uint32_t kModelBindlessSlots = 1024;
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
@@ -1063,6 +1071,8 @@ public:
                                  const std::vector<nvrhi::TextureHandle>& specColor,
                                  const std::vector<nvrhi::TextureHandle>& aniso,
                                  const std::vector<nvrhi::TextureHandle>& thickness,
+                                 const std::vector<nvrhi::TextureHandle>& irid,
+                                 const std::vector<nvrhi::TextureHandle>& iridThick,
                                  std::string& outError);
   public:
   private:
@@ -1263,6 +1273,13 @@ private:
     // 引用），init 返回后仅靠延迟释放窗口侥幸存活；显式持有 + shutdown 释放
     // 才符合「Scene 新增 GPU 对象必进 shutdown 清单」纪律。
     std::vector<nvrhi::TextureHandle> modelTexKeep_;
+    // M-EXT1：KHR_lights_punctual 资产方向灯（usePunctual 官方缺省 true 的口径）。
+    // initModelMaterials 从 SceneMeshData 拷入；writeModelLightConstants 覆写
+    // b1 的 g_lightDirW/g_lightColor——映射进现有直射光参数，无新管线无新旗标。
+    bool  modelPunctualLight_ = false;
+    float modelPunctualDirW_[3] = {0.0f, 0.0f, 1.0f};   // 指向光源方向
+    float modelPunctualColor_[3] = {1.0f, 1.0f, 1.0f};
+    float modelPunctualIntensity_ = 0.0f;
     float pbrBaseColorFactor_[4] = {1.f, 1.f, 1.f, 1.f};
     float pbrMetallicFactor_     = 1.0f;
     float pbrRoughnessFactor_    = 1.0f;

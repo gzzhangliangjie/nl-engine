@@ -53,6 +53,14 @@ struct MaterialParams {
     float attenuationColor[3] = {1.f, 1.f, 1.f};
     // M-EXT1 KHR_materials_emissive_strength（spec 缺省 1.0 = 恒等）
     float emissiveStrength = 1.0f;
+    // M-EXT1 #9 KHR_materials_iridescence（spec 缺省 factor=0 = 关；薄膜 ior 1.3；
+    // thickness min 100 / max 400 nm）
+    float iridescenceFactor       = 0.0f;
+    float iridescenceIor          = 1.3f;
+    float iridescenceThicknessMin = 100.0f;
+    float iridescenceThicknessMax = 400.0f;
+    // M-EXT1 #7 KHR_materials_ior（spec 缺省 1.5 → 介质 F0 0.04 精确恒等）
+    float materialIor = 1.5f;
     // glTF doubleSided（缺省 false）→ 渲染侧 backFaceCulling=!doubleSided
     bool doubleSided = false;
     // normal / occlusion / emissive 因子
@@ -106,6 +114,18 @@ struct PrimitiveMesh : MaterialParams {
     std::uint32_t thicknessWidth = 0;
     std::uint32_t thicknessHeight = 0;
     std::vector<std::uint8_t> thicknessRGBA;
+    // M-EXT1 #9：iridescenceTexture（R=factor [0,1]）与
+    // iridescenceThicknessTexture（G=厚度 mix(min,max)）。线性数据整张 RGBA8
+    // 原样上传，通道解码在 shader 侧。无贴图 has*=false，shader 侧用规范默认
+    // texel（irid R=1、thickness G=1）兜底。
+    bool hasIridTex = false;
+    std::uint32_t iridWidth = 0;
+    std::uint32_t iridHeight = 0;
+    std::vector<std::uint8_t> iridRGBA;
+    bool hasIridThickTex = false;
+    std::uint32_t iridThickWidth = 0;
+    std::uint32_t iridThickHeight = 0;
+    std::vector<std::uint8_t> iridThickRGBA;
     // P9 V2 全 PBR：法线 / 遮挡 / 自发光贴图与对应因子。与 baseColor 同一
     // image 解码路径，均解码成 RGBA8 原样上传（法线是切线空间 RGB，遮挡在
     // R 通道，自发光为线性 RGB）。无对应贴图 has*=false，由渲染侧绑定中性
@@ -127,6 +147,14 @@ struct PrimitiveMesh : MaterialParams {
 // 整个文件：遍历默认场景的所有 node × mesh × primitive，展平成子网格数组。
 struct SceneMeshData {
     std::vector<PrimitiveMesh> meshes;
+    // M-EXT1：KHR_lights_punctual 资产级方向灯（参数扩展：映射进现有直射光
+    // b1 LightConstants 的 g_lightDirW/g_lightColor，无新管线无新旗标）。
+    // 只提取 directional 类型（点光/聚光不在模型链光照模型内，遇到跳过）。
+    // dirW = 指向光源方向（shader g_lightDirW 同约定 = -travel）。
+    bool hasPunctualLight = false;
+    float punctualColor[3] = {1.0f, 1.0f, 1.0f};
+    float punctualIntensity = 0.0f;
+    float punctualDirW[3] = {0.0f, 0.0f, 1.0f};
 };
 
 // 读 .glb（二进制）或 .gltf（ASCII，外部 buffer 暂不支持）。返回 false 时
