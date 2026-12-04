@@ -11,7 +11,12 @@
       `ref-m0/toycar` dx12/vulkan 双端 qual PASS（Babylon 家族代表资产，家族隔离后零回退）。
       原逐项口径不再作为本轮完成门槛。
 - [x] 双后端（DX12/VULKAN）编译 + selftest 全过（29/29，108 artifacts）
-- [x] ref-m0/speculartest 对拍官方 screenshot 双端 qual PASS；无新机制、不加 CLI 分叉旗标
+- [x] ref-m0/speculartest 对拍官方 screenshot：**env/镜头按官方源码对齐后真出图**，
+      按 README 五条判据逐项核过（最左全黑 / 第二行无紫 / 灰阶只暗中心 / 黄色行边缘保留 /
+      末行镜面球），双端形态一致；无新机制、不加 CLI 分叉旗标。
+      **2026-12-04 纠错**：原「qual PASS=对拍通过」是假的（qual 只判 PNG 非空，实际 35 球全黑，
+      env/镜头零旗标）。修正卡参数 = Artist Workshop HDR + `--shading pbr --tonemap none
+      --env-rot 90 --sun 0 --cam-official`，来源见 `cases.json` note 与 `assets/env/VENDOR.md`。
 - [x] 既有回归 bytes 零漂（pbr-direct 3D 区/ref-m0/s8.3；hud 两卡仅 stage 文本行基线过期，
       按既定口径不计入）
 

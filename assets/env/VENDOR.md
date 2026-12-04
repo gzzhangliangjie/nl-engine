@@ -11,6 +11,7 @@
 | `babylon_studio.env` | 205 KB | Babylon.js 官方 `studio.env`（RGBD 预过滤 cube，9 mip） | 同上 | native `.env` 直传链（M-IBL2） |
 | `babylon_default.hdr` | 62 KB | Babylon.js 官方默认环境的小尺寸导出版 | 同上 | 对齐 smoke / 兜底 |
 | `studio_01_2k.hdr` | 2.1 MB | [Poly Haven](https://polyhaven.com/a/studio_01) `studio_01` 2K HDR | CC0 | glTF 家族（自烘链）验收 |
+| `artist_workshop_2k.hdr` | 6.4 MB | [Poly Haven](https://polyhaven.com/a/artist_workshop) `artist_workshop` 2K HDR；`https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/artist_workshop_2k.hdr`，md5 `a8ae489db50601b645bda82c0eb2510a`（与官方 API 一致） | CC0 | SpecularTest 官方截图指定 env（README 原文「Artist Workshop by HDRI Haven」）；M-EXT0 对拍必需 |
 
 ## 本地保留（不入库，`.gitignore` 锚定）
 
