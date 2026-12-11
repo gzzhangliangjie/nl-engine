@@ -20,7 +20,7 @@
         --scene example/cg2-m0/city.scene.real.engine \
         --osm gz-all28.xz --calib-osm modules/citygen/test/zjx-bld-all28.json \
         --terrain-glb assets/models/terrain_gz.glb \
-        --out assets/thirdparty/kits/ground/ground_gz.png
+        --out assets/thirdparty/baseline_refs/kits/ground/ground_gz.png
 
 输出同时打印 --uv-bounds x0,z0,x1,z1（喂给 city2nanite）。
 """

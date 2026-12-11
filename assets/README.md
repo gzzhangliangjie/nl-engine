@@ -11,8 +11,8 @@
 | `assets/env/` | IBL 环境图（HDR 走 LFS），附 `VENDOR.md` 溯源 | 入库 |
 | `assets/brdf/` | BRDF / sheen 等 LUT 与相关常量表（**运行期**由 `renderer/src/scene.cpp` 加载） | 入库 |
 | `assets/refs/` | 对拍**参考图与权威文本**（Khronos 样例官方截图、bistro/cornell 参考渲染、cornell-box 场景文本、polyhaven 说明） | 入库 |
-| `assets/thirdparty/kits/` | city-tools / 游戏侧消费的第三方 kit（kenney 树/车、poly-streetlight、ground） | 入库 |
-| `assets/thirdparty/textures/` | 测试与工具消费的第三方贴图（ambientCG 立面 tier1~3） | 入库 |
+| `assets/thirdparty/baseline_refs/kits/` | city-tools / 游戏侧消费的第三方 kit（kenney 树/车、poly-streetlight、ground） | 入库 |
+| `assets/thirdparty/baseline_refs/textures/` | 测试与工具消费的第三方贴图（ambientCG 立面 tier1~3） | 入库 |
 | `assets/thirdparty/` | **下载镜像单根**：样例 glb 副本、上游 zip、派生诊断资产等可重下内容 | **整根忽略**（`.gitignore: /assets/thirdparty/`） |
 | `tools/align-ref/assets/` | 对齐取证资产（官方 viewer 包 / 官方源码树 / env），由 `tools/align-ref/manifest.json` 钉版本拉取 | 整根忽略（该目录自带 `.gitignore`） |
 

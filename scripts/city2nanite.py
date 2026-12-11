@@ -11,7 +11,7 @@ ECS 城市把每栋楼画成一个 instance（当前 7.3 万 instance / 27 个 b
     tier1/2/3 -> 3 个 primitive -> .nmesh NSUB 3 个子网格
               -> clusterMeta 槽 3 = materialId -> g_materialTable -> 贴图槽
 
-材质复用光栅路径同一批 ambientCG 立面贴图（assets/thirdparty/textures/ambientcg-facades
+材质复用光栅路径同一批 ambientCG 立面贴图（assets/thirdparty/baseline_refs/textures/ambientcg-facades
 /tierN.jpg），所以走 visbuf 之后窗格细节不丢。
 
 几何口径（必须与 renderer 逐位一致）

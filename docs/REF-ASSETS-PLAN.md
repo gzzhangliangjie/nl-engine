@@ -25,9 +25,9 @@
 ## 目录约定
 
 ```
-assets/thirdparty/refs/cornell-box/           # M-REF1：场景 zip + 参考渲染图 + VENDOR.md
-assets/thirdparty/thirdparty/refs/gltf-sample-assets/    # M-REF0：Models/<名>/{glb, screenshot/, README.md} + VENDOR.md
-assets/thirdparty/refs/bistro/                # M-REF2：待下载
+assets/thirdparty/baseline_refs/refs/cornell-box/           # M-REF1：场景 zip + 参考渲染图 + VENDOR.md
+assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/    # M-REF0：Models/<名>/{glb, screenshot/, README.md} + VENDOR.md
+assets/thirdparty/baseline_refs/refs/bistro/                # M-REF2：待下载
 tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许可自动过滤）
 ```
 
@@ -66,7 +66,7 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 - `modules/test-framework/gen_cornell_case.py` 已落：程序化生成 Cube.glb（单位
   立方体，无贴图走 scene 管线兜底）+ `example/ref-c0/cornell.scene`（纯数据
   ECS 场景，零引擎改动）+ run.bat + cases.json 卡，幂等可重跑。
-- 几何/颜色取自 `assets/thirdparty/refs/cornell-box/scene` 权威文本（pbrt-v4 顶点
+- 几何/颜色取自 `assets/thirdparty/baseline_refs/refs/cornell-box/scene` 权威文本（pbrt-v4 顶点
   bbox 提取）：房间 2x2x2、左墙红 (0.63,0.065,0.05)、右墙绿 (0.14,0.45,0.091)、
   短箱 0.75x0.6、高箱 1.2 高、顶面光 0.47x0.38 @ y=1.98；房间整体下移 1 使
   原点=房间中心（轨道相机 pitch 0 = 参考机位水平视线），`--console-exec
