@@ -5,7 +5,7 @@
     python modules/test-framework/gen_ref_cases.py --dry-run  # 只打印，不落盘
 
 职责（机械生成，不手抄——cases.json 是唯一数据源，本脚本是其写入器）：
-  1. 扫 assets/thirdparty/refs/baselines/gltf-sample-assets/*/，取有 .glb 的模型；
+  1. 扫 assets/baseline_refs/gltf-sample-assets/*/，取有 .glb 的模型；
   2. glb 拷到 assets/models/（viewer --model 白名单域 = basename only）；
   3. 组装 ref-m0 版本卡（每模型一张 qualitative 用例卡）并写入
      modules/test-framework/cases.json 的 versions（幂等：已有 ref-m0 先删后加，
@@ -255,7 +255,7 @@ def version_card(models: list[dict]) -> dict:
             "validation=qualitative + refImage 指官方截图，regression 走 qual 档"
             "（exit/expectLog/deviceErrors/PNG 非空，不进字节 diff）。"
             "glb 本体入 assets/models/（与既有测试模型同惯例），基线来源与许可"
-            "落 assets/thirdparty/refs/baselines/gltf-sample-assets/VENDOR.md。"),
+            "落 assets/baseline_refs/gltf-sample-assets/VENDOR.md。"),
         "acceptance": [
             "13 模型 glb 就位 assets/models/（与 thirdparty 源 md5 一致）",
             "双后端拍摄成功、deviceErrors=0、PNG 非空（regression qual 档全 PASS）",
