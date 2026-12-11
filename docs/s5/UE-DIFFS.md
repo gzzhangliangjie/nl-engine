@@ -261,12 +261,56 @@
 | 升级路径 | M15.1 标页/分配/回收落地时页表迁 `R32Uint` Texture2D（对齐 UE 编码留 LODOffset 位）+ per-page draw commands（UE `BuildPerPageDrawCommands` 对位）；页池扩上限池（`MaxPhysicalPages`）后 entry 位宽同步扩（physX/physY 各 10 bit 对位 UE）。 |
 | 触发条件 | 页量 > 4096（页表 buffer 降速）或页搬运需要硬件 SampleLevel 比较时迁移；大场景出现相机外遮挡体漏影属预期（全簇直绘不剔），无需修。**M15.1 拍板注记（2026-11-13 方案 A）**：M15.1 落地 CPU 分配器 + StructuredBuffer 页表扩展编码（level 高位），Texture2D 迁移继续挂触发条件不提前；标页走 GPU compute（UE PageMarking 对位）但分配/缓存/回收在 CPU（确定性优先，UE 全 GPU 分配的差异在此登记）。**M15.1 收口增注（2026-11-13 换基准拍板）**：深度 pass 全簇直绘 vs 射线 104-tri 粗代理的几何基准差已量化——fallback 假影 → 漏阴影 1072px、细网格真影粗代理没有 → 假阴影 1131px、页 texel 粒度少量边缘差，合计 **0.47%（near 口径）**；验收门基准换 `--vsm-rayref` 同 blob 射线兜底渲染（s9 冻结 PNG 与当前 blob 共享代码漂移 ~4.7% 不进门，退役为 degraded guard 专用）。python 软件光栅化逐 texel 对比 130.9 万 texel 全对齐（页池写入侧 100% 正确）方法论与页缓存 key 负 wx 跨级碰撞根因详 S15-PLAN M15.1 收口段与 MILESTONES M15.1 节。 |
 
+### D25 体积雾积分与近距淡入：UE 默认能量守恒闭式 + NearFadeIn vs 我们逐层矩形累加、无近距淡入（M-GIV0/GIV1 复读建档，2026-12-11；有意简化）
+
+| | 内容 |
+|---|---|
+| UE 做法 | `VolumetricFog.usf:1208-1250` `FinalIntegrationCS`：每层 `T = exp(-σ_e·Δs)`，`#define ENERGY_CONSERVING_INTEGRATION 1` 写死 → 每层入射散射按 Frostbite 闭式 `(S − S·T)/max(σ_e, 1e-5)` 解析积分（能量守恒），再乘累计透射；同时 `FadeInLerpValue = saturate(AccumulatedDepth · VolumetricFogNearFadeInDistanceInv)` 对入射散射与透射都做**近距淡入**（镜头贴脸处雾从 0 渐入）。`#else`（非默认分支）才是 `S·T_acc·Δs` 的逐层矩形累加。 |
+| 我们现状 | `froxel.slang` `csFroxeIntegrate`：`accL += accT·J·seg`、`accT *= exp(-σ_e·seg)`——即 UE 的 `#else` 矩形口径；无近距淡入（froxel 网格 near=1m 起按全密度计算）。 |
+| 定性 | **有意简化**（闭式所需数据都在填充纹理同一格：rgb=J、a=σ_e，实现成本低，属「当前没做」而非「做不了」）。 |
+| 已知偏差 | 光学厚单层（σ_e·Δs 不可忽略，如浓雾近层）矩形累加**低估**该层入射散射 → 亮部轻微偏暗；薄层两者几乎一致。无近距淡入 → 镜头贴近雾体时近处全密度，UE 会渐入。误差方向不含能量上界突破。 |
+| 升级路径 | `csFroxeIntegrate` 单函数替换为闭式积分（`(J−J·T)/σ_e`）；近距淡入加一个 uniform（NearFadeInDistanceInv）在两处累加上做 lerp。填充 / 阴影 / resolve 三个 pass 不动。 |
+| 触发条件 | 浓雾近层与 UE 参考图并排比对出现可见偏暗 / 断层，或镜头进出雾体观感被判定阻塞时。 |
+
+### D26 体积雾时域：UE 历史重投影 + 采样抖动 vs 我们每帧独立无抖动（M-GIV0/GIV1 复读建档，2026-12-11；未实现）
+
+| | 内容 |
+|---|---|
+| UE 做法 | `VolumetricFog.usf:641` 持 `LightScatteringHistory` 3D 纹理；`InjectShadowedLocalLightCommon:438-450` 用 `ComputeHistoryVolumeUVFromTranslatedPos(…, UnjitteredPrevTranslatedWorldToClip)` 求历史 UV，`HistoryWeight` 作 `HistoryAlpha`、UV 越界即拒绝；:1171-1182 把当前散射与历史（先做预曝光换算）`lerp` 后写回。CVar：`r.VolumetricFog.TemporalReprojection` 默认 1、`r.VolumetricFog.Jitter` 默认 1（每帧抖动采样位置，由时域平均掉）、`r.VolumetricFog.DepthDistributionScale` 默认 32（指数 Z 分布缩放）。 |
+| 我们现状 | `froxel.slang` 每帧从零填充+积分：无 history 纹理、无重投影、无抖动；Z 分布同为指数 `t(u)=near·exp(u·ln(far/near))`（near=1m、far=`--froxel-far`(150)），但没有 UE 的 DepthDistributionScale 缩放参数。确定性：同参数同帧逐字节可复现（回归可锁基线，见 M-GIV0/GIV1 确定性验收）。 |
+| 定性 | **未实现**（终态要做；当前先锁确定性基线）。 |
+| 已知偏差 | 低步数 / 低密度下 froxel 采样噪点无法被时域平均，细碎光柱边缘可能有闪烁；每帧成本恒定（无历史摊销）。反过来没有重投影伪影与历史污染风险。 |
+| 升级路径 | 3D 纹理 ping-pong（上一帧积分结果留用）+ 上一帧 viewProj 重投影（UV 越界 / 深度拒绝）+ 帧号哈希抖动偏移；新增两帧常量（viewProjPrev / 帧号）与一张历史纹理，属新里程碑级改动（牵动 SceneConstants 布局与释放清单）。 |
+| 触发条件 | 动态镜头下光柱闪烁被判定为验收阻塞，或为省算力做降采样 + 时域补足时。 |
+
+### D27 局部雾体积：UE LocalFogVolumes（实例化体积 + StartDistance 淡入）vs 我们只有全局 froxel 体积（M-GIV0/GIV1 复读建档，2026-12-11；未实现）
+
+| | 内容 |
+|---|---|
+| UE 做法 | `VolumetricFog.usf:34-35` `USE_LOCAL_FOG_VOLUMES` + `LocalFogVolumes/LocalFogVolumeCommon.ush`：按实例给径向 / 高度解析光深（两种透射相乘合并），并按实例 `StartDistance`（与该全局 `LFVGlobalStartDistance` 取 max）做近距软淡入（`SoftDensityScale`），再与全局雾合并。场景可放任意局部雾团。 |
+| 我们现状 | 只有全局 froxel 体积（整个视锥一层）；无局部体积实例、无 StartDistance 淡入（near=1m 全密度起算）。解析高度雾同样无 StartDistance（D23 已登记 UE HeightFog 的该差异）。 |
+| 定性 | **未实现**（当前演示资产无局部雾团需求；「雾团 / 烟柱」类场景需要）。 |
+| 已知偏差 | 不能表达局部雾团 / 体积烟柱；近相机处无淡入。 |
+| 升级路径 | froxel 填充 pass 加局部体积实例缓冲（球 / 盒解析光深，径向 + 高度双模式对位 UE），实例半径出生淡入；StartDistance 淡入在积分 pass 单点加（与 D25 同一处）。 |
+| 触发条件 | 场景出现局部雾 / 烟柱资产需求，或镜头穿雾观感被判定阻塞时。 |
+
+### D28 体积雾光源面：UE 光照网格 + 逐光源阴影（VSM/RT）vs 我们单主方向光 + 键灯 VSM（M-GIV0/GIV1 复读建档，2026-12-11；有意简化）
+
+| | 内容 |
+|---|---|
+| UE 做法 | `VolumetricFog.usf` `LightScatteringCS`（:844 起）用光照网格注入局部光源（`USE_LIGHT_FUNCTION_ATLAS` :745）与 `InjectShadowedLocalLightCommon`（:421-586，VSM :954 / 光追阴影 :962 两条路径），带阴影的局部光参与 froxel 散射。 |
+| 我们现状 | `froxel.slang` 填充 pass 光照 = 单主方向光（`g_light` 指向光源方向 + `g_lightCol`，HG 相函数，:173-174）+ 环境项（`g_ambient`，:176）；阴影只对键灯（`g_shadow` 槽位、dot>0.99 识别，4-tap 手工 bilinear，`--froxel-shadow` 缺省 0）。场景已从 M-EXT1 起有 KHR_lights_punctual 资产灯，但**不进 froxel**（填充无光源缓冲 / 光照网格）。 |
+| 定性 | **有意简化**（体积光柱的验收叙事以主方向光为主；局部灯雾效尚未排期）。 |
+| 已知偏差 | 局部灯（路灯 / 车灯）不会在雾里形成光柱 / 辉光；只有主方向光可投影。 |
+| 升级路径 | 引入局部光源进 froxel 需先在场景侧建光照网格（或带光源数上限的逐光源循环），阴影接 VSM 页表或 RT 阴影；`csFroxeFill` 增加光源缓冲与阴影采样点。 |
+| 触发条件 | 夜景 / 车灯等局部光源雾效成为验收叙事的一部分时（与 M-EXT1 夜景资产方向一致）。 |
+
 ## M-IBL2（ToyCar / Babylon 对齐）遗留偏离 — 2026-11-30 用户拍板 A 留痕
 
 > 本节记录的是与 **Babylon glTF 官方渲染基准**（gltf-sample-viewer / Babylon 9.38）的差异，
 > 不是 UE Nanite 差异；按用户拍板集中在此台账留痕，避免散落丢失。
 > 基准图：`official-ref-960x540.png`（Camera002、960×540、dpr1、env-rot 0、黑底、纯 IBL `--sun 0`）。
-> 我方成品：`.workbuddy/tmp/FINAL23-pbr.png`（全图 |diff| 3.75/255，逐像素可复现）。
+> 我方成品：`tools/align-ref/toycar-final23-pbr.png`（全图 |diff| 3.75/255，逐像素可复现；2026-12-11 从 `.workbuddy/tmp` 迁入，本地文件不入库）。
 
 ### D-IBL-1 风挡玻璃折射：**已修复（2026-11-30）——transmissionBg_ 存的是 gamma 值**
 
@@ -308,7 +352,7 @@
 | 触发条件 | chrome 高光被判定为验收阻塞时启动；**禁止**以系数直接补偿（对齐纪律 §6 / 流程禁手台账「发明方向变体凑效果族」同族）。 |
 
 ---
-*维护记录：2026-11-08 建（M5.0 收口），D1~D7 来自 S0~S5.0 实读 UE/bevy/Carrot 代码的对照结论；2026-11-08 M5.1 收口增补 D3a（遍历结构差异）；2026-11-09 M6.1 收口更新 D6（Hi-Z 遮蔽已实现，单 dispatch + 上帧 HZB 的结构差异留痕）与 D3a（second pass 交汇拍板记录）；2026-11-09 D6 补「已知偏差」行（度量空间径向距离 vs UE 设备深度 + max/min 等价换算说明，用户要求差异必须落档）；2026-11-09 M6.2 收口 D6 补开关实现差异（UE 编译期 permutation+CVar vs 我们 CB 运行时分支）与统计口径对齐说明（实读 NaniteCullRaster.cpp:250-262 r.Nanite.Culling.HZB/Frustum、NaniteDefinitions.h:517 FNaniteStats、bevy bindings.wesl:143-152 atomic counters、Carrot 无 Hi-Z 模块无对照）；出处行号以 2026-11-08~09 实读版本为准；2026-11-09 S15/S16 只读预研二次确认后新增 D11（VSM 逆序渐进 / 「只读 GBuffer」底线修订）与 D12（TSR jitter 与离屏 post-chain 共享前置 / 卷积上采样核对齐 UE-bevy），开工前不再重复调研；2026-11-09 M-P2 收口修复编号撞号（M-P1 碰撞过滤条目原误编 D12，与 S16 TSR 的 D12 重号，改为 D13 并同步四处引用），新增 D13（碰撞过滤三态 vs bool 矩阵）与 D14（休眠岛口径）；2026-11-09 M7.0 收口新增 D15（vis buffer 载体 R64_UINT image atomic → u64 buffer atomic，含 buffer/image 能力位差异与升级触发条件）；2026-11-09 M7.1 收口新增 D16（bevy ddy 翻转不带过来——NVRHI SV_Position 已是 y-down 像素系 + 全屏 pass 必须 SampleGrad 的关联坑）；2026-11-09 P8 M-S1（feat/audio merge 回 master）建档 D17（音频距离衰减超 maxDistance 不自动静音，miniaudio 4 模型 vs UE 6 模型 + `IsInAudibleRange` 由 `nl/audio` 补剔除；feat/audio 分支上原编 D16 与 M7.1 的 D16 撞号，合并时改为 D17）；2026-11-10 M7.2 收口（S7 收官）新增 D18（材质归属编码：UE 簇内 MaterialTableOffset/Length vs 我们 NSUB 子网格序号——「构建期随簇记录」结论逐字对齐，编码粒度等价实现）；2026-11-10 M8.2 收口（S8 收官）「对齐确认」增补 BLAS 几何来源=粗代理行（UE Nanite RT proxy mesh vs 我们 S3 fallback——同构设计防误判，s8.png 口径注记）；2026-11-10 M9.0 开工新增 D19（光追阴影几何=粗代理，与光栅可见几何轮廓不重合——用户拍板「接受差异并留痕」，M9.1 验收判据改写为粗代理几何上边缘干净 + 差异可视化图，几何对齐留 S13）；2026-11-13 S12 M12.2 收官新增 D20（…详 D20 节）（历史拒绝：UE 帧数置信度 + 邻域 clamp 无显式属性拒绝 vs 我们 Q12-B 续拍 B1 零落盘退化判据——三处口径不一致后用户开工闸拍板，多物体场景复评为升级触发条件）。2026-11-30 M-IBL2 收口按用户拍板 A 新增 D-IBL-1/D-IBL-2（风挡内饰中性项、chrome 亮反射，均定性未实现/待查并附 21 项已排除清单与升级触发条件）；2026-11-13 M15.0 收口新增 D21（VSM 页表载体 StructuredBuffer vs UE Texture2D + 深度 pass 全簇直绘 vs 每页 UV 剔除，页表迁 Texture2D 的升级路径在案）。
+*维护记录：2026-11-08 建（M5.0 收口），D1~D7 来自 S0~S5.0 实读 UE/bevy/Carrot 代码的对照结论；2026-11-08 M5.1 收口增补 D3a（遍历结构差异）；2026-11-09 M6.1 收口更新 D6（Hi-Z 遮蔽已实现，单 dispatch + 上帧 HZB 的结构差异留痕）与 D3a（second pass 交汇拍板记录）；2026-11-09 D6 补「已知偏差」行（度量空间径向距离 vs UE 设备深度 + max/min 等价换算说明，用户要求差异必须落档）；2026-11-09 M6.2 收口 D6 补开关实现差异（UE 编译期 permutation+CVar vs 我们 CB 运行时分支）与统计口径对齐说明（实读 NaniteCullRaster.cpp:250-262 r.Nanite.Culling.HZB/Frustum、NaniteDefinitions.h:517 FNaniteStats、bevy bindings.wesl:143-152 atomic counters、Carrot 无 Hi-Z 模块无对照）；出处行号以 2026-11-08~09 实读版本为准；2026-11-09 S15/S16 只读预研二次确认后新增 D11（VSM 逆序渐进 / 「只读 GBuffer」底线修订）与 D12（TSR jitter 与离屏 post-chain 共享前置 / 卷积上采样核对齐 UE-bevy），开工前不再重复调研；2026-11-09 M-P2 收口修复编号撞号（M-P1 碰撞过滤条目原误编 D12，与 S16 TSR 的 D12 重号，改为 D13 并同步四处引用），新增 D13（碰撞过滤三态 vs bool 矩阵）与 D14（休眠岛口径）；2026-11-09 M7.0 收口新增 D15（vis buffer 载体 R64_UINT image atomic → u64 buffer atomic，含 buffer/image 能力位差异与升级触发条件）；2026-11-09 M7.1 收口新增 D16（bevy ddy 翻转不带过来——NVRHI SV_Position 已是 y-down 像素系 + 全屏 pass 必须 SampleGrad 的关联坑）；2026-11-09 P8 M-S1（feat/audio merge 回 master）建档 D17（音频距离衰减超 maxDistance 不自动静音，miniaudio 4 模型 vs UE 6 模型 + `IsInAudibleRange` 由 `nl/audio` 补剔除；feat/audio 分支上原编 D16 与 M7.1 的 D16 撞号，合并时改为 D17）；2026-11-10 M7.2 收口（S7 收官）新增 D18（材质归属编码：UE 簇内 MaterialTableOffset/Length vs 我们 NSUB 子网格序号——「构建期随簇记录」结论逐字对齐，编码粒度等价实现）；2026-11-10 M8.2 收口（S8 收官）「对齐确认」增补 BLAS 几何来源=粗代理行（UE Nanite RT proxy mesh vs 我们 S3 fallback——同构设计防误判，s8.png 口径注记）；2026-11-10 M9.0 开工新增 D19（光追阴影几何=粗代理，与光栅可见几何轮廓不重合——用户拍板「接受差异并留痕」，M9.1 验收判据改写为粗代理几何上边缘干净 + 差异可视化图，几何对齐留 S13）；2026-11-13 S12 M12.2 收官新增 D20（…详 D20 节）（历史拒绝：UE 帧数置信度 + 邻域 clamp 无显式属性拒绝 vs 我们 Q12-B 续拍 B1 零落盘退化判据——三处口径不一致后用户开工闸拍板，多物体场景复评为升级触发条件）。2026-11-30 M-IBL2 收口按用户拍板 A 新增 D-IBL-1/D-IBL-2（风挡内饰中性项、chrome 亮反射，均定性未实现/待查并附 21 项已排除清单与升级触发条件）；2026-11-13 M15.0 收口新增 D21（VSM 页表载体 StructuredBuffer vs UE Texture2D + 深度 pass 全簇直绘 vs 每页 UV 剔除，页表迁 Texture2D 的升级路径在案）；2026-12-11 雾效词条轮（M-GL0 二十五轮复读 UE 体积雾源码）新增 D25~D28（体积雾积分闭式与近距淡入 / 时域重投影与抖动 / LocalFogVolumes 局部体积 / 局部光源与阴影面）；同轮处置：giv-m1「体积光柱」证据不重拍（已合轨基线不动，见 MILESTONES 二十五轮段）。
 
 ## D-CS1（M-CS1，2026-12-02）：t0 不走硬件 sRGB 解码
 - **UE 做法**：资产级 SRGB 位 → sRGB 格式变体 → 硬件采样时解码（Texture.h:1571-1573 / D3D12Texture.cpp:1169）。

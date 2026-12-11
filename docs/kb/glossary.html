@@ -237,7 +237,7 @@
     <label>代码跳转 refs（每行一条：<code>文件相对路径 : 行号 : 这里是什么</code>；行号可省）</label>
     <textarea id="fRefs" placeholder="renderer/src/scene.cpp : 2279 : initDag 建图入口&#10;docs/s3/S3-PLAN.md : : 构建算法计划"></textarea>
     <label>相关词条 see（逗号分隔，填别的词条 id）</label><input type="text" id="fSee">
-    <label>三处参考 ext（可留空，格式 <code>key:值</code>，key ∈ ue/bevy/carrot/blog）</label>
+    <label>三处参考 ext（可留空，格式 <code>key:值</code>，key ∈ ue/ueshader/bevy/carrot/blog）</label>
     <textarea id="fExt" placeholder="bevy : crates/bevy_pbr/src/meshlet/from_mesh.rs&#10;blog : https://..."></textarea>
     <label style="margin-top:16px;color:var(--accent)">生成的数据片段（复制 → 粘到 glossary-data.js 的 TERMS 数组）</label>
     <textarea id="genOut" readonly></textarea>
@@ -248,7 +248,7 @@
   </div>
 </dialog>
 
-<script src="glossary-data.js?v=167"></script>
+<script src="glossary-data.js?v=169"></script>
 <script>
 'use strict';
 /* ============ 状态与工具 ============ */
@@ -297,7 +297,7 @@ function repoLink(file, line) {
 }
 function extLink(kind, path) {
   if (kind === 'blog') return path;
-  const roots = { ue: GLOSSARY.UE_ROOT, bevy: GLOSSARY.BEVY_ROOT, carrot: GLOSSARY.CARROT_ROOT };
+  const roots = { ue: GLOSSARY.UE_ROOT, ueshader: GLOSSARY.UE_SHADER_ROOT, bevy: GLOSSARY.BEVY_ROOT, carrot: GLOSSARY.CARROT_ROOT };
   const root = (roots[kind] || '').replace(/[\\/]+$/, '');
   return `${LS.editor}://file/${root}/${String(path).replace(/\\/g,'/').replace(/^\/+/,'')}`;
 }
@@ -372,8 +372,8 @@ function refHtml(r) {
     <span class="p">${label}</span>${r.note ? `<span class="note">${esc(r.note)}</span>`:''}</a>`;
 }
 
-/* 正文自动互链：把 detail 里出现的其他词条名变成链接（新标签页打开）。
-   按 HTML 标签分段，只处理纯文本段；每个目标词条只链第一次出现；跳过自身。 */
+/* 互链表：每个词条认领的名字 → 词条 id（名字取 term / 别名 / id，去掉括号注释），长名优先。
+   同名被多个词条认领时由谁来链，见下方 linkifyOwners。 */
 function linkifyTable() {
   if (linkifyTable.tbl) return linkifyTable.tbl;
   const tbl = [];
@@ -388,28 +388,113 @@ function linkifyTable() {
   tbl.sort((a, b) => b[0].length - a[0].length);   // 长名优先，防短词抢先
   return linkifyTable.tbl = tbl;
 }
+/* 名字归属：一个名字在全库只有一个归属词条，正文里它只链到归属词条。归属强度（小者优先，同级先到先得）：
+   0 = 名字是该词条的 id；1 = 名字是该词条的标题本名（去括号）；2 = 名字出现在该词条标题的括号里；3 = 只是别名。
+   没有这一层时，albedo / ACES / 反照率 这类本尊名字会被 PBR / tonemap 的别名抢走。
+   改归属规则前后各跑一次 tools/_gl_xref_audit.js --all 做 diff。 */
+function linkifyOwners() {
+  if (linkifyOwners.map) return linkifyOwners.map;
+  const owners = new Map();                       // 名字 → [归属词条 id, 强度]
+  for (const t of GLOSSARY.TERMS) {
+    const term = String(t.term), head = term.replace(/（[^）]*）/g, '').trim();
+    for (const n of [t.term, ...(t.aliases || []), t.id]) {
+      const clean = String(n).replace(/（[^）]*）/g, '').trim();
+      if (clean.length < 2) continue;
+      const strength = n === t.id ? 0 : clean === head ? 1 : term.includes(clean) ? 2 : 3;
+      const cur = owners.get(clean);
+      if (!cur || strength < cur[1]) owners.set(clean, [t.id, strength]);
+    }
+  }
+  return linkifyOwners.map = owners;
+}
+/* 正文自动互链：把 detail 里出现的其他词条名变成链接（新标签页打开）。
+   按 HTML 标签分段，只处理纯文本段；每个目标词条只链第一次出现；跳过自身。
+   四条匹配纪律（2026-12-11 随雾效词条落地）：
+   ① 纯 ASCII 词名要求词边界——左右不能紧贴字母 / 数字 / 下划线 / 连字符 / 小数点：
+      hdrSceneColor_ 不再被截成 hdr、height-fog 不再被截成 fog、fog.wesl 的词干不再被当成词条名；
+   ② 短别名让位——某个更长的名字已在本字段出现时，它的子串别名整段不链：
+      有「透射率」就不再把「透射」链到薄壁透射，有「屏幕探针」就不再把「探针」链到 TLAS 探针；
+   ③ 文本段里预写的实体（&lt; 等）不再被二次转义；
+   ④ 匹配只在原文上做，认领过的区间不再参与后续匹配（见 linkifySeg），不会往先前的链接里再嵌一层；
+      同名被多个词条认领时按归属表决定由谁来链（见 linkifyOwners）。 */
+const WORDY_NAME = /^[A-Za-z0-9_-]+$/;
+function linkifyText(s) { return esc(s).replace(/&amp;(lt|gt|amp|quot|#39|#\d+);/g, '&$1;'); }
+function findName(s, needle, wordy, from) {
+  let at = s.indexOf(needle, from || 0);
+  while (at >= 0 && wordy) {
+    const before = at > 0 ? s[at - 1] : '';
+    const after = at + needle.length < s.length ? s[at + needle.length] : '';
+    if (!/[A-Za-z0-9_.-]/.test(before) && !/[A-Za-z0-9_.-]/.test(after)) break;
+    at = s.indexOf(needle, at + 1);
+  }
+  return at;
+}
 function linkify(detail, selfId) {
-  const used = new Set([selfId]);
+  const used = new Set([selfId]);                   // 本字段已链过的目标词条
+  const resolved = new Set();                       // 本字段已定局的名字：链了，或该链它的词条已链过
+  const table = linkifyTable(), owners = linkifyOwners();
   // SVG 内部不互链（<a> 在 svg 里不合法），整段原样保留
   const chunks = String(detail || '').split(/(<svg[\s\S]*?<\/svg>)/g);
+  const segs = [];                                  // 全部待处理文本段（已转义），与下方渲染一一对应
+  chunks.forEach((chunk, ci) => {
+    if (ci % 2 === 1) return;
+    chunk.split(/(<[^>]+>)/).forEach((seg, i) => { if (i % 2 === 0 && seg) segs.push(linkifyText(seg)); });
+  });
+  // 名字去重后的处理顺序（互链表已是长名优先）与各自的认领者
+  const order = [], claimants = new Map();
+  for (const [name, id] of table) {
+    if (!claimants.has(name)) { claimants.set(name, []); order.push(name); }
+    claimants.get(name).push(id);
+  }
+  // 预扫：本字段里出现了哪些名字（供短别名让位）
+  const present = [];
+  for (const name of order) {
+    const needle = esc(name);
+    if (!present.includes(needle) && segs.some(s => findName(s, needle, WORDY_NAME.test(name)) >= 0)) present.push(needle);
+  }
+  const yields = needle => present.some(p => p.length > needle.length && p.includes(needle));
+  let si = 0;
   return chunks.map((chunk, ci) => {
     if (ci % 2 === 1) return chunk;                // svg 块原样
-    const parts = chunk.split(/(<[^>]+>)/);
-    return parts.map((seg, i) => {
-    if (i % 2 === 1 || !seg) return seg;           // HTML 标签原样保留
-    let s = esc(seg);
-    for (const [name, id] of linkifyTable()) {
-      if (used.has(id)) continue;
-      const needle = esc(name);
-      const at = s.indexOf(needle);
-      if (at < 0) continue;
-      s = s.slice(0, at) + `<a class="xref" href="#${id}" target="_blank" title="词条：${esc(name)}">${needle}</a>` +
-          s.slice(at + needle.length);
-      used.add(id);
-    }
-    return s;
+    return chunk.split(/(<[^>]+>)/).map((seg, i) => {
+      if (i % 2 === 1 || !seg) return seg;         // HTML 标签原样保留
+      return linkifySeg(segs[si++], order, claimants, owners, used, resolved, yields);
     }).join('');
   }).join('');
+}
+/* 在一段已转义的纯文本里认领互链。匹配只在原文上做，认领过的区间不再参与后续匹配，最后一次性拼接——
+   边插入边在改过的文本上继续找，会把后来的链接插进先前链接的 href / title 属性里（畸形嵌套）。 */
+function linkifySeg(seg, order, claimants, owners, used, resolved, yields) {
+  const marks = [], claims = [];
+  for (const name of order) {
+    if (resolved.has(name)) continue;
+    const needle = esc(name);
+    if (yields(needle)) continue;
+    const [owner, strength] = owners.get(name) || ['@none', 3];
+    // 该由谁链：有本尊（强度 < 3）的名字只认本尊——本尊已链过就谁也不再链；
+    // 全是别名的名字轮到第一个还没链过的认领者
+    const id = strength < 3 ? owner : claimants.get(name).find(c => !used.has(c));
+    if (id === undefined || used.has(id)) { resolved.add(name); continue; }
+    let from = 0, at = -1;
+    for (;;) {
+      at = findName(seg, needle, WORDY_NAME.test(name), from);
+      if (at < 0) break;
+      if (!marks.some(m => at < m[1] && m[0] < at + needle.length)) break;   // 不与已认领区间重叠
+      from = at + 1;
+    }
+    if (at < 0) continue;                                            // 本段没出现，留给后面的段
+    claims.push([at, needle, id, name]);
+    marks.push([at, at + needle.length]);
+    used.add(id);
+    resolved.add(name);
+  }
+  claims.sort((a, b) => a[0] - b[0]);
+  let out = '', pos = 0;
+  for (const [at, needle, id, name] of claims) {
+    out += seg.slice(pos, at) + `<a class="xref" href="#${id}" target="_blank" title="词条：${esc(name)}">${needle}</a>`;
+    pos = at + needle.length;
+  }
+  return out + seg.slice(pos);
 }
 
 function switchTab(no) {
@@ -473,7 +558,7 @@ function detailHtml(t) {
 
   /* pane 4 · 参考 / 相关 */
   const extRows = t.ext ? Object.entries(t.ext).map(([k,v]) => {
-    const name = {ue:'UE 源码（只读）', bevy:'bevy 参考', carrot:'Carrot 参考', blog:'博客/资料'}[k] || k;
+    const name = {ue:'UE 源码（只读）', ueshader:'UE Shader（只读）', bevy:'bevy 参考', carrot:'Carrot 参考', blog:'博客/资料'}[k] || k;
     return `<div class="ext-row"><span class="tag">${name}</span><a href="${extLink(k,v)}">${esc(v)}</a></div>`;
   }).join('') : '';
   const seeLinks = (t.see||[]).map(id => {

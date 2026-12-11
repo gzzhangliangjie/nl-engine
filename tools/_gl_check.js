@@ -48,8 +48,8 @@ for (const t of G.TERMS) {
 console.log(`file 锚: 查 ${fileChecked} 条, 文件不存在 ${fileMiss.length}`);
 fileMiss.forEach(m => console.log('  MISS:', m));
 
-// ext 锚（ue/bevy/carrot 相对各自仓根）
-const extRoots = { ue: G.UE_ROOT, bevy: G.BEVY_ROOT, carrot: G.CARROT_ROOT };
+// ext 锚（ue / ueshader / bevy / carrot 相对各自仓根；ueshader = UE 的 Engine/Shaders 着色器仓）
+const extRoots = { ue: G.UE_ROOT, ueshader: G.UE_SHADER_ROOT, bevy: G.BEVY_ROOT, carrot: G.CARROT_ROOT };
 let extChecked = 0;
 const extMiss = [];
 for (const t of G.TERMS) {
