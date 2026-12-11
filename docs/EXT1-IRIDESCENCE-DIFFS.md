@@ -81,7 +81,7 @@ rgb_mix(base, spec, α) = (1 − max(α.r,α.g,α.b))·base + α·spec   // max 
 不得与 pbrSpecularGlossiness / unlit 同用（我方不涉及）。
 
 ## 二、资产实测（GLB 本地解析，非推测）
-- `assets/thirdparty/gltf-sample-assets/Models/IridescenceSuzanne/`，3 材质：
+- `assets/thirdparty/thirdparty/refs/gltf-sample-assets/IridescenceSuzanne/`，3 材质：
   | mat | name | metallic | rough | ior ext | transmission | volume | iridescence |
   |---|---|---|---|---|---|---|---|
   | 0 | Material | 0.0 | 0.1 | **ior=2.0** | 0.0 | thickness=2.0 | factor=1.0, η=1.33, max=400（无厚度贴图） |

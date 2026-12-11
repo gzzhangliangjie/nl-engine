@@ -114,23 +114,15 @@ bg-*.log
 # 大体积参考模型（>100MB，GitHub 单文件限制）：本地保留、不入库；见 assets/models/VENDOR.md
 /assets/models/BistroExterior.glb
 /assets/models/BistroInterior.glb
-# 第三方「下载镜像」单根（2026-12-11 用户要求：汇总到一起 + 统一忽略）。
-# 入库的第三方素材已迁到引擎自有资产目录：assets/{refs,kits,textures,brdf}/；
-# 这里只留可重下的镜像/缓存（样例 glb、上游 zip、派生诊断件）。
 # 第三方资产单根（2026-12-11 归位）：**所有**第三方内容集中在 assets/thirdparty/，
-# 不再分散到 assets/{refs,kits,textures,brdf}。整根默认忽略——下载镜像（样例 glb 副本、
-# 上游 zip、_dl 缓存、派生诊断件）不入库；只有**代码/用例实际消费**的部分显式放行。
-/assets/thirdparty/**
-!/assets/thirdparty/
-!/assets/thirdparty/**/
-!/assets/thirdparty/refs/**
-!/assets/thirdparty/kits/**
-!/assets/thirdparty/textures/**
-!/assets/thirdparty/brdf/lut_sheen_E.u8
-!/assets/thirdparty/**/VENDOR.md
-!/assets/thirdparty/**/LICENSE*
-!/assets/thirdparty/**/License.txt
-!/assets/thirdparty/**/README.md
+# 不再分散到 assets/{refs,kits,textures,brdf}。
+# 只忽略两类**下载镜像**（可重下、不进仓库）；其余一律正常跟踪——**不使用任何否定规则**：
+# 否定块会误伤（新加 kit 静默被忽略、漏放行某扩展名等），2026-12-11 实锤。
+#
+# 手放缓存：样例 glb 副本 / 上游 zip / 派生诊断件
+/assets/thirdparty/_dl/
+# 上游样例镜像（正本在 assets/models/）
+/assets/thirdparty/gltf-sample-assets/Models/
 
 # 大体积 IBL 参考环境（本地保留、不入库；来源/许可见 assets/env/VENDOR.md）
 /assets/env/wide_street_01_4k.hdr

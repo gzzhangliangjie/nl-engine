@@ -255,36 +255,13 @@ PBR Neutral / Narkowicz / exposure boost。`primitive.vert`：morph / skin / ins
 其中 10 张带环境图，受 A1 / A12 / A13 等公式项影响；另 10 张无环境图，只受 A7 影响。这些卡的基线在
 段三确认后需要重拍。
 
-**SLOT-1 材质贴图槽去重（2026-12-11 已落码）**：
-
-- **问题**：旧做法是每 prim × 每字段各建一张纹理（无贴图就建 1×1 dummy）并各占一个
-  bindless 描述符槽。3 prim × 13 字段 = 39 槽，真实贴图常只有 4~6 张；
-  每加一个「每 prim 贴图」扩展，上限按 `1024/(13+n)` 继续塌缩。
-- **三处参考（本轮实读）**：
-  - Carrot：`MaterialData` 只存 4 个 uint32 slot 索引（`MaterialSystem.h:22-32`）；
-    未用槽写**全局默认纹理的 slot**（白/黑/flatNormal 各建一次，`MaterialSystem.cpp:250-308`；
-    `getSlot(tex, defaultTex)` 兜底 `:137-148`）；描述符是一个 1024 元素采样数组（`:171-215`）。
-  - bevy：bindless slab 里**每个 material 占一格**（`bevy_render/src/material_bind_groups.rs`），
-    空 binding 用全局 `fallback_buffers`；纹理兜底是全局单例 `FallbackImage`
-    （`bevy_render/src/texture/fallback_image.rs:23-230`）；meshlet 每 instance 只存一个
-    `material_bind_group_slot`（`visibility_buffer_resolve.wesl:95`）。
-  - UE 5.8：`FNaniteMaterialSlot` 只打包 5 个 uint16 bin 号（`Nanite/NaniteMaterials.h:15-47`），
-    着色走 bindless `MaterialUB`（`NaniteCullRaster.cpp:3316-3318`）；未用贴图用全局
-    `GSystemTextures.WhiteDummy/BlackDummy`（`DistanceFieldLightingPost.cpp:234`）。
-  - **共同点**：参数只存索引，未用槽指向全局共享默认资源；没有一家按 prim×槽建 dummy。
-- **我方落码（两层，均在既有 bindless 表内部，不新增机制、不改 `ModelMaterial` 布局）**：
-  ① 纹理对象按内容寻址去重：key = 尺寸 + mip 数 + sRGB 滤波语义 + level0 字节
-     （`renderer/src/scene_material.cpp` `texContentKey` / `acquireTex`）；
-  ② bindless 槽按纹理指针共享分配：同一张图全局只写一次 descriptor，
-     `ModelMaterial` 各字段存共享槽号（`buildModelMaterialTable` 的 `slotByTex`）；
-  ③ 无贴图槽在全部 prim 之间共用同一张 1×1 默认纹理（白 / flat normal / aniso 默认 /
-     thickness / irid 等按语义各一张）。
-- **扩展性结论**：新增扩展字段的 **per-prim 边际成本 = 0 槽（无贴图）或该 prim 新增的唯一贴图数**；
-  上限与 prim 数解耦，不再按 `1024/(13+n)` 塌缩。
-- **实测日志**：`[nl:info|renderer] model material: prims=2 fields=26 -> bindless slots=11`
-  （2 prim 资产：26 → 11 槽，旧口径 26）；BarnLamp 3 prim 同格式输出 `prims=3 fields=39 -> ...`。
-- **边界**：内容去重用 64-bit FNV-1a，哈希冲突概率可忽略；显存按唯一贴图数计，
-  不再按 prim 数重复占；溢出与 null 纹理在唯一槽分配处显式报错。
+**SLOT-1 材质贴图槽去重（2026-12-11 已落码，独立条目见 `docs/MATERIAL-SLOT-DEDUP.md`）**：
+每 prim 每字段不再各建纹理 / 各占槽——纹理按内容去重 + bindless 槽按纹理共享；
+未用槽在全部 prim 间共用语义默认纹理。三家同构（Carrot 存 slot 索引 + 全局默认纹理、
+bevy `fallback_buffers`/`FallbackImage`、UE `FNaniteMaterialSlot` + bindless `MaterialUB` +
+`GSystemTextures` dummy），均不按 prim×槽建 dummy。实测 2 prim 资产 26 字段 → **11 槽**；
+新增扩展的 per-prim 槽位边际成本 = 0（无贴图），上限与 prim 数解耦。
+完整条目（问题/三处原文位置/实现位置/扩展性/边界/复验状态/待办）见上述独立文档。
 - **双后端差异（2026-12-11 发现并登记）**：本卡 `--shading pbr` 的 DX12/Vulkan 差
   78,013 px（>2/255，maxΔ95）。判别实验（`--shading normal` 差 0；`textured` 850 px；
   关 env 后降到 1,989 px；无 aniso 的 MetalRoughSpheres 仍差 47,960 px）把范围切到
