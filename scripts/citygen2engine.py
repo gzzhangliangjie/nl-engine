@@ -61,7 +61,7 @@ TIER_LIMITS = (30.0, 80.0)          # <30 -> tier1, 30..80 -> tier2, >=80 -> tie
 TIER_NAMES = ("tier1", "tier2", "tier3")
 CAR_COUNT_DEFAULT = 8
 CAR_MESHES = ("sedan.glb", "taxi.glb", "van.glb", "police.glb")
-TEXTURE_DIR = REPO_ROOT / "assets" / "thirdparty" / "ambientcg-facades"
+TEXTURE_DIR = REPO_ROOT / "assets" / "baseline_refs" / "textures" / "ambientcg-facades"
 ASSETS_MODELS = REPO_ROOT / "assets" / "models"
 
 
