@@ -799,7 +799,7 @@ window.GLOSSARY = {
         { file: "renderer/shaders/velocity.slang", note: "速度 prepass（csCityVelocity 深度反投）" },
         { file: "docs/s12/S12-PLAN.md", note: "Q12-E 抖动拍板" },
       ],
-      see: ["svgf", "velocity-buffer", "tsr"],
+      see: ["msaa", "svgf", "velocity-buffer", "tsr"],
       cases: [{"ver": "s12-temporal", "note": "时域累积", "img": "example/s12-temporal/ref-dx12.png"}],
     },
     {
@@ -994,7 +994,7 @@ window.GLOSSARY = {
         "<br><br><b>二、三个入口的数学</b>：<br>注入——<code>J = σ_e·(E_sun·HG(dir·L)·V_shadow + E_amb)</code>，<code>σ_e = ρ·exp(−max(y − baseY, 0) / H)</code>。HG 是 Henyey-Greenstein 相位函数，g = --froxel-phase（缺省 0.3；g 越大越偏前向散射，逆光看雾更亮；0 = 各向同性）。单次散射近似：每格只看自己这一点的灯与阴影，不算光在雾里的多次弹跳；散射占比取 1（σ_s = σ_e）。相位里的方向用的是该格的<b>视线方向</b> dir，不是逐样本的方向。<br>积分——前向累加，每层存 (accL, accT)，含义是「从相机到该层远端」的累计散射与透射率，所以积分纹理的第 i 层对应切片 i 的<b>远端</b>。<br>合成——像素深度换算成连续切片坐标 u，减 1 得纹理坐标（层 i 的中心在 i + 0.5），三次线性插值把离散的 64 层连续化；天空像素 u = 1 取最后一层，远平面以外的空间不再积分。" +
         "<br><br><b>三、与 UE 的同与异</b>（实读 VolumetricFog.usf / VolumetricFog.cpp / HeightFogCommon.ush）。同：网格规格（16 / 64）、指数 Z 分布、积分纹理同样四通道存「累计散射 + 透射率」、按深度查积分纹理的逐像素合成（UE 在 HeightFogCommon.ush 的 CombineVolumetricFog 里做）。异——下面四条是 2026-12-11 实读时发现的，UE-DIFFS 里还没有对应条目：① 积分式：UE 的 FinalIntegrationCS 默认走能量守恒闭式（散射 × (1 − T) / σ，Frostbite 论文的写法），本项目是逐层矩形累加 accT·J·seg，相当于 UE 里被 #else 关掉的那一支，层薄时两者接近；② 抗锯齿：UE 用 jitter + 时域重投影（双缓冲历史）给遮挡边抗锯齿，本项目判定 2 = A 无时域（注入是解析闭式、无噪，闪烁实测出现再立项）；③ 近处：UE 有一段近距淡入，本项目从 1m 处直接开始；④ 范围：UE 有粒子介质体素化、局部雾体积、灯光函数，本项目雾密度只有解析高度衰减一种来源。" +
         "<br><br><b>四、确定性口径</b>：无 jitter、无随机采样、无时域——同输入同字节。阴影采样也是固定 4 tap 加固定 bias（ShadowConstants 的 y 分量）。这让回归可以用逐字节对拍验收（giv-m0 / giv-m1 卡），代价是没有 UE 那种靠抖动加时域凑出来的软边。" +
-        "<br><br><b>五、验收与踩坑</b>：① 密度阶梯——off ≠ on 且 dense ≠ on，雾效随密度单调；② 阴影阶梯必须用带 shadow 灯的 ECS 场景——默认模型链 shadowCount 为 0，sh-on 和 sh-off 会完全相同（假阴）；③ --scene 模式下 params.lightDir 是全局太阳，和阴影槽的场景键灯不同源，shadowOn 时要把相位方向对齐到槽方向，否则光柱的负空间和相位各向异性错位；④ 基线密度 0.5 在 ECS 机位过浓，把场景糊成一片，调到 0.1 重拍——bytes 全绿不等于目检合格；⑤ 新增的 GPU 句柄必须进 shutdown 清单——M-GIV1 漏登 csFroxeFillShadow 导致 VK 退出 0xC0000005（resource-lifetime 词条）；⑥ 读 giv-m1 的基线对要留意：froxe-sh-off → froxe-sh-on 是全画面均匀变暗约 8/255（逐像素 5~11，背景 / 物体 / 圆盘三区的降幅都在 7~8），这个正视机位看不出成形的「光柱」——它是「阴影注入生效」的机械信号，不是光柱的视觉展示。" +
+        "<br><br><b>五、验收与踩坑</b>：① 密度阶梯——off ≠ on 且 dense ≠ on，雾效随密度单调；② 阴影阶梯必须用带 shadow 灯的 ECS 场景——默认模型链 shadowCount 为 0，sh-on 和 sh-off 会完全相同（假阴）；③ --scene 模式下 params.lightDir 是全局太阳，和阴影槽的场景键灯不同源，shadowOn 时要把相位方向对齐到槽方向，否则光柱的负空间和相位方向错位；④ 基线密度 0.5 在 ECS 机位过浓，把场景糊成一片，调到 0.1 重拍——bytes 全绿不等于目检合格；⑤ 新增的 GPU 句柄必须进 shutdown 清单——M-GIV1 漏登 csFroxeFillShadow 导致 VK 退出 0xC0000005（resource-lifetime 词条）；⑥ 读 giv-m1 的基线对要留意：froxe-sh-off → froxe-sh-on 是全画面均匀变暗约 8/255（逐像素 5~11，背景 / 物体 / 圆盘三区的降幅都在 7~8），这个正视机位看不出成形的「光柱」——它是「阴影注入生效」的机械信号，不是光柱的视觉展示。" +
         "<br><br><b>六、与 bevy / Carrot 的对照</b>：bevy 的 volumetric_fog.wesl 是后处理片元着色器——先算出射线与雾体积 AABB 的相交区间，再按 step_count 逐像素 raymarch（IGN 抖动 + HG 相位 + 采方向光 / 点光 / 聚光的阴影图，可选密度纹理）。实现简单、雾体积可以摆在世界的任意位置，但每像素的代价是「步数 × 灯数」，没有网格缓存，也没有时域复用——GIV0-OPTIONS 的结论是不取这条路线，只参照它的 HG / Beer / ambient 口径。Carrot 没有体积雾，只有线性距离雾。",
       refs: [
         { file: "renderer/shaders/froxel.slang", line: 154, note: "froxeFillCell：逐格注入主体（:183 csFroxeFill / :193 csFroxeFillShadow）" },
@@ -1182,7 +1182,7 @@ window.GLOSSARY = {
         { file: "renderer/shaders/model.slang", line: 257, note: "三处对照注释：与 bevy pbr_lighting.wesl 逐式同构" },
         { file: "core/src/mesh_io.cpp", note: "glTF 材质装载（tinygltf → nl 材质结构）" },
       ],
-      see: ["ggx-ndf", "dielectric-f0", "clearcoat", "sheen", "iridescence", "transmission-thinwall",
+      see: ["fresnel", "anisotropy", "emissive", "ggx-ndf", "dielectric-f0", "clearcoat", "sheen", "iridescence", "transmission-thinwall",
             "attenuation", "ibl", "pmrem", "khr-extensions", "hdr", "aces", "normal-transform", "tonemap"],
       cases: [{"ver": "pbr-direct", "note": "PBR vs 老 textured 对比", "img": "example/pbr-direct/hud-dx12.png"}],
     },
@@ -1246,7 +1246,7 @@ window.GLOSSARY = {
         { file: "renderer/shaders/model.slang", line: 288, note: "V_SmithGGXCorrelated 实现" },
         { file: "renderer/shaders/model.slang", line: 472, note: "shadePbr：BRDF 求值的宿主函数" },
       ],
-      see: ["pbr-metal-rough", "rendering-equation", "ggx-ndf", "dielectric-f0", "ibl", "pmrem"],
+      see: ["fresnel", "pbr-metal-rough", "rendering-equation", "ggx-ndf", "dielectric-f0", "ibl", "pmrem"],
       cases: [{"ver": "pbr-direct", "note": "Cook-Torrance 全链", "img": "example/pbr-direct/hud-dx12.png"}],
     },
     {
@@ -1294,7 +1294,7 @@ window.GLOSSARY = {
         { file: "renderer/shaders/model.slang", line: 547, note: "α = perceptual²：roughness→α 映射（D/V 共用）" },
         { file: "renderer/shaders/model.slang", line: 257, note: "与 bevy 逐式同构的对照注释" },
       ],
-      see: ["brdf", "pbr-metal-rough", "dielectric-f0", "charlie-sheen", "khr-extensions", "path-tracing"],
+      see: ["fresnel", "anisotropy", "brdf", "pbr-metal-rough", "dielectric-f0", "charlie-sheen", "khr-extensions", "path-tracing"],
       cases: [{"ver": "pbr-direct", "note": "PBR 材质族验收", "img": "example/pbr-direct/hud-dx12.png"}],
     },
     {
@@ -1307,7 +1307,7 @@ window.GLOSSARY = {
       detail: "KHR_materials_specular 扩展允许覆盖 F0/specularColor；非镜面遮挡因子 f90 由 specular 决定。" +
         "实现位置 model.slang（fSpecular/f90 组合段）。",
       refs: [{ file: "renderer/shaders/model.slang", note: "F0/f90 组合" }],
-      see: ["ggx-ndf"],
+      see: ["fresnel", "ggx-ndf"],
     },
     {
       id: "punctual-light",
@@ -1362,7 +1362,7 @@ window.GLOSSARY = {
       detail: "两套 GGX：clearcoatNormal 走上层、roughness 独立。ToyCar 的车漆反射/镀铬高光在 " +
         "mode 5 官方 IBL 出图里对齐到「同色相偏暗」阶段（hood (21,98,48) vs 官方 (46,125,72)）。",
       refs: [{ file: "renderer/shaders/model.slang", note: "clearcoat 双层高光" }],
-      see: ["ggx-ndf", "pbr-metal-rough"],
+      see: ["fresnel", "anisotropy", "ggx-ndf", "pbr-metal-rough"],
     },
     {
       id: "iridescence",
@@ -1373,7 +1373,7 @@ window.GLOSSARY = {
       plain: "虹彩：肥皂泡、甲虫壳上那种随角度变颜色的效果——薄膜干涉造成的。参数给薄膜厚度和折射率，渲染时按角度查表叠加彩虹色。测试资产是 IridescenceSuzanne。",
       detail: "按厚度/折射率查薄膜反射 LUT 叠加进 specular。实现与官方同源（thin-film 反射率采样）。",
       refs: [{ file: "renderer/shaders/model.slang", note: "iridescence 合成" }],
-      see: ["pbr-metal-rough"],
+      see: ["fresnel", "pbr-metal-rough"],
     },
     {
       id: "transmission-thinwall",
@@ -1418,7 +1418,7 @@ window.GLOSSARY = {
         { file: "renderer/shaders/env.slang", note: "环境采样" },
         { file: "docs/IBL-ALIGN-POSTMORTEM.md", note: "三轮对齐复盘" },
       ],
-      see: ["pmrem", "official-ibl", "env-rotation", "tonemap"],
+      see: ["hdri", "pmrem", "official-ibl", "env-rotation", "tonemap"],
       cases: [{"ver": "pbr-direct", "note": "IBL 对齐拍图三件套", "img": "example/pbr-direct/hud-dx12.png"}],
     },
     {
@@ -1440,7 +1440,7 @@ window.GLOSSARY = {
         { file: "renderer/src/scene.cpp", line: 7134, note: "irradAtlas：RGBA16F 探针辐照图集" },
         { file: "assets/env/", note: "6 张 .hdr 环境图（babylon/studio/wide_street…）" },
       ],
-      see: ["ibl", "tonemap", "pmrem", "bloom", "ssr", "screen-probe"],
+      see: ["hdri", "ibl", "tonemap", "pmrem", "bloom", "ssr", "screen-probe"],
       cases: [{"ver": "tool2-m0", "note": "KTX2 cube HDR 热更五闸", "img": "example/tool2-m0/ktx2-2d-dx12.png"}],
     },
     {
@@ -1489,7 +1489,7 @@ window.GLOSSARY = {
         { file: "renderer/src/scene.cpp", line: 764, note: "dumpEnvDebug（env/PMREM 调试转储）" },
         { file: ".workbuddy/memory/MEMORY.md", note: "mipmapLevels=5 l/4 实锤条" },
       ],
-      see: ["ibl", "charlie-sheen"],
+      see: ["hdri", "ibl", "charlie-sheen"],
       cases: [{"ver": "pbr-direct", "note": "PMREM + LUT 链", "img": "example/pbr-direct/hud-dx12.png"}],
     },
     {
@@ -1720,7 +1720,7 @@ window.GLOSSARY = {
         { file: "core/src/mesh_io.cpp", note: "材质结构装载（tinygltf → nl 材质）" },
         { file: "assets/thirdparty/gltf-sample-assets/", note: "官方样例资产目录" },
       ],
-      see: ["clearcoat", "sheen", "iridescence", "transmission-thinwall"],
+      see: ["anisotropy", "emissive", "clearcoat", "sheen", "iridescence", "transmission-thinwall"],
       cases: [{"ver": "pbr-direct", "note": "材质族基线", "img": "example/pbr-direct/hud-dx12.png"}],
     },
     {
@@ -1769,7 +1769,7 @@ window.GLOSSARY = {
         { file: "renderer/src/scene.cpp", line: 3042, note: "Scene::initVisbuf" },
         { file: "docs/s7/S7-PLAN.md", note: "S7 计划" },
       ],
-      see: ["material-resolve", "vertex-pulling"],
+      see: ["msaa", "material-resolve", "vertex-pulling"],
       ext: {
         carrot: "engine/engine/render/VisibilityBuffer.cpp",
         bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_resolve.wesl",
@@ -1998,7 +1998,7 @@ window.GLOSSARY = {
         { file: "renderer/src/renderer.cpp", line: 239, note: "kArtifacts 计数注释链：bloom→godrays→sky_bg" },
         { file: "docs/s16/S16-PLAN.md", note: "TSR 预研：post-chain 为超分共享前置" },
       ],
-      see: ["hdr", "tonemap", "aces", "bloom", "light-shaft", "ssr", "gtao", "tsr", "froxel"],
+      see: ["msaa", "hdr", "tonemap", "aces", "bloom", "light-shaft", "ssr", "gtao", "tsr", "froxel"],
       cases: [{"ver": "ng1", "note": "夜景全链实拍", "img": "example/ng1/ng1-city-VULKAN.png"}],
     },
     {
@@ -2015,7 +2015,7 @@ window.GLOSSARY = {
         { file: "renderer/src/scene.cpp", line: 4280, note: "hdrSceneColor_：bloom 消费的 HDR 源画布" },
         { file: "renderer/shaders/rt.slang", line: 188, note: "bloom 合成读：g_bloomTex（bloomA_ 半分辨率模糊 SRV）" },
       ],
-      see: ["post-chain", "hdr", "tonemap", "aces", "light-shaft", "sky-bg", "mip-chain"],
+      see: ["emissive", "post-chain", "hdr", "tonemap", "aces", "light-shaft", "sky-bg", "mip-chain"],
       cases: [{"ver": "nl0-bloom", "note": "泛光三入口", "img": "example/nl0-bloom/bloom-day-dx12.png"}, {"ver": "night-demo", "note": "夜景 demo", "img": "example/night-demo/nd-bloom-dx12.png"}],
     },
     {
@@ -2048,7 +2048,7 @@ window.GLOSSARY = {
         { file: "docs/s16/S16-PLAN.md", note: "TSR 预研与拆分计划" },
         { file: "docs/s5/UE-DIFFS.md", note: "D12 条" },
       ],
-      see: ["temporal-accum", "velocity-buffer"],
+      see: ["msaa", "temporal-accum", "velocity-buffer"],
       ext: { ue: "Runtime/Renderer/Private/PostProcess/TemporalSuperResolution.cpp" },
     },
 
@@ -3494,6 +3494,313 @@ window.GLOSSARY = {
         { file: "modules/nanite-tools/main.cpp", line: 1146, note: "lod 命令入口" },
       ],
       see: ["nmesh-format", "citygen"],
+    },
+    {
+      id: "fresnel",
+      term: "菲涅尔（Fresnel · 视角反射率）",
+      aliases: ["Fresnel", "菲涅尔", "菲涅尔反射", "F_Schlick", "Schlick 近似", "F90"],
+      category: "material",
+      brief: "反射率不是常数：正对表面只有 F0，越掠射越接近 1。Schlick 五次方近似是实时标准：金属 F0=baseColor、介质 F0≈0.04；直光用 V·H、IBL 用 N·V。",
+      plain: "玻璃正着看几乎透明，斜着看像镜子——这就是菲涅尔效应。公式只有一行：<code>F = F0 + (1−F0)(1−cosθ)⁵</code>。F0 是正对时的反射率（塑料 / 玻璃约 4%，金属就是它自己的颜色），θ 越接近 90° 反射越接近 1。渲染器在两处调它：直光高光（用半程向量夹角），环境反射（用视线与法线夹角，还要按粗糙度抬升 F0，否则环境反射会偏亮）。",
+      flow: [
+        { t: "求 F0", d: "介质 <code>F0=((n−1)/(n+1))²</code>（n=1.5 → 0.04）；金属 F0 直接取 baseColor（带色）。glTF 的 KHR_materials_specular / ior 会在这一步改 F0。" },
+        { t: "求夹角", d: "直光 BRDF 用半程向量：cosθ=V·H；环境反射（IBL）用视线与法线：cosθ=N·V。两者不能混用。" },
+        { t: "Schlick 曲线", d: "<code>F = F0 + (1−F0)·(1−cosθ)⁵</code>；<code>1−cosθ</code> 必须 clamp 到 0..1，否则浮点 dot>1 会算出 NaN（本项目 2026-11-28 实锤出黑条纹）。" },
+        { t: "叠加进 BRDF", d: "直光镜面项 = D·V·F；clearcoat 用自己的 F_Schlick(0.04,1,NdotV) 当权重；iridescence 是薄膜两界面各算一次。" },
+        { t: "IBL 特例", d: "环境反射不能只乘单次 Schlick：官方把 <code>FssEss+FmsEms</code> 整体当 mix 权重（Fdez-Aguera 多散射近似），并随 roughness 抬升 F0。" },
+      ],
+      img: [{ src: "../../example/ibl-done/toycar-gltf-dx12.png", note: "ToyCar 实拍：玻璃正对透明、掠射边缘变镜面；镀铬件靠菲涅尔+环境反射出高光。" }],
+      detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'>" +
+        "<rect x='0' y='0' width='300' height='240' fill='#f7f9fc'/>" +
+        "<line x1='30' y1='180' x2='280' y2='180' stroke='#8a96a8' stroke-width='2'/>" +
+        "<line x1='150' y1='180' x2='150' y2='96' stroke='#1b1f24' stroke-width='2'/>" +
+        "<polygon points='150,88 146,98 154,98' fill='#1b1f24'/>" +
+        "<text x='158' y='102' font-size='11' fill='#1b1f24'>N（法线）</text>" +
+        "<line x1='66' y1='104' x2='150' y2='180' stroke='#2f6fd0' stroke-width='2'/>" +
+        "<polygon points='150,180 143,176 147,170' fill='#2f6fd0'/>" +
+        "<text x='58' y='96' font-size='11' fill='#2f6fd0'>视线 V</text>" +
+        "<path d='M150,140 A40,40 0 0 0 122,122' fill='none' stroke='#c0392b' stroke-width='1.5'/>" +
+        "<text x='96' y='132' font-size='11' fill='#c0392b'>θ</text>" +
+        "<text x='30' y='36' font-size='12' fill='#1b1f24'>角度越大，反射越强</text>" +
+        "<text x='30' y='216' font-size='10.5' fill='#4a5b73'>正对（θ=0）：F≈F0；掠射（θ→90°）：F→1</text>" +
+        "<rect x='300' y='0' width='480' height='240' fill='#ffffff'/>" +
+        "<text x='300' y='26' font-size='12' fill='#1b1f24'>F = F0 + (1−F0)(1−cosθ)⁵</text>" +
+        "<line x1='360' y1='200' x2='740' y2='200' stroke='#8a96a8'/>" +
+        "<line x1='360' y1='200' x2='360' y2='56' stroke='#8a96a8'/>" +
+        "<text x='336' y='132' font-size='11' fill='#4a5b73' transform='rotate(-90 336 132)'>反射率 F</text>" +
+        "<text x='672' y='218' font-size='11' fill='#4a5b73'>cosθ（正对=1）</text>" +
+        "<polyline points='360,60 385,146 410,172 440,185 480,191 540,193 620,194 740,194' fill='none' stroke='#c0392b' stroke-width='2'/>" +
+        "<text x='470' y='181' font-size='10.5' fill='#c0392b'>F0≈0.04（玻璃 / 介质）</text>" +
+        "<text x='366' y='52' font-size='10.5' fill='#4a5b73'>掠射 → 1</text>" +
+        "</svg>" +
+        "<b>一、物理来源：反射率随角度变</b><br>界面两侧折射率不同，反射系数由 Fresnel 方程给出：正对（θ=0）最低 = F0，掠射（θ→90°）趋 1——所以玻璃正面透明、边缘像镜子，水面远处成银带。实时渲染不跑完整方程，用 Schlick 五次方近似：<code>F(θ)=F0+(1−F0)(1−cosθ)⁵</code>。介质 <code>F0=((n−1)/(n+1))²</code>（n=1.5 → 0.04），金属 <code>F0=baseColor</code>（铜偏红、铝偏白），F90 恒为 1。<br><br>" +
+        "<b>二、本项目四处消费</b><br>①直光 BRDF：<code>specular = D·V·F(V·H)</code>——金属 baseColor 作 F0、介质用 iorF0（<code>pbr_shade.slangh:568-573</code>）；②IBL：<code>iblGgxFresnel</code> 按官方 ibl.glsl 原式算 <code>FssEss+FmsEms</code>，kS 随 roughness 抬升（Fdez-Aguera 多散射近似，<code>:221-236</code>）；③clearcoat：<code>F_Schlick(0.04,1,NdotV)</code> 当层权重（<code>:561-563</code>）；④iridescence：薄膜第一 / 第二界面各一次 Schlick（<code>:324-375</code>）。<br><br>" +
+        "<b>三、三处对照</b><br>UE <code>BRDF.ush:403 F_Schlick</code>：<code>Fc=Pow5(1−VoH)</code>，并把 <code>saturate(50·F0.g)</code> 当前因子——F0 低于 2% 视为物理不可能、按 shadowing 处理；另有 <code>:429 F_Fresnel</code> 完整方程（离线 / 多界面用）。bevy <code>pbr_lighting.wesl:305/313 F_Schlick</code> 同式；<code>fresnel()</code> 把 f90 取 <code>saturate(dot(f0,16.5))</code> 当环境遮蔽近似。Carrot <code>includes/lighting.glsl:106 schlickFresnel(f0,lDotH)</code>，无 f90 参数。<br><br>" +
+        "<b>四、常见误区</b><br>①把 F0 当「高光强度」调——它是正对反射率，物理量；②直光里错用 NdotV 代 VdotH；③<code>1−VdotH</code> 不 clamp → 浮点 dot 略大于 1 时 pow(负,5)=NaN → 黑条纹（2026-11-28 实锤）；④IBL 直接用单次 Schlick 会暗——官方把 FssEss+FmsEms 整体当权重，只抄一半就丢多散射能量。",
+      refs: [
+        { file: "renderer/shaders/pbr_shade.slangh", line: 318, note: "schlickPow5（含 clamp，防 NaN）" },
+        { file: "renderer/shaders/pbr_shade.slangh", line: 221, note: "iblGgxFresnel（官方 ibl.glsl 原式）" },
+        { file: "renderer/shaders/pbr_shade.slangh", line: 568, note: "直光 F：金属 baseColor / 介质 iorF0" },
+        { file: "renderer/shaders/pbr_shade.slangh", line: 324, note: "iridescence 的两界面 Fresnel" },
+      ],
+      see: ["dielectric-f0", "brdf", "pbr-metal-rough", "ibl", "clearcoat", "iridescence", "khr-extensions"],
+      cases: [
+        { ver: "ibl-done", note: "ToyCar 玻璃 / 镀铬：菲涅尔边缘反射与 IBL 对齐卡", img: "example/ibl-done/toycar-gltf-dx12.png" },
+        { ver: "pbr-direct", note: "PBR 直光材质阶梯：镜面高光随视角的强度变化", img: "example/pbr-direct/pbr-dx12.png" },
+      ],
+      ext: { ueshader: "Private/BRDF.ush", bevy: "crates/bevy_pbr/src/render/pbr_lighting.wesl", carrot: "engine/resources/shaders/includes/lighting.glsl" },
+    },
+    {
+      id: "anisotropy",
+      term: "各向异性（Anisotropy · 拉丝高光）",
+      aliases: ["Anisotropy", "各向异性", "KHR_materials_anisotropy", "anisotropyStrength", "anisotropyRotation", "anisotropyTexture", "aniso"],
+      category: "material",
+      brief: "高光沿切向拉长而不是圆点（拉丝金属 / 缎面）。双轴 GGX：沿切线与副切线各一个粗糙度 αt / αb；glTF 用 KHR_materials_anisotropy 的 strength / rotation / texture 三参数。",
+      plain: "不锈钢锅底、拉丝面板的高光是一条长条，不是圆点——因为表面划痕有方向。做法：把「粗糙度」拆成两个，沿划痕方向（切线 T）一个、垂直方向（副切线 B）一个，GGX 公式在两个轴分别展宽。glTF 用 <code>anisotropyStrength</code>（轴比）、<code>anisotropyRotation</code>（方向）、<code>anisotropyTexture</code>（RG 方向 / B 强度）描述；环境反射还要把法线按方向弯一弯，否则反射仍是圆的。",
+      flow: [
+        { t: "读三参数", d: "strength 0..1、rotation 弧度、texture（RG=方向、B=strength 乘子）；无贴图用 dummy（1,0.5,1）→ 方向 (1,0)。" },
+        { t: "构造切向", d: "T 由屏幕导数派生（<code>T=(duv2.y·dp1−duv1.y·dp2)·sign(det)</code>，顶点布局禁动口径不读 TANGENT）；按 rotation 旋转；B=cross(几何法线,T) 再正交化。" },
+        { t: "双轴 α", d: "本工程按 KHR 口径：<code>ab=alphaR</code>、<code>at=lerp(ab,1,strength²)</code>——strength=0 时精确回单轴 GGX（逐字节保形）。" },
+        { t: "双轴 D/V", d: "D：<code>a2=at·ab，f=(ab·Tdoth, at·Bdoth, a2·Ndoth)</code>（a2 是双轴乘积，不是平方）；V 用双轴 Smith 的 length 形式。" },
+        { t: "IBL 弯折", d: "环境反射按 KHR 建议：<code>bent_normal=cross(cross(Ba,V),Ba)</code>，<code>bendFactor=1−aniso(1−roughness)</code> 四次方 mix 回 N，再算反射方向。" },
+        { t: "合成", d: "直光瓣与单轴分支同一入口，strength>0 才进各向异性分支；clearcoat / sheen 层不参与。" },
+      ],
+      img: [{ src: "../../example/ref-m0/anisotropybarnlamp-official.png", note: "AnisotropyBarnLamp（Khronos 官方基准）：灯罩金属拉丝的各向异性高光；本卡 qual 档定性对照。" }],
+      detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'>" +
+        "<rect x='0' y='0' width='340' height='250' fill='#f7f9fc'/>" +
+        "<text x='30' y='30' font-size='12' fill='#1b1f24'>同一块表面，粗糙度拆成两个轴</text>" +
+        "<rect x='30' y='50' width='280' height='140' rx='6' fill='#e6ebf2' stroke='#c3ccd8'/>" +
+        "<circle cx='110' cy='120' r='20' fill='#ffe9a8' stroke='#d9a400'/>" +
+        "<text x='110' y='124' text-anchor='middle' font-size='10' fill='#6b5a1e'>圆</text>" +
+        "<ellipse cx='240' cy='120' rx='46' ry='12' fill='#ffe9a8' stroke='#d9a400'/>" +
+        "<line x1='196' y1='70' x2='284' y2='70' stroke='#b7c2d0' stroke-width='1'/>" +
+        "<line x1='196' y1='82' x2='284' y2='82' stroke='#b7c2d0' stroke-width='1'/>" +
+        "<text x='110' y='216' text-anchor='middle' font-size='10.5' fill='#4a5b73'>各向同性：高光是圆点</text>" +
+        "<text x='240' y='236' text-anchor='middle' font-size='10.5' fill='#4a5b73'>各向异性：沿划痕方向拉长</text>" +
+        "<rect x='340' y='0' width='440' height='250' fill='#ffffff'/>" +
+        "<line x1='420' y1='180' x2='600' y2='180' stroke='#2f6fd0' stroke-width='2'/>" +
+        "<polygon points='600,180 590,175 590,185' fill='#2f6fd0'/>" +
+        "<text x='606' y='184' font-size='11' fill='#2f6fd0'>T（切线）</text>" +
+        "<line x1='420' y1='180' x2='470' y2='92' stroke='#2f9e6f' stroke-width='2'/>" +
+        "<polygon points='470,92 460,96 466,104' fill='#2f9e6f'/>" +
+        "<text x='474' y='88' font-size='11' fill='#2f9e6f'>B（副切线）</text>" +
+        "<line x1='420' y1='180' x2='420' y2='72' stroke='#1b1f24' stroke-width='2'/>" +
+        "<polygon points='420,72 415,82 425,82' fill='#1b1f24'/>" +
+        "<text x='428' y='76' font-size='11' fill='#1b1f24'>N</text>" +
+        "<path d='M500,180 A80,80 0 0 0 460,111' fill='none' stroke='#c0392b' stroke-width='1.5'/>" +
+        "<text x='492' y='116' font-size='10.5' fill='#c0392b'>rotation 绕 N 转 T</text>" +
+        "<text x='380' y='214' font-size='10.5' fill='#4a5b73'>αt = at（沿 T 的粗糙度）</text>" +
+        "<text x='380' y='234' font-size='10.5' fill='#4a5b73'>αb = ab（沿 B 的粗糙度）</text>" +
+        "</svg>" +
+        "<b>一、物理直觉</b><br>拉丝金属、缎面、毛发的高光是一条带子：微表面划痕让法线分布在一个方向上更平缓、另一个方向更陡。把单一粗糙度拆成两个轴——沿切线 αt、沿副切线 αb——GGX 的高光自然就朝一个方向展宽。各向同性（strength=0）时两轴相等，退化成普通 GGX。<br><br>" +
+        "<b>二、双轴公式</b><br>D 项：<code>a2=at·ab，f=(ab·TdotH, at·BdotH, a2·NdotH)，D=a2·(a2/|f|²)²/π</code>——注意 a2 是双轴乘积而不是某一边的平方；V 项用双轴 Smith：<code>GGXV=NdotL·|(at·TdotV, ab·BdotV, NdotV)|</code>，L 侧对称。两式与 bevy <code>pbr_lighting.wesl:169-207</code> 逐式同构（bevy 注明源自 KHR spec 的 Individual-lights 节）。<br><br>" +
+        "<b>三、三参数与切线构造</b><br>KHR_materials_anisotropy：<code>anisotropyStrength</code>（0..1 轴比）、<code>anisotropyRotation</code>（弧度）、<code>anisotropyTexture</code>（RG=方向、B=strength 乘子）。本工程 TBN 用屏幕导数派生 <code>T=(duv2.y·dp1−duv1.y·dp2)·sign(det)</code>（顶点布局禁动口径、2026-12-04 拍板，不读 TANGENT 属性），B=cross(几何法线,T) 再正交化（A9：用扰动前法线，曲面不偏）。轴比公式 <code>ab=alphaR、at=lerp(ab,1,strength²)</code>。<br><br>" +
+        "<b>四、IBL 也要改法线</b><br>只改直光 D/V 不够：环境反射按 KHR 建议把法线弯向切线平面——<code>bent_normal=normalize(cross(cross(Ba,V),Ba))</code>，<code>bendFactor=1−aniso(1−roughness)</code> 四次方 mix 回 N，再反射（bevy <code>pbr_functions.wesl:216-247 bend_normal_for_anisotropy</code>；本工程 <code>pbr_shade.slangh:829</code> 起同口径）。<br><br>" +
+        "<b>五、三处对照</b><br>UE <code>BRDF.ush:317 D_GGXaniso(ax,ay,NoH,XoH,YoH)</code>（同一数学的另一种写法），<code>:551 GetAnisotropicRoughness</code> 用 Kulla 2017：<code>ax=α(1+A)、ay=α(1−A)</code>（A∈−1..1），另有 <code>:531 ModifyGGXAnisotropicNormalRoughness</code> 按方向弯法线/改粗糙度——思路与 KHR 的 IBL 弯折同源，参数化不同（UE 用世界切向 + 有符号 A，KHR 用贴图方向 + strength）。bevy 完整对齐 KHR（三参数 + 弯折）。Carrot 无各向异性（shader 零命中）。<br><br>" +
+        "<b>六、误区</b><br>①只改 D 不改 V → 能量不守恒；②忘 IBL 弯折 → 环境反射仍是圆高光；③rotation 单位 / 旋转方向搞反；④strength=0 必须精确回单轴（本工程分支保证逐字节保形）。",
+      refs: [
+        { file: "renderer/shaders/pbr_shade.slangh", line: 50, note: "D_GGX_anisotropic（双轴 GGX）" },
+        { file: "renderer/shaders/pbr_shade.slangh", line: 61, note: "V_GGX_anisotropic（双轴 Smith）" },
+        { file: "renderer/shaders/pbr_shade.slangh", line: 583, note: "直射瓣构造：T/B/rotation/at/ab" },
+        { file: "renderer/shaders/pbr_shade.slangh", line: 829, note: "IBL 法线弯折（bend_normal_for_anisotropy 同口径）" },
+        { file: "renderer/shaders/model.slang", line: 114, note: "anisoP：x=strength / y=rotation / z=thickness / w=attenuationDistance" },
+        { file: "renderer/src/scene_material.cpp", line: 174, note: "anisotropyTexture 上传入口" },
+      ],
+      see: ["pbr-metal-rough", "ggx-ndf", "khr-extensions", "brdf", "clearcoat"],
+      cases: [
+        { ver: "ref-m0", note: "AnisotropyBarnLamp 官方基准（Khronos sample viewer；qual 档定性对照，不进字节 diff）", img: "example/ref-m0/anisotropybarnlamp-official.png" },
+        { ver: "pbr-direct", note: "PBR 直光材质阶梯：金属高光形状对照", img: "example/pbr-direct/pbr-dx12.png" },
+      ],
+      ext: { ueshader: "Private/BRDF.ush", bevy: "crates/bevy_pbr/src/render/pbr_lighting.wesl" },
+    },
+    {
+      id: "emissive",
+      term: "自发光（Emissive）",
+      aliases: ["emissive", "自发光", "emissiveFactor", "emissiveTexture", "emissive strength", "KHR_materials_emissive_strength"],
+      category: "material",
+      brief: "材质自己发的光，直接加到最终颜色、不参与光照；glTF = emissiveFactor × emissiveTexture，扩展 strength 可 >1 进 HDR（bloom）。",
+      plain: "霓虹灯、车灯、屏幕不是被照亮，是自己亮——所以关灯也看得见。渲染上就是最后加一项：<code>颜色 += 自发光</code>。它不乘光照、也不照亮别人（除非引擎专门把自发光拿去做全局光照）。glTF 用 emissiveFactor 和 emissiveTexture 描述，强度可以大于 1，超出的亮度交给 bloom 和 tonemap 处理。",
+      flow: [
+        { t: "读参数", d: "<code>emissiveFactor</code>（RGB）+ <code>emissiveTexture</code>；无贴图时只用 factor（glTF 允许）。扩展 <code>KHR_materials_emissive_strength</code> 再乘一个可 >1 的标量。" },
+        { t: "解码贴图", d: "官方 glTF 参数集：emissiveTexture 是 SRGB8_ALPHA8，硬件解码；.env 参数集 gammaSpace=false，线性直读。本工程按 <code>g_iblChainP.x</code> 分支，不能两路径混用。" },
+        { t: "合成位置", d: "层合成最后加、不乘光照；clearcoat 在上层，按 <code>1−ccFactor·ccFres</code> 压暗（官方 pbr.frag:706）。" },
+        { t: "进 HDR", d: "strength>1 把值抬到 >1（灯丝 / 霓虹），交给 bloom 与 tonemap；缺省 1 时 ×1 精确恒等（保形）。" },
+        { t: "不进 GI", d: "自发光只进最终着色，不照亮别人；Carrot 的路径追踪把 emissive 当初始 radiance（<code>beta *= albedo+emissive</code>）——那是另一种口径。" },
+      ],
+      img: [
+        { src: "../../example/night-demo/nd-dark-dx12.png", note: "同一场景、无灯无自发光：NightOrb/NightCar 全黑不可见。" },
+        { src: "../../example/night-demo/nd-night-dx12.png", note: "注入 emissiveFactor 后：物体自己亮起来（Q-NL4 口径，只进最终着色）。" },
+      ],
+      detail: "<svg viewBox='0 0 780 230' xmlns='http://www.w3.org/2000/svg'>" +
+        "<text x='16' y='30' font-size='12' fill='#1b1f24'>关灯也亮：自发光是「加」，不是「乘」</text>" +
+        "<rect x='16' y='54' width='130' height='58' rx='6' fill='#fff6d8' stroke='#d9a400'/>" +
+        "<text x='81' y='78' text-anchor='middle' font-size='10.5' fill='#1b1f24'>emissiveFactor</text>" +
+        "<text x='81' y='94' text-anchor='middle' font-size='9.5' fill='#6b7482'>颜色（可带色）</text>" +
+        "<rect x='166' y='54' width='150' height='58' rx='6' fill='#fff6d8' stroke='#d9a400'/>" +
+        "<text x='241' y='78' text-anchor='middle' font-size='10.5' fill='#1b1f24'>emissiveTexture</text>" +
+        "<text x='241' y='94' text-anchor='middle' font-size='9.5' fill='#6b7482'>SRGB 硬件解码 / .env 线性</text>" +
+        "<rect x='336' y='54' width='104' height='58' rx='6' fill='#fff6d8' stroke='#d9a400'/>" +
+        "<text x='388' y='78' text-anchor='middle' font-size='10.5' fill='#1b1f24'>× strength</text>" +
+        "<text x='388' y='94' text-anchor='middle' font-size='9.5' fill='#6b7482'>缺省 1，可 &gt;1</text>" +
+        "<rect x='460' y='54' width='140' height='58' rx='6' fill='#e8f0fb' stroke='#2f6fd0'/>" +
+        "<text x='530' y='78' text-anchor='middle' font-size='10.5' fill='#1b1f24'>color += 自发光</text>" +
+        "<text x='530' y='94' text-anchor='middle' font-size='9.5' fill='#6b7482'>层合成最后</text>" +
+        "<rect x='620' y='54' width='144' height='58' rx='6' fill='#eef7ee' stroke='#2f9e6f'/>" +
+        "<text x='692' y='78' text-anchor='middle' font-size='10.5' fill='#1b1f24'>&gt;1 → HDR</text>" +
+        "<text x='692' y='94' text-anchor='middle' font-size='9.5' fill='#6b7482'>bloom / tonemap</text>" +
+        "<line x1='146' y1='83' x2='160' y2='83' stroke='#4a5b73'/>" +
+        "<polygon points='160,83 152,79 152,87' fill='#4a5b73'/>" +
+        "<line x1='316' y1='83' x2='330' y2='83' stroke='#4a5b73'/>" +
+        "<polygon points='330,83 322,79 322,87' fill='#4a5b73'/>" +
+        "<line x1='440' y1='83' x2='454' y2='83' stroke='#4a5b73'/>" +
+        "<polygon points='454,83 446,79 446,87' fill='#4a5b73'/>" +
+        "<line x1='600' y1='83' x2='614' y2='83' stroke='#4a5b73'/>" +
+        "<polygon points='614,83 606,79 606,87' fill='#4a5b73'/>" +
+        "<text x='16' y='150' font-size='10.5' fill='#4a5b73'>自发光不参与 BRDF 光照、不会照亮别人；clearcoat 按 1−ccF 压暗（官方 pbr.frag:706）。</text>" +
+        "<text x='16' y='172' font-size='10.5' fill='#4a5b73'>strength&gt;1 的灯丝会进 HDR；8-bit 输出下小于 1/255 的差异看不见（量化假象）。</text>" +
+        "<text x='16' y='200' font-size='10.5' fill='#4a5b73'>glTF 允许只有 emissiveFactor、没有贴图（贴图缺省 = 1）。</text>" +
+        "</svg>" +
+        "<b>一、定义与公式</b><br>自发光 = 材质自己辐射的光，<code>emissive = emissiveFactor · emissiveTexture</code>。它不乘光照、不参与 BRDF，在层合成最后直接加到颜色上。扩展 <code>KHR_materials_emissive_strength</code> 提供可大于 1 的 strength：<code>color += factor · sRGB_to_Linear(texture) · strength</code>。<br><br>" +
+        "<b>二、编码口径（本项目实锤）</b><br>官方 glTF 参数集 emissiveTexture 是 SRGB8_ALPHA8，硬件解码（A15，material.js:622）；.env 参数集官方 gammaSpace=false → 线性直读。本工程按 <code>g_iblChainP.x</code> 分支处理（<code>pbr_shade.slangh:1122-1124</code>）；legacy 路径 <code>scene_shade.slangh:440-441</code> 无条件 sRGB 解码——两条路径不同，改一处不能想当然另一处。<br><br>" +
+        "<b>三、合成位置与 clearcoat</b><br>官方 pbr.frag 在层合成最后加，clearcoat 按 <code>1−ccFactor·ccFres</code> 压暗（A14，官方 pbr.frag:706；<code>pbr_shade.slangh:1131-1133</code>）。bevy 同口径：<code>emissive_light</code> 先乘 alpha、再被 clearcoat Fresnel 压暗、最后按 exposure mix（<code>pbr_functions.wesl:821-830</code>）。UE 在 BasePass 末端 <code>Color += Emissive</code>（<code>BasePassPixelShader.usf:1691</code>，<code>GetMaterialEmissive:1630</code>）。<br><br>" +
+        "<b>四、strength 与 bloom</b><br>strength 缺省 1（×1 精确恒等 → 老基线保形）；大于 1 把值抬进 HDR，泛光 pickup 阈值以上才有扩散。本工程存 <code>attenP.w</code>（<code>model.slang:117</code>），CPU 侧 <code>scene_material.cpp:230</code> 写入。注意 tonemap 之前不要 clamp，否则灯丝永远是平的。<br><br>" +
+        "<b>五、三处对照 / 误区</b><br>Carrot 把 emissive 当路径追踪的初始 radiance（<code>beta *= albedo+emissive</code>，<code>lighting.glsl:605</code>）——它的自发光会照亮别人；UE / bevy / 本工程都是「只进最终着色」不参与 GI。误区：①以为自发光能当灯照场景；②8-bit 下 strength 小于 1/255 看不出，误判「没生效」；③tonemap 前 clamp 掉 &gt;1；④两条编码路径混用（glTF 链该解、.env 链不该解）。",
+      refs: [
+        { file: "renderer/shaders/pbr_shade.slangh", line: 1114, note: "emissive 合成（官方 pbr.frag 口径）" },
+        { file: "renderer/shaders/pbr_shade.slangh", line: 1122, note: "A15：glTF 链 SRGB 解码 / .env 链线性直读" },
+        { file: "renderer/shaders/scene_shade.slangh", line: 432, note: "legacy 路径：factor × 贴图 sRGB→线性" },
+        { file: "renderer/shaders/model.slang", line: 109, note: "emissiveP（rgb factor / a occlusion strength）" },
+        { file: "renderer/shaders/model.slang", line: 117, note: "attenP.w = emissiveStrength" },
+        { file: "renderer/src/scene_material.cpp", line: 214, note: "CPU 侧 emissive factor / strength 写入" },
+      ],
+      see: ["pbr-metal-rough", "brdf", "bloom", "khr-extensions", "tonemap"],
+      cases: [
+        { ver: "night-demo", note: "同一场景两态：无灯无自发光全黑 vs NightOrb/NightCar 自发光可见（Q-NL4 口径）", img: "example/night-demo/nd-night-dx12.png" },
+        { ver: "night-demo", note: "bloom 吃 >1 亮部：灯珠自发光注入后泛光", img: "example/night-demo/nd-bloom-dx12.png" },
+      ],
+      ext: { ueshader: "Private/BasePassPixelShader.usf", bevy: "crates/bevy_pbr/src/render/pbr_functions.wesl", carrot: "engine/resources/shaders/forward-base.fragment.glsl" },
+    },
+    {
+      id: "hdri",
+      term: "HDRI（高动态范围环境图）",
+      aliases: ["HDRI", "高动态范围图像", "HDR 图像", "equirectangular", "equirect", "全景环境图", "env panorama"],
+      category: "material",
+      brief: "能存真实亮度范围的全景图（.hdr RGBE / .exr），常为 2:1 equirect；既是背景又是光源（IBL）。本工程：assets/env/*.hdr → RGBA16F equirect → cube atlas → GGX PMREM。",
+      plain: "普通照片每个像素最大只到 1（白），存不下太阳的亮度；HDRI 每个像素存真实亮度（太阳可以上万、阴影 0.01），所以能拿它当灯：既照亮场景，又当背景。文件常见 .hdr（RGBE）或 .exr，布局常见 2:1 的经纬全景（equirect）。我们把它解码成浮点、转成立方体、再按粗糙度预模糊成 mip 链，运行时采样。",
+      flow: [
+        { t: "解码 .hdr", d: "Radiance RGBE：每通道 8bit 尾数 + 8bit 共享指数，<code>e==0 → m/256</code>，否则 <code>m·2^(e−136)</code>；扫描线有新旧两种格式（新=四平面 RLE，旧=4 字节平铺）。" },
+        { t: "解析自描述头", d: "本项目 HDR 头里的 <code>#?NL-IBL</code> 行携带 IBL 链参数（家族 / lodGenScale / mips）——参数跟资产走，不写死。" },
+        { t: "上传 equirect", d: "解码结果写 <code>envEquirect_</code>（RGBA16F 2048×1024，<code>scene.cpp:47</code>），供背景直采与 panorama 源使用。" },
+        { t: "转 cube + PMREM", d: "panorama→cube atlas，再按 GGX 预滤波出 mip0..5（<code>scene.cpp:700-720</code>）；同名 .env 存在时走 native 预过滤直传。" },
+        { t: "运行时采样", d: "背景 t0 采 equirect；漫反射用 irradiance、镜面用 PMREM 按 NdotV·roughness 选 mip；env 旋转 / 曝光按对齐口径锁死。" },
+      ],
+      img: [
+        { src: "../../example/ft-m2/ibl-base-dx12.png", note: "环境图作唯一光源（IBL 开）：同一物体被 HDRI 照亮。" },
+        { src: "../../example/ft-m2/ibl-off-dx12.png", note: "关掉 IBL 后只剩直光：高光和间接光消失，用来验证 HDRI 链路在环。" },
+      ],
+      detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'>" +
+        "<text x='20' y='30' font-size='12' fill='#1b1f24'>一张 HDR 全景 → 背景 + 光源（IBL）</text>" +
+        "<rect x='20' y='60' width='190' height='95' fill='#dfe9f5' stroke='#8fa6c2'/>" +
+        "<line x1='67' y1='60' x2='67' y2='155' stroke='#b9c8db'/>" +
+        "<line x1='115' y1='60' x2='115' y2='155' stroke='#b9c8db'/>" +
+        "<line x1='163' y1='60' x2='163' y2='155' stroke='#b9c8db'/>" +
+        "<line x1='20' y1='92' x2='210' y2='92' stroke='#b9c8db'/>" +
+        "<line x1='20' y1='124' x2='210' y2='124' stroke='#b9c8db'/>" +
+        "<circle cx='70' cy='78' r='7' fill='#ffd75e' stroke='#d9a400'/>" +
+        "<text x='115' y='180' text-anchor='middle' font-size='10.5' fill='#4a5b73'>equirect 全景 2:1（.hdr RGBE）</text>" +
+        "<line x1='210' y1='108' x2='244' y2='108' stroke='#4a5b73'/>" +
+        "<polygon points='244,108 236,104 236,112' fill='#4a5b73'/>" +
+        "<rect x='250' y='70' width='130' height='75' rx='6' fill='#eef2f8' stroke='#8fa6c2'/>" +
+        "<text x='315' y='100' text-anchor='middle' font-size='10.5' fill='#1b1f24'>RGBA16F</text>" +
+        "<text x='315' y='118' text-anchor='middle' font-size='9.5' fill='#6b7482'>2048×1024 equirect</text>" +
+        "<line x1='380' y1='108' x2='414' y2='108' stroke='#4a5b73'/>" +
+        "<polygon points='414,108 406,104 406,112' fill='#4a5b73'/>" +
+        "<rect x='420' y='70' width='130' height='75' rx='6' fill='#eef2f8' stroke='#8fa6c2'/>" +
+        "<text x='485' y='100' text-anchor='middle' font-size='10.5' fill='#1b1f24'>cube atlas</text>" +
+        "<text x='485' y='118' text-anchor='middle' font-size='9.5' fill='#6b7482'>6 面</text>" +
+        "<line x1='550' y1='108' x2='584' y2='108' stroke='#4a5b73'/>" +
+        "<polygon points='584,108 576,104 576,112' fill='#4a5b73'/>" +
+        "<rect x='590' y='62' width='96' height='7' fill='#cfe0f2' stroke='#8fa6c2'/>" +
+        "<rect x='590' y='76' width='86' height='7' fill='#cfe0f2' stroke='#8fa6c2'/>" +
+        "<rect x='590' y='90' width='76' height='7' fill='#cfe0f2' stroke='#8fa6c2'/>" +
+        "<rect x='590' y='104' width='66' height='7' fill='#cfe0f2' stroke='#8fa6c2'/>" +
+        "<rect x='590' y='118' width='56' height='7' fill='#cfe0f2' stroke='#8fa6c2'/>" +
+        "<rect x='590' y='132' width='46' height='7' fill='#cfe0f2' stroke='#8fa6c2'/>" +
+        "<text x='652' y='160' font-size='10.5' fill='#4a5b73'>GGX PMREM mip0..5</text>" +
+        "<text x='20' y='214' font-size='10.5' fill='#4a5b73'>#?NL-IBL 头行：家族 / lodGenScale / mips 随资产走（无该行 = glTF 官方链保形）。</text>" +
+        "<text x='20' y='234' font-size='10.5' fill='#4a5b73'>同名 .env 与 .hdr 成对时，.env 走 native 预过滤直传（资产自带 mip 链）。</text>" +
+        "</svg>" +
+        "<b>一、格式：每像素存真实亮度</b><br>HDRI = High Dynamic Range Image。Radiance <code>.hdr</code> 用 RGBE 编码：每通道 8bit 尾数 + 8bit 共享指数（<code>e==0 → m/256</code>，否则 <code>m·2^(e−136)</code>），动态范围远超 8bit；<code>.exr</code> 用半浮点/浮点。全景布局两种：equirect（2:1 经纬图，一张图存全方向）与 cubemap（6 面）。本项目内部统一先解成 equirect。<br><br>" +
+        "<b>二、为什么必须 HDR</b><br>太阳与阴影亮度跨约 1:1e5。8bit 图白点封顶 1，IBL 的太阳/灯管高光会直接被截平，泛光和镜面反射全死白；只有 HDR 能同时保住高光与暗部，让 tonemap 有东西可压。<br><br>" +
+        "<b>三、本项目链路</b><br><code>assets/env/*.hdr</code>（来源 / 许可见 <code>assets/env/VENDOR.md</code>，逐文件登记）→ <code>core/src/env_hdr.cpp</code> 解码（<code>#?RADIANCE</code> 魔数、扫描线新格式四平面 RLE / 旧格式平铺、<code>-Y H +X W</code> 方向行）并解析 <code>#?NL-IBL babylon lodGenScale=… mips=…</code> 自描述行 → <code>envEquirect_</code>（RGBA16F 2048×1024，<code>renderer/src/scene.cpp:47</code>）→ panorama→cube atlas → GGX PMREM mip0..5（<code>scene.cpp:700-720</code>）→ 运行时背景 t0 / 漫反射 irradiance / 镜面 PMREM。同名 <code>.env</code> 存在时走 native 预过滤直传（<code>initEnvironment</code>，资产自带 mip 链的 IBL 参数集）。<br><br>" +
+        "<b>四、三处对照</b><br>UE：<code>HdrImageWrapper.cpp</code> 校验 <code>#?RADIANCE</code> / <code>#?RGBE</code> 头 + 扫描线解码，导入后由 SkyLight（指定 cubemap / 场景捕获）消费。bevy：<code>bevy_image/src/hdr_texture_loader.rs</code> 用 <code>image</code> crate 的 <code>HdrDecoder</code>、扩展名 <code>hdr</code>，结果作 <code>EnvironmentMapLight</code> 的 cubemap。Carrot：<code>Engine.cpp:1650 assetServer.blockingLoadTexture(\".../meadow_4k.hdr\")</code> 直接当 skybox。<br><br>" +
+        "<b>五、误区</b><br>①把 HDR 当 sRGB 8bit 贴图做滤波 / mip → 高光丢失、泛光死白；②equirect 行序 / 上下翻转搞反（Poly Haven 4k 实锤过方向问题，绿侧板丢失）；③env 不逐字节同源、旋转 / 曝光不按官方活状态 → 一切效果对比都不成立（对齐铁律：env + 镜头先于效果）；④mip 数与 lodGenScale 乱配 → 粗糙面高光错档。",
+      refs: [
+        { file: "core/src/env_hdr.cpp", line: 89, note: "#?NL-IBL 自描述头行解析" },
+        { file: "renderer/src/scene.cpp", line: 47, note: "kEnvEqW/H：equirect 内部分辨率 2048×1024" },
+        { file: "renderer/src/scene.cpp", line: 700, note: "equirect 上传 → cube atlas → GGX 6 级" },
+        { file: "renderer/src/scene.hpp", line: 1366, note: "IBL 链参数化（env 头驱动）" },
+        { file: "assets/env/VENDOR.md", note: "环境贴图来源 / 许可 / 入库边界" },
+      ],
+      see: ["hdr", "ibl", "pmrem", "env-rotation", "tonemap"],
+      cases: [
+        { ver: "ft-m2", note: "IBL 开 / 关对照：同一场景，环境图是唯一光源", img: "example/ft-m2/ibl-base-dx12.png" },
+        { ver: "ibl-done", note: "Khronos 官方 env（neutral_lowres.hdr 逐字节同源）ToyCar 对齐", img: "example/ibl-done/toycar-align-dx12.png" },
+      ],
+      ext: { ue: "Runtime/ImageWrapper/Private/Formats/HdrImageWrapper.cpp", bevy: "crates/bevy_image/src/hdr_texture_loader.rs", carrot: "engine/engine/Engine.cpp" },
+    },
+    {
+      id: "msaa",
+      term: "MSAA（多重采样抗锯齿）",
+      aliases: ["MSAA", "多重采样抗锯齿", "multisample anti-aliasing", "multisampling", "多重采样", "4x MSAA", "8x MSAA"],
+      category: "vis",
+      brief: "几何边缘每个像素取 N 个子样本、着色一次后 resolve 平均；4x/8x 平滑几何锯齿，显存 / 带宽 ×N。本项目未启用（全库 sampleCount=1），抗锯齿路线是 TSR（S16 计划内）。",
+      plain: "锯齿是三角形边缘「一个像素要么全在、要么全不在」造成的台阶。MSAA 把每个像素切成 4/8 个子采样点，边缘覆盖几个点就按比例混合，台阶变成斜坡。它只修几何边缘——材质高频、镜面闪烁要靠时间性 AA（TAA/TSR）。代价是显存和带宽成倍，所以延迟 / 可见性缓冲管线很少开；本项目就走 TSR 路线。",
+      flow: [
+        { t: "多覆盖光栅化", d: "三角形按 N 个子样本位置判定覆盖，写 sample mask；一个像素可能同时含「三角形内 2 个、外 2 个」。" },
+        { t: "深度 / 模板逐样本", d: "深度、模板按样本存（深度可 resolve 成单样本供后处理）；透明 / alpha test 走 alpha-to-coverage。" },
+        { t: "着色", d: "常规 MSAA 每像素只着色一次（样本共享着色结果）；per-sample shading 才逐样本跑，贵得多。" },
+        { t: "resolve", d: "N 个样本按覆盖 / 颜色平均成单样本纹理；resolve 必须在后处理之前，后续链只认单样本。" },
+        { t: "与时间性 AA 的关系", d: "MSAA 管几何边缘、TAA / TSR 管着色走样与镜面闪烁；两者叠加要避免重复平滑，现代管线通常二选一。" },
+      ],
+      detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'>" +
+        "<rect x='0' y='0' width='340' height='240' fill='#f7f9fc'/>" +
+        "<text x='30' y='30' font-size='12' fill='#1b1f24'>一个像素被 4 个子样本切开</text>" +
+        "<rect x='30' y='55' width='160' height='150' fill='#eef2f8' stroke='#8fa6c2'/>" +
+        "<polygon points='30,55 30,205 190,205' fill='#dfe9f5'/>" +
+        "<line x1='30' y1='55' x2='190' y2='205' stroke='#2f6fd0' stroke-width='2'/>" +
+        "<circle cx='70' cy='95' r='5' fill='#ffffff' stroke='#2f6fd0' stroke-width='1.5'/>" +
+        "<circle cx='150' cy='95' r='5' fill='#ffffff' stroke='#2f6fd0' stroke-width='1.5'/>" +
+        "<circle cx='70' cy='165' r='5' fill='#d9a400' stroke='#8a6d00' stroke-width='1.5'/>" +
+        "<circle cx='150' cy='165' r='5' fill='#d9a400' stroke='#8a6d00' stroke-width='1.5'/>" +
+        "<text x='110' y='225' text-anchor='middle' font-size='10.5' fill='#4a5b73'>示例：4 个样本 2 个命中 → 50% A + 50% B</text>" +
+        "<rect x='340' y='0' width='440' height='240' fill='#ffffff'/>" +
+        "<text x='370' y='30' font-size='12' fill='#1b1f24'>它修什么、不修什么、代价</text>" +
+        "<circle cx='378' cy='76' r='4' fill='#2f9e6f'/>" +
+        "<text x='392' y='80' font-size='10.5' fill='#4a5b73'>修：几何边缘的台阶（三角形轮廓）</text>" +
+        "<circle cx='378' cy='108' r='4' fill='#c0392b'/>" +
+        "<text x='392' y='112' font-size='10.5' fill='#4a5b73'>不修：材质高频 / 镜面闪烁（要靠 TAA / TSR）</text>" +
+        "<circle cx='378' cy='140' r='4' fill='#d9a400'/>" +
+        "<text x='392' y='144' font-size='10.5' fill='#4a5b73'>代价：显存 ×N、带宽 ×N，G-buffer / vis buffer 每样本存不下</text>" +
+        "<circle cx='378' cy='172' r='4' fill='#8fa6c2'/>" +
+        "<text x='392' y='176' font-size='10.5' fill='#4a5b73'>本项目：全库 msaa 命中 0，sampleCount 恒 1（未启用）</text>" +
+        "<circle cx='378' cy='204' r='4' fill='#2f6fd0'/>" +
+        "<text x='392' y='208' font-size='10.5' fill='#4a5b73'>AA 路线：TSR（S16 计划内：jitter / velocity / history）</text>" +
+        "</svg>" +
+        "<b>一、原理：覆盖率采样</b><br>光栅化时，三角形对每个像素的覆盖不是二值：边缘像素里一部分面积在三角形内。MSAA 在像素内取 N 个子样本位置，判定每个样本是否被覆盖，最后按覆盖比例把三角形颜色与背景混合——台阶变成斜坡。样本数量决定抗锯齿质量的上限（4x 只有 4 级覆盖率）。它解决的是<b>几何边缘</b>的走样，不解决材质高频（纹理 minification）与镜面高光闪烁，后者要靠时间性 AA。<br><br>" +
+        "<b>二、MSAA / SSAA / 时间性 AA</b><br>SSAA 把整帧按更高分辨率渲染再缩回（每像素 N² 次着色，最贵最通用）；MSAA 只对几何覆盖多采样、着色仍每像素一次（显存 ×N、着色不 ×N）；TAA / TSR 不增加样本，用每帧亚像素 jitter + 运动矢量 + 历史累积，把多帧信息合成——它连着色走样一起修，但会引入拖影 / 闪烁，需要 velocity、history 拒绝等一整套设施。<br><br>" +
+        "<b>三、为什么现代管线少用</b><br>延迟渲染 / 可见性缓冲要在 G-buffer 或 vis buffer 里为每个样本存材质与深度，显存和带宽 ×N；UE 的 <code>RendererSettings.h</code> 与 <code>SceneUtils.h</code> 原文注明 MSAA「Only supported with forward shading」，<code>r.MSAACount</code> 的 0/1 档直接标注「MSAA disabled (Temporal AA enabled)」；部分路径（如光追调试）要求 MSAA 关（<code>RayTracingDebug.cpp:1939</code>「Disable MSAA or set r.MSAACount=1」）。<br><br>" +
+        "<b>四、本项目现状（如实）</b><br>全库 <code>msaa</code> 大小写不敏感命中 <b>0</b>；所有 RT / PSO 的 <code>sampleCount</code> 恒为 1（<code>scene_meshlet.cpp:2051</code> 的 <code>hdrInfo</code> 不设样本数、<code>scene.cpp:1014</code> / <code>scene_probe.cpp:1092</code> 显式写 1），viewer 无 <code>--msaa</code> 旗标。抗锯齿路线是 <b>TSR</b>（<code>docs/s16/S16-PLAN.md</code>：jitter 序列 + 双帧矩阵 + velocity + history，计划内 M16.0~M16.4）；未落地前不靠 MSAA 兜底。<br><br>" +
+        "<b>五、三处对照</b><br>UE：<code>r.MSAACount</code> 默认 4（2/4/8 档），但仅前向渲染启用，桌面默认走 Temporal AA / TSR（<code>SceneTextures.cpp:55-63</code>、<code>RendererSettings.h:869</code>）。bevy：<code>Msaa</code> 组件枚举 <code>Off=1 / Sample2 / Sample4（默认）/ Sample8</code>（<code>bevy_render/src/view/mod.rs:256</code>），并带 <code>msaa_writeback</code> 处理多采样后处理链。Carrot：管线 <code>rasterizationSamples = e1</code>（<code>render/resources/Pipeline.cpp:241</code>）、<code>Image.cpp:37 samples=e1</code>——未启用 MSAA。<br><br>" +
+        "<b>六、误区</b><br>①以为开了 MSAA 就没有锯齿——镜面高光 / 材质高频仍会闪；②透明物体不适用普通 MSAA（需 alpha-to-coverage 或单独处理）；③resolve 放在后处理之后 → 后续链看到多采样纹理，无效或报错；④4x MSAA 只给 4 级覆盖率，低对比边缘仍可能看到台阶；⑤把 MSAA 与「超采样 / 分辨率缩放」混为一谈——后者是 SSAA / 动态分辨率，不是多重采样。",
+      refs: [
+        { file: "docs/s16/S16-PLAN.md", note: "抗锯齿路线：TSR（jitter / 双帧矩阵 / velocity / history，计划内）" },
+        { file: "renderer/src/scene_meshlet.cpp", line: 2051, note: "hdrInfo 不设 sampleCount（=1）：管线无 MSAA" },
+        { file: "renderer/src/scene.cpp", line: 1014, note: "显式 sampleCount = 1（staging 例）" },
+        { file: "renderer/src/scene_probe.cpp", line: 1092, note: "显式 sampleCount = 1（探针 staging）" },
+      ],
+      see: ["tsr", "temporal-accum", "post-chain", "visibility-buffer", "hdr"],
+      ext: { ue: "Runtime/Renderer/Private/SceneTextures.cpp", bevy: "crates/bevy_render/src/view/mod.rs", carrot: "engine/engine/render/resources/Pipeline.cpp" },
     },
   ],
 };
