@@ -107,8 +107,9 @@ def main():
     zy = 108 + 26 + CELL_H + 46
     d.text((30, zy - 26),
            f"灯泡放大对切（同框 {BULB_BOX[0]},{BULB_BOX[1]}–{BULB_BOX[2]},{BULB_BOX[3]}，左侧官方 / 右侧我方 DX12）"
-           "：官方通透见灯丝，我方偏乳白 —— 透射缓冲里存的是已过 ACES 的背景，玻璃再映射一次 = 双重 tonemap",
-           font=f14, fill=AMBER)
+           "：M-TM1 后透射源 = 1024² RGBA8 + 4× MSAA resolve + box mip，M-TM0 已把 tonemap 归位；"
+           "对切看灯丝连续性而不是亮度差",
+           font=f14, fill=GREEN)
     zoom = 3
     zx = 30
     for label, path in (("官方", off), ("我方 DX12", dx12)):

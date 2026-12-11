@@ -494,7 +494,8 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
         !loadCs("env.csiblpreggx", csPf_) || !loadCs("env.csibllambert", csLam_) ||
         !loadCs("env.csiblbrdflut", csLut_) ||
         !loadCs("env.csiblprefiltercharlie", csCharlie_) ||
-        !loadCs("env.csiblcharlielut", csCharlieLut_)) {
+        !loadCs("env.csiblcharlielut", csCharlieLut_) ||
+        !loadCs("env.cstxmip", csTxMip_)) {   // M-TM1：透射 resolve box mip
         outError = std::string("env: failed to load compute shaders from ") +
                    nl::core::paths::shaderDir();
         return false;
@@ -697,10 +698,88 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
         if (!pipelineEnvBg_) { outError = "createGraphicsPipeline failed for env bg"; return false; }
     }
 
+    // ---- M-TM1：透射 MSAA pass 基建（尺寸无关，一次建）----
+    // csTxMip：t0 源 mip SRV + u0 目标 mip UAV + b0 volatile CB（g_txMipRect），
+    // 与各 compute 入口同构的 t0/u0/b0 组合（规避 u1 descriptor table 错位坑）。
+    if (!txMipPSO_) {
+        {
+            nvrhi::BindingLayoutDesc ld;
+            ld.setVisibility(nvrhi::ShaderType::All)
+              .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+              .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
+              .addItem(nvrhi::BindingLayoutItem::ConstantBuffer(0));
+            txMipLayout_ = device->createBindingLayout(ld);
+            if (!txMipLayout_) { outError = "createBindingLayout failed for tx mip"; return false; }
+            nvrhi::ComputePipelineDesc pd;
+            pd.setComputeShader(csTxMip_).addBindingLayout(txMipLayout_);
+            txMipPSO_ = device->createComputePipeline(pd);
+            if (!txMipPSO_) { outError = "createComputePipeline failed for tx mip"; return false; }
+            // 矩形参数只与 mip 级有关，与帧无关 → 10 份静态 CB 初始化写一次即可。
+            // 早先用 1 份 volatile CB 每帧写 10 次：DX12 过，Vulkan 的 NVRHI 版本环
+            // 按 (每帧写次数 × 在飞帧数) 计，maxVersions=16 直接 validation 报错。
+            for (std::uint32_t i = 0; i < 10; ++i) {
+                nvrhi::BufferDesc bd;
+                bd.byteSize = 16;
+                bd.isConstantBuffer = true;
+                bd.initialState = nvrhi::ResourceStates::ConstantBuffer;
+                bd.keepInitialState = true;   // 静态 CB 只写一次；缺此项 DX12 validation 报未知状态
+                bd.debugName = "TxMipCB" + std::to_string(i + 1);
+                txMipCB_[i] = device->createBuffer(bd);
+                if (!txMipCB_[i]) { outError = "createBuffer failed for tx mip CB"; return false; }
+            }
+        }
+        // MSAA 目标 FramebufferInfo：RGBA8_UNORM + D32，sampleCount=4（纯格式
+        // 构造，不依赖真实纹理——照 hdrInfo 先例）。背景 PSO 用 vsEnvBg_/psEnvBg_
+        // （同 shader，输出线性色；官方 TRANSMISSION_PASS 1 口径）。
+        nvrhi::FramebufferInfo txInfo;
+        txInfo.addColorFormat(nvrhi::Format::RGBA8_UNORM);
+        txInfo.setDepthFormat(nvrhi::Format::D32);
+        txInfo.setSampleCount(4);
+        {
+            nvrhi::GraphicsPipelineDesc gd;
+            gd.setPrimType(nvrhi::PrimitiveType::TriangleList)
+              .setVertexShader(vsEnvBg_)
+              .setFragmentShader(psEnvBg_)
+              .addBindingLayout(envBgLayout_);
+            gd.renderState.rasterState
+                .setFrontCounterClockwise(true)
+                .setFillMode(nvrhi::RasterFillMode::Solid)
+                .setCullMode(nvrhi::RasterCullMode::None);
+            gd.renderState.depthStencilState.disableDepthTest().disableDepthWrite();
+            txBgPipeline_ = device->createGraphicsPipeline(gd, txInfo);
+            if (!txBgPipeline_) { outError = "createGraphicsPipeline failed for tx bg"; return false; }
+        }
+        // model 进 MSAA：复用 model 链 vs_/ps_ 与绑定布局，仅换 framebuffer 格式/
+        // 采样数，建 cull back / cull none 两套（doubleSided 批走 none）。
+        for (int i = 0; i < 2; ++i) {
+            nvrhi::GraphicsPipelineDesc desc;
+            desc.setPrimType(nvrhi::PrimitiveType::TriangleList)
+                .setInputLayout(inputLayout_)
+                .setVertexShader(vs_)
+                .setFragmentShader(ps_)
+                .addBindingLayout(bindingLayout_)
+                .addBindingLayout(modelBindlessLayout_);
+            desc.renderState.rasterState
+                .setFrontCounterClockwise(true)
+                .setFillMode(nvrhi::RasterFillMode::Solid)
+                .setCullMode(i == 0 ? nvrhi::RasterCullMode::Back : nvrhi::RasterCullMode::None);
+            desc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
+            auto pso = device->createGraphicsPipeline(desc, txInfo);
+            if (!pso) { outError = "createGraphicsPipeline failed for tx model"; return false; }
+            (i == 0 ? txPipeline_ : txPipelineNone_) = pso;
+        }
+    }
+
     // ---- 4. 一次性灌内容：equirect 上传 → panorama→atlas → box 链 → GGX 6 级
     //          → Lambertian → LUT（官方 ibl_sampler.filterAll 编排同序）----
     nvrhi::CommandListHandle cmd = device->createCommandList();
     cmd->open();
+    // M-TM1：透射 mip 矩形参数一次性灌入 10 份静态 CB（尺寸 1024 固定，不随视口变）。
+    for (std::uint32_t l = 1; l <= 10; ++l) {
+        const float rect[4] = {float(1024u >> (l - 1)), float(1024u >> (l - 1)),
+                               float(1024u >> l), float(1024u >> l)};
+        cmd->writeBuffer(txMipCB_[l - 1], rect, sizeof(rect));
+    }
     // equirect 直写（initModel 贴图上传同款免跟踪；初态 SRV）。
     cmd->writeTexture(envEquirect_, 0, 0, px.data(),
                       static_cast<size_t>(kEnvEqW) * 8u);
@@ -1458,16 +1537,22 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         hdrSceneColor_ = device->createTexture(d);
         if (!hdrSceneColor_) { outError = "createTexture failed for hdrSceneColor"; return false; }
     }
-    // REF-T10：透射背景副本（同格式同尺寸单 mip；copyTexture 从 hdrSceneColor_
-    // 拷不透明场景色，透射 prim 采样它得到 see-through）。与 waterBg_ 同款
-    // 「SceneWithoutTransmission」思路；仅 --model 带 transmission 材质时才填。
+    // M-TM1（官方结构，替代 REF-T10 的全分辨率 copy）：透射采样源固定 1024²
+    // RGBA8_UNORM + 11 级 mip（1024→1）。它既是 MSAA resolve 的 dest（mip0），
+    // 又是透射 shader 经 t10 采样的源；lod 公式从 GetDimensions 推导，换 1024²
+    // 后自动正确。RGBA8 天然把线性写值钳到 [0,1]（官方语义，删临时 min）。
+    constexpr std::uint32_t kTxSize = 1024;
+    constexpr std::uint32_t kTxMips = 11;   // log2(1024)+1
     {
         nvrhi::TextureDesc d;
-        d.width = w; d.height = h;
-        d.format = nvrhi::Format::RGBA32_FLOAT;
-        d.isUAV = true;   // copyTexture 目标需要 CopyDest 能力，isUAV 保险
+        d.width = kTxSize; d.height = kTxSize;
+        d.format = nvrhi::Format::RGBA8_UNORM;
+        d.setMipLevels(kTxMips);
+        d.isRenderTarget = true;   // resolve dest
+        d.isUAV = true;            // csTxMip 逐级写 mip1..m10
         d.initialState = nvrhi::ResourceStates::ShaderResource;
         d.keepInitialState = true;
+        d.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 1.f));
         d.debugName = "TransmissionBg";
         transmissionBg_ = device->createTexture(d);
         if (!transmissionBg_) { outError = "createTexture failed for transmissionBg"; return false; }
@@ -1475,6 +1560,44 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         //（init/setEnvFile 期 transmissionBg_ 尚 null，只能先绑 dummy）。
         // resize 整组重建时同样走到这里，句柄自动更新。
         rebuildModelBindingSets(device);
+    }
+    // M-TM1：MSAA 透射 pass 目标（1024² RGBA8_UNORM 4× + D32 4×）。第一趟后
+    // 按官方 renderer.js:1127-1198 重画「环境 + opaque + BLEND」，resolve 到
+    // transmissionBg_ mip0。尺寸固定 1024²，与视口无关（只在首次建一次）。
+    {
+        nvrhi::TextureDesc d;
+        d.width = kTxSize; d.height = kTxSize;
+        d.format = nvrhi::Format::RGBA8_UNORM;
+        d.dimension = nvrhi::TextureDimension::Texture2DMS;  // sampleCount>1 必须 MS 维度
+        d.setSampleCount(4);
+        d.isRenderTarget = true;
+        d.initialState = nvrhi::ResourceStates::RenderTarget;  // 跟踪起点（见下 keep）
+        d.keepInitialState = true;
+        d.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        d.debugName = "TransmissionMsaaColor";
+        transmissionMsaa_ = device->createTexture(d);
+        if (!transmissionMsaa_) { outError = "createTexture failed for transmissionMsaa"; return false; }
+    }
+    {
+        nvrhi::TextureDesc d;
+        d.width = kTxSize; d.height = kTxSize;
+        d.format = nvrhi::Format::D32;
+        d.dimension = nvrhi::TextureDimension::Texture2DMS;
+        d.setSampleCount(4);
+        d.isRenderTarget = true;
+        d.initialState = nvrhi::ResourceStates::DepthWrite;  // 深度链同 t0Depth_ 口径
+        d.keepInitialState = true;
+        d.setClearValue(nvrhi::Color(1.f, 0.f, 0.f, 0.f));
+        d.debugName = "TransmissionMsaaDepth";
+        transmissionMsaaDepth_ = device->createTexture(d);
+        if (!transmissionMsaaDepth_) { outError = "createTexture failed for transmissionMsaaDepth"; return false; }
+    }
+    if (!transmissionMsaaFb_) {
+        nvrhi::FramebufferDesc fb;
+        fb.addColorAttachment(transmissionMsaa_)
+          .setDepthAttachment(transmissionMsaaDepth_);
+        transmissionMsaaFb_ = device->createFramebuffer(fb);
+        if (!transmissionMsaaFb_) { outError = "createFramebuffer failed for transmissionMsaa"; return false; }
     }
     {
         nvrhi::FramebufferDesc fb;
@@ -3318,6 +3441,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         }
         eb[27] = 0.0f;
         cmd->writeBuffer(envBgCb_, eb, sizeof(eb));
+        std::memcpy(envBgCbData_, eb, sizeof(eb));   // M-TM1：MSAA 透射 pass 背景复用
         nvrhi::GraphicsState estate;
         estate.setPipeline(pipelineEnvBg_)
               .setFramebuffer(sceneFb)
@@ -3455,24 +3579,117 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     // M7.2：每 prim 一批（共享 VB/IB，按 startIndex 区间画）；单 prim 资产 =
     // 1 批，与 M0.4 逐字节一致。本 NVRHI 无逐 draw setBindingSet，照 M-E1b
     // sceneBatch 先例每批重建 GraphicsState（含 addBindingSet）。
-    // REF-T10：透射两趟绘制。官方 pass 顺序 = 不透明 → 场景色副本 → 透射物体采样副本。
-    // 无透射材质时 passTwo 恒 false，第一趟画全部 prim = 原逐字节行为（零回归）。
+    // M-TM1：透射两趟绘制（官方 renderer.js:1127-1225 结构）。
+    // 第一趟画非透射 prim 到主画面 hdrSceneColor_（原逐字节行为）；有透射材质时
+    // 额外建 1024² RGBA8 4× MSAA 透射采样源：重画「环境 + 非透射 prim」→ resolve
+    // → box mip 链，再第二趟画透射 prim 采样它。无透射材质时整段 MSAA 不进（零回归）。
     bool hasTransmission = false;
     for (const ModelPrimBatch& b : modelBatches_)
         if (b.transmissionFactor > 0.0f) { hasTransmission = true; break; }
-    for (int passTwo = 0; passTwo < (hasTransmission ? 2 : 1); ++passTwo) {
-        if (passTwo == 1) {
-            // 第一趟（不透明 + 天空）已写入 hdrSceneColor_ → copyTexture 到独立副本。
-            // 严格照 waterBg_ 状态切换口径：src 先 SRV / dst CopyDest，copy 后 dst SRV。
-            cmd->setTextureState(hdrSceneColor_, nvrhi::TextureSubresourceSet(),
-                                 nvrhi::ResourceStates::ShaderResource);
-            cmd->setTextureState(transmissionBg_, nvrhi::TextureSubresourceSet(),
-                                 nvrhi::ResourceStates::CopyDest);
-            cmd->copyTexture(transmissionBg_, nvrhi::TextureSlice(),
-                             hdrSceneColor_, nvrhi::TextureSlice());
-            cmd->setTextureState(transmissionBg_, nvrhi::TextureSubresourceSet(),
+
+    // M-TM1：MSAA 透射 pass + resolve + mip（仅 hasTransmission 时执行）。
+    if (hasTransmission && txMipPSO_ && transmissionMsaaFb_) {
+        // (1) 懒建 mip 绑定集（依赖 transmissionBg_ 句柄，resize 后需重建）。
+        if (txMipSetsTex_ != transmissionBg_.Get()) {
+            for (std::uint32_t L = 1; L <= 10; ++L) {
+                nvrhi::BindingSetDesc sd;
+                const nvrhi::TextureHandle src = transmissionBg_;
+                sd.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, txMipCB_[L - 1]))
+                  .addItem(nvrhi::BindingSetItem::Texture_SRV(0, src, nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(L - 1, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)))
+                  .addItem(nvrhi::BindingSetItem::Texture_UAV(0, src, nvrhi::Format::UNKNOWN,
+                      nvrhi::TextureSubresourceSet(L, 1, 0,
+                          nvrhi::TextureSubresourceSet::AllArraySlices)));
+                txMipSets_[L - 1] = t0Device_->createBindingSet(sd, txMipLayout_);
+            }
+            txMipSetsTex_ = transmissionBg_.Get();
+        }
+        // (2) MSAA pass：clear color+depth，viewport 固定 1024²，重画背景 + 非透射 prim。
+        // NVRHI 六参 Viewport 是 (minX,maxX,minY,maxY,minZ,maxZ)，不是 (x,y,w,h)；
+        // 这里必须给 maxX/maxY=1024，否则零面积 viewport 会让背景/model draw 静默消失，
+        // resolve 拿到的只有 clear 色（BarnLamp 灯泡变黑根因，2026-12-11 实锤）。
+        const nvrhi::Viewport txVp(0.0f, 1024.0f, 0.0f, 1024.0f, 0.0f, 1.0f);
+        cmd->setTextureState(transmissionMsaa_, nvrhi::TextureSubresourceSet(),
+                             nvrhi::ResourceStates::RenderTarget);
+        cmd->setTextureState(transmissionMsaaDepth_, nvrhi::TextureSubresourceSet(),
+                             nvrhi::ResourceStates::DepthWrite);
+        cmd->clearTextureFloat(transmissionMsaa_, nvrhi::TextureSubresourceSet(),
+                               nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        cmd->clearDepthStencilTexture(transmissionMsaaDepth_, nvrhi::TextureSubresourceSet(),
+                                      true, 1.0f, false, 0);
+        // 背景：复用 env bg shader/CB，仅把 g_sizeIntensity.xy 改成 1024²（反投影用）。
+        if (envOn_ && envReady_ && envBgVisible_) {
+            float eb[28];
+            std::memcpy(eb, envBgCbData_, sizeof(eb));   // 帧首已写好的 invVP/eye/强度/旋转
+            eb[20] = 1024.0f; eb[21] = 1024.0f;
+            cmd->writeBuffer(envBgCb_, eb, sizeof(eb));
+            nvrhi::GraphicsState st;
+            st.setPipeline(txBgPipeline_)
+              .setFramebuffer(transmissionMsaaFb_)
+              .addBindingSet(envBgSet_);
+            st.viewport.addViewportAndScissorRect(txVp);
+            cmd->setGraphicsState(st);
+            nvrhi::DrawArguments a; a.setVertexCount(3);
+            noteDraw(); cmd->draw(a);
+        }
+        // 非透射 prim（按 MSAA 专用 PSO；doubleSided 走 none）。
+        for (const ModelPrimBatch& b : modelBatches_) {
+            if (b.transmissionFactor > 0.0f) continue;
+            nvrhi::GraphicsState st;
+            st.setPipeline(b.doubleSided ? txPipelineNone_ : txPipeline_)
+              .setFramebuffer(transmissionMsaaFb_)
+              .addBindingSet(b.set)
+              .addBindingSet(modelBindlessTable_)
+              .addVertexBuffer(nvrhi::VertexBufferBinding()
+                  .setBuffer(vertexBuffer_).setSlot(0).setOffset(0))
+              .setIndexBuffer(nvrhi::IndexBufferBinding()
+                  .setBuffer(indexBuffer_).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+            st.viewport.addViewportAndScissorRect(txVp);
+            cmd->setGraphicsState(st);
+            nvrhi::DrawArguments a;
+            a.setVertexCount(b.indexCount).setStartIndexLocation(b.startIndex);
+            noteDraw(); cmd->drawIndexed(a);
+        }
+        // (3) resolve MSAA → transmissionBg_ mip0，再 box mip 逐级下采样。
+        cmd->setTextureState(transmissionMsaa_, nvrhi::TextureSubresourceSet(),
+                             nvrhi::ResourceStates::ResolveSource);
+        cmd->setTextureState(transmissionBg_,
+                             nvrhi::TextureSubresourceSet(0, 1, 0,
+                                 nvrhi::TextureSubresourceSet::AllArraySlices),
+                             nvrhi::ResourceStates::ResolveDest);
+        cmd->resolveTexture(transmissionBg_,
+                            nvrhi::TextureSubresourceSet(0, 1, 0,
+                                nvrhi::TextureSubresourceSet::AllArraySlices),
+                            transmissionMsaa_, nvrhi::TextureSubresourceSet());
+        cmd->setTextureState(transmissionBg_,
+                             nvrhi::TextureSubresourceSet(0, 1, 0,
+                                 nvrhi::TextureSubresourceSet::AllArraySlices),
+                             nvrhi::ResourceStates::ShaderResource);
+        // csTxMip：每级 src = L-1（SRV），dst = L（UAV）；逐级 dispatch。
+        // SRV/UAV 是同一张纹理的不同 mip——按子资源分别置状态（D3D12 子资源级
+        // barrier），每级写前把 dst mip 转 UnorderedAccess，下一级读前转回 SRV。
+        for (std::uint32_t L = 1; L <= 10; ++L) {
+            const std::uint32_t dw = 1024u >> L, dh = 1024u >> L;
+            cmd->setTextureState(transmissionBg_,
+                                 nvrhi::TextureSubresourceSet(L, 1, 0,
+                                     nvrhi::TextureSubresourceSet::AllArraySlices),
+                                 nvrhi::ResourceStates::UnorderedAccess);
+            nvrhi::ComputeState cst;
+            cst.setPipeline(txMipPSO_).addBindingSet(txMipSets_[L - 1]);
+            cmd->setComputeState(cst);
+            noteDraw();
+            cmd->dispatch((dw + 7u) / 8u, (dh + 7u) / 8u, 1);
+            cmd->setTextureState(transmissionBg_,
+                                 nvrhi::TextureSubresourceSet(L, 1, 0,
+                                     nvrhi::TextureSubresourceSet::AllArraySlices),
                                  nvrhi::ResourceStates::ShaderResource);
         }
+        cmd->setTextureState(transmissionBg_, nvrhi::TextureSubresourceSet(),
+                             nvrhi::ResourceStates::ShaderResource);
+    }
+
+    for (int passTwo = 0; passTwo < (hasTransmission ? 2 : 1); ++passTwo) {
         for (const ModelPrimBatch& b : modelBatches_) {
             // 第一趟跳透射 prim（它自己不能出现在被采样的背景里），第二趟只画透射。
             const bool transmissive = b.transmissionFactor > 0.0f;
@@ -3820,6 +4037,19 @@ void Scene::shutdown() {
     // 晚于 vkDestroyDevice → VK 退出 AV，2026-11-30 实锤）。
     transmissionBg_ = nullptr;
     transmissionDummy_ = nullptr;
+    // M-TM1：MSAA 透射资源同批释放（漏登 = VK 退出 AV 铁律）。
+    transmissionMsaa_ = nullptr;
+    transmissionMsaaDepth_ = nullptr;
+    transmissionMsaaFb_ = nullptr;
+    csTxMip_ = nullptr;
+    txMipLayout_ = nullptr;
+    for (auto& s : txMipSets_) s = nullptr;
+    for (auto& cb : txMipCB_) cb = nullptr;
+    txMipPSO_ = nullptr;
+    txMipSetsTex_ = nullptr;
+    txBgPipeline_ = nullptr;
+    txPipeline_ = nullptr;
+    txPipelineNone_ = nullptr;
     hdrColorFb_ = nullptr;
     velocity_ = nullptr;
     history0_ = nullptr;

@@ -28,12 +28,14 @@
 
 ## 2. 三条路线（按优先级）
 
-### 2.1 第一优先 — 透射缓冲 4× MSAA（已立项 `M-TM1`）
+### 2.1 第一优先 — 透射缓冲 4× MSAA（`M-TM1` 已落码）
 
 - **为什么**：官方唯一使用的 AA 手段；只影响透射链路，主画面零波及；无时间抖动，确定性好。
-- **改动面**：1024² RGBA8 4× 目标 + D24S8 4× + resolve + box mip；透射 pass 重画背景+不透明（路线 A）。
-- **验收**：BarnLamp 灯泡对切灯丝连续、双后端 `near` 档一致、`deviceErrors=0`。
-- **详细计划**：`docs/M-TM1-PLAN.md`（含 4 个开工前拍板点）。
+- **改动面**：1024² RGBA8 4× 目标 + D32 4× + resolve + box mip；透射 pass 重画背景+非透射 prim（路线 A）。
+- **验收**：BarnLamp 灯泡对切灯丝连续、双后端 `near` 档一致、`deviceErrors=0`。实测：双端 selftest 29/29、
+  ctest 195/195、`ref-m0` 26/26 `ALL GREEN`，BarnLamp 直跑双端 `deviceErrors=0`；玻璃区域内部基线
+  按预期重拍（ToyCar 两卡 + ft-m2 ibl-on），定量锚点 `(444,210)` 不漂。
+- **详细计划**：`docs/M-TM1-PLAN.md`（§11 为实际方案与残余偏差）。
 
 ### 2.2 第二优先 — jitter + velocity + TAA，再升级 TSR（`S16`，两段走）
 
@@ -62,8 +64,8 @@
 ## 3. 落地顺序与依赖
 
 ```
-M-TM1（透射 4× MSAA，已立项）
-   └─ 无前置；只动透射链
+M-TM1（透射 4× MSAA，已落码）
+   └─ 无前置；只动透射链；收口后接 S16 前半（TAA 基建）
 
 S16 前半（jitter + velocity + TAA）
    ├─ 前置：T0 离屏链（已有）、velocity_/history_ 纹理（已建）、确定性帧序（S12 先例）
@@ -91,11 +93,14 @@ FXAA（可选，随时）
    与 `S16` 原计划的 M16.0 拆分关系需确认。
 2. **基线判据**：AA 开启后是否允许 `near`，还是要求「预热 N 帧后 bytes」。
 3. **FXAA 是否保留**（若 TAA 覆盖绝大多数场景，FXAA 可只留代码不加卡）。
+4. **「TSA」具体所指**：用户 2026-12-11 追加「其他几种抗锯齿尤其是 TSA」。仓库现有命名只有
+   TAA（`bevy taa.wesl` 参照）与 TSR（`docs/s16/S16-PLAN.md`，含上采样）；没有 `TSA` 开关或词条。
+   开工前需要确认是指全分辨率 TAA、TSR 的时域超分，还是另有所指；本计划暂按 S16 前半 TAA 起步。
 
 ## 6. 相关文档
 
 - `docs/M-TM1-PLAN.md` — 透射缓冲 MSAA（第一优先，已立项）
 - `docs/s16/S16-PLAN.md` — TSR 预研与分段计划
 - `docs/t0/T0-PLAN.md` — 离屏 HDR RT + post-chain（TAA/TSR/bloom/SSR 共享前置）
-- `docs/EXT1-ANISOTROPY-DIFFS.md` §7.4 D7 — 透射缓冲挂账（M-TM1 收口后撤销）
+- `docs/EXT1-ANISOTROPY-DIFFS.md` §7.4 D7 — 透射缓冲挂账（M-TM1 已收口，本行撤销）
 - `docs/DEV-PITFALLS.md` — NVRHI / Vulkan shutdown / 布局类头文件规则

@@ -954,12 +954,10 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                     * applyIorToRoughness(perceptualRoughness, m.iorP.x);
                 const float3 envRefr =
                     g_transmissionBg.SampleLevel(g_sampler, sUVT, lodT).rgb;
-                // glTF 参数集：官方透射缓冲是 **RGBA8**（renderer.js:239
-                // texImage2D RGBA/UNSIGNED_BYTE），写进去的线性值被钳到 1。我方副本
-                // 是 RGBA32F，灯丝 emissive=(1,0.5,0.25)×25 原样保留 → 玻璃 1:1 采样
-                // 这条 25 的细丝会撕成一串亮白短划（2026-12-11 实锤）。按官方口径钳 1。
-                const float3 refrClamped = (g_iblChainP.x > 0.5f)
-                    ? envRefr : min(envRefr, float3(1.0f, 1.0f, 1.0f));
+                // M-TM1：透射采样源已改 1024² RGBA8 4× MSAA resolve + mip 链，
+                // 由格式本身完成 [0,1] 钳制（官方 renderer.js:239 RGBA/UNSIGNED_BYTE
+                // 同口径）。M-TM0 的临时 min(·,1) 已删，避免重复钳制与双套语义。
+                const float3 refrClamped = envRefr;
                 const float specRefScalar = max(specRefEff.r,
                                                 max(specRefEff.g, specRefEff.b));
                 // Beer-Lambert T(x) = c^(x/d)（attenuationDistance 缺省由

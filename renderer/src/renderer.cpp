@@ -118,6 +118,7 @@ static const Artifact kArtifacts[] = {
     // P0-3：Charlie sheen PMREM + LUT（官方布料绒面）
     {"env.csiblprefiltercharlie", true}, {"env.csiblprefiltercharlie", false},
     {"env.csiblcharlielut", true}, {"env.csiblcharlielut", false},
+    {"env.cstxmip", true}, {"env.cstxmip", false},   // M-TM1：透射 resolve box mip
     {"env.vsenvbg", true}, {"env.vsenvbg", false},
     {"env.psenvbg", true}, {"env.psenvbg", false},
     // M-GIV0：froxel.slang 三 compute 入口（散射注入/Z 积分/resolve）× 双目标 = 6。

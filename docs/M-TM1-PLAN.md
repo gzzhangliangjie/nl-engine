@@ -104,3 +104,40 @@
 - **M-TM0**（已完成）：色调映射归位；本项在其之上，不重复触碰 tonemap 位置。
 - **M-EXT1 D7**：本项收口即撤销该挂账。
 - 与 VSM(S15)/TSR(S16) 无直接耦合；若将来主 pass 开 MSAA（路线 B），需与 S16 的 history/jitter 一并评估。
+
+## 11. 实际落码方案（路线 A，2026-12-11）
+
+| 维度 | 官方 | 本轮实装 | 出处 |
+|---|---|---|---|
+| 采样源 | 1024² RGBA8 + box mip 全链 | `transmissionBg_`：1024² `RGBA8_UNORM`、11 mip（1024→1），resolve dest = mip0，采样源 = 同纹理 t10 | `scene.cpp: ensureRtTargets` / `scene.hpp` |
+| MSAA | 4×（内部 `internalMSAA`） | 固定 4× `RGBA8_UNORM` color + `D32` depth，`TextureDimension::Texture2DMS`，独立 `transmissionMsaaFb_` | `scene.cpp: ensureRtTargets` |
+| resolve | `blitFramebuffer` → 单采样纹理 | `cmd->resolveTexture(transmissionBg_ mip0 ← transmissionMsaa_)`，子资源状态 `ResolveSource`/`ResolveDest` 显式切换 | `scene.cpp: draw` |
+| mip | `gl.generateMipmap` | 新增 `env.slang:csTxMip`（8×8 box 2×2，边界 clamp），逐级 SRV(L−1)/UAV(L) dispatch ×10；已登记 `kArtifacts` 双目标字节码 | `env.slang`、`renderer.cpp`、`CMakeLists.txt` |
+| pass 内容 | 背景 + opaque + BLEND，排除透射体 | 重画「环境背景（若可见）+ 全部非透射 model batch」到 MSAA 目标；透射 prim 自身仍排除 | `scene.cpp: draw` |
+| 量化钳制 | RGBA8 天然钳到 [0,1] | 删除 M-TM0 临时 `min(envRefr,1)`；`pbr_shade.slangh` 直接消费采样值 | `pbr_shade.slangh` |
+
+**基建复用说明（回答「mipmap 之前没有？」）**：项目早有 mip 基建——`env.slang:csCubeDownsample`（环境 box 链）
+与 `ssr.slang:csSSRMip`（SSR 链），都是手写 compute 下采样；NVRHI 没有 `generateMipmaps` 原生调用。
+本轮没有新建通用 mip 框架，只按既有 t0/u0/b0 同构形态新增 `csTxMip` 一个入口并接进透射链。
+
+**已知偏差（有意/待评估，逐条登记）**：
+
+1. **采样数固定 4**：未做 `min(4, MAX_SAMPLES)` 设备能力查询（官方按 `getParameter(MAX_SAMPLES)` 取下限）。
+   DX12/Vulkan 本机均支持 4×，后续要上不支持 4× 的设备再单独处理。
+2. **BLEND 未单独分桶排序**：`modelBatches_` 有 `alphaBlend` 字段但透射 pass 目前把全部非透射 prim
+   一并按现有 PSO 绘制，没有照官方 `:1127-1198` 分离 BLEND 批并按深度排序。当前带 transmissive 的
+   资产（BarnLamp / Suzanne / ToyCar）无独立的 alpha BLEND 批，实测零影响；有 BLEND 资产的新卡需复核。
+3. **resolve 精度**：官方 WebGL `RGBA8` blit 与我方 NVRHI resolve 在小数值上可能有位级差；按 BP-1
+   既有双后端差异口径处理，不并入 SLOT-1。
+4. **`envBgCb_` 每帧两次写**：主画面背景用原视口尺寸，MSAA 透射 pass 用 1024²（仅改 `g_sizeIntensity.xy`）。
+   该 CB 是 volatile，双端 selftest/ctest 已过；若后续同帧再加写点需重算 Vulkan 版本环容量。
+
+**排错实锤（已销账，保留结论防复发）**：
+
+- `scene.hpp` 成员布局变化后必须全量重编 `renderer/src/*.cpp` + `viewer/*.cpp`，否则旧 obj 造成
+  ODR 不一致 → 假 device error / segfault（曾误判为 MSAA 基建问题）。
+- NVRHI `Viewport` 六参顺序是 `(minX, maxX, minY, maxY, minZ, maxZ)`；误写成 `(x, y, w, h)` 会得到
+  零面积 viewport，draw 静默消失、validation 不报错——BarnLamp 灯泡变黑的直接根因。
+- Vulkan  volatile CB 版本环按「每帧写次数 × 在飞帧数」计；单个 `TxMipCB` 每帧写 10 次触发
+  `maxVersions = 16 insufficient`。改为 10 份静态 CB（初始化写一次、`keepInitialState=true`、
+  layout 用 `ConstantBuffer` 而非 `VolatileConstantBuffer`）后双端干净。

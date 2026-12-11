@@ -59,6 +59,16 @@ RWTexture2D<float4>   g_lutTarget : register(u0);    // csIblBrdfLut(.rg) + csIb
                                                     // DX12 descriptor table 错位，
                                                     // dispatch 静默不写；u0 与 pf 同构）
 
+// M-TM1: csTxMip — 透射 resolve 缓冲（1024² RGBA8）box 2×2 降采样，
+// 等价官方 gl.generateMipmap（renderer.js:1223）。复用 t0/u0/b0 组合：各
+// compute 入口独立 PSO、per-entry 死剥离，与 csCubeDownsample 严格同构。
+Texture2D<float4>     g_txMipSrc  : register(t0);
+RWTexture2D<float4>   g_txMipDst  : register(u0);
+cbuffer TxMipCB : register(b0)
+{
+    float4 g_txMipRect;   // xy = 源 mip 尺寸, zw = 目标 mip 尺寸
+};
+
 // ---- 公共常量 ----
 
 static const float kPiEnv = 3.1415926535897932384626433832795f;
@@ -642,4 +652,26 @@ void csIblCharlieLut(uint3 tid : SV_DispatchThreadID)
     const float brdf = 4.0f * 2.0f * kPiEnv * c / float(nSamples);
     float4 prev = g_lutTarget[tid.xy];
     g_lutTarget[tid.xy] = float4(prev.rg, brdf, prev.a);
+}
+
+// ============================================================================
+// M-TM1: csTxMip — 透射 resolve 目标的 box 2×2 降采样（官方 generateMipmap 等价）。
+// 与 csSSRMip 同形制：均值 2×2、边界 clamp；src/dst 用各自 mip 子资源 SRV/UAV
+// 逐 dispatch 传入（g_txMipRect = 源尺寸.xy / 目标尺寸.zw）。线性 RGBA8 链。
+// ============================================================================
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csTxMip(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 tgt = uint2(g_txMipRect.zw);
+    if (tid.x >= tgt.x || tid.y >= tgt.y) return;
+    const int srcW = int(g_txMipRect.x), srcH = int(g_txMipRect.y);
+    const int2 base = int2(2u * tid.x, 2u * tid.y);
+    const int2 lo   = int2(min(base.x,     srcW - 1), min(base.y,     srcH - 1));
+    const int2 hi   = int2(min(base.x + 1, srcW - 1), min(base.y + 1, srcH - 1));
+    float4 v = g_txMipSrc.Load(int3(lo.x, lo.y, 0));
+    v += g_txMipSrc.Load(int3(hi.x, lo.y, 0));
+    v += g_txMipSrc.Load(int3(lo.x, hi.y, 0));
+    v += g_txMipSrc.Load(int3(hi.x, hi.y, 0));
+    g_txMipDst[tid.xy] = v * 0.25f;
 }

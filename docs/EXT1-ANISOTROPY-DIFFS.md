@@ -239,7 +239,7 @@ PBR Neutral / Narkowicz / exposure boost。`primitive.vert`：morph / skin / ins
 | D4 | `transmissionTexture` / `clearcoatRoughnessTexture` / 贴图 `texCoord` 选择 | 支持 | 未解析 | 资产未使用 |
 | D5 | glTF 参数集 sheen 的 BRDF LUT | `u_CharlieLUT.b`（1024²，`ibl.glsl:160`） | 旧代码取 `g_babylonLut.b`（256²） | 本卡无 sheen；已按官方改为 `g_iblLut.b`（2026-12-11） |
 | D6 | 贴图各向异性过滤（A8） | 取设备最大值（`webgl.js:301-311`） | 固定 4（参照实现 CDP 实参） | **有意偏离**：AF 档位是驱动/参照实现内部细节，规范不规定；引入按参数集切换采样器属于新机制。触发条件：掠射角贴图糊化被确认 AF 为主因时再评估 |
-| D7 | 透射采样缓冲（A2） | 独立 1024² RGBA8 + MSAA 4× + resolve + box mip（`renderer.js:123-124, 223-224, 325, 1209-1225`） | 全分辨率 RGBA32F 单采样单 mip；2026-12-11 临时对 glTF 参数集加 `min(·,1)`（等价 8-bit 钳制） | **已立项 M-TM1**（`docs/M-TM1-PLAN.md`，用户拍板照官方补 MSAA 透射缓冲）。可见后果：灯丝断续短条；收口后撤销本行 |
+| D7 | 透射采样缓冲（A2） | 独立 1024² RGBA8 + MSAA 4× + resolve + box mip（`renderer.js:123-124, 223-224, 325, 1209-1225`） | M-TM1 已落码同构链：`transmissionBg_` 1024² RGBA8 + 11 mip、`transmissionMsaa_` 4×、`resolveTexture`、`env.slang:csTxMip`；M-TM0 临时 `min(·,1)` 删除 | **2026-12-11 由 M-TM1 收口，本行撤销**（`docs/M-TM1-PLAN.md` §11）。残余偏差：固定 4 采样、BLEND 未单独分桶排序，登记在该节 |
 | D8 | 主帧缓冲格式（A16） | RGBA16F（`renderer.js:1236`） | RGBA32F | **有意偏离**：规范不规定中间缓冲格式；我方精度更高。触发条件：需要与官方字节级一致或显存带宽成瓶颈 |
 | D9 | TANGENT 顶点属性（A5） | 读资产 TANGENT / 缺省 mikktspace 生成 | 屏幕空间导数基（官方「无 TANGENT 回退路径」原式，2026-12-11） | **维持 2026-12-05 拍板「顶点结构禁动」**，不启用 TANGENT。触发条件：用户明确解除该拍板 |
 
@@ -277,7 +277,8 @@ bevy `fallback_buffers`/`FallbackImage`、UE `FNaniteMaterialSlot` + bindless `M
    登记 D9；如后续要启用，须先明确解除该拍板。
 2. **A6 clearcoat 法线贴图 = 保留并落码**：KHR 规范字段，走 RF5 既定扩展方式
    （`ModelMaterial` 尾部扩槽 256→272B + 每 prim 第 13 个 bindless 句柄，`iorP.y/z` 承载 scale 与开关）。
-3. **A8 / A2 / A16 = 不追**（参照实现的驱动/内部缓冲细节，规范不规定；引入对应机制会破坏
-   「参数扩展、一条管线」约定），登记 D6 / D7 / D8，附触发条件。
+3. **A8 / A16 = 不追**（参照实现的驱动/内部缓冲细节，规范不规定；引入对应机制会破坏
+   「参数扩展、一条管线」约定），登记 D6 / D8，附触发条件。A2 原按 D7 挂账，2026-12-11
+   用户拍板单独立项 M-TM1 并照官方结构落码，D7 已撤销（`docs/M-TM1-PLAN.md` §11）。
 4. **A1 背景 = 保留**：环境旋转参数在背景上的补齐 + 参照缺省的 blur lod；属既有参数扩展，
    且对齐纪律第 10 条要求跟活基准。

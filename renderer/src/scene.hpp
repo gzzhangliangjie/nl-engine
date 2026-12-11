@@ -1960,6 +1960,23 @@ private:
     //（2026-11-28 实锤 createBindingSet failed for prim 0）。init 期绑它，
     // ensureRtTargets 建真纹理后 rebuildModelBindingSets 换成真句柄。
     nvrhi::TextureHandle         transmissionDummy_;
+    // M-TM1（官方结构）：transmissionBg_ 从「全分辨率 RGBA32F 单 mip copy」改造成
+    // 1024² RGBA8_UNORM + 11 级 mip 的 resolve 目标（既是 resolve dest 又是采样源，
+    // t10 绑定集与采样端 lod 公式均不变）。MSAA pass 独立 1024² RGBA8 4× color +
+    // D32 4× depth；第一趟后重画「背景+非透射 prim」进去，resolve 到 mip0，再
+    // csTxMip 逐级 box 下采样。尺寸无关资源（PSO/layout/CB/shader）一次建。
+    nvrhi::TextureHandle         transmissionMsaa_;      // 1024² RGBA8_UNORM sampleCount=4
+    nvrhi::TextureHandle         transmissionMsaaDepth_; // 1024² D32 sampleCount=4
+    nvrhi::FramebufferHandle     transmissionMsaaFb_;    // MSAA color + depth
+    nvrhi::ShaderHandle          csTxMip_;
+    nvrhi::BindingLayoutHandle   txMipLayout_;
+    nvrhi::BindingSetHandle      txMipSets_[10];         // 逐级 mip1..m10 的 src/dst
+    nvrhi::BufferHandle          txMipCB_[10];           // 每级 mip 一份静态矩形 CB（初始化写一次，无 volatile 版本环）
+    nvrhi::ComputePipelineHandle txMipPSO_;
+    nvrhi::ITexture*             txMipSetsTex_ = nullptr; // 绑定集当前绑定的 transmissionBg_（句柄变则重建）
+    float                        envBgCbData_[28] = {};   // 帧首 env bg CB 数据（MSAA pass 复用，仅改尺寸）
+    nvrhi::GraphicsPipelineHandle txBgPipeline_;        // 背景进 MSAA 目标（RGBA8+D32 4×）
+    nvrhi::GraphicsPipelineHandle txPipeline_, txPipelineNone_; // model 进 MSAA（cull back/none）
     nvrhi::FramebufferHandle     hdrColorFb_;      // 仅 hdrSceneColor_（blit 写点，无 depth）
     nvrhi::TextureHandle         velocity_;        // RG16_FLOAT 逐像素 motion vector
     nvrhi::TextureHandle         history0_;        // RGBA32_FLOAT ping-pong A（S12 起消费：rgb 累积 GI + a 帧数）
