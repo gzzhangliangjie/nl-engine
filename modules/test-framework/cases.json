@@ -17472,7 +17472,7 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC0",
      "refImage": "assets/baseline_refs/gltf-sample-assets/IridescenceSuzanne/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + 资产灯）。M-EXT1 #9 已实现 iridescence（官方 sample renderer evalIridescence 逐行移植 + ior 注入）+ KHR_lights_punctual 资产方向灯提取。2026-12-11：env 用的不是官方 App 实际加载的那一份（neutral.hdr 8K，来源不明），相机未取官方活实参——**未对齐**，被对齐闸拦，待按docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。",
+     "note": "外部权威基线定性对照：Khronos 官方发布版 glTF-Sample-Viewer（commit 4d538748）活基准。M-EXT1 #9 已实现 iridescence（官方 sample renderer evalIridescence 逐行移植 + ior 注入）+ KHR_lights_punctual 资产方向灯提取。2026-12-11 按 ALIGNMENT-PLAYBOOK 段零-C 重对：env 换成官方 App 实际加载的 neutral_lowres.hdr（sha256 dad135da，与官方 viewer 逐字节同），相机取官方活实参（--cam-direct eye/target/fov，官方 fitView），tonemap=None（官方 None linear clamp），--sun 0（官方无额外太阳光），--env-rot 90（官方 rotation=+Z）。活基准 example/ref-m0/iridescencesuzanne-official.png（960x540 dpr1，shot_khronos.py 稳态双拍）。不进字节 diff（regression qual 档）。",
      "baselines": {
       "dx12": "example/ref-m0/iridescencesuzanne-dx12.png",
       "vulkan": "example/ref-m0/iridescencesuzanne-vulkan.png"
@@ -17491,20 +17491,54 @@
       "pbr",
       "--tonemap",
       "none",
-      "--yaw",
+      "--sun",
       "0",
-      "--pitch",
-      "0",
-      "--dist",
-      "5.4",
+      "--env-rot",
+      "90",
+      "--cam-direct",
+      "0,-0.015625060,11.657164573,0,-0.015625060,0.022027003,45",
       "--env",
-      "{root}/assets/env/neutral.hdr",
+      "{root}/assets/env/neutral_lowres.hdr",
       "--model",
       "IridescenceSuzanne.glb"
      ],
-     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env {root}/assets/env/neutral.hdr --model IridescenceSuzanne.glb",
+     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --sun 0 --env-rot 90 --cam-direct 0,-0.015625060,11.657164573,0,-0.015625060,0.022027003,45 --env {root}/assets/env/neutral_lowres.hdr --model IridescenceSuzanne.glb",
      "script": "example/ref-m0/run.bat iridescencesuzanne",
-     "expectLog": "shading: pbr"
+     "expectLog": "shading: pbr",
+     "alignment": {
+      "env": {
+       "file": "assets/env/neutral_lowres.hdr",
+       "sha256": "dad135da12b0bc55c488574bd56bf011407c9ed3040493f240528cdfb51782e8",
+       "official": {
+        "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Environments/low_resolution_hdrs/neutral.hdr",
+        "commit": "3a030b54c2e4f0f4d469eec2f98f47398c9a2a30",
+        "blob": "3a649663aa0ddd7be74222bb53d60e8436701271"
+       }
+      },
+      "camera": {
+       "source": "official-live",
+       "pose": {
+        "target": [0.0, -0.015625059604644775, 0.02202700264751911],
+        "distance": 11.635137570478165,
+        "yaw": 0,
+        "pitch": 0,
+        "fov": 45
+       },
+       "canvas": [960, 540]
+      },
+      "official": {
+       "app": "ff8138a7fde653099082a85ec1fb2044e0e3fe52",
+       "renderer": "89790a0f2512c43cd632a699550c582bfc48a2ea",
+       "release": "4d538748d8d13170d20dfcfbf0abc8d7a0ad5a5f"
+      },
+      "baseline": "example/ref-m0/iridescencesuzanne-official.png",
+      "parity": {
+       "method": "饱和度掩膜圈中间高饱和的 Suzanne 头（三头中左右两个是淡色对照，sat 低）。satMin=0.35 稳定排除左右淡头、只圈中间头的完整轮廓；官方与我方 bbox 均 (409,220)-(549,324)，逐像素一致。阈值按资产语义选（非扫参数凑数）。",
+       "satMin": 0.35,
+       "dx": 0,
+       "dy": 0
+      }
+     }
     },
     {
      "id": "metalroughspheres",
@@ -17642,8 +17676,11 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
      "refImage": "assets/baseline_refs/gltf-sample-assets/SpecularTest/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图。2026-12-04 曾按官方源码静态对过口径（SpecularTest/README.md 指定 Artist Workshop by HDRI Haven；toneMap=LINEAR、environmentRotation=90），但官方 viewer 没有跑起来取活实参。2026-12-11：env 文件未与官方实际加载的那一份逐字节核对，相机未取官方活实参——**未对齐**，被对齐闸拦，待按docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。",
-     "baselines": {},
+     "note": "外部权威基线定性对照：Khronos 官方发布版 glTF-Sample-Viewer（commit 4d538748）活基准。2026-12-11 按 ALIGNMENT-PLAYBOOK 段零-C 重对：官方 viewer 实际加载的是 neutral_lowres.hdr（不是旧静态笔记里的 Artist Workshop），相机取官方活实参（--cam-direct，官方 fitView），tonemap=None（官方 None linear clamp），--sun 0，--env-rot 90（官方 rotation=+Z）。活基准 example/ref-m0/speculartest-official.png（960x540 dpr1）。不进字节 diff（regression qual 档）。",
+     "baselines": {
+      "dx12": "example/ref-m0/speculartest-dx12.png",
+      "vulkan": "example/ref-m0/speculartest-vulkan.png"
+     },
      "args": [
       "--screenshot",
       "{out}",
@@ -17657,7 +17694,7 @@
       "--model",
       "SpecularTest.glb",
       "--env",
-      "{root}/assets/env/artist_workshop_2k.hdr",
+      "{root}/assets/env/neutral_lowres.hdr",
       "--shading",
       "pbr",
       "--tonemap",
@@ -17666,11 +17703,46 @@
       "90",
       "--sun",
       "0",
-      "--cam-official"
+      "--cam-direct",
+      "-0.262319088,0,1.625990748,-0.262319088,0,-0.001000026,45"
      ],
-     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --cull back --model SpecularTest.glb --env {root}/assets/env/artist_workshop_2k.hdr --shading pbr --tonemap none --env-rot 90 --sun 0 --cam-official",
+     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --cull back --model SpecularTest.glb --env {root}/assets/env/neutral_lowres.hdr --shading pbr --tonemap none --env-rot 90 --sun 0 --cam-direct -0.262319088,0,1.625990748,-0.262319088,0,-0.001000026,45",
      "script": "example/ref-m0/run.bat speculartest",
-     "expectLog": "shading: pbr"
+     "expectLog": "shading: pbr",
+     "alignment": {
+      "env": {
+       "file": "assets/env/neutral_lowres.hdr",
+       "sha256": "dad135da12b0bc55c488574bd56bf011407c9ed3040493f240528cdfb51782e8",
+       "official": {
+        "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Environments/low_resolution_hdrs/neutral.hdr",
+        "commit": "3a030b54c2e4f0f4d469eec2f98f47398c9a2a30",
+        "blob": "3a649663aa0ddd7be74222bb53d60e8436701271"
+       }
+      },
+      "camera": {
+       "source": "official-live",
+       "pose": {
+        "target": [-0.26231908798217773, 0.0, -0.0010000261245295405],
+        "distance": 1.626990774581713,
+        "yaw": 0,
+        "pitch": 0,
+        "fov": 45
+       },
+       "canvas": [960, 540]
+      },
+      "official": {
+       "app": "ff8138a7fde653099082a85ec1fb2044e0e3fe52",
+       "renderer": "89790a0f2512c43cd632a699550c582bfc48a2ea",
+       "release": "4d538748d8d13170d20dfcfbf0abc8d7a0ad5a5f"
+      },
+      "baseline": "example/ref-m0/speculartest-official.png",
+      "parity": {
+       "method": "饱和度掩膜取 SpecularTest 金属球主体（背景低饱和白）。satMin=0.35 稳定圈球体轮廓，官方 (570,298)-(731,372) 我方 (569,298)-(731,373)，dx=1 dy=1（边缘亚像素差）。阈值按资产语义选（非扫参数凑数）。",
+       "satMin": 0.35,
+       "dx": 1,
+       "dy": 1
+      }
+     }
     },
     {
      "id": "toycar",

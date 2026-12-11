@@ -1156,8 +1156,12 @@ void Scene::writeModelLightConstants(nvrhi::ICommandList* cmd, const FrameParams
         lc.lightColor[0] = 1.0f; lc.lightColor[1] = 1.0f; lc.lightColor[2] = 1.0f;
         lc.lightColor[3] = 2.5f * params.weatherSunIntensity;   // M-E7：--sun 显式调光（缺省 1.0 = 原值保形）                // 白光强度 2.5：金属体无 IBL 只剩直射高光
         // M-EXT1：KHR_lights_punctual 资产方向灯覆写（官方 usePunctual 缺省 true）。
-        // 强度仍乘 weatherSunIntensity → --sun 0 保留「纯 IBL 对照」能力、--sun 2 调光；
-        // 无灯资产 hasPunctualLight=false → 原值保形零回归。
+        // 资产灯强度 = glb 自身 intensity（如 IridescenceSuzanne 的 2.0），不再乘
+        // weatherSunIntensity：官方 viewer 没有「引擎太阳」概念，--sun 0 只关引擎全局
+        // 直射光（上面的 2.5 倍项），资产内嵌灯仍在。旧实现乘 sun → AL1 效果卡带
+        // --sun 0 时把资产灯一起灭掉，白鼻头高光丢失（2026-12-11 对齐实证 A/B：
+        // 带 --sun 0 鼻子 RGB 142、去 --sun 则 150.3≈官方 150.9）。
+        // 无灯资产 hasPunctualLight=false → 不进本分支、零回归。
         if (modelPunctualLight_) {
             lc.lightDirW[0] = modelPunctualDirW_[0];
             lc.lightDirW[1] = modelPunctualDirW_[1];
@@ -1165,7 +1169,7 @@ void Scene::writeModelLightConstants(nvrhi::ICommandList* cmd, const FrameParams
             lc.lightColor[0] = modelPunctualColor_[0];
             lc.lightColor[1] = modelPunctualColor_[1];
             lc.lightColor[2] = modelPunctualColor_[2];
-            lc.lightColor[3] = modelPunctualIntensity_ * params.weatherSunIntensity;
+            lc.lightColor[3] = modelPunctualIntensity_;
         }
         lc.cameraPos[0] = params.eye[0];
         lc.cameraPos[1] = params.eye[1];

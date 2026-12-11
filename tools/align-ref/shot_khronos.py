@@ -269,7 +269,9 @@ def main():
                 attempt, m["w"], m["h"], m["cw"], m["ch"], m["x"], m["y"], m["dpr"], m["iw"], m["ih"]))
         # dpr 实测 1.00000003（单精度舍入），按容差判
         if (m["w"], m["h"]) != (width, height) or abs(m["dpr"] - 1) > 1e-3:
-            raise CDPError("画布没锁到 %dx%d@dpr1（实际 %sx%s@dpr%s）" % (width, height, m["w"], m["h"], m["dpr"]))
+            # 抛 NotReady 而非 CDPError：走下面的诊断分支，打印 pageErrors / envFetches / body
+            # （2026-12-11：画布没锁上时模型加载失败的根因藏在 pageErrors 里，原来只打一行 FATAL）
+            raise NotReady("画布没锁到 %dx%d@dpr1（实际 %sx%s@dpr%s）" % (width, height, m["w"], m["h"], m["dpr"]))
 
         for value in (tonemap, "neutral"):
             r = v.wait(SET_SELECT_JS % js(value), lambda r: r == "OK", 10, "下拉框 %s" % value)

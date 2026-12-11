@@ -233,6 +233,7 @@ PBR Neutral / Narkowicz / exposure boost。`primitive.vert`：morph / skin / ins
 | # | 项 | 官方 | 我方 | 为何不在环 |
 |---|---|---|---|---|
 | D1 | 直射光 | `intensity · NdotL · BRDF`（`pbr.frag:509, 575-583`）；clearcoat 直射瓣同样乘光强与 NdotL（`:620`） | `pbr_shade.slangh:566-570, 614`：未乘 NdotL、未乘光强 | 本卡 `--sun 0`。**这是全局偏离，改它会动所有带灯的 pbr 基线，须单独拍板** |
+| D1b | KHR_lights_punctual 资产内嵌灯强度 | 官方 App 无「引擎太阳」概念，glb 自带灯用自身 intensity（IridescenceSuzanne = 2.0 directional）；`--sun` 不作用它 | `scene_material.cpp:1168` 旧实现 `lightColor[3] = punctualIntensity * weatherSunIntensity` → AL1 效果卡带 `--sun 0` 时把资产灯一起灭掉，白鼻头高光丢失 | **2026-12-11 修复（用户拍板方案2）**：去掉 `* weatherSunIntensity`，资产灯用自身 intensity；`--sun 0` 仅关引擎全局太阳（上面的 2.5 倍项）。A/B 实证：带 `--sun 0` 旧版鼻子 RGB 142.2（暗斑）、去掉 sun 则 150.3≈官方 150.9；修后保留 `--sun 0` 仍得 150.3。影响面：全库 10 张 `--sun 0` 卡中仅 IridescenceSuzanne.glb 有内嵌灯，其余 9 张无灯资产零回归 |
 | D2 | 直射 clearcoat 粗糙度下限 | 无 | `aCc = max(ccR², 9e-4)`（`:605`） | 同上 |
 | D3 | specular 扩展进直射光 | `f0_dielectric · specularWeight`、`f90 = specularWeight` | 直射不消费 | 本卡无灯、资产无该扩展 |
 | D4 | `transmissionTexture` / `clearcoatRoughnessTexture` / 贴图 `texCoord` 选择 | 支持 | 未解析 | 资产未使用 |
