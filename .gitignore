@@ -114,10 +114,8 @@ bg-*.log
 # 大体积参考模型（>100MB，GitHub 单文件限制）：本地保留、不入库；见 assets/models/VENDOR.md
 /assets/models/BistroExterior.glb
 /assets/models/BistroInterior.glb
-# 第三方参考资源单根：assets/baseline_refs/（2026-12-11 定稿）
-# 对拍基线 / kits / textures / lut 全部入库；只忽略两个可重下的镜像子目录（正向规则，无否定）。
-/assets/baseline_refs/gltf-sample-assets/Models/
-/assets/baseline_refs/_dl/
+# 第三方参考资源整目录忽略（2026-12-11 用户指令：这个目录整个忽略）
+/assets/baseline_refs/
 
 # 大体积 IBL 参考环境（本地保留、不入库；来源/许可见 assets/env/VENDOR.md）
 /assets/env/wide_street_01_4k.hdr
