@@ -27,7 +27,11 @@ G.TERMS.forEach((t, i) => {
 G.TERMS.forEach((t, i) => (t.see || []).forEach(s => {
   if (!byId[s]) errs.push(`TERMS[${i}](${t.term}) see 引用不存在: ${s}`);
 }));
-console.log('词条数:', G.TERMS.length);
+// 稀疏数组空位：`},,` 语法合法、node --check 抓不到，但词条数会虚高、页面校验也看不见（2026-12-11 实证：手工补丁多带逗号）
+const holeIdx = [];
+for (let i = 0; i < G.TERMS.length; i++) if (!(i in G.TERMS)) holeIdx.push(i);
+if (holeIdx.length) errs.push(`TERMS 数组有 ${holeIdx.length} 个空位（下标 ${holeIdx.join(', ')}）：相邻词条之间多写了逗号`);
+console.log('词条数:', G.TERMS.length, holeIdx.length ? `（含 ${holeIdx.length} 个空位）` : '');
 const cnt = {};
 G.TERMS.forEach(t => { cnt[t.category] = (cnt[t.category] || 0) + 1; });
 console.log('分类分布:', JSON.stringify(cnt));

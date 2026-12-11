@@ -11,7 +11,9 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Expires', '0')
         super().end_headers()
 
-socketserver.TCPServer.allow_reuse_address = True
-with socketserver.TCPServer(('127.0.0.1', 8799), NoCacheHandler) as httpd:
+# 多线程：单线程 TCPServer 下只要有一个连接卡住（浏览器导航超时 / keep-alive），后续请求全部堵死（2026-12-11 实证）
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer.daemon_threads = True
+with socketserver.ThreadingTCPServer(('127.0.0.1', 8799), NoCacheHandler) as httpd:
     print('serving repo root at http://127.0.0.1:8799 (no-cache)')
     httpd.serve_forever()

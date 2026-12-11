@@ -129,34 +129,216 @@ window.GLOSSARY = {
       see: ["nanite-origin", "normal-transform", "velocity-buffer", "depth-buffer", "rasterization", "cluster-culling"],
     },
     {
-      id: "rasterization",
-      term: "Rasterization（光栅化）",
-      aliases: ["光栅化", "rasterization", "三角形覆盖", "edge function", "重心坐标", "透视校正", "小三角形问题"],
-      category: "fund",
-      brief: "把屏幕空间的三角形变成像素的过程：边缘函数判定覆盖、重心坐标插值属性、透视校正保纹理不歪。三个经典坑——背面剔除方向、小三角形代价、插值不校正会斜纹理。",
-      plain: "VS 输出的三角形顶点已经有屏幕坐标了，「哪些像素算被它盖住」就是光栅化回答的问题。判定方法精巧又便宜：对每条边算一个<b>边缘函数</b>（一个叉积，结果正负表示像素中心在边的哪一侧），三条边全同侧=覆盖——纯整数/浮点加减乘，硬件专核。覆盖像素拿到三个顶点的<b>重心坐标</b>（λ1+λ2+λ3=1 的比例系数），颜色/法线/UV 全用它加权插值。<br><br>三个必懂细节：①<b>背面剔除</b>——三角形有正反面（顶点绕序决定），背面直接不画省一半；本项目口径「正面=CCW」（setFrontCounterClockwise(true)），描边画背面壳时反而设 CullMode::Front——方向约定错了整个画面里外翻转。②<b>透视校正插值</b>——屏幕空间线性插值在 3D 上是错的（近处该占比大），必须按 1/w 加权，否则贴图斜着看会「滑」。③<b>小三角形问题</b>——一个三角形只盖几个像素时，顶点处理的固定开销占比爆炸；这正是 Nanite 存在的根源（微三角形海量出现时硬件光栅效率崩，UE 用 compute 软光栅救——见 swr 词条）。",
-      detail: "<b>与本项目各环节的咬合</b>：VBL 主线第一遍就是纯光栅化（只写编号不采材质——顶点处理重、片元极轻，光栅化瓶颈结构与传统管线相反）；early-z（depth-buffer 词条）在光栅化与片元之间自动插入；CCW 口径与 nanite-city cullBack=true、背景通道 RasterCullMode::None（透明壳不剔）构成三种剔除场景。<b>插值管线</b>：VS 输出 SV_Position + 世界坐标/法线/UV（PSInput）——透视校正由硬件按 1/w 处理 SV_Position，自定义 varying 同步按规范插值；VBL resolve 用的是「编号」而非插值几何——规避了插值精度问题（回解时重新从 buffer 拿真值）。" +
-        "<b>与 compute 光栅的关系</b>：硬件光栅是固定功能黑盒（快但只能三角形）；compute 光栅（swr 词条）自己算边缘函数——自由（可按 8×8 tile 批处理微三角形）但慢常数倍。本项目主链走硬件（swr 词条有何时才需要的分析）。",
-      refs: [
-        { file: "renderer/src/scene.cpp", line: 845, note: "背景通道 RasterCullMode::None（透明壳不剔背）" },
-        { file: ".workbuddy/memory/MEMORY.md", note: "架构不变量：正面=CCW setFrontCounterClockwise(true)；描边背面壳 CullMode::Front" },
-        { file: "renderer/shaders/visbuf.slang", note: "VBL 第一遍：纯光栅化只写编号" },
-      ],
-      see: ["transform-pipeline", "depth-buffer", "visibility-buffer", "swr", "vertex-pulling", "pbr-metal-rough"],
-    },
+    id: "rasterization",
+    term: "Rasterization（光栅化）",
+    aliases: ["光栅化", "rasterization", "三角形覆盖", "edge function", "重心坐标", "透视校正", "小三角形问题", "光栅化阶段", "光栅器", "Rasterizer", "Raster State", "光栅化状态"],
+    category: "fund",
+    brief: "把三角形变成像素的固定功能阶段：裁剪 → 透视除法与视口变换 → 覆盖判定 → 插值出片元。本项目正面 = 逆时针，几何 pass 剔背面；--cull 在两条预建管线间切换。",
+    plain: "三角形三个顶点经过顶点着色器后有了裁剪空间坐标，「它到底盖住了屏幕上哪些像素」由光栅化回答——这一段是硬件焊死的，不用写代码，只能配置。它依次做四件事：把视野外的部分裁掉、做透视除法并把坐标换算到屏幕、判定每个像素的中心点是否落在三角形里、最后按三个顶点的比例把属性插值到每个被盖住的像素。判定覆盖的算法精巧又便宜：对三角形每条边算一个边缘函数（一次叉积，结果的正负说明点在边的哪一侧），三条边都在同一侧 = 盖住。本项目有两个配置点常打交道：一是「哪一面算正面」——约定逆时针为正面，画簇时剔掉背面；二是「小三角形」——一个三角形只占几个像素时，顶点处理的固定开销占比飙升，这正是 Nanite 要解决的根源。",
+    flow: [
+      {
+        t: "裁剪",
+        d: "三角形超出视锥的部分被裁掉或整个丢弃；齐次坐标里 w 为负的部分不能直接光栅化。本工程有一招更早的：把补齐用的 padding 三角形位置写成 NaN，整个三角形在这一步之前就没了（visbuf.slang:76）。"
+      },
+      {
+        t: "透视除法 + 视口变换",
+        d: "裁剪坐标 (x, y, z, w) 除以 w 得到 NDC，再按视口缩放平移成屏幕像素坐标，z 变成深度。除法用到的 1/w 会留给插值阶段。"
+      },
+      {
+        t: "覆盖判定",
+        d: "对包围盒里每个像素中心算三个边缘函数（每条边一次叉积），三个同号 = 盖住；三者归一化就是重心坐标。三条边的符号还顺带说明绕序，决定这个三角形是正面还是背面。"
+      },
+      {
+        t: "剔除",
+        d: "按光栅化状态里的剔除模式丢掉背面或正面。本项目口径：正面 = 逆时针（setFrontCounterClockwise(true)），簇光栅管线剔背面（scene_meshlet.cpp:2212-2215），描边壳反过来剔正面（scene_meshlet.cpp:2150）。"
+      },
+      {
+        t: "插值生成片元",
+        d: "用重心坐标对 VS 输出做透视校正插值（按 1/w 加权），nointerpolation 的变量直接取整图元同一个值；每个被盖住的像素产出一个片元交给像素着色器。本工程几何 pass 的两个 varying 都是 nointerpolation。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-rasterization' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='30' y='34' font-size='13' fill='#1b1f24'>三条边同侧 = 覆盖</text><rect x='30' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='158' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='190' y='50' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='158' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='190' y='82' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><text x='173' y='166' text-anchor='middle' font-size='13' fill='#1b1f24'>P</text><rect x='158' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='126' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='158' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='178' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='94' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='126' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='158' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='178' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><polygon points='46,208 214,62 214,208' fill='none' stroke='#1b1f24' stroke-width='1.5'/><rect x='290' y='50' width='300' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='440' y='72' text-anchor='middle' font-size='13' fill='#1b1f24'>① 裁剪：视野外丢弃</text><rect x='290' y='104' width='300' height='36' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='440' y='126' text-anchor='middle' font-size='13' fill='#1b1f24'>② 透视除法 + 视口变换</text><rect x='290' y='158' width='300' height='36' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='440' y='180' text-anchor='middle' font-size='13' fill='#1b1f24'>③ 覆盖判定 + 剔除</text><rect x='290' y='212' width='300' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='440' y='234' text-anchor='middle' font-size='13' fill='#1b1f24'>④ 插值 → 片元交给 PS</text><line x1='440' y1='88' x2='440' y2='102' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><line x1='440' y1='142' x2='440' y2='156' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><line x1='440' y1='196' x2='440' y2='210' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><text x='610' y='68' font-size='13' fill='#1b1f24'>本项目口径</text><text x='610' y='90' font-size='13' fill='#4a5b73'>正面 = CCW</text><text x='610' y='112' font-size='13' fill='#4a5b73'>几何 pass 剔背面</text><text x='610' y='134' font-size='13' fill='#4a5b73'>描边壳剔正面</text><text x='610' y='156' font-size='13' fill='#4a5b73'>全屏 pass 不剔除</text><text x='610' y='178' font-size='13' fill='#2f6fd0'>--cull = 换管线</text><text x='30' y='232' font-size='13' fill='#1b1f24'>蓝格 = 被覆盖</text><text x='30' y='252' font-size='13' fill='#1b1f24'>实线 = 屏幕空间三角形</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（Rasterizer stage）。光栅化阶段裁剪视野外的图元、为像素着色器准备图元、并决定怎样调用像素着色器；它把矢量信息（形状 / 图元）转换成栅格图像（像素）。进入该阶段的顶点 (x, y, z, w) 被假定已在齐次裁剪空间。Vulkan 同样把光栅化与其后的片元着色列为相邻的两个独立管线阶段，「片元」指由光栅化产生、带相关数据的矩形帧缓冲区域（出处：Khronos Vulkan Specification · Glossary「Pipeline Stage」「Fragment」）。<br><br><b>二、原理</b><br>①<b>边缘函数</b>：对三角形每条边算一次叉积，自变量是点到边的两个向量，符号给出点在有向边的哪一侧。三个边缘函数同号 = 内部；三者之和归一化后就是重心坐标。②<b>像素归属</b>：采样点取在像素中心；恰好压在共享边上的点由固定规则决定归属（D3D 的左上规则），保证相邻三角形不重不漏——见 rasterization-rules。③<b>透视校正</b>：屏幕空间直接线性插值对三维属性是错的，正确做法是插值「属性 / w」与「1 / w」再相除；声明为 flat（<code>nointerpolation</code>）的变量跳过这一步——见 perspective-interpolation。④<b>粒度成本</b>：主流 GPU 实现以 2×2 像素块为单位调用像素着色器（为了提供导数），三角形只碰到块的一个像素也要付四个的钱；微三角形则相反——每个三角形只占极少像素，却要付满 3 次顶点着色器。⑤<b>可配置项</b>：填充模式（实心 / 线框）、剔除模式（无 / 正 / 背）、正面绕序、深度偏移、采样数。<br><br><b>三、在本项目里</b><br><b>状态落点</b>：NVRHI 的 <code>RasterState</code>（<code>nvrhi.h:1149-1152</code>，缺省实心 + 剔背面），类型名不是 D3D 的 RasterizerState；剔除模式枚举只有背面 / 正面 / 无三档（<code>nvrhi.h:1142</code>）。<b>簇光栅管线</b>（<code>scene_meshlet.cpp:2207-2218</code>）：逆时针正面 + 实心 + 剔背面，深度测试与写入照旧；<code>cullBack</code> 缺省 true（<code>viewer/viewer_internal.hpp:85</code>）。<b>--cull back|none 的生效方式</b>：解析在 <code>viewer/viewer_options.cpp:601</code>，用法说明在 <code>viewer/main.cpp:308</code>；两种剔除模式各建一条管线（<code>scene_meshlet.cpp:2083-2088</code>），绘制时按 cullBack 挑一条。C 键与 HUD 复选框同源。剔除模式是管线状态的一部分，所以改它 = 换管线（见 pso）。<b>剔正面</b>：描边壳管线用 <code>RasterCullMode::Front</code>（<code>scene_meshlet.cpp:2150</code>），把背面壳画出来当轮廓。<b>不剔除</b>：全屏可视化（<code>scene_meshlet.cpp:2227-2230</code>）、材质解析（<code>scene_meshlet.cpp:2243-2246</code>）、天穹背景（<code>scene_meshlet.cpp:2129-2132</code>）。<b>mesh shader 分支</b>（<code>--mesh-raster</code>）同口径：逆时针正面 + 实心 + 剔背面（<code>scene_meshlet.cpp:2021-2024</code>）。<b>early-z</b>：几何 pass 的 <code>psVisRaster</code> 不丢弃像素、全库 <code>SV_Depth</code> 0 处，具备提前做深度测试的条件；深度测试本身属于输出合并阶段（见 output-merger）。<b>插值</b>：几何 pass 的簇号 / 三角号都是 <code>nointerpolation</code>（<code>visbuf.slang:64-69</code>）；材质解析时不靠硬件插值，手工算透视校正重心坐标（见 perspective-interpolation）。<b>软光栅</b>：UE Nanite 用 compute 自己算边缘函数来批处理微三角形；本项目主线走硬件光栅，软光栅是备选未落地（见 swr）。<br><br><b>四、三处对照</b><br>UE：光栅化状态是独立的初始化器 <code>FRasterizerStateInitializerRHI</code>（<code>RHI.h:267</code>），带填充模式、剔除模式、深度偏移与深度裁剪模式等字段；Nanite 另有 compute 软光栅路线（见 swr）。bevy：meshlet 管线图元状态取 wgpu 缺省（<code>pipelines.rs:428</code>）；普通网格管线显式剔背面（<code>mesh.rs:3776</code>）；微三角形走 compute 软光栅，每组 128 线程处理一个簇（<code>visibility_buffer_software_raster.wesl:30-31</code>）。Carrot：<code>cull</code> 开时剔除的是正面、正面定义为顺时针（<code>Pipeline.cpp:228-229</code>）——与本工程「逆时针正面、剔背面」的口径相反；对照两仓的绕序与剔除时必须先对齐这条约定。<br><br><b>五、常见误区</b><br>①「VS 输出的就是屏幕坐标」：是裁剪空间坐标，透视除法与视口变换在光栅化里做。②「所有 varying 都会被透视校正」：<code>nointerpolation</code>（flat）不插值；本工程几何 pass 的簇号 / 三角号就是 flat。③「剔除模式可以随时改」：它是管线状态的一部分，改 = 换 PSO（本项目 --cull 的实现就是换管线）。④「深度测试是光栅化的一部分」：深度测试在输出合并阶段；early-z 只是硬件把测试提前的优化。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 692,
+        note: "背景通道 RasterCullMode::None（透明壳不剔背）",
+        has: "setCullMode(nvrhi::RasterCullMode::None)"
+      },
+      {
+        file: ".workbuddy/memory/MEMORY.md",
+        note: "架构不变量：正面=CCW setFrontCounterClockwise(true)；描边背面壳 CullMode::Front"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        note: "VBL 第一遍：纯光栅化只写编号"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2083,
+        note: "ECS 场景管线：剔背面 / 不剔除各建一条，绘制时按 cullBack 挑选",
+        has: ".setCullMode(i == 0 ? nvrhi::RasterCullMode::Back"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2207,
+        note: "簇光栅管线的 GraphicsPipelineDesc",
+        has: "nvrhi::GraphicsPipelineDesc rDesc;"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2212,
+        note: "簇光栅管线光栅状态：逆时针正面 / 实心 / 剔背面",
+        has: "rDesc.renderState.rasterState"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2150,
+        note: "描边壳管线：剔正面",
+        has: ".setCullMode(nvrhi::RasterCullMode::Front);"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2227,
+        note: "全屏可视化管线：不剔除",
+        has: "vDesc.renderState.rasterState"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2243,
+        note: "材质解析管线：不剔除",
+        has: "mDesc.renderState.rasterState"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2129,
+        note: "天穹背景管线：不剔除",
+        has: "sDesc.renderState.rasterState"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2021,
+        note: "mesh shader 光栅管线：逆时针正面 / 实心 / 剔背面",
+        has: "mDesc.renderState.rasterState"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 1142,
+        note: "RasterCullMode：背面 / 正面 / 无 三档",
+        has: "enum class RasterCullMode"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 1149,
+        note: "RasterState：填充模式 + 剔除模式（类型名不是 RasterizerState）",
+        has: "struct RasterState"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 601,
+        note: "--cull 解析：none / off / 0 关闭背面剔除",
+        has: "o.cullBack = (v != "
+      },
+      {
+        file: "viewer/viewer_internal.hpp",
+        line: 85,
+        note: "cullBack 缺省 true：C 键 / --cull / HUD 复选框三处控制",
+        has: "C 键 / --cull / HUD 复选框控制"
+      },
+      {
+        file: "viewer/main.cpp",
+        line: 308,
+        note: "用法说明：--cull back|none，缺省 back",
+        has: "back-face culling (default back"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 76,
+        note: "越界 / padding 三角输出 NaN 位置，光栅化整三角丢弃",
+        has: "asfloat(0x7fc00000u).xxxx"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 64,
+        note: "VSVisOutput：簇号 / 三角号都是 nointerpolation",
+        has: "struct VSVisOutput"
+      }
+    ],
+    see: ["transform-pipeline", "depth-buffer", "visibility-buffer", "swr", "vertex-pulling", "pbr-metal-rough", "rasterization-rules", "back-face-culling", "graphics-pipeline", "pixel-shader", "output-merger"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHI.h",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_software_raster.wesl",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
     {
-      id: "gpu-warp",
-      term: "Warp / Wavefront（GPU 执行单元）",
-      aliases: ["warp", "wavefront", "线程束", "执行单元", "numthreads", "线程组", "SIMD 单元"],
-      category: "fund",
-      brief: "GPU 调度与执行的最小线程束：NVIDIA 叫 warp（32 线程）、AMD 叫 wavefront——注意与 wrap（纹理平铺）一字之差完全是两码事。着色器里的 numthreads 线程组是它的软件层对应。",
-      plain: "GPU 不是「一个像素一个核心」，而是把线程打包成固定大小的束一起执行：NVIDIA 的束叫 <b>warp</b>（32 线程锁步）、AMD 叫 <b>wavefront</b>（64 线程）。同一束里的线程执行同一条指令、不同的数据（SIMD）——这就是为什么着色器里不该有「个别线程走完全不同分支」的写法（分支发散会让整束按最慢路径走）。<br><br><b>与 wrap（纹理平铺）一字之差，完全是两码事</b>：wrap 是采样器寻址模式（UV 出界取模，见 texture-sampler 词条），warp 是硬件执行单元——搜索时注意别混。<br><br>软件层对应概念是线程组（numthreads）：compute shader 声明一组多少线程（本项目 csCull 是 128），dispatch 铺多少组覆盖全部数据；组是调度和 groupshared 共享内存的单位。线程组大小选择影响 occupancy——太小调度开销占比大，太大 shared 内存浪费。",
-      detail: "<b>本项目锚点</b>：cull.slang:63 numthreads(128,1,1)（视锥剔除每组 128 线程）；八面体/探针/froxel 各 compute 的组尺寸按数据形状选。<b>执行模型三层</b>：numthreads 线程组（软件）→ warp/wavefront（硬件调度束）→ SIMD 通道（真算术单元）。<b>分支发散</b>：if 两侧都存在时两段路径都执行（束内锁步），数据依赖分支写法直接影响性能——剔除 compute 里「早退」要用统一粒度。<b>与本字典的关系</b>：compute-shader 词条讲编程模型，本条讲底下的硬件执行单元——理解 warp 才理解「为什么 groupshared/分支/占用率」这些规则存在。",
-      refs: [
-        { file: "renderer/shaders/cull.slang", line: 63, note: "numthreads(128,1,1)：剔除 compute 线程组" },
-      ],
-      see: ["compute-shader", "texture-sampler", "cluster-culling", "gpu-timer"],
-    },
+    id: "gpu-warp",
+    term: "Warp / Wavefront（GPU 执行单元）",
+    aliases: ["warp", "wavefront", "线程束", "执行单元", "numthreads", "线程组", "SIMD 单元", "Subgroup", "GPU 子组", "Wave Intrinsic", "Wave 内建函数"],
+    category: "fund",
+    brief: "GPU 调度与执行的最小线程束：NVIDIA 叫 warp（32 线程），AMD 叫 wavefront（常见 64）；束内锁步执行同一条指令，与 wrap（纹理平铺）是两码事。",
+    plain: "GPU 的核心不是一个一个独立干活的，而是几十个一组绑在一起、永远执行同一条指令，只是各自处理不同的数据——这一组就叫 warp（NVIDIA 的叫法，32 个线程）或 wavefront（AMD 的叫法，常见 64 个）。好处是控制电路只需一份，便宜又能堆很多；代价是遇到分岔就麻烦：如果这组线程里一半该走左边、一半该走右边，硬件只能先让左边的一半走、右边的一半等着，再反过来——时间花了两遍。写计算着色器时说的线程组是软件层的分组，硬件真正拿来调度和锁步的是 warp；每个 warp 又被摊到若干 SIMD 通道上做算术。",
+    flow: [
+      {
+        t: "线程组成形",
+        d: "调度器把一个线程组（最多 1024 线程）按硬件的束大小切成若干个 warp，整个组落在同一个计算单元上，组大小是束大小的整数倍时没有浪费。"
+      },
+      {
+        t: "锁步取指",
+        d: "每个 warp 每次取一条指令，束内 32（或 64）个线程一起执行同一条；每个线程有自己的寄存器，指令相同、数据各算各的。"
+      },
+      {
+        t: "掩码处理分岔",
+        d: "遇到判断时硬件给每条路径算一个活跃掩码，两条路径轮流执行：不活跃的线程空等、结果丢弃，总耗时是两条路径相加，而不是较长的那一条。"
+      },
+      {
+        t: "束内互通",
+        d: "同一个 warp 里的线程可以用束内建函数互通（广播、投票、归约），不需要共享内存和组屏障；这类函数的调用点必须对整束一致。"
+      },
+      {
+        t: "占用率",
+        d: "寄存器与共享内存用得越少，一个计算单元上能同时驻留的 warp 就越多，调度器越能在某个 warp 等显存时切到别的 warp 去算，把延迟藏起来。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-warp' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>一个线程组（128 线程）被切成 4 个 warp</text><rect x='20' y='40' width='300' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='170' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>线程组 numthreads(128,1,1)</text><text x='170' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>软件层的分组单位</text><line x1='320' y1='62' x2='344' y2='62' stroke='#5b8def' marker-end='url(#ar-gpu-warp)'/><rect x='350' y='40' width='90' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='395' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>warp 0</text><text x='395' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>32 线程</text><rect x='450' y='40' width='90' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='495' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>warp 1</text><text x='495' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>32 线程</text><rect x='550' y='40' width='90' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='595' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>warp 2</text><text x='595' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>32 线程</text><rect x='650' y='40' width='90' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='695' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>warp 3</text><text x='695' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>32 线程</text><text x='20' y='116' font-size='13' fill='#1b1f24'>一致分支：整束同路</text><rect x='20' y='126' width='240' height='30' rx='6' fill='#e2f3ea' stroke='#2f9e6f'/><text x='140' y='146' font-size='13' text-anchor='middle' fill='#1b1f24'>执行 A 路（32 线程全活跃）</text><text x='20' y='184' font-size='13' fill='#1b1f24'>发散分支：两路轮流执行</text><rect x='20' y='194' width='240' height='30' rx='6' fill='#fdecea' stroke='#c0392b'/><text x='140' y='214' font-size='13' text-anchor='middle' fill='#1b1f24'>A 路（半数线程活跃）</text><rect x='270' y='194' width='240' height='30' rx='6' fill='#fdecea' stroke='#c0392b'/><text x='390' y='214' font-size='13' text-anchor='middle' fill='#1b1f24'>B 路（另一半线程活跃）</text><line x1='20' y1='238' x2='509' y2='238' stroke='#8fa6c2'/><text x='520' y='240' font-size='13' fill='#4a5b73'>时间</text></svg><b>一、官方口径</b><br>Khronos 的 Vulkan 术语表把「并行执行、且必须走相同控制流路径才算动态一致的一组着色器调用」称为<b>调用组</b>（Invocation Group），硬件上的束是它最常见的一种；Vulkan 把这类硬件分组叫子组（subgroup），并提供一组子组操作；Direct3D 从着色器模型 6.0 起把同样的东西叫 wave，提供 wave 内建函数。两边都没有把它写进着色器语言的核心执行模型——程序写的是「每个线程各做什么」，锁步是硬件的实现方式。出处：Khronos · Vulkan Glossary；Microsoft Learn · HLSL wave intrinsics。<br><br><b>二、原理</b><br>①<b>执行模型三层</b>。<code>[numthreads]</code> 声明的线程组是编程与同步的单位；束是硬件调度与锁步的单位；每个束的线程再摊到若干 SIMD 通道上做算术。<br>②<b>束的大小因厂商而异</b>。NVIDIA 固定 32；AMD 通常是 64（部分产品可配）。代码不应把 32 或 64 写死，除非先用内建函数查出来。<br>③<b>锁步与掩码</b>。遇到判断时硬件给每条路径算一个活跃掩码，各路径轮流执行，总耗时是各路径之和。条件对整束一致时只有一条路径，几乎不浪费。<br>④<b>寄存器与占用率</b>。每个线程有自己的寄存器，寄存器总数 = 每线程用量 × 线程数；一个计算单元的寄存器堆有限，用量越大，同时驻留的束越少，越难掩盖访存延迟。<br>⑤<b>束内建函数</b>。取束内编号、广播某个线程的值、整束投票、归约求和等。它们不需要共享内存和组屏障，但调用点必须对整束一致（见 uniform-branch 词条）。<br><br><b>三、在本项目里</b><br><b>束内建函数</b>（Wave 系列、子组系列）在全库 0 命中——本项目未使用。替代做法有两层。<b>需要组内协作时用共享内存加组屏障</b>，粒度比束粗、更贵，但两个后端行为一致：<code>vsm.slang:208</code> 声明共享数组，<code>vsm.slang:221</code> 的组屏障让 1024 个线程的每一轮前缀和都互相可见；网格着色器入口 <code>visbuf_ms.slang:115</code> 同样用组屏障配合组内求最大值，其后 <code>visbuf_ms.slang:141</code> 的注释注明「全线程同值调用」——这正是束锁步带来的硬性要求。<b>需要分支便宜时把开关放成批次级常量</b>，让条件对整个绘制都一致。<b>组大小与束的关系</b>：<code>cull.slang:63</code> 的 128 线程组在 32 线程的束上是 4 个束，没有尾浪费；<code>cull.slang:67</code> 的逐线程早退是非一致分支，但后面不再同步，所以安全。源码里用到的循环属性只有 <code>[unroll]</code> 与 <code>[loop]</code>，没有 <code>[branch]</code>。<br><br><b>四、三处对照</b><br><b>UE</b>：<code>bend_sss_gpu.ush:370</code> 用「束内是否有任意线程满足条件」判断整束能否提前退出；<code>ComputeShaderOutputCommon.ush:275</code> 取束内首线程的值去取材质常量。<br><b>bevy</b>：<code>visibility_buffer_software_raster.wesl:111</code> 用子组投票判断束内是否有线程命中大三角形，让整束走同一条光栅路径。<br><b>Carrot</b>：未找到对应实现（着色器里没有子组或束内建函数）。<br><br><b>五、常见误区</b><br>①<b>warp 与 wrap 混淆</b>。wrap 是纹理寻址模式（见 texture-sampler 词条），warp 是硬件执行单元。<br>②<b>以为线程组就是硬件执行单位</b>。线程组是软件层的分组，硬件按束调度。<br>③<b>把「一致」只当性能建议</b>。对组屏障与束内建函数，它是正确性要求。<br>④<b>把束大小写死</b>。32 与 64 因厂商而异，通用代码要用内建函数查询。",
+    refs: [
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 63,
+        note: "numthreads(128,1,1)：剔除 compute 线程组"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 67,
+        note: "逐线程早退是非一致分支；之后不再同步，所以安全"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 208,
+        note: "替代束内通信的做法之一：组内共享数组"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 221,
+        note: "组屏障让 1024 线程每轮前缀和互相可见"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 115,
+        note: "网格着色器入口的组屏障（配合组内求最大值）"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 141,
+        note: "注释：SetMeshOutputCounts 全线程同值调用（group-uniform）"
+      }
+    ],
+    see: ["compute-shader", "texture-sampler", "cluster-culling", "gpu-timer", "thread-group", "uniform-branch", "mesh-shader"],
+    ext: {
+      ueshader: "Private/bend_sss_gpu.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_software_raster.wesl"
+    }
+  },
     {
       id: "radiometry",
       term: "Radiometry（辐射度学：radiance vs irradiance）",
@@ -273,10 +455,18 @@ window.GLOSSARY = {
         { src: "data:image/png;base64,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", note: "④ 可见性缓冲阶段：每块一色的编号视图" },
       ],
       refs: [
-        { file: "renderer/src/scene.cpp", line: 1482, note: "initCluster：pulling 管线" },
-        { file: "renderer/src/scene.cpp", line: 2279, note: "initDag：DAG GPU 资源" },
-        { file: "renderer/src/scene.cpp", line: 2876, note: "initHiz：遮挡剔除" },
-        { file: "renderer/src/scene.cpp", line: 3042, note: "initVisbuf：可见性缓冲" },
+        { file: "renderer/src/scene_meshlet.cpp", line: 26, note: "initCluster：pulling 管线" ,
+          has: "bool Scene::initCluster(nvrhi::IDevice* device, const char* shaderSuff"
+        },
+        { file: "renderer/src/scene_meshlet.cpp", line: 792, note: "initDag：DAG GPU 资源" ,
+          has: "bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,"
+        },
+        { file: "renderer/src/scene_meshlet.cpp", line: 1389, note: "initHiz：遮挡剔除" ,
+          has: "bool Scene::initHiz(nvrhi::IDevice* device, const char* shaderSuffix,"
+        },
+        { file: "renderer/src/scene_meshlet.cpp", line: 1555, note: "initVisbuf：可见性缓冲" ,
+          has: "bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffi"
+        },
         { file: "modules/nanite-tools/main.cpp", note: "离线构建 CLI（build/lod/stats）" },
         { file: "docs/ROADMAP.md", line: 62, note: "S1~S13 对照总表（三处参考逐步行）" },
       ],
@@ -450,53 +640,245 @@ window.GLOSSARY = {
       ext: { bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl" },
     },
     {
-      id: "compute-shader",
-      term: "Compute Shader（计算着色器）",
-      aliases: ["compute shader", "compute", "计算着色器", "cs 入口", "GPGPU"],
-      category: "arch",
-      brief: "不画三角形、纯并行计算的着色器：剔除、Hi-Z 金字塔、SVGF、froxel、ReSTIR、SSR——本项目 GPU-driven 管线的一半以上工序都是 compute。cs 入口同样要登记 kArtifacts。",
-      plain: "图形芯片本质是一台大规模并行机器（几千个小核心同时干活），但传统管线只让它「画三角形」。compute shader 把它解放出来：给一段着色器代码 + 一份数据，让它按「线程组」并行跑——不碰三角形、不碰像素语义，输入输出全是 buffer 和纹理。<br><br>本项目的 GPU-driven 理念几乎全靠它：视锥剔除（csCull）、DAG 遍历选级、Hi-Z 金字塔构建、VBL 材质解析、探针 trace/gather、世界缓存更新、SVGF 两级滤波、ReSTIR、SSR 五连、froxel 三连、体积光柱——数下来主链 dispatch 比绘制命令还多。它的编程模型三个要素：线程组尺寸（一组多少线程，硬件调度单位）、dispatch 次数（铺多少组覆盖全部数据）、groupshared 共享内存（组内线程共享的片上缓存——归约/直方图类算法的关键）。<br><br>坑位：compute 写 UAV，NVRHI 对 UAV 绑定硬查 isUAV——DX12 即死、VK 静默放行（「VK 绿≠真对」实锤）；每个 cs 入口同样要登记 kArtifacts（×2 双目标）；dispatch 前的 barrier 语义由 NVRHI 自动插。",
-      detail: "<b>与图形管线的分工</b>：顶点/像素管线适合「把几何变成像素」；compute 适合「数据变换」——凡是没有天然屏幕映射的工序（统计、排序、滤波、遍历结构）都用它。VBL 材质解析是典型受益者：resolve 阶段读的是「编号对」而不是几何，compute 天然合适。<b>本项目对照注释</b>：model.slang:522 权威结构对照 Babylon source/Renderer/shaders/{pbr,brdf,punctual,ibl,material_info,tonemapping}——shader 组织方式（函数库+入口分文件）与 compute/graphics 分离同源。<b>dispatch 语义</b>：csCull 每簇一个线程铺组；append buffer 用 atomicAdd 计数；间接参数回写后接 drawIndexedIndirect——全 GPU 闭环，CPU 零回读。",
-      refs: [
-        { file: "renderer/shaders/cull.slang", note: "视锥剔除 compute（atomicAdd append）" },
-        { file: "renderer/shaders/froxel.slang", line: 183, note: "csFroxeFill / csFroxeIntegrate / csFroxeResolve：numthreads 4×4×4 / 4×4×1 / 8×8×1" },
-        { file: "renderer/src/renderer.cpp", line: 199, note: "kArtifacts：cs 入口同样登记 ×2" },
-      ],
-      see: ["indirect-draw", "hiz-occlusion", "svgf", "froxel", "restir", "nvrhi", "kartifacts"],
-    },
+    id: "compute-shader",
+    term: "Compute Shader（计算着色器）",
+    aliases: ["compute shader", "compute", "计算着色器", "cs 入口", "GPGPU"],
+    category: "arch",
+    brief: "不画三角形、纯并行计算的着色器：按线程组分派读写缓冲与纹理。本项目 GPU-driven 管线大半工序是 compute，每个入口都要登记 kArtifacts（双目标各一份）。",
+    plain: "画三角形只是 GPU 的一种用法。它本质上是几千个小核心组成的并行机器，计算着色器就是不限定它干什么、只给一段程序和一堆数据的用法：按线程组铺开，每个线程处理一份，输入输出全是缓冲和纹理。本项目的 GPU-driven 管线大量依赖它——视锥剔除、DAG 选级、Hi-Z 金字塔、材质解析、探针追踪与收集、时域滤波、ReSTIR、SSR、froxel 体积雾。和图形管线的区别在于没有「像素」这个天然单位，所以每个入口都要自己声明一组多少线程，CPU 侧再按数据量算要铺多少组。",
+    flow: [
+      {
+        t: "写入口",
+        d: "[numthreads(x, y, z)] 标在入口上，线程靠系统值拿到自己的编号；数据读写走 UAV 与 SRV 绑定，参数走常量缓冲。"
+      },
+      {
+        t: "登记产物",
+        d: "每个 cs 入口都必须在 kArtifacts 表里登记，SPIR-V 与 DXIL 双目标各占一条；selftest 负责检查产物在不在、魔数对不对。"
+      },
+      {
+        t: "建管线与绑定",
+        d: "用计算管线描述（入口加绑定布局）建 PSO，运行时把常量、SRV、UAV 组装成绑定集；NVRHI 对 UAV 绑定硬查类型，绑错在 DX12 上当场报错。"
+      },
+      {
+        t: "提交状态并分派",
+        d: "命令列表上先 setComputeState（管线加绑定集），再 dispatch 传入组数；dispatch 前后的资源状态转换由 NVRHI 自动插入，不用手写屏障。"
+      },
+      {
+        t: "衔接下一步",
+        d: "结果供后续步骤消费：剔除结果写进间接绘制参数，下一条 drawIndexedIndirect 直接拿来画，CPU 全程不需要回读，形成 GPU 闭环。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-compute-shader' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>CPU 侧：录制命令</text><rect x='20' y='40' width='150' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='95' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>按数据量算组数</text><text x='95' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>(宽+7)/8, (高+7)/8</text><line x1='170' y1='62' x2='194' y2='62' stroke='#5b8def' marker-end='url(#ar-compute-shader)'/><rect x='200' y='40' width='150' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='275' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>setComputeState</text><text x='275' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>管线 + 绑定集</text><line x1='350' y1='62' x2='374' y2='62' stroke='#5b8def' marker-end='url(#ar-compute-shader)'/><rect x='380' y='40' width='150' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='455' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>dispatch(X, Y, 1)</text><text x='455' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>只写组数</text><line x1='530' y1='62' x2='554' y2='62' stroke='#5b8def' marker-end='url(#ar-compute-shader)'/><rect x='560' y='40' width='200' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='660' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>GPU：铺出 X×Y 个线程组</text><text x='660' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>每组 8×8 线程</text><line x1='660' y1='84' x2='660' y2='108' stroke='#5b8def' marker-end='url(#ar-compute-shader)'/><rect x='560' y='112' width='200' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='660' y='131' font-size='13' text-anchor='middle' fill='#1b1f24'>调度器按 warp 发放</text><text x='660' y='148' font-size='13' text-anchor='middle' fill='#4a5b73'>锁步执行</text><line x1='660' y1='156' x2='660' y2='180' stroke='#5b8def' marker-end='url(#ar-compute-shader)'/><rect x='560' y='184' width='200' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='660' y='203' font-size='13' text-anchor='middle' fill='#1b1f24'>写 UAV / RWTexture</text><text x='660' y='220' font-size='13' text-anchor='middle' fill='#4a5b73'>原子操作累加</text><line x1='560' y1='206' x2='536' y2='206' stroke='#5b8def' marker-end='url(#ar-compute-shader)'/><rect x='336' y='184' width='200' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='203' font-size='13' text-anchor='middle' fill='#1b1f24'>间接绘制参数</text><text x='436' y='220' font-size='13' text-anchor='middle' fill='#4a5b73'>instanceCount 回写</text><line x1='336' y1='206' x2='312' y2='206' stroke='#5b8def' marker-end='url(#ar-compute-shader)'/><rect x='20' y='184' width='292' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='166' y='203' font-size='13' text-anchor='middle' fill='#1b1f24'>下一条 drawIndexedIndirect</text><text x='166' y='220' font-size='13' text-anchor='middle' fill='#4a5b73'>CPU 不回读</text><text x='20' y='138' font-size='13' fill='#4a5b73'>线程编号 = 组号 × 组大小 + 组内号</text><text x='20' y='162' font-size='13' fill='#4a5b73'>不是整数倍时，越界线程退出</text></svg><b>一、官方口径</b><br>计算着色器在不同 API 里的叫法一致：一段不受图形管线阶段约束、在 GPU 上按「调用」并行执行的程序。Khronos 的 Vulkan 术语表把<b>分派命令</b>定义为「用计算管线激发工作的命令，例如 vkCmdDispatch」，把一次分派调出的调用集合称为<b>本地工作组</b>（「通过工作组局部变量共享数据并可互相同步」）；Microsoft 的 HLSL 文档把这类可在 GPU 上运行、读写任意缓冲与纹理的程序称为计算着色器，入口用 <code>[numthreads]</code> 声明线程组大小。出处：Khronos · Vulkan Glossary；Microsoft Learn · HLSL 计算着色器概述。<br><br><b>二、原理</b><br>①<b>与图形阶段的区别</b>。没有输入装配、没有光栅化，也就没有「像素」这个天然的单位；线程数由分派决定，而不是由顶点数或覆盖的像素数决定。<br>②<b>能绑什么</b>。只读的 SRV、可读可写的 UAV（支持原子操作）、常量缓冲与采样器。UAV 是它输出结果的主要出口，也是与图形管线交接的接口。<br>③<b>三层执行层级</b>。分派 → 线程组 → 硬件的束：组是编程与同步的单位（见 thread-group 词条），束是锁步执行的单位（见 gpu-warp 词条）。<br>④<b>同步</b>。组内靠共享内存与组屏障；跨组靠原子操作与多次分派；步骤之间靠资源状态转换。<br>⑤<b>与图形的衔接</b>。计算结果写进缓冲，后面的顶点拉取或间接绘制直接读——CPU 不需要回读，这是 GPU-driven 管线的基本结构。<br><br><b>三、在本项目里</b><br>剔除入口是最小的一个完整样例：<code>cull.slang:63</code> 声明一组 128 线程，<code>cull.slang:64</code> 的入口签名从系统值拿到全局线程编号，每个线程处理一个簇；通过视锥测试的线程用 <code>cull.slang:76</code> 的原子加申请一个输出槽位，把簇编号追加进可见列表，同时给间接绘制参数里的实例数加一。CPU 侧两行配套：<code>scene_shadow.cpp:226</code> 先设计算状态（管线加绑定集），<code>scene_shadow.cpp:227</code> 再分派，参数是向上取整后的组数。需要组内协作的入口会用到共享内存与组屏障（如 VSM 剔除扫描，见 thread-group 词条）。本项目对计算着色器有两条硬纪律：<b>每个入口必须在 kArtifacts 表里登记，双目标各一条</b>，selftest 检查产物存在与魔数（历史上连犯三次，见 kartifacts 词条）；<b>UAV 绑定会被 NVRHI 硬查类型</b>——绑错时 DX12 当场报错、Vulkan 静默放行，所以「VK 绿」不等于用法正确（见 bytes-near-fail 词条）。<br><br><b>四、三处对照</b><br><b>UE</b>：C++ 侧经 <code>RHICommandList.h:2699</code> 的分派函数下发，三个参数都是组数；着色器侧如 <code>ComputeGenerateMips.usf:23</code> 的 8×8 组；通用工具 <code>ThreadGroupPrefixSum.ush:35</code> 用宏封装组屏障做前缀和。<br><b>bevy</b>：WGSL 写法是 <code>restir.wesl:19</code> 的入口属性；路径追踪节点在 <code>pathtracer/node.rs:117</code> 分派，视口宽高各向上取整。<br><b>Carrot</b>：<code>skeleton-skinning.compute.glsl:6</code> 用 GLSL 的局部大小声明；分派封装在 <code>ComputePipeline.cpp:247</code>，三个参数同样都是组数。<br><br><b>五、常见误区</b><br>①<b>把分派参数当线程数</b>。它是组数，要乘回组大小才是线程数。<br>②<b>以为计算着色器没有同步问题</b>。多个线程同时写同一个地址是数据竞争，本项目用原子加申请槽位来避免。<br>③<b>绑定类型写错只测一个后端</b>。UAV 与 SRV 的位置绑反，DX12 即死、Vulkan 静默放行。<br>④<b>漏登记产物</b>。新入口没进 kArtifacts，selftest 的存在性与魔数闸过不了。",
+    refs: [
+      {
+        file: "renderer/shaders/cull.slang",
+        note: "视锥剔除 compute（atomicAdd append）"
+      },
+      {
+        file: "renderer/shaders/froxel.slang",
+        line: 183,
+        note: "csFroxeFill / csFroxeIntegrate / csFroxeResolve：numthreads 4×4×4 / 4×4×1 / 8×8×1"
+      },
+      {
+        file: "renderer/src/renderer.cpp",
+        line: 199,
+        note: "kArtifacts：cs 入口同样登记 ×2"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 63,
+        note: "剔除入口的组大小：一组 128 线程"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 64,
+        note: "入口签名：从系统值拿全局线程编号"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 76,
+        note: "原子加申请输出槽位（append），同时给实例数加一"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 226,
+        note: "先设计算状态（管线 + 绑定集）"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 227,
+        note: "再分派：参数是向上取整后的组数"
+      }
+    ],
+    see: ["indirect-draw", "hiz-occlusion", "svgf", "froxel", "restir", "nvrhi", "kartifacts", "thread-group", "uniform-branch", "structured-buffer", "srv-uav"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHICommandList.h",
+      ueshader: "Private/ComputeGenerateMips.usf",
+      bevy: "crates/bevy_solari/src/realtime/restir.wesl",
+      carrot: "engine/resources/shaders/compute/skeleton-skinning.compute.glsl"
+    }
+  },
     {
-      id: "indirect-draw",
-      term: "Indirect Draw（间接绘制）",
-      aliases: ["drawIndexedIndirect", "indirect", "间接绘制"],
-      category: "nanite",
-      brief: "GPU 自己写绘制参数（compute 剔除后 atomicAdd 计数、回写 instanceCount），CPU 一条命令画全部结果。",
-      plain: "「画什么、画几个」平时是 CPU 告诉显卡；indirect 是让显卡自己写这张清单（剔除计算完顺手把数量写进去），CPU 只需要喊一嗓子「照单全画」。CPU 全程不用等结果，剔除再狠也不花 CPU 时间。",
-      detail: "剔除链产出：<code>csCull</code> 对每簇做包围球视锥测试 → 通过者 " +
-        "<code>atomicAdd</code> append 进 visibleList → <code>fill_counts</code> 式回写 " +
-        "<code>indirectArgs.instanceCount</code>。CPU 永不回读，全程 GPU-driven。",
-      refs: [
-        { file: "renderer/shaders/cull.slang", note: "视锥剔除 + append visibleList" },
-        { file: "docs/MILESTONES.md", note: "M4.1 条：真剔除姿态 GPU 30/237 == 离线" },
-      ],
-      see: ["vertex-pulling", "cluster-culling"],
-      cases: [{"ver": "s4-indirect", "note": "单 indirect 全簇全画", "img": "example/s4-indirect/cluster-back-dx12.png"}],
-      ext: { bevy: "crates/bevy_pbr/src/meshlet/cull_instances.wesl" },
-    },
+    id: "indirect-draw",
+    term: "Indirect Draw（间接绘制）",
+    aliases: ["drawIndexedIndirect", "indirect", "间接绘制", "间接绘制命令 indirect drawing", "drawIndirect", "间接绘制参数 indirect args", "GPU-driven 绘制"],
+    category: "nanite",
+    brief: "GPU 自己写绘制参数（compute 剔除后原子加计数），CPU 一条命令画完可见簇、不回读。本项目用 drawIndexedIndirect / drawIndirect。",
+    plain: "平时「画几个」是 CPU 数好了告诉显卡；间接绘制是让显卡自己把数写进一张「参数单」，CPU 只喊一句「照单全画」。这样剔除在 GPU 上算完，结果直接变成绘制参数，不用拷回 CPU 再重新下发——CPU 全程不用等。本项目剔除 compute 对每个簇做视锥测试，通过的就往可见列表里追加一笔、同时给计数加一；这个计数正是绘制参数里的「实例数」，所以随后一条间接绘制命令画出来的恰好是可见的簇。",
+    flow: [
+      {
+        t: "建参数缓冲",
+        d: "建一块很小的缓冲存放绘制参数（索引数、实例数、起始位置等），标记为可作间接绘制参数；因为 compute 也要写它，必须同时允许 UAV 访问并给结构化步长。"
+      },
+      {
+        t: "CPU 每帧清零计数",
+        d: "每帧开始 CPU 整体重写一次参数：实例数清零，索引数等静态字段原样保留。这样后面的原子加从 0 开始累加，不会把上一帧的数带进来。"
+      },
+      {
+        t: "compute 剔除并计数",
+        d: "每个线程测一个簇：在视锥内就原子地把计数加一，拿到自己该写的槽位号，再把簇号写进可见列表。原子加保证多线程同时通过也不会撞号。"
+      },
+      {
+        t: "一条间接绘制",
+        d: "图形状态里挂上参数缓冲，发一条 drawIndexedIndirect。GPU 执行时读到实例数——可见几个就画几个，可见列表里按实例号取簇号。"
+      },
+      {
+        t: "CPU 只旁观统计",
+        d: "CPU 不等剔除结果；需要显示「可见簇数」这类统计时，把计数多拷一份进回读环形缓冲，延迟两帧再读，所以统计永远不阻塞渲染。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s4-indirect",
+        note: "单 indirect 全簇全画",
+        img: "example/s4-indirect/cluster-back-dx12.png"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-indirect-draw' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>GPU 写清单，CPU 只喊一声</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>CPU：参数清零</text><text x='26' y='91' font-size='13' fill='#4a5b73'>instanceCount = 0</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-indirect-draw)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>compute 剔除：原子加</text><text x='284' y='91' font-size='13' fill='#4a5b73'>计数 +1，簇号进可见表</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-indirect-draw)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>图形：一条 indirect</text><text x='542' y='91' font-size='13' fill='#4a5b73'>drawIndexedIndirect(0, 1)</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>CPU 全程不回读结果</text><text x='26' y='206' font-size='13' fill='#4a5b73'>统计走延迟两帧的回读环形</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>VSM 阴影：逐页参数</text><text x='414' y='206' font-size='13' fill='#4a5b73'>drawIndirect(args[slot])</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan 规范术语表（转述）。<b>间接绘制命令</b>（Indirect Drawing Commands）：部分参数取自缓冲内存里的结构的绘制命令。与之相对，<b>直接绘制命令</b>的全部参数都作为命令的直接实参给出。带索引的间接变体同时属于<b>索引绘制命令</b>（用索引缓冲作为索引值来源）。规范还列了带计数上限的间接变体，本词条不展开。<br><br><b>二、原理</b><br>①<b>参数就是几个整数</b>。索引间接绘制的参数是索引数、实例数、起始索引、基顶点、起始实例五个数；非索引间接绘制少一个索引相关项。本项目按 NVRHI 的参数结构分配缓冲（`scene_meshlet.cpp:547`），compute 以每个元素 4 字节的结构化缓冲视角访问（`scene_meshlet.cpp:549`），其中 1 号元素就是实例数（`cull.slang:19`）。<br>②<b>为什么值得</b>。剔除在 GPU 上算完后，结果已经在显存里；如果绘制参数还要 CPU 给，就得把「可见几个」读回 CPU——这一等就是一次 CPU 与 GPU 的同步停顿。间接绘制让 GPU 自己把结果接到绘制命令上，形成闭环。<br>③<b>原子追加模式</b>。每个通过测试的线程对计数做原子加一，原子加的返回值就是它该写的槽位号；于是「计数」天然等于可见数，「可见列表」天然装好了可见对象。顺序不确定没关系，只要结果与顺序无关。<br>④<b>状态转换</b>。参数缓冲刚被 compute 以可写身份访问，紧接着要被绘制命令当参数读——中间需要屏障，本项目由 NVRHI 的状态跟踪自动插入（`scene.cpp:3155`）。<br>⑤<b>一条命令多条参数</b>。间接绘制接口通常允许一块缓冲里放多条参数、一条命令连发；本项目每条命令只发 1 条（第二个参数恒为 1）。<br><br><b>三、在本项目里</b><br>接口是 NVRHI 的 <code>drawIndexedIndirect</code> 与 <code>drawIndirect</code>。本工程没有 D3D12 原生 <code>ExecuteIndirect</code> 式的用法（NVRHI 没有命令签名对象，参数缓冲用 <code>isDrawIndirectArgs</code> 标记，`scene_meshlet.cpp:548`）；<code>dispatchIndirect</code> 也未使用——compute 一律直接给线程组数。<br>· <b>主剔除链</b>（M4.1，四步注释在 `scene.cpp:3149` 起）：① CPU 每帧整体重写参数，实例数清零、静态字段不变；② 静态分派（簇数除以 128 向上取整），每线程测一个簇，通过者原子加计数并把簇号追加进可见列表（`cull.slang:76`、`cull.slang:77`）；③ 把计数拷进回读环形，延迟两帧供统计用；④ 图形侧读参数和可见列表，一条 <code>drawIndexedIndirect(0, 1)</code>（`scene.cpp:2963`）。同一份参数还被 Hi-Z 预通道消费（`scene.cpp:3309`、`scene.cpp:3312`）。<br>· <b>顺序无关</b>：可见列表里的槽顺序跨线程不确定，没关系——绘制是不透明加深度测试，并且按簇号而不是槽号决定颜色，像素结果与顺序无关（`cull.slang:73`）。<br>· <b>其他调用点</b>：`scene.cpp:2237`、`scene.cpp:3372`、`scene_probe.cpp:1070`；DAG 链有自己的参数缓冲（`scene_meshlet.cpp:1130`）；无剔除的 pulling 全簇路径也走间接，此时实例数恒等于总簇数（`scene.cpp:2854`、`scene_meshlet.cpp:542`）。<br>· <b>VSM 阴影的逐页间接</b>：每页一份非索引参数（`scene_shadow.cpp:505`，标记见 `scene_shadow.cpp:512`，1024 × 16 字节见 `scene.hpp:2115`）；每帧「深度金字塔 → 三个 compute（计数 / 扫描 / 填充）→ 逐页 <code>drawIndirect</code>」（`scene_shadow.cpp:1037`、`scene_shadow.cpp:1181`）。这条链无顶点输入，顶点着色器靠顶点号和实例号拉取（`scene_shadow.cpp:678`），并且起始实例号恒为 0（`scene_shadow.cpp:1040`）。<br>· <b>CPU 侧不等待</b>：需要显示「可见簇数」时读的是两帧前的拷贝。<br><br><b>四、三处对照</b><br>UE：RHI 有索引间接绘制入口（`RHICommandList.h:3921`，参数缓冲加偏移），计算侧有间接分派（`RHICommandList.h:2709`）；Nanite 的剔除 / 光栅 pass 用间接参数访问标志声明参数缓冲（`NaniteCullRaster.cpp:665`），层级遍历时参数缓冲按「当前层 / 下一层」成对声明（`NaniteCullRaster.cpp:957`、`NaniteCullRaster.cpp:958`）。<br>bevy：封装层有索引间接绘制（`draw_state.rs:451`）和网格任务网格的间接版（`draw_state.rs:314`）；meshlet 硬件光栅化路径用一条间接绘制提交（`visibility_buffer_raster_node.rs:592`）。<br>Carrot：把多条 CPU 预先填好的 <code>DrawIndexedIndirectCommand</code> 拼进一块单帧缓冲，一条 <code>drawIndexedIndirect</code> 发完（`RenderPacket.cpp:249`，逐网格填参数见 `ModelRenderer.cpp:443`）；非索引同理（`RenderPacket.cpp:262`）。也就是说 Carrot 用间接接口做的是「CPU 批量提交」，不是「GPU 自写参数」。<br><br><b>五、常见误区</b><br>①<b>以为用了间接绘制 CPU 就一定不等待</b>。只要有一处把参数读回 CPU 并当场用，同步停顿就回来了；本项目的统计读的是两帧前的拷贝，不阻塞渲染。<br>②<b>以为可见列表的顺序稳定</b>。原子追加的槽顺序不确定（`cull.slang:73`），任何依赖顺序的后续处理都会出错。<br>③<b>忘记状态转换</b>。参数缓冲刚被 compute 写过，绘制时要能当参数读；本项目靠 NVRHI 状态跟踪自动插屏障（`scene.cpp:3155`），换抽象层时这是要自己负责的事。<br>④<b>以为间接绘制必须配 GPU 剔除</b>。本项目无剔除的全簇路径同样走间接（`scene.cpp:2854`），两种用法共用一条接口。",
+    refs: [
+      {
+        file: "renderer/shaders/cull.slang",
+        note: "视锥剔除 + append visibleList"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        note: "M4.1 条：真剔除姿态 GPU 30/237 == 离线"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 76,
+        note: "InterlockedAdd：原子加计数并取槽位"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2963,
+        note: "drawIndexedIndirect(0, 1)：剔除后一条命令画可见簇"
+      ,
+          has: "cmd->drawIndexedIndirect(0, 1);"
+        },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3149,
+        note: "剔除 pass 四步注释（CPU 清零 → dispatch → 回读 → indirect）"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 548,
+        note: "参数缓冲标记 isDrawIndirectArgs"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1181,
+        note: "VSM 逐页 drawIndirect（非索引间接）"
+      }
+    ],
+    see: ["vertex-pulling", "cluster-culling", "draw-command", "cluster-dag", "hiz-occlusion", "vsm", "gpu-instancing"],
+    ext: {
+      bevy: "crates/bevy_render/src/render_phase/draw_state.rs",
+      ue: "Runtime/RHI/Public/RHICommandList.h",
+      carrot: "engine/engine/render/RenderPacket.cpp"
+    }
+  },
     {
-      id: "gpu-instancing",
-      term: "GPU Instancing（实例化绘制）",
-      aliases: ["gpu instancing", "实例化", "instance matrix", "ECS 实例", "一份数据画 N 个"],
-      category: "track",
-      brief: "一份数据画 N 份：每实例只传一个矩阵（和少量属性），顶点着色器按 instance id 取自己的变换——ECS 动态物件、football GPF 链三 RT 的基础。本项目 ECS 实例矩阵直写 RT 的链路已实证。",
-      plain: "场景里 500 棵同一款树的模型数据其实只有一份，变的只是位置/旋转/缩放——GPU instancing 就是「传一份数据 + N 个变换矩阵，一条命令画 N 个」。每实例的变换存在一个 buffer 里，顶点着色器按 instance id 查自己的矩阵。省的是内存与 drawcall（N 个 → 1 个 indirect），对群组类内容（植被、车辆、重复道具）是数量级优化。<br><br>本项目 ECS 链路实证（2026-11-27 纠偏口径的来源）：feat/football GPF 链里 ECS 实例矩阵直接写三张 RT → gpf_lighting → SSAO——<b>ECS 物件可以走 deferred</b>，「ECS 不支持 defer」是错误口径（能力边界≠主链接线方针）。viewer 侧 loadEcsScene/updateEcsObjects 门面按帧更新实例，ECS `--cam-at/--dist` 拍城市动态物件。",
-      detail: "<b>本项目锚点</b>：Renderer 门面 loadEcsScene/updateEcsObjects/updateEcsLights/setEcsObjectAttrs（renderer.cpp 579~631 行族）；ecs 场景 JSON roundtrip 字节一致（E1a 验收）；deferred 实证链=football-field 模块。<b>与 nanite 城市的关系</b>：--nanite-city 时 ECS 只处理动态物件（静态城是整块 .nmesh）——instancing 管理「会动的」，nanite 管「不动的」，两者叠加成混合渲染（sceneMode_ 分支，scene.cpp:801 注释）。<b>坑</b>：实例矩阵上传走 volatile 每帧全量（帧飞行版本化）；实例 id 进入 shader 的方式（SV_InstanceID vs 顶点属性）影响剔除链的实例裁剪写法。",
-      refs: [
-        { file: "renderer/src/renderer.cpp", line: 579, note: "loadEcsScene / updateEcsObjects 门面族" },
-        { file: "modules/football-field/", note: "GPF deferred 链：ECS 实例矩阵写三 RT 实证" },
-        { file: "renderer/src/scene.cpp", line: 801, note: "sceneMode_ 混合渲染：nanite 静态城 + ECS 动态" },
-      ],
-      see: ["ecs-lite", "deferred-forward", "frame-in-flight", "indirect-draw", "city-center"],
-    },
+    id: "gpu-instancing",
+    term: "GPU Instancing（实例化绘制）",
+    aliases: ["gpu instancing", "实例化", "instance matrix", "ECS 实例", "一份数据画 N 个", "实例化绘制 instanced draw", "SV_InstanceID", "实例缓冲 instance buffer", "SceneMeshBatch"],
+    category: "track",
+    brief: "同一份几何画 N 份：一条 drawIndexed 带实例数画完，顶点着色器按 SV_InstanceID 取各自的实例数据。本项目 ECS 场景按 mesh 归批实例化。",
+    plain: "场景里 500 棵同一款树，模型数据其实只有一份，不同的只是位置、朝向、大小。如果一棵一条绘制命令，命令开销就是 500 份；实例化只画一次——命令里带一个「实例数 = 500」，再把 500 份数据放进一块缓冲，顶点着色器每跑一遍凭「我是第几号实例」去缓冲里取自己的那份。于是几何只传一份、命令只有一条。本项目 ECS 场景就这么做：同一个 mesh 的所有物件归成一个批次，一次画完；粒子、精灵，以及「每个簇当一个实例」的簇绘制，也是同一招。",
+    flow: [
+      {
+        t: "按 mesh 归批",
+        d: "加载场景时按 mesh 文件分组：同一个 mesh 的所有实例共享顶点缓冲、索引缓冲、贴图和绑定集，合成一个批次，实例数记在批次上。"
+      },
+      {
+        t: "每批一块实例缓冲",
+        d: "每个批次有自己的实例数据缓冲（结构化缓冲，t5 槽），每实例存变换矩阵、颜色、材质参数等若干个 float4。每帧只重写这块缓冲，几何不动。"
+      },
+      {
+        t: "一条带实例数的绘制",
+        d: "绘制时索引数取批次的索引数、实例数取批次实例数，发一条 drawIndexed。GPU 把这一条展开成 N 遍顶点着色，每遍拿到不同的实例号。"
+      },
+      {
+        t: "顶点着色器取自己的数据",
+        d: "每遍顶点着色器拿到从 0 起的实例号，用它乘每实例步长算出缓冲下标，取变换和材质。实例号只在本次绘制内有效，不跨命令累积。"
+      },
+      {
+        t: "规避跨后端语义",
+        d: "起始实例号在两个后端含义相反：DX12 不把它计入实例号，Vulkan 计入。本项目统一不用起始实例号，实例号恒从 0 起，一份着色器双后端一致。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-instancing' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>一份几何 + N 份实例数据，一条画完</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>CPU：同 mesh 归一批</text><text x='26' y='91' font-size='13' fill='#4a5b73'>实例数据进 t5 缓冲</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gpu-instancing)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>一条 drawIndexed</text><text x='284' y='91' font-size='13' fill='#4a5b73'>instanceCount = N</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gpu-instancing)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>VS：SV_InstanceID</text><text x='542' y='91' font-size='13' fill='#4a5b73'>按实例号取自己的变换</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>坑：实例号起始语义</text><text x='26' y='206' font-size='13' fill='#4a5b73'>DX12 与 Vulkan 相反</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>本项目：ECS 动态物件</text><text x='414' y='206' font-size='13' fill='#4a5b73'>静态城走 nanite 簇</text></svg><b>一、官方口径</b><br>实例化不是一条单独的命令，而是绘制命令的固有参数（出处：Khronos Vulkan 规范 · Drawing Commands，转述）：绘制命令带一个实例数，执行时按实例索引逐个各画一遍，每个实例的索引可被顶点着色器读取。Direct3D 侧对应绘制参数里的实例数（InstanceCount）与起始实例位置（StartInstanceLocation）。<br><br><b>二、原理</b><br>①<b>省的是什么</b>。N 个相同的物体，几何只有一份，变的只是每份的变换和少量属性。实例化把「N 条命令」压成「1 条命令 + 1 块实例数据」，省的是命令条数和重复上传的几何。<br>②<b>实例数据怎么给</b>。两种做法：一是把实例属性接进顶点输入布局，按实例频率步进；二是把实例数据放进结构化缓冲，顶点着色器用实例号去寻址。本项目全部是第二种，不设按实例的输入布局。<br>③<b>实例号是「本条绘制内」的</b>。实例号从每次绘制的第 0 个实例开始数，不跨命令累积。<br>④<b>跨后端差异</b>。起始实例号是否计入实例号，两个后端相反：DX12 不把它计入，Vulkan 计入。同一份着色器若依赖起始实例号做偏移，两个后端会读到不同的实例——规避办法是不用起始实例号、恒从 0 起，把偏移放进常量。<br>⑤<b>变体：把别的东西当实例</b>。实例不必是「一个物体」：把每个簇当成一个实例，顶点着色器用实例号经可见列表取簇号，就能用同一条间接绘制画完所有可见簇。<br><br><b>三、在本项目里</b><br>· <b>ECS 场景</b>（M-E1b）：按 mesh 归批——同一个 mesh 的所有实例共享顶点缓冲、索引缓冲、贴图和绑定集，合成一个批次（`scene.hpp:1519`）；每批一块自己的实例缓冲（`scene.hpp:1526`，每实例 7 个 float4），实例数记在批次上（`scene.hpp:1537`）。绘制时一条 <code>drawIndexed</code>，实例数取批次实例数（`scene.cpp:2560`、`scene.cpp:2562`）。<br>· <b>着色器侧</b>：实例数据在 t5（`model.slang:455`），顶点着色器用实例号乘 7 得到基址（`model.slang:520`），再按基址取变换、颜色和材质参数（`model.slang:538` 是最后一项）。<br>· <b>每帧更新</b>：门面是 <code>Renderer::loadEcsScene</code>（`renderer.cpp:882`）和 <code>Renderer::updateEcsObjects</code>（`renderer.cpp:893`），后者每帧重写实例缓冲、几何不动。<br>· <b>跨后端规避</b>：不设起始实例号，实例号恒从 0 起（`scene.cpp:2368`；其上一行注释 `scene.cpp:2367` 里的「id*5」是早期 5 个 float4 的旧口径，实际步长以 `model.slang:520` 为准）。精灵模块用的是同一招的变体——把桶起点写进常量、实例号仍从 0 起（`sprite2d.hpp:20`）。<br>· <b>其他实例化</b>：粒子——顶点着色器收顶点号和实例号（`particles.slang:64`），实例数据在 t0（`scene_particles.cpp:204`），一条 <code>draw</code> 画完（`scene_particles.cpp:604`）；簇当实例——单条间接绘制画完所有可见簇，顶点着色器经可见列表取簇号（`scene.hpp:580`）；VSM 阴影同理，起始实例号恒为 0（`scene_shadow.cpp:1040`）。<br>· <b>与 nanite 的分工</b>：场景模式下 ECS 实例化管理会动的物件，静态城走 nanite 簇绘制（`scene.cpp:2164`）。ECS 物件走 deferred 链的实证在 football-field 模块。<br><br><b>四、三处对照</b><br>UE：直接绘制命令的签名里带实例数与起始实例（`RHICommandList.h:3756` 的索引直接绘制、`RHICommandList.h:3745` 的非索引直接绘制）——实例化是绘制命令的固有参数，没有单独的「实例化命令」。<br>bevy：前向管线的顶点输入把实例索引作为内建输入（`forward_io.wesl:2`），meshlet 硬件光栅化的顶点函数同样收实例索引（`visibility_buffer_hardware_raster.wesl:29`）；<code>draw_indexed</code> 的第三个参数就是实例区间（`draw_state.rs:398`）。<br>Carrot：实例数据是每实例一份的结构（颜色、UUID、变换、上一帧变换，`InstanceData.h:10` 起）；绘制包带实例数（`RenderPacket.h:47`、`RenderPacket.h:114`，后者注释说明合并包时用它偏移起始实例）；簇管理器按「起始实例 + 实例数」区间管理实例（`ClusterManager.cpp:65`）。<br><br><b>五、常见误区</b><br>①<b>以为实例化要单独一条命令</b>。它只是绘制命令的实例数参数（`scene.cpp:2560`）；真正的改动在「实例数据怎么传」和「着色器怎么取」。<br>②<b>依赖起始实例号</b>。DX12 与 Vulkan 对它是否计入实例号的语义相反（`scene_shadow.cpp:1040`），跨后端代码应避免使用。<br>③<b>以为只有「同一物体的多个拷贝」才能实例化</b>：簇、粒子、精灵都可以当作实例（`scene.hpp:580`、`particles.slang:64`）。<br>④<b>以为实例化省了顶点着色</b>。每个实例的每个顶点仍然要跑一遍顶点着色器；省的是命令条数和几何上传。",
+    refs: [
+      {
+        file: "renderer/src/renderer.cpp",
+        line: 893,
+        note: "updateEcsObjects：ECS 动态物件每帧更新门面"
+      },
+      {
+        file: "modules/football-field/",
+        note: "GPF deferred 链：ECS 实例矩阵写三 RT 实证"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2164,
+        note: "sceneMode_ 混合渲染：nanite 静态城 + ECS 动态"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 1526,
+        note: "SceneMeshBatch::instances：每批一块实例缓冲"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2560,
+        note: "setInstanceCount(b.instanceCount)：一条 drawIndexed 画整批"
+      ,
+          has: ".setInstanceCount(b.instanceCount);"
+        },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 455,
+        note: "g_instanceData（t5）：顶点着色器按实例号取数据"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2368,
+        note: "不设 startInstanceLocation 的跨后端原因"
+      },
+      {
+        file: "renderer/src/renderer.cpp",
+        line: 882,
+        note: "Renderer::loadEcsScene：ECS 场景加载门面"
+      }
+    ],
+    see: ["ecs-lite", "deferred-forward", "frame-in-flight", "indirect-draw", "city-center", "draw-command", "vertex-pulling", "cluster-culling"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHICommandList.h",
+      bevy: "crates/bevy_pbr/src/render/forward_io.wesl",
+      carrot: "engine/engine/render/InstanceData.h"
+    }
+  },
     {
       id: "cluster-culling",
       term: "簇剔除（视锥 / 遮挡）",
@@ -516,21 +898,91 @@ window.GLOSSARY = {
       ext: { bevy: "crates/bevy_pbr/src/meshlet/cull_clusters.wesl" },
     },
     {
-      id: "depth-buffer",
-      term: "Depth Buffer（深度缓冲）",
-      aliases: ["深度缓冲", "depth buffer", "z-buffer", "深度测试", "D32", "early-z"],
-      category: "vis",
-      brief: "每像素存「离相机最近」的深度值，渲染时逐像素比大小决定谁留下——遮挡判断的硬件基础。本项目全链 D32 浮点深度：光追背景、Hi-Z 金字塔、SSR、velocity 反投、探针 dump 全部吃它。",
-      plain: "画 3D 场景最朴素的问题是：三角形谁画谁不画、重叠处谁盖谁？深度缓冲的答案简单粗暴：给屏幕每个像素配一个记事本，记录「到目前为止离相机最近的深度」；每画一个像素就比一比——新来的更近就覆盖（颜色和深度一起更新），更远就丢弃。有了它，三角形用什么顺序画都无所谓，结果一致。<br><br>它的价值远不止「排序」：上一帧的深度图缩成金字塔就是 Hi-Z 遮挡剔除；在深度上做光线步进就是 SSR 的屏幕空间求交；深度反投影回上一帧位置就是 velocity；godrays 的深度排除、探针 dump 的深度通道——本项目每个重要子系统都在「消费深度」。硬件侧还有 early-z 优化：片元着色器跑之前就先测深度，被挡的像素连着色都不用算——这是「先画深度再画颜色」两遍式（VBL 管线天然受益）的性能来源。",
-      detail: "<b>本项目口径</b>：全链 D32 浮点格式（scene.cpp 深度绑定处 setDepthFormat(D32)）；背景通道 PSO 与 HDR 颜色锁定 RGBA32F+D32 组合；离屏链把 depth_ 注入 Scene（T0 共享基建）供 godrays/SSR 排深；探针 dump 另有 probeDepth_ D32 通道落盘对拍。<b>坑族</b>：①深度范围（0~1 反向 Z vs 正向 Z）与精度衰减——远距离 z-fighting 的来源；②early-z 被破坏的经典手法是片元着色器里写 depth 或 discard——VBL 两遍式刻意避开；③godrays 每帧 clear 深度（clearDepthStencilTexture 1.0 近平面起清）。" +
-        "<b>与相关词条的分工</b>：遮挡剔除用它的金字塔（Hi-Z 词条）；反射用它做步进求交（SSR 词条）；时域对位用它反投（velocity 词条）；阴影另有自己的深度图（shadow-map 词条——那是「光视角的深度」，别混）。",
-      refs: [
-        { file: "renderer/src/scene.cpp", line: 831, note: "setDepthFormat(D32)：全链浮点深度" },
-        { file: "renderer/src/scene.cpp", line: 5356, note: "depth_ 注入 Scene：离屏 HDR 共享基建" },
-        { file: "renderer/src/scene.cpp", line: 4659, note: "probeDepth_ D32 落盘对拍" },
-      ],
-      see: ["hiz-occlusion", "ssr", "velocity-buffer", "shadow-map", "light-shaft", "deferred-forward"],
-    },
+    id: "depth-buffer",
+    term: "Depth Buffer（深度缓冲）",
+    aliases: ["深度缓冲", "depth buffer", "z-buffer", "深度测试", "D32", "early-z", "深度附件", "depth attachment", "DepthStencilState", "深度比较函数", "反向 Z", "reversed-Z"],
+    category: "vis",
+    brief: "每像素存「离相机最近」的深度值，比大小决定谁留下——遮挡判断的硬件基础。本项目全链 D32 浮点深度、正向 Z（清 1.0、Less），Hi-Z / SSR / 探针都消费它。",
+    plain: "画 3D 场景最朴素的问题是：三角形谁画谁不画、重叠处谁盖谁？深度缓冲的答案很直接：给屏幕每个像素配一个记事本，记「到目前为止离相机最近的深度」；每画一个像素就比一比——新来的更近就覆盖（颜色和深度一起更新），更远就丢弃。有了它，三角形按什么顺序画都无所谓。<br><br>这个记事本还能反过来用：把深度缩成金字塔就是 Hi-Z 遮挡剔除；拿它反投影回世界空间就能做 SSR、GTAO 和速度矢量；深度还能当纹理被采样。本项目用 32 位浮点深度（D32）、「0 近 1 远」的正向约定，每帧开头清成 1.0（最远），只让更近的片元通过。",
+    flow: [
+      {
+        t: "建深度附件",
+        d: "帧缓冲除了颜色附件再挂一张 D32 纹理，每像素一个浮点深度。本项目主通道与深度预通道都写 setDepthFormat(D32)，没有模板平面。"
+      },
+      {
+        t: "每帧清到最远",
+        d: "开画之前把所有像素清成「最远」。本项目是正向 Z（0 近 1 远），所以清 1.0；反向 Z 的引擎则清 0。清错方向等于全屏都通不过测试。"
+      },
+      {
+        t: "逐片元深度测试",
+        d: "光栅化出片元后，拿它的深度与缓冲里的值按比较函数比。本项目用缺省的 Less：更近才通过；光柱遮挡 pass 用 LessOrEqual。测试可以只开不写。"
+      },
+      {
+        t: "写入颜色与深度",
+        d: "通过的片元把颜色写进渲染目标、深度写回缓冲；透明物体、粒子只测不写，免得挡住后面还要混合的东西。失败的片元被丢弃，着色白算。"
+      },
+      {
+        t: "后续当成纹理消费",
+        d: "深度转到着色资源状态后可被采样：缩成 Hi-Z 金字塔做剔除，反投影重建世界位置供 SSR / GTAO / 速度缓冲使用。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-depth-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>逐像素深度测试（本项目：正向 Z）</text><rect x='20' y='50' width='150' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='95' y='77' text-anchor='middle' font-size='13' fill='#1b1f24'>新片元 z = 0.42</text><line x1='170' y1='72' x2='196' y2='72' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-depth-buffer)'/><rect x='198' y='50' width='162' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='279' y='77' text-anchor='middle' font-size='13' fill='#1b1f24'>比较：0.42 &lt; 1.0 通过</text><line x1='279' y1='94' x2='279' y2='124' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-depth-buffer)'/><rect x='198' y='126' width='162' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='279' y='153' text-anchor='middle' font-size='13' fill='#1b1f24'>写回颜色 + 深度</text><text x='20' y='198' font-size='13' fill='#4a5b73'>清屏 1.0 = 最远，更近才覆盖</text><text x='20' y='222' font-size='13' fill='#4a5b73'>只测不写：透明物体 / 粒子</text><text x='400' y='28' font-size='13' fill='#1b1f24'>同一张 D32 深度图的去向</text><rect x='400' y='50' width='170' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='485' y='77' text-anchor='middle' font-size='13' fill='#1b1f24'>场景深度 D32</text><line x1='570' y1='72' x2='606' y2='66' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-depth-buffer)'/><line x1='570' y1='72' x2='606' y2='108' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-depth-buffer)'/><line x1='570' y1='72' x2='606' y2='150' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-depth-buffer)'/><line x1='570' y1='72' x2='606' y2='192' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-depth-buffer)'/><rect x='608' y='50' width='160' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='688' y='70' text-anchor='middle' font-size='13' fill='#1b1f24'>Hi-Z 金字塔（剔除）</text><rect x='608' y='92' width='160' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='688' y='112' text-anchor='middle' font-size='13' fill='#1b1f24'>SSR / GTAO 读深度</text><rect x='608' y='134' width='160' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='688' y='154' text-anchor='middle' font-size='13' fill='#1b1f24'>速度缓冲反投影</text><rect x='608' y='176' width='160' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='688' y='196' text-anchor='middle' font-size='13' fill='#1b1f24'>探针深度落盘</text><text x='400' y='124' font-size='13' fill='#4a5b73'>清屏 1.0，缺省比较 Less</text><text x='400' y='148' font-size='13' fill='#4a5b73'>预通道径向距离逐级取 max</text><text x='400' y='172' font-size='13' fill='#4a5b73'>深度 → 反投影重建世界位置</text><text x='400' y='196' font-size='13' fill='#4a5b73'>正向 Z：0 近 1 远（非反向 Z）</text><text x='400' y='220' font-size='13' fill='#4a5b73'>阴影图走 R32F + MIN 混合</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念「Depth buffers」与「Depth stencil view (DSV)」。官方定义：深度缓冲（也叫 z-buffer）保存深度信息，用来控制多边形的哪些区域被渲染、哪些因被遮挡而不画；开始测试时缓冲先置为场景里可能的最大值，逐点检查新片元的深度是否比已存的更小，更小才替换。同一组文档还提醒：z 值在 0~1 区间内分布并不均匀——远 / 近平面之比为 100 时，90% 的缓冲精度花在场景深度的前 10%，比例到 1000 时 98% 的精度挤在前 2%。DSV 则是「保存深度与模板信息的格式和缓冲」的视图。<br><br><b>二、原理</b><br>① 每像素一个深度值，与颜色附件同分辨率，由渲染通道当作深度附件绑定；想给着色器读，要再以着色资源的形式访问——同一张纹理两种身份。<br>② 比较函数决定「谁留下」：Less / LessEqual / Greater / Always 等，配合写开关可以「只测不写」。<br>③ 正向 Z 与反向 Z：正向约定 0 近 1 远、清 1.0、取更小者；反向约定 0 远 1 近、清 0、取更大者。透视投影的 z 值集中在近平面附近，浮点深度配合反向 Z 能把精度放到远处，是 UE / bevy 的选择。<br>④ early-z：硬件在片元着色之前先做深度测试，被挡的像素连着色都不跑；片元着色器里改写深度或丢弃片元会让这项优化失效或降级。<br>⑤ 深度图是「免费的副产品」：遮挡剔除、屏幕空间反射、环境光遮蔽、运动矢量都靠它。<br><br><b>三、在本项目里</b><br>格式：全链 32 位浮点深度 <code>nvrhi::Format::D32</code>，没有模板平面——主通道 <code>scene_meshlet.cpp:2053</code>、深度预通道 <code>scene_meshlet.cpp</code>、光追背景 <code>backend_dx12.cpp</code> 同一格式。<br>方向：正向 Z。着色器公共头注明约定是 ndc z=0 近、1 远（<code>gbuffer_common.slangh:128</code>）；每帧清 1.0（<code>backend_dx12.cpp:706</code>、<code>scene_postfx.cpp</code>、<code>scene_probe.cpp</code>）；比较函数用 NVRHI 缺省的 Less——代码注释专门记录了「缺省深度测试开 + Less」，Hi-Z 可视化覆盖层正是靠顶点 z=0.0 通过清屏值 1.0 才画得出来（<code>scene_meshlet.cpp:2191</code>）；唯一显式改比较函数的是光柱与探针的几何 pass（<code>scene_postfx.cpp</code>、<code>scene_probe.cpp</code> 的 LessOrEqual）。全库检索不到 reverseZ / reversedZ。<br>开关：HUD 与界面层关深度测试（<code>hud.cpp</code>），透明网面与粒子只测不写（<code>scene_meshlet.cpp</code>、<code>scene_particles.cpp</code>）；没有深度附件的 pass 必须显式全关，否则管线创建被拒（<code>scene_meshlet.cpp</code> 的注释）。<br>消费者：Hi-Z 深度预通道 <code>hiz.slang</code> 与金字塔降采样 <code>hiz.slang:130</code>；GTAO 读深度 <code>gtao.slang</code>；速度缓冲的 compute 反投读探针深度 <code>city_velocity.slang</code>；由深度重建世界位置的公共函数 <code>gbuffer_common.slangh</code>、<code>restir.slang</code>、<code>froxel.slang</code>。<br>特别说明：阴影图不是硬件深度附件，而是 R32F 颜色目标 + MIN 混合模拟的最近深度（<code>scene_shadow.cpp</code>），见 shadow-map 词条。<br><br><b>四、三处对照</b><br>UE：反向 Z 被当作不可更改的前提——Z 缓冲模式枚举的弃用说明写明「使用 Inverted Z 的假设已深入人心、无法合理改动」（<code>RHIDefinitions.h:285</code>）；比较函数枚举在 <code>RHIDefinitions.h:387</code>；深度模板状态用模板参数静态类缓存（<code>RHIStaticStates.h:155</code>）；Nanite 的 HZB 剔除注明按 Inverted Z 处理（<code>NaniteHZBCull.ush:199</code>）。本项目 <code>hiz.slang</code> 的注释记录了这层对照：UE / bevy 在反向 Z 的深度图上取 min 得到最远表面；本项目金字塔存的是视点径向距离，所以逐级取 max。<br>bevy：视图投影注释写明使用无限远反向 Z（<code>view/mod.rs:429</code>）；背景运动矢量 pass 说明「reversed-Z 下背景像素深度为 0」，用 GreaterEqual 测试只挑出深度 0 的像素（<code>background_motion_vectors.wesl:20</code>）——与本项目「清 1.0、Less」方向正好相反。<br>Carrot：与本项目同为正向 Z——GBuffer 的深度清 1.0（<code>GBuffer.cpp:33</code>），管线比较函数 LessOrEqual（<code>Pipeline.cpp:251</code>），深度模板附件随 GBuffer 创建（<code>GBuffer.cpp:91</code>）。<br><br><b>五、常见误区</b><br>① 把清屏值 1.0 说成「从近平面起清」——在正向 Z 里 1.0 是最远，清屏是把所有像素设成最远，好让第一个片元能通过。<br>② 以为深度只用来「比大小」——它还被当纹理采样，是 Hi-Z / SSR / GTAO / 速度缓冲的共同输入。<br>③ 以为开了深度测试就一定写深度——本项目透明网面、粒子都是只测不写。<br>④ 把「小的更近」当通用规律——反向 Z 的引擎里大的才近，比较函数与清屏值要一起换。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 696,
+        note: "setDepthFormat(D32)：全链浮点深度"
+      ,
+          has: "fbInfo.setDepthFormat(nvrhi::Format::D32);"
+        },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1473,
+        note: "depth_ 注入 Scene：离屏 HDR 共享基建"
+      ,
+          has: "// T0：backend 把 scene 深度（depth_，D32 keepInitialState）注入 Scene——离屏 HDR"
+        },
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 589,
+        note: "probeDepth_ D32 落盘对拍"
+      ,
+          has: "probeDepth_ = device->createTexture(dDesc);"
+        },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2053,
+        note: "主渲染通道帧缓冲的深度格式：D32 纯浮点深度（无模板平面）"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 706,
+        note: "clearDepthStencilTexture：清深度到 1.0（正向 Z 的最远），不清模板"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2191,
+        note: "注释记录 NVRHI DepthStencilState 缺省 = 深度测试开 + Less"
+      },
+      {
+        file: "renderer/shaders/hiz.slang",
+        line: 130,
+        note: "csHizDown：由深度预通道结果逐级降采样建 Hi-Z 金字塔"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 128,
+        note: "注释写明本项目约定 ndc z=0 近、1 远（正向 Z）"
+      }
+    ],
+    see: ["hiz-occlusion", "ssr", "velocity-buffer", "shadow-map", "light-shaft", "deferred-forward", "stencil-buffer", "gtao", "blending", "predication"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIDefinitions.h",
+      ueshader: "Private/Nanite/NaniteHZBCull.ush",
+      bevy: "crates/bevy_core_pipeline/src/prepass/background_motion_vectors.wesl",
+      carrot: "engine/engine/render/GBuffer.cpp"
+    }
+  },
     {
       id: "hiz-occlusion",
       term: "Hi-Z 两遍遮挡剔除",
@@ -696,7 +1148,9 @@ window.GLOSSARY = {
         { file: "renderer/shaders/probe_gather.slang", note: "final gather" },
         { file: "renderer/shaders/world_cache.slang", note: "世界缓存三件套" },
         { file: "renderer/shaders/filter_temporal.slang", note: "时域累积（S12）" },
-        { file: "renderer/src/scene.cpp", line: 7134, note: "irradAtlas：探针辐照图集" },
+        { file: "renderer/src/scene_probe.cpp", line: 647, note: "irradAtlas：探针辐照图集" ,
+          has: "irradAtlas_[level] = device->createTexture(iDesc);"
+        },
         { file: "docs/s10/S10-PLAN.md", note: "S10 计划（S11/S12 同目录）" },
       ],
       see: ["screen-probe", "octahedral-map", "surface-cache", "svgf", "temporal-accum",
@@ -1643,54 +2097,152 @@ window.GLOSSARY = {
       cases: [{"ver": "bake-bc7-m0", "note": "BC7 烘焙", "img": "example/bake-bc7-m0/ktx2-tier1-dx12.png"}, {"ver": "tool2-m0", "note": "KTX2 五闸", "img": "example/tool2-m0/ktx2-2d-dx12.png"}],
     },
     {
-      id: "texture-sampler",
-      term: "Texture Sampler（纹理采样：wrap / clamp / tint）",
-      aliases: ["texture sampler", "采样器", "wrap", "clamp", "寻址模式", "addressing mode", "tint", "平铺", "钳制", "采样过滤"],
-      category: "material",
-      brief: "采样器决定「UV 出界怎么取值」（寻址模式：wrap=取模平铺、clamp=钳到边缘、mirror=镜像）与「用什么方式取值」（nearest/linear/mipmap 过滤）；tint 则是采样结果再乘一层染色。项目默认全 Wrap，个别链用 Clamp。",
-      plain: "纹理的 UV 坐标不一定乖乖落在 0~1 里——一块地板的 UV 可以是 0~8（贴图平铺 8 次）。<b>寻址模式</b>就是「UV 出界时怎么办」的规则：<b>wrap（重复）</b>=按 1 取模再回来（0.2 和 1.2 取同一个点），地板/砖墙平铺全靠它；<b>clamp（钳制）</b>=超出就钳到最边缘的像素（边上一圈全是边缘色），适合「不许重复」的贴图——法线图、光照 LUT、渐变图；<b>mirror（镜像）</b>=出界就镜像翻折，平铺且接缝更自然。<br><br><b>tint（染色）</b>是另一个维度的事：采样拿到颜色后再<b>乘一层色</b>——同一张贴图染出不同颜色（一辆车的车漆贴图染成红/白/蓝）。本项目两处实锤：ECS 实例的 tint 走实例缓冲（每实例一个染色，同贴图批量出不同色），toon 轨的 --toon-tint 暗部偏色。<br><br>项目的默认口径：场景采样器全部 setAllAddressModes(Wrap)（平铺是绝大多数需求）；个别链用 Clamp（不重复的贴图）；八面体图集的 border texel 还有一种特殊「wrap」语义——边界像素回绕到对侧 core texel（UE OctahedralMapWrapBorder 同语义，那是图集编码技巧不是采样器设置）。",
-      detail:
-        "<svg viewBox='0 0 780 130' xmlns='http://www.w3.org/2000/svg'>" +
-        "<defs><marker id='tsA' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#6b7482'/></marker></defs>" +
-        "<text x='130' y='24' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>Wrap（重复平铺）</text>" +
-        "<rect x='50' y='36' width='160' height='56' fill='#eaf1ff' stroke='#2f6fed'/>" +
-        "<line x1='90' y1='36' x2='90' y2='92' stroke='#9db9f0' stroke-width='1'/><line x1='130' y1='36' x2='130' y2='92' stroke='#9db9f0' stroke-width='1'/><line x1='170' y1='36' x2='170' y2='92' stroke='#9db9f0' stroke-width='1'/>" +
-        "<line x1='50' y1='64' x2='210' y2='64' stroke='#9db9f0' stroke-width='1'/>" +
-        "<text x='130' y='110' text-anchor='middle' font-size='11' fill='#6b7482'>UV 出界 → 取模回来继续平铺</text>" +
-        "<text x='390' y='24' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>Clamp（边缘钳制）</text>" +
-        "<rect x='310' y='36' width='160' height='56' fill='#eaf1ff' stroke='#2f6fed'/>" +
-        "<line x1='350' y1='36' x2='350' y2='92' stroke='#9db9f0' stroke-width='1'/><line x1='390' y1='36' x2='390' y2='92' stroke='#9db9f0' stroke-width='1'/><line x1='430' y1='36' x2='430' y2='92' stroke='#9db9f0' stroke-width='1'/>" +
-        "<rect x='310' y='36' width='40' height='28' fill='#c9dbff'/><rect x='430' y='64' width='40' height='28' fill='#c9dbff'/>" +
-        "<text x='390' y='110' text-anchor='middle' font-size='11' fill='#6b7482'>UV 出界 → 钳到最边缘像素（蓝色=边缘延伸）</text>" +
-        "<text x='650' y='24' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>tint（采样后染色）</text>" +
-        "<rect x='570' y='36' width='160' height='56' fill='#c9dbff'/>" +
-        "<rect x='570' y='36' width='160' height='56' fill='#ffb3b3' opacity='0.55'/>" +
-        "<text x='650' y='68' text-anchor='middle' font-size='11' fill='#4a3b00'>贴图 × 染色 = 新颜色</text>" +
-        "<text x='650' y='110' text-anchor='middle' font-size='11' fill='#6b7482'>同贴图染不同色（ECS 实例 tint）</text>" +
-        "<text x='390' y='128' text-anchor='middle' font-size='11' fill='#1b1f24'>过滤（filter）：nearest=硬像素风 / linear=平滑 / mipmap=远处用缩小档——与寻址模式正交，同一采样器两项设置</text>" +
-        "</svg>" +
-        "<p class='svg-cap'>示意图 · 寻址模式（wrap/clamp 出界规则）与 tint（采样后染色）——一个管「出界怎么取」，一个管「取到之后乘什么」</p>" +
-        "<b>本项目口径</b>：场景采样器 setAllAddressModes(Wrap) 是默认（scene.cpp 多处）；Clamp 用于不重复贴图的链（scene.cpp:6550）；八面体图集的 border texel wrap 是图集编码技巧（octahedral.slangh，UE OctahedralMapWrapBorder 同语义）——与采样器寻址模式是两码事别混。tint 两处：ECS 实例缓冲 [4]=(tint.rgb,0)（model.slang:163，ModelComponent::tint，每实例染色）+ toon 轨 --toon-tint 暗部偏色（yzw 暗部 RGB）。<b>与 glTF 的对应</b>：texture.sampler 的 wrap 枚举（REPEAT=10497 / CLAMP_TO_EDGE=33071 / MIRRORED_REPEAT=33648）随 glTF 资产进来，装载时映射到 NVRHI SamplerAddressMode。",
-      refs: [
-        { file: "renderer/src/scene.cpp", line: 1483, note: "setAllAddressModes(Wrap)：场景采样器默认平铺" },
-        { file: "renderer/src/scene.cpp", line: 6550, note: "Clamp 链（不重复贴图）" },
-        { file: "renderer/shaders/model.slang", line: 163, note: "实例缓冲 [4]=(tint.rgb,0)：ECS 实例染色" },
-        { file: "renderer/shaders/octahedral.slangh", line: 5, note: "border texel wrap 回绕（图集编码语义）" },
-      ],
-      see: ["pbr-metal-rough", "gamma-srgb", "normal-map", "mip-chain", "ecs-lite", "khr-extensions"],
-    },
+    id: "texture-sampler",
+    term: "Texture Sampler（纹理采样：wrap / clamp / tint）",
+    aliases: ["texture sampler", "采样器", "wrap", "clamp", "tint", "采样过滤", "SamplerDesc", "采样器状态", "sampler state", "比较采样器", "comparison sampler"],
+    category: "material",
+    brief: "采样器是一张独立的状态卡：过滤方式、三个方向的寻址、mip 偏移、各向异性级数、比较函数。本项目材质用三线性加 Wrap 加各向异性 4 级，阴影另建比较采样器。",
+    plain: "纹理只负责存数据，「怎么去取」是另一张卡上的事，这张卡叫<b>采样器</b>。它和纹理是两个独立对象：同一张贴图可以配「平滑」的采样器，也可以配「硬像素」的采样器，不用复制纹理。采样器上一共几项设置：用点还是线性（过滤）、UV 出界怎么办（寻址）、mip 往粗或细偏多少、各向异性开到几级，还有一个特殊模式——比较采样，不返回颜色而返回「过 / 不过」的比例，用来做硬件阴影。本项目绝大多数场合共用一个采样器：三项全线性、Wrap 寻址、4 级各向异性；界面用 Clamp；阴影在 DX12 编译树另建一个比较采样器。",
+    flow: [
+      {
+        t: "填采样器描述",
+        d: "在 SamplerDesc 里逐项设置：最小 / 放大 / mip 三项过滤、U / V / W 三个寻址方向、mip 偏移、最大各向异性，以及归约类型（普通 / 比较 / 取最小 / 取最大）。"
+      },
+      {
+        t: "创建采样器对象",
+        d: "交给设备创建成一个不可变的采样器对象。采样器本身很轻，想建多少个都行；但切换绑定有开销，所以引擎通常只预备少数几个，让多数贴图共用同一个。"
+      },
+      {
+        t: "绑到着色器槽位",
+        d: "纹理和采样器分别绑定到各自的槽位，采样时配对使用。同一张纹理换一个采样器就是另一种取值方式，纹理数据一个字节都不用动，也不需要复制。"
+      },
+      {
+        t: "采样时逐项生效",
+        d: "采样时逐项生效：先按寻址模式变换 UV，再按屏幕导数选 mip 级并做过滤；比较模式下把取到的值换成比较结果。注意各向异性要三项过滤全是线性才起作用。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture-sampler' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='24' y='30' font-size='13' fill='#1b1f24'>采样器 = 过滤 + 寻址 + mip 设置 + 比较</text><rect x='24' y='56' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='83' font-size='13' fill='#1b1f24'>过滤：线性 / 点 / 各向异性</text><rect x='24' y='172' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='199' font-size='13' fill='#1b1f24'>寻址：Wrap / Clamp / Mirror</text><rect x='285' y='100' width='210' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='136' text-anchor='middle' font-size='13' fill='#1b1f24'>SamplerDesc 采样器</text><rect x='546' y='56' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='558' y='83' font-size='13' fill='#1b1f24'>mip 偏移与各向异性级数</text><rect x='546' y='172' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='558' y='199' font-size='13' fill='#1b1f24'>比较：硬件 PCF 阴影</text><line x1='236' y1='82' x2='282' y2='112' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='236' y1='190' x2='282' y2='148' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='544' y1='82' x2='498' y2='112' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='544' y1='190' x2='498' y2='148' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><text x='390' y='236' text-anchor='middle' font-size='13' fill='#4a5b73'>纹理与采样器是两个独立对象</text></svg><b>一、官方口径</b><br>Direct3D 与 Vulkan 都把「怎么采样」从纹理对象里拆出来，做成独立的采样器状态，内容是几组参数：过滤方式、各方向的寻址、mip 偏移与级范围、各向异性上限、边框色、比较函数。Microsoft Learn 的 Direct3D 概念文档用两篇分别讲其中最主要的两组——Texture filtering 讲怎么取，Texture addressing modes 讲出界怎么办；Khronos Vulkan 术语表的 Sampled Image 条目说明：着色器对图像做带过滤的只读访问，需要一个图像视图配一个采样器。出处：Microsoft Learn · Texture filtering / Texture addressing modes；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>①<b>纹理与采样器解耦</b>：纹理只描述数据，采样器只描述取法，两者在绑定时配对。同一张贴图可以有多个「看法」，采样器也能跨纹理复用。<br>②<b>五组参数</b>：过滤（最小 / 放大 / mip）、寻址（U / V / W）、mip 偏移与级范围、各向异性上限、归约类型（普通 / 比较 / 最小 / 最大）。<br>③<b>各向异性的前提</b>：要三项过滤全为线性才生效，本项目的说明注释写明了这是 NVRHI 的前提。<br>④<b>比较采样</b>：归约类型设为比较后，采样返回的是参考值与纹素值的比较结果，配线性过滤就是硬件的 2×2 PCF。本项目注释记录：NVRHI 两个后端的比较函数都固定为「小于」。<br>⑤<b>整数读取不经采样器</b>：需要逐位读取时用 <code>Load</code>，没有过滤、没有寻址，也不受采样器状态影响，两个后端的结果因此逐位一致。<br><br><b>三、在本项目里</b><br>采样器统一用 <code>nvrhi::SamplerDesc</code> 描述（<code>nvrhi.h:1327</code>）。场景初始化时建的采样器是「三项全线性 + Wrap 寻址」（<code>scene_meshlet.cpp:74</code>，设置在 <code>scene_meshlet.cpp:75</code>）；主场景材质用的那个在此基础上再把各向异性设为 4 级（<code>scene.cpp:1401</code>）。界面、UI、粒子和二维精灵用 Clamp。阴影的硬件 PCF 另建比较采样器：先三项全线性（<code>scene_meshlet.cpp:4231</code>），再把归约类型设为比较；只在 DXIL 编译树启用，Vulkan 树回落手工 3×3——本项目注释记录的原因是 Vulkan 的深度比较只接受深度格式的视图，而阴影图是普通浮点格式。<br>与资产的关系：本项目不读取 glTF 资产 sampler 里的寻址与过滤声明，统一用上面这几个自建采样器。<br>另外要注意，tint（染色）不是采样器的功能：它是采样之后对颜色做的乘法，与采样器状态无关，不要到这里来找它。<br><br><b>四、三处对照</b><br><b>UE</b>：叫 SamplerState，由 <code>FSamplerStateInitializerRHI</code> 描述（<code>RHI.h:221</code>），经 <code>RHICreateSamplerState</code> 创建（<code>DynamicRHI.h:232</code>）；初始化器的三个寻址方向缺省都是 Wrap。着色器侧用包装函数把 Texture 和 SamplerState 一起传入（<code>Common.ush:360</code>）。<br><b>bevy</b>：绑定组的兜底资源里预备三种采样器——可过滤（<code>material_bind_groups.rs:2335</code>）、不可过滤、比较（<code>material_bind_groups.rs:2346</code>）；每张图可以选「用全局默认」或自带描述符。<br><b>Carrot</b>：驱动层预建「最近点 + 重复」与「线性 + 重复」两个采样器，各向异性 16（<code>VulkanDriver.cpp:237</code>）；采样器类型的描述符缺省取线性采样器（<code>Pipeline.cpp:699</code>）；着色器用 GLSL 的组合写法把纹理和采样器配成对（<code>forward-base.fragment.glsl:78</code>）。<br><br><b>五、常见误区</b><br>①<b>把寻址或过滤写进纹理</b>：在 NVRHI / D3D12 / Vulkan 里它们都属于采样器，纹理换个采样器就换一种取法。<br>②<b>以为资产里的 sampler 声明会自动生效</b>：是否读取由装载代码决定，本项目就不读。<br>③<b>给比较采样配错格式</b>：比较采样要求相应的视图格式支持，格式不对时验证层会报错或结果不对。<br>④<b>把 tint 当采样器设置</b>：染色是采样之后的乘法，改采样器改不出染色效果。",
+    refs: [
+      {
+        file: "renderer/shaders/model.slang",
+        line: 243,
+        note: "实例缓冲 [4]=(tint.rgb,0)：ECS 实例染色",
+        has: "(tint.rgb, 0)"
+      },
+      {
+        file: "renderer/shaders/octahedral.slangh",
+        line: 5,
+        note: "border texel wrap 回绕（图集编码语义）"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 1327,
+        note: "SamplerDesc：过滤 / 寻址 / 偏移 / 各向异性 / 归约类型",
+        has: "struct SamplerDesc"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 74,
+        note: "场景初始化的采样器描述",
+        has: "nvrhi::SamplerDesc samplerDesc;"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 75,
+        note: "三项全线性 + Wrap 寻址",
+        has: "samplerDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Wrap);"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1401,
+        note: "主场景材质采样器：各向异性 4 级（对齐官方 glTF 查看器实况）",
+        has: "samplerDesc.setMaxAnisotropy(4.0f);"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 4231,
+        note: "阴影比较采样器：三项全线性 = 硬件 PCF 2×2",
+        has: "cmpDesc.setAllFilters(true);"
+      }
+    ],
+    see: ["pbr-metal-rough", "gamma-srgb", "normal-map", "mip-chain", "ecs-lite", "khr-extensions", "texture-addressing", "texture-filtering", "texture"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHI.h",
+      ueshader: "Private/Common.ush",
+      bevy: "crates/bevy_render/src/material_bind_groups.rs",
+      carrot: "engine/engine/vulkan/VulkanDriver.cpp"
+    }
+  },
     {
-      id: "mip-chain",
-      term: "Mip Chain 构建",
-      aliases: ["mip", "buildMipChainRGBA8", "纹理 mip"],
-      category: "material",
-      brief: "CPU 侧 RGBA8 mip 链生成；拉取材质单 mip 已修（buildMipChainRGBA8）。",
-      plain: "纹理的「多级缩小版」：一张 1024 的图附带给 512、256、128……的缩小版，远处采样缩小的版本避免闪烁。构建 mip 链的 CPU 函数踩过两个坑：拉取材质只给了一档、上传行距算错。",
-      detail: "M-GAME-FACADE 相关：窗户距离淡出拉取材质时曾只给单 mip，已修完整 mip 链。" +
-        "上传注意 rowPitch：LUT 占位上传残留 RG32F rowPitch（W×8→W×16）是同族坑。",
-      refs: [{ file: "renderer/src/scene.cpp", note: "搜 buildMipChainRGBA8" }],
-      see: ["pmrem"],
-    },
+    id: "mip-chain",
+    term: "Mip Chain 构建",
+    aliases: ["mip", "buildMipChainRGBA8", "纹理 mip", "mipmap", "mip chain", "mipLevels", "mip 链", "多级渐远纹理"],
+    category: "material",
+    brief: "mip 链是同一张纹理逐级减半的缩小版序列，远处取小图以消除闪烁。本项目在 CPU 上预烤 RGBA8 整条链，颜色贴图先解码再平均，加载时一次完成。",
+    plain: "一张 1024×1024 的贴图铺在远处一块只有几个像素大的地面上，等于把一百万个纹素硬塞进几个像素里，每帧塞进去的还是不同的纹素，画面就会密密麻麻地闪。<b>mip 链</b>的解法是提前把贴图逐级缩小：1024、512、256……直到 1×1，每一级都是上一级的平均值。采样时硬件看「这个像素在贴图上盖住多大一块」，盖得大就去小图里取，画面稳定也不闪。这些缩小版和原图存在同一张纹理里，所以建纹理时要写清楚总共有几级。本项目没有让 GPU 现算 mip，而是在加载时用 CPU 把整条链算好、逐级上传；颜色类贴图在平均前会先做 sRGB 解码，否则混出来的中间色会偏亮。",
+    flow: [
+      {
+        t: "数级数",
+        d: "从原尺寸不断折半直到 1×1，级数等于「最长边取以 2 为底的对数再加 1」，1024² 是 11 级；非 2 的幂的贴图每级向下取整，最后同样收到 1×1。"
+      },
+      {
+        t: "逐级缩小",
+        d: "每一级由上一级 2×2 的纹素取平均得到。平均要在线性空间做：sRGB 编码的颜色贴图先解码、平均、再编码回去，否则混出来的中间色偏亮，越深的 mip 越明显。"
+      },
+      {
+        t: "按级上传",
+        d: "建纹理时写入总级数，然后把每一级的数据分别写进对应的 mip 层，每层的行距按该层自己的宽度算。级数与尺寸必须匹配，1×1 的纹理只能有 1 级。"
+      },
+      {
+        t: "采样时选级",
+        d: "硬件按屏幕像素在贴图上的足迹大小挑 mip 级，并可在相邻两级之间插值。需要自己指定时用显式级采样，本项目的 IBL 预滤波就是按粗糙度选级。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-mip-chain' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='24' y='30' font-size='13' fill='#1b1f24'>mip 链：同一张图逐级减半</text><rect x='24' y='56' width='120' height='120' rx='6' fill='#eef3ff' stroke='#5b8def'/><rect x='164' y='76' width='80' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><rect x='264' y='90' width='52' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><rect x='334' y='100' width='32' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><line x1='148' y1='116' x2='161' y2='116' stroke='#5b8def' marker-end='url(#ar-mip-chain)'/><line x1='248' y1='116' x2='261' y2='116' stroke='#5b8def' marker-end='url(#ar-mip-chain)'/><line x1='320' y1='116' x2='331' y2='116' stroke='#5b8def' marker-end='url(#ar-mip-chain)'/><text x='84' y='196' text-anchor='middle' font-size='13' fill='#4a5b73'>mip0</text><text x='204' y='196' text-anchor='middle' font-size='13' fill='#4a5b73'>mip1</text><text x='290' y='196' text-anchor='middle' font-size='13' fill='#4a5b73'>mip2</text><text x='350' y='196' text-anchor='middle' font-size='13' fill='#4a5b73'>mip3</text><text x='84' y='220' text-anchor='middle' font-size='13' fill='#4a5b73'>1024²</text><text x='204' y='220' text-anchor='middle' font-size='13' fill='#4a5b73'>512²</text><text x='290' y='220' text-anchor='middle' font-size='13' fill='#4a5b73'>256²</text><text x='350' y='220' text-anchor='middle' font-size='13' fill='#4a5b73'>128²</text><rect x='420' y='56' width='340' height='164' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='84' font-size='13' fill='#1b1f24'>每级 = 上一级 2×2 的平均值</text><text x='436' y='108' font-size='13' fill='#1b1f24'>级数 = log2(最长边) + 1</text><text x='436' y='132' font-size='13' fill='#1b1f24'>远处取小图，不再闪烁</text><text x='436' y='156' font-size='13' fill='#1b1f24'>过滤时可在相邻两级间插值</text><text x='436' y='180' font-size='13' fill='#4a5b73'>本项目：CPU 预烤 RGBA8 整条链</text><text x='436' y='204' font-size='13' fill='#4a5b73'>颜色贴图先解码到线性再平均</text></svg><b>一、官方口径</b><br>Khronos Vulkan 术语表里相关的条目有两个：Image Subresource 指「某一级 mip、某一层、某一组 aspect」这样一个具体的子资源，Image Subresource Range 指一段连续的 mip 级与层——也就是说，mip 是图像的一个正式维度。Microsoft Learn 的 Direct3D 概念文档在 Texture filtering with mipmaps 一篇里说明：带 mip 的过滤先按纹理在屏幕上的缩小程度选出合适的 mip 级，再在该级上过滤。出处：Khronos · Vulkan spec glossary；Microsoft Learn · Texture filtering with mipmaps。<br><br><b>二、原理</b><br>①<b>为什么需要</b>：缩小采样时一个屏幕像素覆盖很多纹素，只取其中一个等于随机抽样，结果是高频闪烁和摩尔纹；mip 把「先平均」这一步提前做好。<br>②<b>级数与开销</b>：每级面积是上一级的四分之一，整条链只比原图多三分之一；采样时读的数据更少，带宽反而更省。<br>③<b>mip 之间的过滤</b>：最小 / 放大过滤之外，mip 之间还要选一种过滤——取最近一级，或相邻两级线性混合（三线性，更平滑但远处稍糊）。<br>④<b>怎么生成</b>：可以离线生成、CPU 运行时生成，也可以让 GPU 逐级画（读上一级写下一级，级之间要同步）；过滤核（box、Kaiser 等）会影响质量。<br>⑤<b>mip 不只用于颜色</b>：法线图的 mip 平均后要重新归一化；环境图的预滤波 mip 被直接当作粗糙度轴使用（见 pmrem）；深度图的 mip 常被当作层级 Z 缓冲（见 hiz-occlusion）。<br><br><b>三、在本项目里</b><br>mip 链在 CPU 侧预烤，不走 GPU pass。级数由 <code>mipChainCount</code> 按宽高折半数出（<code>scene_internal.hpp:133</code>）；单级缩小是 2×2 的 box 均值，边缘做钳制（<code>scene_internal.hpp:144</code>）；整条链从原图一路收到 1×1（<code>scene_internal.hpp:196</code>），带一个 <code>srgb</code> 开关——颜色与自发光贴图在线性空间平均后重新编码，MR / 法线 / 遮挡贴图直接平均。随后逐级写入对应的 mip 层（<code>scene_material.cpp:932</code>）。NVRHI 纹理描述里 mip 级数的缺省值是 1（<code>nvrhi.h:495</code>），不显式写就是单级。<br>起因是一次实锤：城市资产的非 2 的幂大贴图当初只有单级 mip，缩小采样无路可退，满屏麻点；补上整条链之后，拉取材质表那条路径后来也补了同样的修复。<br>级数必须和尺寸匹配：小纹理带过多 mip 级会被驱动拒绝。反例记录在 docs/DEV-PITFALLS.md 第 9 节：一张 1×1 的占位纹理复制了别的纹理的描述，连 12 级 mip 一起继承，D3D12 判为非法描述，随后 GPU 挂起。<br><br><b>四、三处对照</b><br><b>UE</b>：运行时生成 mip 走 GPU，同一个着色器文件提供 compute、顶点、像素三种入口（<code>GenerateMips.cpp:38</code>），着色器里是「一张输入纹理 + 一个可写输出」的结构（<code>ComputeGenerateMips.usf:18</code>）。<b>bevy</b>：GpuImage 上传时按「层主序」或「mip 主序」的数据顺序写全部 mip 级（<code>gpu_image.rs:187</code>）。<b>Carrot</b>：图像创建信息里带 mip 数（<code>Image.cpp:35</code>）。<br><br><b>五、常见误区</b><br>①<b>在 sRGB 值上直接平均</b>：应在线性空间平均，否则 mip 越深整体越偏亮。<br>②<b>建纹理时忘写级数</b>：NVRHI 描述的缺省 mip 级数是 1，不写就是单级，远处照样闪。<br>③<b>级数与尺寸不匹配</b>：小纹理带过多 mip 级会被驱动拒绝，复制别的纹理的描述时最容易带上这个问题。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        note: "搜 buildMipChainRGBA8"
+      },
+      {
+        file: "renderer/src/scene_internal.hpp",
+        line: 133,
+        note: "mipChainCount：按宽高折半数出级数",
+        has: "inline std::uint32_t mipChainCount(std::uint32_t w, std::uint32_t h) {"
+      },
+      {
+        file: "renderer/src/scene_internal.hpp",
+        line: 144,
+        note: "downsampleMipRGBA8：单级 2×2 box 均值",
+        has: "inline void downsampleMipRGBA8(const std::uint8_t* src, std::uint32_t sw, std::uint32_t sh,"
+      },
+      {
+        file: "renderer/src/scene_internal.hpp",
+        line: 196,
+        note: "buildMipChainRGBA8：整条链预烤",
+        has: "inline std::vector<std::vector<std::uint8_t>> buildMipChainRGBA8("
+      },
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 932,
+        note: "逐级上传到对应的 mip 层",
+        has: "upload->writeTexture(bcHandles[pi], 0, m, chain[m].data(),"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 495,
+        note: "TextureDesc 的 mip 级数缺省为 1",
+        has: "uint32_t mipLevels = 1;"
+      }
+    ],
+    see: ["pmrem", "texture-filtering", "texture", "texture-sampler", "screen-derivative", "hiz-occlusion"],
+    ext: {
+      ue: "Runtime/RenderCore/Private/GenerateMips.cpp",
+      ueshader: "Private/ComputeGenerateMips.usf",
+      bevy: "crates/bevy_render/src/texture/gpu_image.rs",
+      carrot: "engine/engine/render/resources/Image.cpp"
+    }
+  },
     {
       id: "gltf-format",
       term: "glTF 2.0（资产格式 · 总览）",
@@ -2166,21 +2718,77 @@ window.GLOSSARY = {
       see: ["build-hybrid-obj", "cb-srv-uav"],
     },
     {
-      id: "cb-srv-uav",
-      term: "CB / SRV / UAV / BindingSet（绑定模型）",
-      aliases: ["CB", "SRV", "UAV", "BindingSet", "绑定布局", "register 槽位"],
-      category: "arch",
-      brief: "NVRHI 资源绑定三件套+BindingSet；Vulkan 侧 shift 256/0/128/384，禁 [[vk::binding]]。",
-      plain: "给显卡递数据的三种容器：CB=只读常量、SRV=只读资源（贴图等）、UAV=可读写资源（剔除结果等）。Vulkan 侧的编号偏移有固定魔法数字（256/0/128/384），禁手写绑定声明。",
-      detail: "SPIR-V shift 硬约定：CBV=256 / SRV=0 / UAV=128 / sampler=384（t0.. 从 0 起）。" +
-        "禁 <code>[[vk::binding]]</code>（由 shift 统一管）。架构判定里 RT/UAV/register 槽位属于" +
-        "「第一行落盘就拍死」的贵决策——开工闸要求待拍板清零才动这些。",
-      refs: [
-        { file: "AGENTS.md", note: "开工闸节（绑定布局属贵决策）" },
-        { file: ".workbuddy/memory/MEMORY.md", note: "架构不变量节（shift 数字）" },
-      ],
-      see: ["slang", "scene-constants"],
-    },
+    id: "cb-srv-uav",
+    term: "CB / SRV / UAV / BindingSet（绑定模型）",
+    aliases: ["CB", "SRV", "UAV", "BindingSet", "绑定布局", "register 槽位", "常量缓冲视图 CBV", "着色器资源视图 SRV", "无序访问视图 UAV", "BindingSetItem", "VulkanBindingOffsets"],
+    category: "arch",
+    brief: "资源的三种访问身份（CB 只读常量 / SRV 只读 / UAV 可读写）加装槽位的 BindingSet。Vulkan 平移 b256 / t0 / s128 / u384。",
+    plain: "显卡干活要读数据，但 GPU 不能像 CPU 那样随便按地址取内存——每份资源都要先以某种「身份」登记到着色器能看到的槽位上。Direct3D 给了三种身份：CB（常量缓冲，一小组只读参数）、SRV（着色器资源视图，只读，贴图和只读缓冲都是它）、UAV（无序访问视图，可读写，compute 写结果靠它）。把若干「资源 + 槽号」装进一个包就是绑定集，画之前整包交给管线。本项目经 NVRHI 做绑定：着色器里写 register(b / t / s / u)，DX12 原样用；Vulkan 没有四套编号，编译时统一平移成一套 binding。",
+    flow: [
+      {
+        t: "着色器声明槽位",
+        d: "着色器里用 register(bN / tN / sN / uN) 声明各资源在哪个槽：b 是常量缓冲、t 是只读资源、s 是采样器、u 是可读写资源。项目约定不写 Vulkan 专用的绑定注解，统一由编译期平移解决。"
+      },
+      {
+        t: "Vulkan 编译期平移",
+        d: "Vulkan 只有一套 binding 编号，slangc 编译时按固定偏移把四类平移进同一个集合：b→256、t→0、s→128、u→384。偏移必须与 NVRHI 的默认值逐项相等，错一个就读到别的资源。"
+      },
+      {
+        t: "C++ 侧建布局",
+        d: "绑定布局先声明有哪些槽、各是什么类型，建管线时必须带上它。布局是管线的组成部分，着色器声明与布局对不上，创建失败或者读错资源。"
+      },
+      {
+        t: "装绑定集",
+        d: "绑定集把具体资源句柄逐槽装进去：常量缓冲、纹理 SRV、结构化缓冲 SRV、UAV、采样器。同一布局可以配多个绑定集，换资源只换集、不用重建管线。"
+      },
+      {
+        t: "提交前挂到状态上",
+        d: "绘制或分派前把绑定集加进图形 / 计算状态，和 PSO 一起生效。项目铁律是每条管线恰好一个绑定集，需要更多资源就并进同一个布局。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-cb-srv-uav' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>同一条 register，两种后端两种落点</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>shader：register(b/t/s/u)</text><text x='26' y='91' font-size='13' fill='#4a5b73'>四类命名空间各管各的</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-cb-srv-uav)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>DX12：原样用槽号</text><text x='284' y='91' font-size='13' fill='#4a5b73'>b0 / t0 / s0 / u0</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-cb-srv-uav)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>Vulkan：平移成 binding</text><text x='542' y='91' font-size='13' fill='#4a5b73'>b→256 t→0 s→128 u→384</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>C++ 侧：BindingSetItem</text><text x='26' y='206' font-size='13' fill='#4a5b73'>Texture_SRV(0, tex) 对应 t0</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>铁律：每管线一个 BindingSet</text><text x='414' y='206' font-size='13' fill='#4a5b73'>多 set 在 Vulkan 静默读 NaN</text></svg><b>一、官方口径</b><br>本词条是绑定模型的总览，没有单一官方术语。三种「访问身份」的出处是 Microsoft Learn 的 Direct3D 文档（转述）：视图（view）决定一份资源以什么格式、什么权限被着色器访问——<b>CBV</b>（Constant Buffer View）把一小块数据按常量缓冲的规则只读地提供给着色器；<b>SRV</b>（Shader Resource View）是只读的资源视图，贴图和只读缓冲都是它；<b>UAV</b>（Unordered Access View）允许读和写，多个线程并发写要配原子操作。Vulkan 侧对应的概念是描述符（descriptor）与描述符集（descriptor set），细节在 descriptor / descriptor-set 词条里；描述符怎么放进堆见 descriptor-heap，SRV 与 UAV 的对比见 srv-uav。<br><br><b>二、原理</b><br>①<b>四类寄存器空间</b>。HLSL 用 register 后面的字母区分四类资源：b 是常量缓冲、t 是只读资源（贴图和结构化缓冲）、s 是采样器、u 是可读写资源。DX12 上按寄存器类直接寻址，槽号原样可用。<br>②<b>Vulkan 只有一套编号</b>。Vulkan 的 binding 不分类，所以编译期要把四类平移到同一个集合里互不重叠：本项目用 b→256、t→0、s→128、u→384。平移值必须和 NVRHI 的默认偏移逐项相等，错一个就会读到别的资源。<br>③<b>布局 → 绑定集 → 管线</b>。绑定布局声明「有哪些槽、各是什么类型」，它是 PSO 的一部分；绑定集把具体资源句柄逐槽装进去；同一布局可以配多个绑定集，换资源只换集、不重建管线。<br>④<b>视图是「同一资源的不同身份」</b>。同一块缓冲可以在 compute 里是 UAV（可写），在绘制命令里是间接参数，在别的 pass 里是只读 SRV——切换身份时的屏障由抽象层的状态跟踪插入。<br>⑤<b>对齐约束</b>。把一块大缓冲的一段当作 SRV 绑定时，起点要对齐到设备的存储缓冲偏移要求，否则在 Vulkan 上非法。<br><br><b>三、在本项目里</b><br>本项目全部绑定经 NVRHI，按 grep 计数：<br>· <b>规模</b>。绑定项按类型——纹理 SRV 155 处、常量缓冲 114 处、结构化缓冲 SRV 91 处、纹理 UAV 50 处、结构化缓冲 UAV 35 处、采样器 30 处、光追加速结构 11 处；创建绑定布局与绑定集的调用共 193 行，最多的是 scene_probe.cpp（56 行）。<br>· <b>平移约定</b>。CMake 给所有 shader 统一加四个平移参数（`CMakeLists.txt:1048`，末尾的 0 是 set 号）；原因与对照表见 <code>docs/SHADER-CONVENTIONS.md</code> §2.5（`SHADER-CONVENTIONS.md:124`）；剔除着色器的注释印证 UAV = 384（`cull.slang:23`）。<b>准确口径是 b→256 / t→0 / s→128 / u→384</b>。<br>· <b>一条 compute 管线的完整绑定</b>（剔除）：着色器侧——b0 场景常量（`cull.slang:25`）、t1 / t2 只读输入（`cull.slang:33`）、u0 / u1 / u2 三个可读写缓冲（`cull.slang:35`、`cull.slang:36`、`cull.slang:37`）；C++ 侧——把三个 UAV 逐槽装进绑定集描述（`scene_meshlet.cpp:648` 到 `scene_meshlet.cpp:650`）、建绑定集（`scene_meshlet.cpp:651`）、建计算 PSO 并带上同一个布局（`scene_meshlet.cpp:654`、`scene_meshlet.cpp:656`）。<br>· <b>同一缓冲的两个身份</b>：<code>indirectArgs_</code> 在剔除 compute 里是 u1，必须带结构化步长（`scene_meshlet.cpp:544`、`scene_meshlet.cpp:549`）；在绘制命令里是间接参数，靠 <code>isDrawIndirectArgs</code> 标记（`scene_meshlet.cpp:548`）。<br>· <b>模型链的 register</b>：b0 场景常量（`model.slang:40`）、t0..t15 各类贴图、s0 采样器（`model.slang:186`）；逐入口隔离，各入口编译产物只带自己引用的槽。<br>· <b>铁律：每条管线一个 BindingSet</b>（<code>docs/SHADER-CONVENTIONS.md</code> §2.7，`SHADER-CONVENTIONS.md:139`）。本项目把所有资源编进 vk set 0；NVRHI 的 Vulkan 传统模式会把多个绑定布局拆成多个描述符集，第二个集里的资源在 Vulkan 上根本绑不上，读出垃圾（实测 NaN），而 DX12 没有描述符集概念所以完全正常——这类问题只在 Vulkan 爆，校验层也不报错。vis-resolve 两条链的槽位表见 §2.18（`SHADER-CONVENTIONS.md:261`、`SHADER-CONVENTIONS.md:282`）。<br>· <b>不去绑子范围</b>：同一块缓冲不拆成多个 SRV 子范围绑定，因为 Vulkan 的偏移要受最小存储缓冲偏移对齐约束（`SHADER-CONVENTIONS.md:163`）；ECS 场景改成每批次一块实例缓冲。<br>· <b>并存的例外</b>（M-RF5 起）：model 管线提交时挂了第二个绑定集——bindless 材质表（`scene.cpp:3429`）。它不是普通 t 槽，而是独立的 bindless 布局，slangc 产物自动落到另一个 set（`scene_material.cpp:159`）。详见 bindless 词条。<br><br><b>四、三处对照</b><br>UE：SRV 与 UAV 是 RHI 层的视图类（`RHIResources.h:3369`、`RHIResources.h:3359`）；着色器参数用三组宏分别声明纹理、SRV、UAV（`ShaderParameterMacros.h:1637`、`ShaderParameterMacros.h:1649`、`ShaderParameterMacros.h:1668`）。<br>bevy：对应物是绑定组 <code>BindGroup</code>（`bind_group.rs:43`），按绑定组布局逐槽装资源。<br>Carrot：有一个「命名绑定」结构，里面就是一条 Vulkan 描述符集布局绑定（`NamedBinding.h:8`、`NamedBinding.h:9`）；它的绑定模型细节这里不展开。<br><br><b>五、常见误区</b><br>①<b>记错平移值</b>。UAV 是 384、采样器是 128，两者容易写反；以 `CMakeLists.txt:1048` 和 `cull.slang:23` 为准。<br>②<b>以为 DX12 能跑 Vulkan 就能跑</b>。多绑定集在 DX12 完全正常，在 Vulkan 静默读垃圾（`SHADER-CONVENTIONS.md:139`）——绑定类改动必须双后端验证。<br>③<b>以为 UAV 可以随便当 SRV 用</b>。UAV 视角要带结构化步长，读写切换要屏障（`scene_meshlet.cpp:544`）。<br>④<b>以为布局只是个形式</b>。布局是 PSO 的一部分（`scene_meshlet.cpp:654`），声明的槽和着色器实际引用对不上，创建失败或读错。",
+    refs: [
+      {
+        file: "AGENTS.md",
+        note: "开工闸节（绑定布局属贵决策）"
+      },
+      {
+        file: ".workbuddy/memory/MEMORY.md",
+        note: "架构不变量节（shift 数字）"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 1048,
+        note: "四类 register 的 Vulkan 平移参数（b 256 / t 0 / s 128 / u 384）"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 35,
+        note: "u0 / u1 / u2：可见列表、间接参数、三角形计数三个 UAV 槽"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 648,
+        note: "BindingSetItem::StructuredBuffer_UAV 逐槽装进绑定集"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 544,
+        note: "同一缓冲的 UAV 视角必须带 structStride"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 139,
+        note: "§2.7 每管线一个 BindingSet 铁律"
+      }
+    ],
+    see: ["slang", "scene-constants", "srv-uav", "bindless", "pso", "descriptor-heap", "descriptor-set"],
+    ext: {
+      ue: "Runtime/RenderCore/Public/ShaderParameterMacros.h",
+      bevy: "crates/bevy_render/src/render_resource/bind_group.rs",
+      carrot: "engine/engine/render/NamedBinding.h"
+    }
+  },
     {
       id: "spirv-dxil",
       term: "SPIR-V / DXIL（着色器双目标码）",
@@ -2257,20 +2865,82 @@ window.GLOSSARY = {
       see: ["scene-constants"],
     },
     {
-      id: "gpu-timer",
-      term: "GpuTimer（GPU 时间戳查询）",
-      aliases: ["GpuTimer", "timestamp query", "GPU 计时", "HUD 曲线"],
-      category: "arch",
-      brief: "NVRHI timestamp query 封装，CPU/GPU 毫秒进 HUD（数字+双曲线）；M0.6 起。",
-      plain: "显卡秒表：在 GPU 命令流里插时间戳，得出每个 pass 真实耗时，显示在 HUD 数字+曲线上。注意它是布局类头文件——改它必须全量重编（混链崩溃事故的常客）。",
-      detail: "[frame]/[cull] resolve 日志 + HUD gpu 行。gpu_timer.hpp 属「改布局必全量重编」黑名单头文件。" +
-        "HUD 文本预算 ≤560 ASCII（hud.slang 约束）。",
-      refs: [
-        { file: "renderer/src/gpu_timer.hpp", note: "GpuTimer 封装（在 renderer/src/ 下）" },
-        { file: "docs/MILESTONES.md", note: "M0.6 条 + M4.2（第二实例 cull 行）" },
-      ],
-      see: ["build-hybrid-obj", "kstage"],
-    },
+    id: "gpu-timer",
+    term: "GpuTimer（GPU 时间戳查询）",
+    aliases: ["GpuTimer", "timestamp query", "GPU 计时", "HUD 曲线", "GPU 时间戳查询", "PassTimers", "pass timing", "per-pass GPU 计时", "beginTimerQuery"],
+    category: "arch",
+    brief: "NVRHI 时间戳查询的封装：在命令流两处打时间戳，异步读回 GPU 真实耗时（毫秒）进 HUD。M0.6 起有整帧计时，M-PERF1 加 per-pass 计时（默认关）。",
+    plain: "显卡跑一帧到底花了多少毫秒？在 CPU 上掐表是量不出来的——CPU 只是「提交」了命令，真正干活的是 GPU，而且提交完 CPU 就走了。办法是在命令流的开头和结尾各插一个「打时间戳」的命令：GPU 执行到那里，就记下自己内部高精度计数器的读数；两个读数相减，再乘上每个刻度多少纳秒，就是这一段命令真正花的时间。读数要等 GPU 执行完才拿得到，所以本项目用四个查询轮着来：这一帧发出的，过一两帧再取结果，绝不卡住 CPU 去等。结果一路显示到 HUD 的「GPU xx ms」和那条曲线上；另外还有一套按 pass 计时的，能看出剔除、光栅、材质反解各花了多少。注意这个头文件属于「改了布局就必须全量重编」的那一类。",
+    flow: [
+      {
+        t: "懒建查询",
+        d: "第一次需要时向 NVRHI 要 4 个计时查询，组成一个环形槽位——比飞行帧数 2 多留两个余量，免得轮到计时的时候所有槽都在等结果。不需要计时就一个都不建。"
+      },
+      {
+        t: "帧首开表",
+        d: "整帧计时作为渲染图的第一个 pass 开始：挑一个没在等结果的槽，调 beginTimerQuery。找不到空闲槽就这一帧干脆不计时——不报错、不阻塞，也绝不复用还没读回的查询。"
+      },
+      {
+        t: "帧尾停表",
+        d: "截图拷贝之后作为最后一个 pass 调 endTimerQuery，把这一槽标成「等结果」。头尾之间包住了整帧的 GPU 命令，量出来的是 GPU 干活的时间，不是 CPU 的帧间隔。"
+      },
+      {
+        t: "非阻塞轮询",
+        d: "下一帧开头（开命令列表之前）逐个问 NVRHI「结果好了没」。好了就取两个时间戳之差（接口返回秒，乘 1000 转毫秒），重置查询并释放槽位；没好就直接跳过，下帧再问。"
+      },
+      {
+        t: "上屏与按 pass 细分",
+        d: "整帧毫秒数写进 HUD 的数字和历史曲线。打开 --pass-timing 后还有一套多实例版 PassTimers：每个命名 pass 一对开表 / 停表，各带 4 槽环，用来定位哪个 pass 最贵。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-timer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='18' font-size='13' fill='#1b1f24'>GPU 命令流上的两只秒表</text><rect x='50' y='28' width='180' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='62' y='55' font-size='13' fill='#1b1f24'>beginTimerQuery</text><rect x='530' y='28' width='180' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='55' font-size='13' fill='#1b1f24'>endTimerQuery</text><line x1='140' y1='72' x2='140' y2='84' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-timer)'/><line x1='620' y1='72' x2='620' y2='84' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-timer)'/><line x1='60' y1='100' x2='720' y2='100' stroke='#8fa6c2' stroke-width='3'/><line x1='140' y1='90' x2='140' y2='110' stroke='#c0392b' stroke-width='3'/><line x1='620' y1='90' x2='620' y2='110' stroke='#c0392b' stroke-width='3'/><text x='380' y='136' font-size='13' fill='#4a5b73' text-anchor='middle'>耗时 = (end − begin) × 时钟周期</text><rect x='60' y='160' width='140' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='72' y='192' font-size='13' fill='#1b1f24'>槽 0 计时中</text><rect x='235' y='160' width='140' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='247' y='192' font-size='13' fill='#1b1f24'>槽 1 等结果</text><rect x='410' y='160' width='140' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='422' y='192' font-size='13' fill='#1b1f24'>槽 2 空闲</text><rect x='585' y='160' width='140' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='597' y='192' font-size='13' fill='#1b1f24'>槽 3 空闲</text><line x1='200' y1='186' x2='231' y2='186' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-timer)'/><line x1='375' y1='186' x2='406' y2='186' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-timer)'/><line x1='550' y1='186' x2='581' y2='186' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-timer)'/><text x='60' y='240' font-size='13' fill='#4a5b73'>4 槽轮转：帧 N 打表，N+1~2 读回</text></svg><b>一、官方口径</b><br>本词条是升级词条，计划里没有给出官方术语条目，这里按 Vulkan 规范与 Direct3D 文档对时间戳查询的通行说法转述（出处：Khronos · Vulkan Specification 的时间戳查询与设备限制中的「时间戳周期」；Microsoft Learn · Direct3D 12 的查询与时间戳接口）：时间戳写命令是命令流上的一种操作，GPU 执行到它时把高精度计时器的当前值写入查询池 / 查询堆；两个时间戳之差乘以「时间戳周期」（每个刻度的纳秒数）就是这段时间。Vulkan 允许设备不支持时间戳，周期为 0 即不支持。本项目只经 NVRHI 的计时查询接口使用它，不直接碰两家的原生接口。<br><br><b>二、原理</b><br>①<b>两只秒表</b>。在命令流的 A、B 两处各写一个时间戳命令；GPU 执行到该处时记下计数器的值。耗时 =（B − A）× 时钟周期。<br>②<b>结果是异步的</b>。时间戳要等 GPU 真执行到才有；D3D12 还要把结果从查询堆解析（resolve）到可读缓冲，CPU 才能读。所以「打表」和「读数」天然隔着 1~2 帧。<br>③<b>未读回的查询不能复用</b>。同一个查询在结果读走之前再打表，会把旧结果冲掉——NVRHI 要求先轮询、重置，再复用。<br>④<b>量的是 GPU，不是 CPU</b>。HUD 上的 frame ms 是 CPU 帧间隔，GPU ms 才是 GPU 干活耗时；两者并排显示就是为了防混淆。<br>⑤<b>细到 pass</b>。给每个 pass 各包一对时间戳，就能看出时间花在哪个阶段；代价是每个 pass 多一对查询与一次轮询，所以默认关闭。<br><br><b>三、在本项目里</b><br>实现全部在头文件 <code>gpu_timer.hpp</code>（没有对应的 .cpp），只用 NVRHI 抽象，不出现任何 D3D12 / Vulkan 符号。按头文件说明，DX12 侧对应「结束查询 + 解析查询数据」，Vulkan 侧对应「重置查询池 + 写时间戳」，单位换算由 NVRHI 统一做。<br>· <b>整帧计时 GpuTimer</b>（M0.6）：4 个槽的环（<code>gpu_timer.hpp:24</code>），每槽一个 NVRHI 计时查询。<code>begin</code> 在打开命令列表之后找一个没在等结果的槽，调 <code>beginTimerQuery</code>（<code>gpu_timer.hpp:92</code>）；<code>end</code> 在关闭命令列表之前调 <code>endTimerQuery</code> 并把槽标成待读。两后端都把这两步登记成薄图的第一个与最后一个 pass（timer.begin / timer.end），中间包住整帧命令。找不到空闲槽时本帧不计时，不报错、不阻塞、不复用。<br>· <b>读数</b>：帧首在开命令列表之前轮询——逐个槽问 NVRHI 结果好了没，好了就取时间差（接口返回秒）、乘 1000 转毫秒（<code>gpu_timer.hpp:70</code>）、重置查询、释放槽位。M6.2 起这一步无条件执行，<code>--no-hud</code> 也能从设备信息里拿到帧时间；头文件开头「--no-hud 路径一次都不调用」的注释是 M0.6 当时的口径，已被 M6.2 取代。<br>· <b>上屏</b>：毫秒数进 HUD 的 GPU 毫秒行与 120 点历史曲线（<code>hud.cpp:448</code>）；首次成功读回落一条日志，验收用例据此断言。M4.2 曾加第二个实例给剔除 pass 计时（日志标签 frame / cull，见里程碑台账）。<br>· <b>按 pass 计时 PassTimers</b>（M-PERF1）：同语义的多实例版，18 个命名 pass（剔除、光栅、材质反解、Hi-Z、直光、探针、时域 / 空域滤波等）各一对开表停表、各带 4 槽环。<code>--pass-timing</code> 默认关：关着时一次创建调用都不发、一个查询都不建，渲染路径零变化；打开后单向锁存，由每帧的 <code>pollPassTimers</code>（<code>scene_meshlet.cpp:2482</code>）首次轮询时才建查询，结果写进 HUD 的逐 pass 表并按通道落日志锚（毫秒值逐机不同，不进锚文本）。确定性模式下毫秒数固定，截图 MD5 才稳定。<br>· <b>自检</b>：不依赖真实 GPU 的纯算术自检——秒转毫秒与环形游标回绕；查询在设备还活着时释放。<br>· <b>排障提醒</b>：本头文件含结构体成员布局，属于「改布局必须全量重编」的一类（见 <code>build-hybrid-obj</code>）。<br><br><b>四、三处对照</b><br>UE：平台 RHI 各自写时间戳——D3D12 命令列表有专门的写时间戳函数（<code>D3D12CommandList.cpp:366</code>）；Vulkan RHI 的两处写时间戳调用分别用管线顶部与底部两个阶段（<code>VulkanRHI.cpp:1387</code>、<code>VulkanRHI.cpp:1400</code>）。Renderer 侧的 pass 用 <code>RDG_EVENT_NAME</code> 命名（<code>BasePassRendering.cpp:1051</code>）。说明：UE 把这些时间戳聚合成每帧 / 每 pass 统计的那一层，其类名不在本次限定检索的目录内（相关 RHI 与渲染目录的头文件里检索 GPUTiming / GpuTimer 零命中），未取证，这里只列底层写时间戳的落点。<br>bevy：诊断模块里给 pass 包一对时间戳——<code>write_timestamp</code>（<code>internal.rs:344</code>），同一函数里先写起点（<code>internal.rs:444</code>）、随后写终点；注释提到编码器上的该接口在 WebGPU 不受支持，所以有平台分支。<br>Carrot：计时做在渲染图层——给 pass 写时间戳（<code>RenderGraph.cpp:832</code>），查询池类型为时间戳（<code>RenderGraph.cpp:214</code>）；驱动初始化时检查设备的时间戳周期是否为 0（<code>VulkanDriver.cpp:429</code>），为 0 即设备不支持。<br><br><b>五、常见误区</b><br>①拿 CPU 帧间隔当 GPU 耗时：CPU 提交完就返回，两者差得很远；本项目 HUD 上并排显示就是为了防混。<br>②打完表立刻读：结果要等 GPU 执行到，还隔着 1~2 帧；同步等待会把 CPU 与 GPU 并行的优势吃掉。<br>③复用还没读回的查询：旧结果被冲掉，或触发校验错误；本项目用 4 槽环加「没空闲槽就本帧不计」规避。<br>④以为各 pass 的时间戳区间之和一定等于整帧耗时：时间戳量的是命令流上两点之间的间隔，严格求和没有保证，看趋势与相对占比更可靠。<br>⑤把 per-pass 计时常年开着：每个 pass 多一对查询和一次轮询，默认关是有意为之。",
+    refs: [
+      {
+        file: "renderer/src/gpu_timer.hpp",
+        note: "GpuTimer 封装（在 renderer/src/ 下）"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        note: "M0.6 条 + M4.2（第二实例 cull 行）"
+      },
+      {
+        file: "renderer/src/gpu_timer.hpp",
+        line: 24,
+        note: "GpuTimer：4 槽环（比飞行帧数 2 多留两个余量）",
+        has: "kSlots = 4;"
+      },
+      {
+        file: "renderer/src/gpu_timer.hpp",
+        line: 70,
+        note: "poll：结果就绪后取时间差（秒）并转毫秒",
+        has: "outMilliseconds = toMilliseconds(device_->getTimerQueryTime(s.query));"
+      },
+      {
+        file: "renderer/src/gpu_timer.hpp",
+        line: 92,
+        note: "begin：打开命令列表之后调 beginTimerQuery",
+        has: "cmd->beginTimerQuery(slots_[i].query);"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2482,
+        note: "M-PERF1：per-pass 计时轮询（--pass-timing 打开后才建查询）",
+        has: "void Scene::pollPassTimers(nvrhi::IDevice* device, HudFrame* hud) {"
+      },
+      {
+        file: "renderer/src/hud.cpp",
+        line: 448,
+        note: "HUD：GPU 毫秒历史曲线（与 frame ms 曲线并排）",
+        has: "frame.gpuMsHistory"
+      }
+    ],
+    see: ["build-hybrid-obj", "kstage", "frame-in-flight", "rendergraph", "command-list"],
+    ext: {
+      ue: "Runtime/VulkanRHI/Private/VulkanRHI.cpp",
+      bevy: "crates/bevy_render/src/diagnostic/internal.rs",
+      carrot: "engine/engine/render/RenderGraph.cpp"
+    }
+  },
     {
       id: "hot-reload",
       overview: true,
@@ -2484,7 +3154,7 @@ window.GLOSSARY = {
     {
       id: "three-sources",
       term: "三处参考实读（决策前置铁律）",
-      aliases: ["三处", "Carrot/bevy/UE", "决策前置", "对照总表", "证据"],
+      aliases: ["三处", "Carrot/bevy/UE", "决策前置", "对照总表"],
       category: "project",
       brief: "每轮任务开工前必读：Carrot 代码 + bevy 代码 + UE 定向源码 + 开发历史（MILESTONES/两史/MEMORY/当日日志/S* 计划）。",
       plain: "每轮任务开工前的必修课：读 Carrot 代码、读 bevy 代码、定向读 UE 源码、读项目历史文档。三处经常说法不一，只看一处容易得出偏颇结论。用户会突击检查「这轮你读三处了吗」。",
@@ -2503,7 +3173,7 @@ window.GLOSSARY = {
     {
       id: "ue-readonly",
       term: "UE 只读不抄",
-      aliases: ["UE EULA", "只读", "MIT 不兼容", "一行不进 repo"],
+      aliases: ["UE EULA", "MIT 不兼容", "一行不进 repo"],
       category: "project",
       brief: "E5 UE 源码与本项目 MIT 不兼容：一行代码不许进 repo；只做结构/边界情况参考（定向读不漫游）。",
       plain: "UE 引擎源码只能看不能抄——它的许可证和我们项目的 MIT 许可证不兼容，一行代码都不许进仓库。看的目的：确认工业终态怎么做，然后把「我们跟它的差异」记进差异台账。",
@@ -3760,7 +4430,7 @@ window.GLOSSARY = {
         { t: "多覆盖光栅化", d: "三角形按 N 个子样本位置判定覆盖，写 sample mask；一个像素可能同时含「三角形内 2 个、外 2 个」。" },
         { t: "深度 / 模板逐样本", d: "深度、模板按样本存（深度可 resolve 成单样本供后处理）；透明 / alpha test 走 alpha-to-coverage。" },
         { t: "着色", d: "常规 MSAA 每像素只着色一次（样本共享着色结果）；per-sample shading 才逐样本跑，贵得多。" },
-        { t: "resolve", d: "N 个样本按覆盖 / 颜色平均成单样本纹理；resolve 必须在后处理之前，后续链只认单样本。" },
+        { t: "msaa-resolve", d: "N 个样本按覆盖 / 颜色平均成单样本纹理；resolve 必须在后处理之前，后续链只认单样本。" },
         { t: "与时间性 AA 的关系", d: "MSAA 管几何边缘、TAA / TSR 管着色走样与镜面闪烁；两者叠加要避免重复平滑，现代管线通常二选一。" },
       ],
       detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'>" +
@@ -3802,5 +4472,5532 @@ window.GLOSSARY = {
       see: ["tsr", "temporal-accum", "post-chain", "visibility-buffer", "hdr"],
       ext: { ue: "Runtime/Renderer/Private/SceneTextures.cpp", bevy: "crates/bevy_render/src/view/mod.rs", carrot: "engine/engine/render/resources/Pipeline.cpp" },
     },
+{
+    id: "bindless",
+    term: "无绑定（Bindless · 描述符直接索引）",
+    aliases: ["bindless", "无绑定", "Bindless 材质表", "bindless texturing", "描述符索引 descriptor indexing", "ResourceDescriptorHeap 动态索引", "SM6.6 资源描述符堆", "descriptor indexing"],
+    category: "arch",
+    brief: "着色器用整数索引从一张大描述符表里取资源，换材质只换句柄、不重绑整套资源。本项目 model 链已用（M-RF5，1024 槽表）；vis buffer 链仍是固定槽数组。",
+    plain: "传统做法是「画谁就给谁递一包资源」：每换一种材质，CPU 就把这套贴图、常量重新绑到管线的固定槽位上；材质一多，绑定的次数和每套绑定占的开销都跟着涨。bindless 把思路反过来：所有贴图放进一张公共的大表，材质数据里只记一个整数「句柄」——相当于储物柜的号码牌，着色器拿着号码牌自己去大表里取图。于是 CPU 不再为每个材质重绑资源，换材质只是换一个数。本项目 model 渲染链已经这样做（M-RF5，表上限 1024 槽，同一张图只占一槽）；vis buffer 链仍是固定槽数组加非均匀索引，两条链形态不同。",
+    flow: [
+      {
+        t: "建大表",
+        d: "初始化时建一份 bindless 布局和对应的描述符表，容量固定（本项目 1024 槽）。新建的表容量是 0，必须先显式扩容才能往里写——本项目实证过不扩容就写会报错。"
+      },
+      {
+        t: "按纹理去重填槽",
+        d: "加载材质时每张纹理只在表里占一格：相同的纹理对象复用槽号，不同的才写进新槽。本项目 SLOT-1 起，连各 prim 共用的 1×1 兜底图也全局只占一格，新增贴图字段的每 prim 边际成本降到 0。"
+      },
+      {
+        t: "写句柄",
+        d: "表首在堆里的索引加上槽内偏移，得到一个全局句柄，写进材质表的对应字段。着色器拿到的就是这个数，不关心资源具体放在哪，也不需要为它单独建一套绑定。"
+      },
+      {
+        t: "着色器按句柄取图",
+        d: "像素着色器用句柄去 ResourceDescriptorHeap 取纹理再采样。下标来自每个像素各自的材质号，属于非均匀索引；DX12 侧要求着色器模型 6.6，并且根签名允许堆被直接索引。"
+      },
+      {
+        t: "两个后端各自的前提",
+        d: "DX12 在建设备时打开堆直接索引开关；Vulkan 需要 descriptor indexing 与可变描述符类型两个扩展，缺任何一个就打警告，bindless 材质路径不可用。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-bindless' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>句柄 = 表首索引 + 槽号</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>CPU：建描述符表</text><text x='26' y='91' font-size='13' fill='#4a5b73'>1024 槽，按纹理去重</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-bindless)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>SSBO 材质表 t16</text><text x='284' y='91' font-size='13' fill='#4a5b73'>每 prim 只存句柄</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-bindless)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>PS 按句柄取图</text><text x='542' y='91' font-size='13' fill='#4a5b73'>ResourceDescriptorHeap</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>传统绑定：每材质一套 BindingSet</text><text x='26' y='206' font-size='13' fill='#4a5b73'>换材质 = 重绑整套资源</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>bindless：一张大表按索引取</text><text x='414' y='206' font-size='13' fill='#4a5b73'>换材质 = 换一个整数句柄</text></svg><b>一、官方口径</b><br>bindless 是行业俗称，Microsoft Learn · Direct3D 12 glossary 与 Khronos Vulkan 规范术语表都没有收录这个词本身。它对应的官方概念有两个：Direct3D 12 侧是<b>资源描述符堆</b>（Resource Descriptor Heap）——着色器模型 6.6 起允许着色器用整数下标直接索引 <code>ResourceDescriptorHeap</code>，前提是根签名声明允许堆被直接索引；Vulkan 侧是<b>描述符索引</b>（Descriptor Indexing）——描述符数组可以只填一部分、按下标访问，要靠对应特性位打开。出处：Microsoft Learn · Direct3D 12 glossary；Khronos Vulkan 规范术语表。本节为转述，不是原文。<br><br><b>二、原理</b><br>①<b>两段式结构</b>。参数（颜色、粗糙度这类小数据）和「资源在哪」分开存：结构化缓冲里每个材质一行，行里的贴图字段只是一个整数句柄；真正的资源集中放在一张描述符表里。着色器先按材质号查行，再拿行里的句柄去表里取图。<br>②<b>句柄的含义</b>。句柄 = 表首在描述符堆里的索引 + 表内槽号。表首索引由设备在建表后给出，之后是常数，所以每个材质字段只多存一个很小的数。<br>③<b>按纹理去重</b>。表里一格对应一张纹理，而不是「某个材质的某个贴图字段」：同一张图被多个材质共用时只占一格，会不会占满只看唯一纹理数。<br>④<b>索引是非均匀的</b>。相邻像素可能属于不同材质，同一个线程束里会同时出现不同的下标，这要求硬件和着色器模型支持非均匀索引；走不了这条路时，常见的退路是「固定长度的贴图数组 + 非均匀下标」，槽数在编译期写死。<br>⑤<b>代价</b>。空槽不报错不等于安全：vis buffer 链的固定槽数组里，空槽绑 1×1 兜底纹理，因为 NVRHI 拒绝空纹理绑定（见 <code>docs/SHADER-CONVENTIONS.md</code> 的间接表布局一节）；另外堆直接索引的资源不进命令列表的引用追踪，必须由长期对象持有（`scene.hpp:1278`）。<br><br><b>三、在本项目里</b><br>本项目 model 渲染链已是真正的 bindless（M-RF5 第三刀，tag rf5-m0，2026-12-04），链路如下：<br>· <b>建表</b>：<code>Scene::ensureModelBindless</code>（`scene_material.cpp:152`）建 bindless 布局和描述符表——布局只对像素着色器可见（`scene_material.cpp:155`）、类型为 MutableSrvUavCbv（`scene_material.cpp:156`）、容量 <code>kModelBindlessSlots = 1024</code>（`scene.hpp:149`）；随后建表（`scene_material.cpp:166`）、显式扩容到 1024（`scene_material.cpp:173`）、记下表首索引（`scene_material.cpp:174`）。<br>· <b>填槽</b>：以纹理对象指针为 key 去重（`scene_material.cpp:304`），新纹理才写进新槽（`scene_material.cpp:315`），槽满即报错（`scene_material.cpp:310`）；每 prim 的句柄 = 表首 + 槽号（`scene_material.cpp:324`），存进 <code>ModelMaterial</code> 的 <code>texBaseColor</code> 等字段（`scene.hpp:124`）。<br>· <b>着色器</b>：材质表在常规 t 槽（<code>g_modelMaterials</code>，`model.slang:147`，不进 heap）；取图走 <code>ResourceDescriptorHeap[handle]</code>（`model.slang:158`）。必须先显式转成纹理类型再采样，直接采样会编译失败（`model.slang:156`）。只有 psMain 的调用图引用这张表，其他入口剥离后管线里没有 bindless 绑定（`model.slang:99`）。<br>· <b>提交与后端</b>：提交 model 管线时把描述符表作为第二个绑定集挂上（`scene.cpp:3429`）；DX12 建设备时打开堆直接索引（`backend_dx12.cpp:147`）；Vulkan 侧启用 descriptor indexing 与可变描述符类型，缺扩展时打警告并提示 bindless 材质路径不可用（`backend_vulkan.cpp:963`、`backend_vulkan.cpp:1005`）。<br>· <b>去重</b>（SLOT-1，2026-12-11）：旧实现每 prim × 每贴图字段各建一张纹理、各占一格；现在按纹理共享分配，同一张图（含共用的 1×1 兜底图）全局只占一格（`scene.hpp:146`，详见 <code>docs/MATERIAL-SLOT-DEDUP.md</code>）。<br><b>并存的另一种形态</b>（两条链并存）：vis buffer 链用的是「固定槽数组 + 非均匀索引」——<code>g_baseColorTex[kMaxVisMaterials]</code> 在 t24（`material.slang:95`）、<code>GPUMaterial</code> 间接表在 t40（`material.slang:97`），用 <code>NonUniformResourceIndex</code> 选槽（`material.slang:178`）。两条链形态不同，是各自里程碑留下的现状，槽位以 <code>docs/SHADER-CONVENTIONS.md</code> 为准（`SHADER-CONVENTIONS.md:197`）。<br><br><b>四、三处对照</b><br>UE：Nanite 是否走 bindless 由平台级开关函数决定（<code>UseNaniteBindlessShading</code> / <code>UseNaniteBindlessRasterization</code>，`RenderUtils.h:434`、`RenderUtils.h:435`）；着色器参数解析层专门有 bindless 转换类型枚举（`ShaderParameterParser.h:17`）和「支持 bindless」的平台能力位（`ShaderParameterParser.h:29`）；材质侧每个材质只打包一个很小的槽结构（<code>FNaniteMaterialSlot</code>，4 个 uint，`NaniteMaterials.h:15`、`NaniteMaterials.h:19`），透明通道按索引选材质（`NaniteTranslucencyFactory.ush:52`）。思路与本项目相同：参数里只存索引。<br>bevy：把 bindless 做成渲染层的通用设施——资源类型枚举区分缓冲、着色器缓冲和三类采样器（`bindless.rs:116`），槽位由 slab 分配器管理（`slab_allocator.rs:56`）；材质槽号随实例传递并写进 vis buffer（`mesh.rs:695`、`visibility_buffer_resolve.wesl:172`）。<br>Carrot：材质数据里贴图字段只是 uint32 槽号（<code>MaterialData</code> 的 albedo / normalMap / metallicRoughness，`MaterialSystem.h:32`、`MaterialSystem.h:33`、`MaterialSystem.h:34`），表上限 <code>MaxTextures = 1024</code>（`MaterialSystem.h:98`）。未找到 <code>VK_EXT_descriptor_indexing</code> 的启用点（在 <code>engine/</code> 下的 cpp / h 中无命中）——按本项目 <code>docs/MATERIAL-SLOT-DEDUP.md</code> 的实读，它的描述符是 1024 元素的采样数组，属于「大数组 + 槽号」一类的做法。<br><br><b>五、常见误区</b><br>①<b>以为 bindless 就是「完全不绑定」</b>。本项目仍要提交描述符表（`scene.cpp:3429`），变化只是从「每材质一套」变成「全局一张」。<br>②<b>以为什么资源都能进表、什么入口都能用</b>。本项目的 bindless 布局只对像素着色器可见（`scene_material.cpp:155`），而且按入口隔离——只有 psMain 的调用图引用它（`model.slang:99`）。<br>③<b>忘了谁持有资源</b>。堆直接索引的资源不在命令列表的引用追踪里，必须由 Scene 成员长期持有（`scene.hpp:1278`），否则资源可能在延迟释放窗口内被回收。<br>④<b>把两条链混为一谈</b>。model 链是描述符堆直接索引，vis buffer 链是固定槽数组加非均匀索引（`material.slang:95`），槽位规则不通用。",
+    refs: [
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 152,
+        note: "Scene::ensureModelBindless：建 bindless 布局 + 描述符表 + 表首索引"
+      },
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 324,
+        note: "句柄 = 表首描述符索引 + 槽号"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 158,
+        note: "getModelTex：ResourceDescriptorHeap[句柄] 取图"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 147,
+        note: "DX12 建设备时打开 enableHeapDirectlyIndexed"
+      },
+      {
+        file: "docs/MATERIAL-SLOT-DEDUP.md",
+        note: "SLOT-1：贴图与描述符槽按纹理共享（§2 有三处参考实读表）"
+      }
+    ],
+    see: ["srv-uav", "cb-srv-uav", "pso", "material-resolve", "descriptor-heap"],
+    ext: {
+      ue: "Runtime/RenderCore/Public/RenderUtils.h",
+      ueshader: "Private/Nanite/NaniteTranslucencyFactory.ush",
+      bevy: "crates/bevy_render/src/render_resource/bindless.rs",
+      carrot: "engine/engine/render/MaterialSystem.h"
+    }
+  },
+{
+    id: "pso",
+    term: "管线状态对象（Pipeline State Object · PSO）",
+    aliases: ["PSO", "管线状态对象", "Pipeline State Object", "PSO 管线状态对象", "GraphicsPipelineDesc", "ComputePipelineDesc", "管线缓存", "Pipeline Cache"],
+    category: "arch",
+    brief: "把着色器 + 光栅化 / 深度 / 混合等固定功能状态打包成不可变对象，创建一次、切换整包。本项目经 NVRHI 建 PSO 共 100 处创建调用，未使用管线缓存。",
+    plain: "显卡画一批三角形之前，需要知道一大堆设置：用哪两段着色器、怎么剔除背面、深度测试开不开、颜色怎么混合、渲染目标是什么格式。现代图形 API 要求把这些设置提前打包成一个「不可变」的对象，这就是 PSO（管线状态对象）。它像一张已经冲洗好的底片：内容固定、不能局部修改，要换设置只能整卷换成另一张。好处是驱动可以在创建时把全部状态编译成硬件指令，运行时切换很便宜；代价是创建很慢，而且每种不同的组合都要单独一个——所以引擎会预先建好一堆，运行时只做「挑一个」。本项目经 NVRHI 有 100 处创建调用，没有做管线缓存。",
+    flow: [
+      {
+        t: "填描述",
+        d: "先填一份管线描述：图元类型、顶点输入布局、各阶段着色器、绑定布局；图形管线还要填光栅化、深度模板、混合状态。本项目的计算管线最短：一段计算着色器加一个绑定布局就够。"
+      },
+      {
+        t: "带上帧缓冲格式",
+        d: "图形管线还必须知道渲染目标的格式与采样数——同一份描述配不同的格式组合，就是不同的 PSO。本项目按帧缓冲信息建场景管线，格式直接写在信息里。"
+      },
+      {
+        t: "创建：驱动编译",
+        d: "把描述交给设备创建 PSO。这一步包含驱动把着色器与固定功能状态编译、链接成硬件可执行的形式，通常是毫秒级甚至更久的阻塞操作，适合放在加载期。"
+      },
+      {
+        t: "运行时只切换",
+        d: "每帧按参数从现成的句柄里挑一个，一条 setPipeline 整包生效。本项目线框 × 背面剔除两个开关对应 4 个 PSO，每帧用条件表达式四选一。"
+      },
+      {
+        t: "管线缓存",
+        d: "因为创建慢，成熟引擎会给 PSO 做缓存：按描述去重复用，或把驱动产物存盘下次加载。Vulkan 规范把 Pipeline Cache 列为术语；本项目未做，PSO 在初始化时建好并跨窗口缩放复用。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-pso' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>状态打包一次，切换整包换</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>描述：GraphicsPipelineDesc</text><text x='26' y='91' font-size='13' fill='#4a5b73'>着色器 + 渲染状态 + 布局</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-pso)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>按帧缓冲格式建 PSO</text><text x='284' y='91' font-size='13' fill='#4a5b73'>createGraphicsPipeline</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-pso)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>每帧只挑一个句柄</text><text x='542' y='91' font-size='13' fill='#4a5b73'>setPipeline 整包生效</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>本工程：线框 × 背面剔除</text><text x='26' y='206' font-size='13' fill='#4a5b73'>= 4 个 PSO 四选一</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>建得慢 → 引擎做管线缓存</text><text x='414' y='206' font-size='13' fill='#4a5b73'>本项目未使用管线缓存</text></svg><b>一、官方口径</b><br>Direct3D（出处：Microsoft Learn · Direct3D 12 glossary · Pipeline State object）：PSO 保存 GPU 状态的一大部分——当前设置的各阶段着色器和若干固定功能状态对象；想改变其中的状态，唯一办法是换掉当前绑定的管线对象。<br>Vulkan（出处：Khronos Vulkan 规范术语表 · Pipeline）：管线是一个对象，控制图形或计算工作在设备上如何执行；它包含一个或多个着色器，以及控制各不可编程阶段的状态。<br>Vulkan（同上 · Pipeline Cache）：管线缓存对象在创建管线时收集、并可取回其中的信息；也可以预先填入以前取回的信息，用来加速后续创建。以上均为转述。<br><br><b>二、原理</b><br>①<b>为什么不可变</b>。逐项设置状态的旧式 API 里，驱动要等到绘制时才知道完整状态，每次都得把零散状态拼成硬件形式；PSO 把「拼」这一步提前到创建期，运行时只剩一次句柄切换。<br>②<b>状态有哪些维度</b>。着色器组合、顶点输入布局、绑定布局、图元类型、光栅化（剔除、填充模式、正面朝向）、深度模板、混合、渲染目标格式与采样数。组合数是各维度相乘——两个二值开关就是 4 个 PSO。<br>③<b>图形与计算</b>。计算管线只有一段计算着色器加绑定布局，没有任何固定功能状态，所以描述短得多。<br>④<b>帧缓冲格式为什么进 PSO</b>。像素着色器写颜色时要按附件格式编码，驱动必须知道格式才能生成这部分代码；所以同一份描述配不同格式是不同的 PSO。常见做法是「按格式信息建、不依赖真实纹理」，这样窗口缩放重建纹理时 PSO 可以复用。<br>⑤<b>创建慢 → 缓存</b>。创建 PSO 往往是毫秒级的阻塞，成熟引擎会按描述去重、异步编译，甚至把驱动产物存盘。<br>⑥<b>缺省值不等于关闭</b>。描述里没写的项取缺省值，而缺省值未必是你以为的「关」——PSO 是全量状态，该关的要显式关。<br><br><b>三、在本项目里</b><br>本项目经 NVRHI 建管线对象，不直接碰两个后端的 PSO：<br>· <b>接口</b>：<code>GraphicsPipelineDesc</code> / <code>ComputePipelineDesc</code> 描述，<code>createGraphicsPipeline</code> / <code>createComputePipeline</code> 创建；成员命名习惯是 <code>xxxPSO_</code>。按 grep 计数全库共 100 处创建调用（图形 39、计算 60、meshlet 1；2026-12-11 按 <code>create…Pipeline(</code> 计行），分布在 12 个源文件，最多的是 scene_probe.cpp（26 处）。<br>· <b>最小的图形例子</b>（HUD，`hud.cpp:221` 起）：图元类型、输入布局、VS / PS、绑定布局（`hud.cpp:222` 起四行）；关剔除、开剪刀；关深度测试与写入（`hud.cpp:233`）；alpha 混合；最后 <code>createGraphicsPipeline(desc, info)</code>（`hud.cpp:244`）。<br>· <b>最短的计算例子</b>（剔除）：两行——设计算着色器、加绑定布局，然后创建（`scene_meshlet.cpp:654`、`scene_meshlet.cpp:656`）。<br>· <b>格式进 PSO</b>：场景管线按帧缓冲信息建——颜色 RGBA32_FLOAT、深度 D32（`scene_meshlet.cpp:2051`、`scene_meshlet.cpp:2052`），离屏目标随视口懒建而 PSO 不依赖真实纹理；Hi-Z 预通道按 R32 + D32 另建（`scene_meshlet.cpp:2179`）。ECS 场景管线同样是按这份信息循环创建（`scene_meshlet.cpp:2072`、`scene_meshlet.cpp:2085`）。落码口径见 <code>docs/SHADER-CONVENTIONS.md</code>（`SHADER-CONVENTIONS.md:307`）。<br>· <b>运行时只切换</b>：线框 × 背面剔除 = 4 个预建 PSO，每帧按参数四选一（`scene.cpp:3144`）。<br>· <b>管线缓存：本项目未使用</b>。渲染源码里没有显式的管线缓存或磁盘缓存；唯一提到 pipeline cache 的地方是 Vulkan 后端的一行注释，说明 NVRHI 设备析构时会销毁它内部的管线缓存（`backend_vulkan.cpp:1327`）。<br>· <b>踩过的坑</b>：Hi-Z 可视化管线以为深度测试是关的，实际 NVRHI 的深度模板缺省状态是「开测试 + Less」，靠顶点着色器输出 z=0 才恰好工作（`scene_meshlet.cpp:2191`）。<br>· <b>热重载</b>：着色器热更后旧 PSO 失效、要重新链接，这条链在 shader-hot-reload 词条里讲，这里不展开。<br><br><b>四、三处对照</b><br>UE：管线状态的初始化参数是 RHI 层的一个类 <code>FGraphicsPipelineStateInitializer</code>（`RHIResources.h:4655`），构造时逐项给缺省（混合、光栅化、深度模板状态，渲染目标格式，深度目标格式及其 load / store 动作）；计算管线另有 <code>FComputePipelineStateInitializer</code>（`RHIResources.h:4899`）。两个后端各带缓存：D3D12 用管线库（Pipeline Library）承载可复用的创建产物（`WindowsD3D12PipelineState.cpp:540`），Vulkan 有分块管线缓存（`VulkanChunkedPipelineCache.cpp:469`）。<br>bevy：<code>PipelineCache</code> 是一个资源（`pipeline_cache.rs:219`），内部按描述缓存，并带一个可关闭异步管线编译的开关（`pipeline_cache.rs:228`）；取用分两步——先 <code>queue_render_pipeline</code> / <code>queue_compute_pipeline</code> 排队（`pipeline_cache.rs:432`、`pipeline_cache.rs:461`），之后 <code>get_render_pipeline</code> 按编号取（`pipeline_cache.rs:374`），取不到就是还没编完。<br>Carrot：管线是「模板 + 渲染时创建信息」两级——同一个模板按不同的附件格式组合各自建管线，用「创建信息 → 管线」的映射去重（<code>getOrCreatePipelineForRendering</code>，`Pipeline.cpp:498`、`Pipeline.cpp:499`），渲染目标格式挂在创建信息上（`Pipeline.cpp:513`），找不到才新建（`Pipeline.cpp:514`）。创建时传给 Vulkan 的缓存参数是空指针，计算管线同样（`ComputePipeline.cpp:206`）——只做内存去重，不做驱动级缓存。<br><br><b>五、常见误区</b><br>①<b>以为运行时可以改 PSO 里的某一项</b>。不行——想改任何一项都得换另一个 PSO，所以要预先把组合建齐（`scene.cpp:3144`）。<br>②<b>以为没写的状态就是关的</b>。缺省值由抽象层决定，本项目在 Hi-Z 可视化管线上踩过（`scene_meshlet.cpp:2191`）。<br>③<b>以为 PSO 和渲染目标无关</b>。格式与采样数是 PSO 的一部分；好处是可以只按格式信息建、跨窗口缩放复用（`scene_meshlet.cpp:2051`）。<br>④<b>把管线缓存当成必需品</b>。它只是加速创建的手段；本项目没有缓存也照常工作，代价是初始化时逐个创建。",
+    refs: [
+      {
+        file: "renderer/src/hud.cpp",
+        line: 221,
+        note: "GraphicsPipelineDesc 逐项填写（最小的图形 PSO 样例）"
+      },
+      {
+        file: "renderer/src/hud.cpp",
+        line: 244,
+        note: "createGraphicsPipeline(desc, info)：描述 + 帧缓冲信息 → PSO"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 654,
+        note: "ComputePipelineDesc：计算 PSO 只需 CS + 绑定布局"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3144,
+        note: "线框 × 背面剔除四选一：PSO 预建、运行时只切换"
+      ,
+          has: "nvrhi::GraphicsPipelineHandle pipeline = params.wireframe"
+        },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2191,
+        note: "缺省深度状态勘误注释（缺省 ≠ 关闭）"
+      }
+    ],
+    see: ["nvrhi", "slang", "cb-srv-uav", "shader-hot-reload", "graphics-pipeline"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIResources.h",
+      bevy: "crates/bevy_render/src/render_resource/pipeline_cache.rs",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "draw-command",
+    term: "绘制命令（Draw Command）",
+    aliases: ["绘制命令", "draw command", "绘制调用", "draw call", "drawIndexed", "非索引绘制 draw", "dispatch 分派", "compute dispatch"],
+    category: "arch",
+    brief: "录进命令缓冲、真正让 GPU 画一批三角形的指令：直接绘制参数由 CPU 给，间接绘制参数由 GPU 写。本项目五种绘制 / 分派命令都在用。",
+    plain: "前面所有准备——绑管线、绑资源、绑顶点缓冲——都只是在「摆台」；绘制命令才是那句「开画」。一条绘制命令告诉 GPU：从哪取顶点、画多少个、重复几遍（实例数）。按参数从哪来分两种：直接绘制是 CPU 当场把数字写进命令；间接绘制是让 GPU 从一块缓冲里自己读数字，数字可以是前一秒 compute 刚算出来的。不画三角形、只跑计算的对应指令叫 dispatch。本项目用 NVRHI 的 drawIndexed、draw、drawIndexedIndirect、drawIndirect、dispatch 五种，Scene 的绘制路径还带一个 draw call 计数器。",
+    flow: [
+      {
+        t: "摆台：状态与资源",
+        d: "绘制前先把 PSO、帧缓冲、绑定集、顶点 / 索引缓冲、视口设进图形状态并提交。本项目 Hi-Z 预通道的间接绘制前，一串设置正好覆盖这几项，最后再挂上间接参数缓冲。"
+      },
+      {
+        t: "直接绘制：CPU 给参数",
+        d: "CPU 把索引数、实例数写进绘制参数结构再下发。本项目 ECS 场景逐批次调 drawIndexed，索引数取批次的索引数、实例数取批次的实例数。"
+      },
+      {
+        t: "间接绘制：GPU 给参数",
+        d: "索引数、实例数、起始位置这些参数放在一块缓冲里，GPU 在执行命令时读取。适合剔除之后才知道画几个的场景，CPU 不必把结果读回来再重新下发。"
+      },
+      {
+        t: "非索引绘制",
+        d: "draw 不走索引缓冲，顶点按顺序取，少一次查表。全屏三角形（只有 3 个顶点）和粒子（顶点着色器用顶点号、实例号自己算位置）都是这种。"
+      },
+      {
+        t: "compute 的对应物",
+        d: "计算着色器不发绘制命令，而是 dispatch：给定线程组数。本项目大量后处理都是每帧按分辨率算出组数后 dispatch；dispatchIndirect 本项目未使用。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s4-indirect",
+        note: "一条 drawIndexedIndirect 画完全部簇（绘制命令的间接形态）"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-draw-command' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>一条绘制命令 = 状态 + 参数</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>先摆台：PSO + 绑定集</text><text x='26' y='91' font-size='13' fill='#4a5b73'>顶点 / 索引缓冲 + 视口</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-draw-command)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>直接绘制：CPU 给参数</text><text x='284' y='91' font-size='13' fill='#4a5b73'>drawIndexed(实例数)</text><text x='513' y='78' font-size='13' fill='#5b8def'>或</text><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>间接绘制：GPU 写参数</text><text x='542' y='91' font-size='13' fill='#4a5b73'>drawIndexedIndirect(args)</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>compute 侧对应：dispatch</text><text x='26' y='206' font-size='13' fill='#4a5b73'>dispatchIndirect 本项目未用</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>非索引：draw(3 个顶点)</text><text x='414' y='206' font-size='13' fill='#4a5b73'>全屏三角形 / 粒子</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan 规范术语表（转述）。<b>绘制命令</b>（Drawing Commands）：用图形管线引发工作的命令。<b>直接绘制命令</b>（Direct Drawing Commands）：全部参数都作为命令的直接实参给出，不从缓冲里的结构读取。<b>间接绘制命令</b>（Indirect Drawing Commands）：部分参数取自缓冲内存里的结构。<b>索引绘制命令</b>（Indexed Drawing Commands）：用索引缓冲作为索引值的来源去取顶点属性；<b>非索引绘制命令</b>（Non-Indexed）：顶点属性按线性顺序取自顶点输入，不使用索引缓冲。Khronos OpenGL wiki glossary 也收了「Drawing Command / Rendering command」两个词条，本节不引其原文。<br><br><b>二、原理</b><br>①<b>命令 = 状态快照 + 参数</b>。绘制命令是录进命令缓冲的，GPU 执行到它才动笔；它读到的是当时生效的管线、绑定集和顶点 / 索引缓冲，所以命令本身只需要很少的几个数。<br>②<b>参数从哪来</b>。直接绘制：CPU 当场把「索引数、实例数、起点」写进命令。间接绘制：这几个数放在一块缓冲里，GPU 执行命令时自己读——数可以是前一步 compute 刚写进去的。<br>③<b>实例数</b>。一条命令可以把自己重复 N 遍，每遍给顶点着色器一个不同的实例号；这是实例化绘制的底座（见 gpu-instancing）。<br>④<b>索引 / 非索引</b>。索引绘制多一次「索引 → 顶点」的查表，换来顶点复用；全屏三角形这类只有 3 个顶点的东西不需要索引缓冲。<br>⑤<b>compute 的对应物</b>。计算着色器不发绘制命令，而是 dispatch：给定线程组数。<br>⑥<b>条数为什么重要</b>。每条命令都有 CPU 录制和驱动开销，上千条小命令会把 CPU 卡成瓶颈；合批、实例化、间接绘制都是在减少条数，或者把「画多少」的决定权交给 GPU。<br><br><b>三、在本项目里</b><br>本项目用 NVRHI 的五种：<code>drawIndexed</code>（直接、索引）、<code>draw</code>（直接、非索引）、<code>drawIndexedIndirect</code>（间接、索引）、<code>drawIndirect</code>（间接、非索引）、<code>dispatch</code>（计算分派）。本工程没有 D3D12 原生 <code>ExecuteIndirect</code> 式的用法——NVRHI 不走命令签名（command signature）那套，参数缓冲靠 <code>BufferDesc</code> 的 <code>isDrawIndirectArgs</code> 标记（`scene_meshlet.cpp:548`）；<code>dispatchIndirect</code> 也未使用，compute 一律直接给线程组数。<br>· <b>一条完整的直接绘制</b>（阴影 pass，`scene.cpp:2559` 起四个动作）：索引数（`scene.cpp:2559`，drawIndexed 复用 vertexCount 字段表示索引数，见 `scene.cpp:2785`）、实例数（`scene.cpp:2560`）、计数（`scene.cpp:2561`）、下发 <code>drawIndexed(args)</code>（`scene.cpp:2562`）。<br>· <b>一条完整的间接绘制</b>（Hi-Z 预通道）：设管线、帧缓冲、绑定集、单位索引缓冲、视口，再挂上间接参数缓冲（`scene.cpp:3309`），提交图形状态后 <code>drawIndexedIndirect(0, 1)</code>（`scene.cpp:3312`）——两个参数是参数缓冲内偏移和最多执行几条命令，本项目恒为 0 和 1。<br>· <b>非索引</b>：全屏 pass 一条 <code>draw</code>（`scene_postfx.cpp:126`）；粒子也是一条 <code>draw</code>（`scene_particles.cpp:604`），顶点着色器靠顶点号和实例号自己算位置。<br>· <b>compute</b>：按线程数除以 128 向上取整得到组数（`scene.cpp:3222`）。<br>· <b>非索引间接</b>：VSM 阴影逐页 <code>drawIndirect</code>（`scene_shadow.cpp:1181`），参数按页号偏移。<br>· <b>计数</b>：<code>noteDraw()</code> 给 draw call 计数器加一（`scene.hpp:1188`），Scene 的绘制路径在发命令前调用它。<br>间接绘制的完整链路在 indirect-draw 词条里展开。<br><br><b>四、三处对照</b><br>UE：RHI 命令列表把几种绘制做成内联成员——非索引直接绘制（`RHICommandList.h:3745`，参数含基顶点、图元数、实例数）、索引直接绘制（`RHICommandList.h:3756`，参数含索引缓冲、基顶点、起始实例、顶点数、起始索引、图元数、实例数）、索引间接绘制（`RHICommandList.h:3921`，参数缓冲加偏移）；计算侧有间接分派（`RHICommandList.h:2709`）。Nanite 的剔除 / 光栅 pass 用间接参数访问标志声明参数缓冲（`NaniteCullRaster.cpp:665`）。<br>bevy：绘制统一走 <code>TrackedRenderPass</code> 封装（`draw_state.rs:137`），它会跟踪状态、跳过重复设置：<code>draw_indexed</code>（`draw_state.rs:398`）收索引区间、基顶点和实例区间——直接绘制和实例化合在同一条命令里；<code>draw_indexed_indirect</code>（`draw_state.rs:451`）收参数缓冲和偏移；网格任务网格有 <code>draw_mesh_tasks</code>（`draw_state.rs:288`）及其间接版（`draw_state.rs:314`）。meshlet 硬件光栅化路径用间接绘制提交（`visibility_buffer_raster_node.rs:592`）。<br>Carrot：把绘制命令按类型分「包」统一分发（`RenderPacket.cpp:237` 起）——索引实例化包：CPU 把多条 <code>DrawIndexedIndirectCommand</code> 拼进一块单帧缓冲，一条 <code>drawIndexedIndirect</code> 发完（`RenderPacket.cpp:249`）；非索引包同理用 <code>drawIndirect</code>（`RenderPacket.cpp:262`）；计算包逐条 <code>dispatch</code>（`RenderPacket.cpp:267`）；程序化包直接 <code>draw</code>（`RenderPacket.cpp:274`）。它用的是「CPU 预写参数的批量间接」，和本项目「GPU 剔除后自写参数」是同一条接口的两种用法。<br><br><b>五、常见误区</b><br>①<b>以为绘制命令自带状态</b>。状态是之前设好的，命令只带参数；管线或绑定集没设对，画出来就是错的（`scene.cpp:3309` 之前的那一串设置缺一不可）。<br>②<b>以为走间接绘制就一定更快</b>。它省的是「CPU 等结果再重新下发」这一步；本项目无剔除的 pulling 全簇路径同样走间接绘制（`scene.cpp:2854`），此时实例数恒等于总簇数（`scene_meshlet.cpp:542`）。<br>③<b>把 dispatch 当成绘制命令</b>。compute 不经过光栅化，线程组数和像素没有一一对应，要自己换算（`scene.cpp:3222`）。<br>④<b>以为索引数和顶点数是一回事</b>。NVRHI 的 drawIndexed 复用同一个字段表示索引数（`scene.cpp:2785`），看代码时别按字面理解。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2562,
+        note: "drawIndexed(args)：直接索引绘制，参数由 CPU 给"
+      ,
+          has: "cmd->drawIndexed(args);"
+        },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3312,
+        note: "drawIndexedIndirect(0, 1)：间接索引绘制，参数由 GPU 写"
+      ,
+          has: "cmd->drawIndexedIndirect(0, 1);"
+        },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3309,
+        note: "setIndirectParams(indirectArgs_)：绘制前挂上间接参数缓冲"
+      ,
+          has: "pstate.setIndirectParams(indirectArgs_);"
+        },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1181,
+        note: "drawIndirect：非索引间接（VSM 逐页参数）"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 1188,
+        note: "noteDraw：draw call 计数器（M-TR0 K1）"
+      }
+    ],
+    see: ["indirect-draw", "gpu-instancing", "compute-shader", "graphics-pipeline", "input-assembler"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHICommandList.h",
+      bevy: "crates/bevy_render/src/render_phase/draw_state.rs",
+      carrot: "engine/engine/render/RenderPacket.cpp"
+    }
+  },
+{
+    id: "rasterization-rules",
+    term: "光栅化规则（Rasterization Rules）",
+    aliases: ["光栅化规则", "rasterization rules", "top-left rule", "左上规则", "左上填充约定", "像素中心规则", "菱形退出规则", "diamond-exit rule"],
+    category: "fund",
+    brief: "回答「三角形的边正好压过像素中心时这个像素算谁的」：D3D 用左上规则保证相邻三角形每个像素只画一次。本项目全走硬件光栅，只在光栅化状态里定绕序与剔除。",
+    plain: "屏幕上的像素是一格一格的，三角形的边却可以落在任何位置——边正好从某个格子正中穿过时，这个格子归左边还是右边的三角形？两边都认领，接缝会出现亮线（画了两遍，半透明物体会加深）；两边都不认领，会漏出背景色的缝。<b>光栅化规则</b>就是官方把这类擦边情况一次定死的小法律：D3D 规定只有<b>像素中心</b>落在三角形里才算被盖住；中心恰好压在边上时只认<b>上边</b>和<b>左边</b>。两个相邻三角形共享的那条边，对一个是左边、对另一个就是右边，所以永远恰好有一方认领，接缝不重不漏。线段和点也各有一套规则，线段用「菱形退出」判定。",
+    flow: [
+      {
+        t: "顶点吸附到像素网格",
+        d: "裁剪后的顶点位置先被吸附到定点数，让精度在整个渲染目标上分布均匀（官方在数据类型转换页举的定点格式例子是 16.8）；背面剔除等判定就在吸附后的坐标上做。"
+      },
+      {
+        t: "像素中心判定",
+        d: "逐个像素问：像素中心在不在三角形内？在内部就画；恰好压在边上时按左上规则裁决——严格水平且在最上方的边算上边、不水平且在左侧的边算左边，二者算内，下边和右边算外。"
+      },
+      {
+        t: "相邻三角形各画一次",
+        d: "共享边对一个三角形是左边、对另一个就是右边，于是恰好一方认领。多重采样时覆盖改为逐样本点判定，但像素着色器仍至少按 2×2 像素块执行，以便计算导数。"
+      }
+    ],
+    cases: [
+      {
+        ver: "m0.4",
+        note: "inner / inner-cullback：--cull none 看到内壁、--cull back 只剩背景——背面剔除的直观对照"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>官方定义（出处：Microsoft Learn · Rasterization rules、Introduction to rasterization rules）：光栅化规则规定<b>矢量数据如何映射成像素</b>——数据先吸附到整数位置再做剔除与裁剪（只画最少数量的像素），逐顶点属性再插值给每个像素；规则按图元类型（点 / 线 / 三角形）和是否多重采样分别制定，Win32 与 UWP 应用一视同仁。三角形：像素中心落在内部才算覆盖；中心压在边上时按<b>左上规则</b>——严格水平且在最上方的边是上边，不水平且在左侧的边是左边；上边、左边算内，下边、右边算外。线段：用菱形测试区，线段从起点走向终点时穿出菱形才画该像素。点：当成由两个三角形拼成的 1 像素方块，按三角形规则处理。<br><br><b>二、原理</b><br>① 共享边对两个相邻三角形必然「一个是左边、另一个是右边」或「一个上边、一个下边」，所以恰好一方认领，接缝不重不漏；② 裁剪后的顶点先吸附到定点数，使精度在渲染目标内均匀分布，背面剔除等判定在吸附后的坐标上做；③ 多重采样时覆盖改为逐样本点判定，但像素着色器仍至少按 2×2 像素块执行以支持导数计算。<br><br><b>三、在本项目里</b><br>全部走硬件光栅，不自己写覆盖判定，能动的只有光栅化状态。统一口径是「正面 = 逆时针、剔除背面」：mesh 光栅管线（<code>scene_meshlet.cpp:2022</code>）与 Hi-Z 预通道管线（<code>scene_meshlet.cpp:2175</code>）都先设 CCW 再设 Back；viewer 的 <code>--cull back|none</code> 可关剔除看内壁（<code>viewer_options.cpp:599</code>）。还有一处依赖规则的行为：padding 三角形的三个顶点被写成 NaN 裁剪坐标，让光栅化阶段整三角丢弃（<code>visbuf.slang:75</code>）。<br><br><b>四、三处对照</b><br>UE：RHI 把填充模式、剔除模式、深度偏置收进光栅化状态初始化结构，默认不剔除（<code>RHI.h:269-272</code>）。bevy：网格管线的剔除模式设为背面（<code>mesh.rs:3776</code>）。Carrot：管线光栅化状态写死顺时针为正面，cull 打开时剔的是正面（<code>Pipeline.cpp:228-229</code>）——字面口径与本项目相反，是否等价取决于各自的视口 Y 翻转约定，移植时绕序与剔除必须成对核对。<br><br><b>五、常见误区</b><br>① 以为「像素与三角形有交集就画」——非多重采样下只看像素中心，比一个像素中心还窄的三角形可以一个像素都不出；② 以为接缝亮线是精度问题——多数是两个三角形都被认领，左上规则正是为防它而设；③ 把本项目的 CCW 约定当成 API 强制——正面绕序是光栅化状态里的可配项，各引擎约定不同（Carrot 就与本项目相反）。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2022,
+        note: "mesh 光栅管线：正面 = 逆时针（setFrontCounterClockwise）"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2024,
+        note: "同一条管线：剔除背面"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2175,
+        note: "Hi-Z 预通道管线：同一套 CCW + Back 口径"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 599,
+        note: "--cull back|none：背面剔除开关（none 看内壁）"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 75,
+        note: "padding 三角形写 NaN 裁剪坐标，光栅化阶段整三角丢弃"
+      }
+    ],
+    see: ["rasterization", "msaa", "back-face-culling", "graphics-pipeline", "pixel-shader"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHI.h",
+      bevy: "crates/bevy_pbr/src/render/mesh.rs",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "geometry-shader",
+    term: "几何着色器与流输出阶段（Geometry Shader & Stream Output）",
+    aliases: ["几何着色器与流输出阶段", "geometry shader", "几何着色器", "几何着色器阶段", "stream output", "流输出", "流输出阶段", "stream output view"],
+    category: "fund",
+    brief: "以整个图元为单位、能增删顶点并发射新图元的可选可编程阶段；流输出可把发射的顶点写回缓冲。本项目未使用，替代做法是 compute 剔除 + 间接绘制 + mesh shader。",
+    plain: "普通顶点着色器一次只看一个顶点，不知道自己属于哪个三角形。<b>几何着色器</b>不一样：它一次拿到一整个图元——一个三角形的三个顶点、一条线段的两个端点——可以决定「这个图元我不要」（删掉），也可以「一个变多个」（比如把一个点扩成一团朝向相机的方块，或把一个三角形沿法线挤出一片毛）。发射出来的顶点除了继续送去光栅化，还可以被<b>流输出阶段</b>顺手写进缓冲区，下一帧再当顶点数据读回来——相当于 GPU 自己给自己生产几何。代价是它只能在「一个图元进来、一次调用」的粒度上工作，调用之间不能交流，在硬件上效率不高，所以新引擎基本改用 compute shader 或 mesh shader 做同样的事。",
+    flow: [
+      {
+        t: "逐图元调用",
+        d: "顶点着色器跑完后，装配阶段把顶点组成图元；几何着色器每个图元被调用一次，拿到整个图元的全部顶点（三角形 3 个、线段 2 个、点 1 个），可选带邻接信息。"
+      },
+      {
+        t: "发射新图元",
+        d: "调用内部用 Append / RestartStrip 依次发出顶点，组成提前声明的一种拓扑（三角带、线带、点列表）；每次调用发多少可以不同，但「最多发多少个顶点」必须静态声明。"
+      },
+      {
+        t: "流输出写回缓冲",
+        d: "如果接了流输出视图，发射的顶点在送往光栅化的同时被写进一个或多个缓冲；这份缓冲之后可以再作为顶点输入，或由 CPU 读回。没有几何着色器时，流输出也可以直接接在域着色器 / 顶点着色器之后。"
+      }
+    ],
+    cases: [
+      {
+        ver: "ms-m0",
+        note: "mesh 硬件光栅三角 / 簇色档（--mesh-raster）：与软件基线逐字节对拍"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Graphics pipeline（Geometry Shader stage、Stream Output stage）与 Stream output view。几何着色器阶段处理<b>整个图元</b>（三角形、线、点以及邻接顶点），支持图元数量的放大与缩减；官方列举的用途有点精灵扩展、粒子、毛发 / 鳍片、阴影体、单遍渲染到立方体贴图、逐图元切换材质等。输入是一个完整图元的顶点；输出只能是三角带、线带、点列表之一，每次调用发射的数量可以不同，但<b>最大顶点数必须静态声明</b>。流输出阶段把前一级产生的顶点数据连续写入一个或多个内存缓冲——前一级是几何着色器，它不在时依次是域着色器、顶点着色器；缓冲可以回流成管线输入，也可以被 CPU 读回。流输出视图就是为此绑定缓冲的视图，官方自述这是很少用到的功能。<br><br><b>二、原理</b><br>① 调用粒度是图元：一个三角形进来、调用一次，调用之间互不可见，不能跨图元共享数据或做排序；② 放大的上限在编译期定死：声明「最多发 N 个」通常就要按 N 预留寄存器与线程槽，只发 1 个也付这份代价，这是它效率不高的根源；③ 流输出是顶点流的旁路抄写：不接它，发射的顶点直接进光栅化；接了，就多写一份缓冲。Vulkan 里几何着色器是可选特性，另有「直通几何着色器」扩展：不增删顶点，只借这一阶段逐图元做设置。<br><br><b>三、在本项目里</b><br><b>本项目未使用</b>几何着色器，也未使用流输出：着色器目录的入口只有 compute 41 个、pixel 11 个、vertex 3 个和 1 个 mesh，没有 geometry 入口。需要「GPU 决定画多少几何」的地方都走了别的路：① 簇剔除用 compute 写可见列表与间接绘制参数，图形 pass 用一次间接绘制消费（<code>cull.slang:36</code>）；② 逐簇发射三角形用 mesh shader（<code>visbuf_ms.slang:104</code>），输出顶点 / 三角数由 <code>SetMeshOutputCounts</code> 在运行期声明（<code>visbuf_ms.slang:145</code>），该入口只有带 <code>--mesh-raster</code> 才消费。<br><br><b>四、三处对照</b><br>UE：通道保留完整——缓冲用法里有流输出标志（<code>RHIDefinitions.h:980</code>）；网格绘制管线在支持几何着色器的平台上、几何着色器有效时绑定它（<code>MeshPassProcessor.cpp:905</code>）；实存用例如立方体阴影拷贝——几何着色器一次吃进一个三角形，向三角带流逐面 Append 并 RestartStrip（<code>CopyShadowMaps.usf:33</code>）。bevy / Carrot：仓内均未找到对应实现。<br><br><b>五、常见误区</b><br>① 以为几何着色器能替代 compute 做剔除 / 分桶——它逐图元调用、调用间无通信，做不了前缀和、原子排队这类需要全局视图的工作；② 以为流输出能「把画面存下来」——它只抄写顶点流，拿不到像素结果；③ 以为 mesh shader 是几何着色器的新名字——它以线程组为单位、组内可共享数据，没有「一次一个图元」的限制。",
+    refs: [
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 104,
+        note: "mesh shader 入口：本项目做图元发射的实际路线"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 145,
+        note: "SetMeshOutputCounts：运行期声明输出顶点 / 三角数"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 36,
+        note: "g_cullArgs：compute 写出的间接绘制参数缓冲"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1627,
+        note: "mesh shader 硬件光栅入口，--mesh-raster 才消费"
+      }
+    ],
+    see: ["mesh-shader", "compute-shader", "indirect-draw", "graphics-pipeline", "vertex-shader"],
+    ext: {
+      ue: "Runtime/Renderer/Private/MeshPassProcessor.cpp",
+      ueshader: "Private/CopyShadowMaps.usf"
+    }
+  },
+{
+    id: "overdraw",
+    term: "过度绘制（Overdraw）",
+    aliases: ["过度绘制", "overdraw", "过度绘制率", "quad overdraw", "四边形过度绘制"],
+    category: "fund",
+    brief: "同一像素位置被多个片元重复着色：透明层叠与「画了又被挡住」的不透明物是两大来源，烧的是着色与带宽。本项目靠 Hi-Z 遮挡剔除、深度预通道与簇剔除压它。",
+    plain: "一堵墙后面藏着三个球，墙把球全挡住了——如果还是老老实实把三个球的每个像素都算一遍光照，最后又被墙盖掉，这些算力就全白花了。这就是<b>过度绘制</b>：同一个屏幕像素被画了好几遍。它有两种：一种是「白算」，不透明物体本来谁近谁赢，但画的时候先算了远的；另一种是「必须算」，玻璃、烟雾、粒子这些半透明层一层层叠上去，每一层都得真的着色并混合。过度绘制率就是「平均每个像素被画了几遍」，2 倍就意味着着色成本可能翻倍。治理思路也对应两种：不透明的靠先写深度、遮挡剔除、由近到远排序，让被挡住的干脆别算；透明的只能靠减少层数、按由远到近排序避免无效混合。",
+    flow: [
+      {
+        t: "不透明：白算",
+        d: "不透明物体之间只有最近的那层能被看见，其余片的着色结果全部被覆盖。硬件的提前深度测试能省掉被挡片元的着色，前提是深度已经在缓冲里。"
+      },
+      {
+        t: "先写深度再着色",
+        d: "深度预通道用极便宜的像素着色器先把全场最近深度写进深度缓冲，主通道再画时被挡住的片元在着色前就被丢弃；代价是多画一遍几何。"
+      },
+      {
+        t: "画之前就不提交",
+        d: "更省的做法是在提交前剔除：Hi-Z 遮挡剔除用深度金字塔判断整个簇是否被挡住；半透明物体则只能按由远到近排序，并用减少层数控制成本。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s6-hiz",
+        note: "Hi-Z 深度预通道 + 金字塔：压过度绘制的前置基建"
+      },
+      {
+        ver: "s6-cull",
+        note: "Hi-Z 遮挡剔除串进 DAG 遍历：被挡簇不提交（零误剔验收）"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Overdraw」。同一次渲染通道实例里，同一个（x、y、图层、视图、样本）坐标被<b>不止一个片元调用</b>写入，就叫过度绘制；通常指它带来的性能影响——透明几何画得太多，或者把最终看不见的东西冗余地画了一遍。<br><br><b>二、原理</b><br>① 成本是重复的片元着色与重复的读写带宽，过度绘制率为 N 意味着这些开销近似 ×N；② 不透明的过度绘制可以靠深度排掉：深度已在缓冲里时，提前深度测试让被挡的片元不进像素着色器；着色中改写深度或关了深度写入时，硬件只能保守地在着色之后再测；③ 半透明层是混合出来的，每一层都得真的着色并读改写目标，没法靠深度测试省；④ 像素着色器按 2×2 像素块调度，细小三角形密集时，为凑块而多跑的辅助像素也是过度绘制的一个来源。<br><br><b>三、在本项目里</b><br>没有过度绘制统计视图，靠三道闸压它：① <b>Hi-Z 深度预通道</b>——先用只出深度类数据的便宜管线画一遍可见簇（<code>hiz.slang:15</code>；管线开深度测试与写入，<code>scene_meshlet.cpp:2178</code>），结果逐级降采样成金字塔；② <b>遮挡剔除</b>——DAG 遍历时 <code>hizOccluded</code> 拿簇包围球对金字塔做测试（<code>dag.slang:111</code>），被挡的簇根本不提交；③ <b>簇级视锥剔除</b>排在更前面。几何侧还有一条「不重复画」的口径：DAG 按组重切，避免父簇跨组、与兄弟簇重叠而造成重复绘制（<code>S3-TOOLS-GUIDE.md:18</code>）。<br><br><b>四、三处对照</b><br>UE：有专门的「四边形过度绘制」调试视图——<code>QuadOverdraw.ush:4</code> 自述用途是计算 quad 覆盖，调试视图像素着色器包含它（<code>DebugViewModePixelShader.usf:21</code>），C++ 侧为其准备 UAV 槽位（<code>DebugViewModeRendering.cpp:126</code>）。bevy：预通道文档写明其产出的纹理可用来减少主通道的过度绘制（<code>prepass/mod.rs:2</code>）；meshlet 文档指出遮挡剔除能消掉会引起过度绘制的 meshlet（<code>meshlet/mod.rs:85</code>）。Carrot：未找到对应实现。<br><br><b>五、常见误区</b><br>① 以为开了深度测试就没有过度绘制——测试只决定「谁留下」，被挡片元的像素着色器照跑，除非提前深度测试能生效；② 把半透明也按由近到远画——混合结果会错，半透明只能由远到近；③ 把遮挡剔除当成画面效果——它只省性能，关掉后画面应当不变，本项目用「零误剔」而不是截图差异来验收。",
+    refs: [
+      {
+        file: "renderer/shaders/hiz.slang",
+        line: 15,
+        note: "vsHizDepth / psHizDepth：Hi-Z 深度预通道"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2178,
+        note: "预通道管线开深度测试与写入"
+      },
+      {
+        file: "renderer/shaders/dag.slang",
+        line: 111,
+        note: "hizOccluded：簇包围球对 Hi-Z 金字塔的遮挡测试"
+      },
+      {
+        file: "docs/s3/S3-TOOLS-GUIDE.md",
+        line: 18,
+        note: "按组重切，避免父簇跨组与兄弟簇重叠造成重复绘制"
+      }
+    ],
+    see: ["hiz-occlusion", "cluster-culling", "depth-buffer", "rasterization", "output-merger"],
+    ext: {
+      ue: "Runtime/Renderer/Private/DebugViewModeRendering.cpp",
+      ueshader: "Private/QuadOverdraw.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/mod.rs"
+    }
+  },
+{
+    id: "flat-shading",
+    term: "平直着色与起始顶点（Flat Shading & Provoking Vertex）",
+    aliases: ["平直着色与起始顶点", "flat shading", "平直着色", "起始顶点", "provoking vertex", "nointerpolation", "平面着色"],
+    category: "fund",
+    brief: "给图元属性标「不插值」：整张面取同一个顶点的值，那个顶点叫起始顶点。本项目用 nointerpolation 传簇号 / 三角号 / 材质位掩码，不用在法线或颜色上。",
+    plain: "三角形的三个顶点各带一份颜色、法线、贴图坐标，光栅化时默认按「离哪个顶点近就多占哪个的成分」在三角形内部混合——所以球面用很少的三角形也能显得光滑。但有些值<b>天生不能混</b>：一个编号是 7、另一个是 9，混出个 8 就错了；一个三角形的编号应该三个顶点、整个面都是同一个数。平直着色就是告诉硬件「这个属性别混合，整张面都用某一个顶点的值」，被选中的那个顶点叫<b>起始顶点</b>——通常是图元里的第一个顶点，具体是哪个取决于图元拓扑。另一个常见联想是低多边形风格：每个面的法线不与相邻面混合，面与面之间就是硬边——不过这种外观更常见的做法是直接在每个面上放独立的法线数据，而不是靠插值开关。",
+    flow: [
+      {
+        t: "声明不插值",
+        d: "HLSL 写 nointerpolation、GLSL 写 flat、WGSL 写 @interpolate(flat)。光栅化时硬件不再为这个属性做重心加权，也不再做透视校正。"
+      },
+      {
+        t: "选定起始顶点",
+        d: "整张面的值取自起始顶点：Vulkan 规范说它一般是图元里的「第一个」顶点，并取决于图元拓扑；绘制时顶点顺序一变，取到的值就变。"
+      },
+      {
+        t: "片元拿到同一个值",
+        d: "同一个三角形的每次片元调用读到的都是这同一个值，适合传编号、索引、位掩码这类离散数据；对位置、法线这类连续量用它会得到硬边外观。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s7-visbuf",
+        note: "visbuf 簇色 / 三角色档：靠不插值的簇号、三角号让整张三角形同色"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Flat Shading」「Provoking Vertex」。平直着色是<b>顶点属性的一种性质</b>：它让整个图元所有位置都使用来自<b>单个顶点</b>（起始顶点）的值，该属性的插值结果就是这个值本身、不做改动。起始顶点是图元中平直着色属性的取值来源，一般是图元的「第一个」顶点，具体取决于图元拓扑。<br><br><b>二、原理</b><br>① 光栅化对每个属性做的是重心坐标加权（带透视时按 1/w 校正），平直着色等于把这个属性的权重固定成「起始顶点为 1、其余为 0」；② 属性按语义逐个声明，所以同一个结构体里编号可以平直、法线照常平滑；③ 起始顶点随拓扑走：索引顺序一变，平直属性的取值就换顶点，依赖它时必须同时固定索引绕序；④ 整型属性在 D3D / Vulkan / WGSL 里都不允许平滑插值，必须（或默认）平直。<br><br><b>三、在本项目里</b><br>用得很集中：可见性缓冲的光栅 pass 给 VS 输出带两个 <code>nointerpolation</code> 的 uint——全局簇号与簇内三角号（<code>visbuf.slang:67</code>），PS 把它们打包进 64 位编号；mesh shader 路径同款（<code>visbuf_ms.slang:77</code>）；ECS 场景管线用它传逐实例的材质位掩码与实例属性（<code>model.slang:512</code>）。全库 <code>nointerpolation</code> 只出现在这几个 uint 字段上，没有用在法线或颜色上——三角 / 簇可视化「一张三角形一种颜色」靠的正是它。<br><br><b>四、三处对照</b><br>UE：同样写 <code>nointerpolation</code>。立方体阴影拷贝把面索引、渲染目标数组索引标成不插值，并注明索引只取第一个顶点的值（<code>CopyShadowMaps.usf:28</code>）；调试视图的图元 / 实例编号同样处理（<code>DebugViewModeCommon.ush:22</code>）。bevy：WGSL 写法是 <code>@interpolate(flat)</code>，硬件光栅的可见性缓冲把打包编号标成 flat（<code>visibility_buffer_hardware_raster.wesl:25</code>），前向管线用它传实例索引（<code>forward_io.wesl:113</code>）。Carrot：GLSL 写法是 <code>flat in</code>，前向 pass 用它接收图元编号、绘制 ID 等（<code>forward-base.fragment.glsl:59</code>）。<br><br><b>五、常见误区</b><br>① 以为 flat 只是省一点插值开销——它改变的是取值规则，用错顶点时编号会跟着绕序变；② 以为起始顶点恒是顶点缓冲里的第一个——它是「图元里的第一个」，索引三角形换一下索引顺序就换了；③ 想要硬边低多边形外观时只想着加 flat——更常见的做法是在网格数据里给每个面独立的法线（顶点拆开），插值开关只在需要逐图元离散值时才用。",
+    refs: [
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 67,
+        note: "nointerpolation clusterId：整张三角形同一个簇号"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 68,
+        note: "nointerpolation triInCluster：整张三角形同一个三角号"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 77,
+        note: "mesh shader 路径同款：clusterId 不插值"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 512,
+        note: "nointerpolation matFlags：逐实例材质位掩码"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 514,
+        note: "nointerpolation objAttr：逐实例属性（mode|group）"
+      }
+    ],
+    see: ["vertex-normal", "visibility-buffer", "normal-map", "pixel-shader", "vertex-shader"],
+    ext: {
+      ueshader: "Private/CopyShadowMaps.usf",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
+      carrot: "engine/resources/shaders/forward-base.fragment.glsl"
+    }
+  },
+{
+    id: "conservative-rasterization",
+    term: "保守光栅化（Conservative Rasterization）",
+    aliases: ["保守光栅化", "conservative rasterization", "保守光栅", "欠估计保守光栅化", "过估计保守光栅化", "inner coverage", "outer coverage"],
+    category: "fund",
+    brief: "只要三角形碰到像素的任意一部分就让该像素出片元，不再只看样本点。D3D 的可选模式，本项目未使用；同一思想只出现在 Hi-Z 金字塔取 max 的「宁粗勿漏」上。",
+    plain: "普通光栅化判断「这个像素画不画」的办法，是拿几个固定的采样点去试：点在三角形里就算盖住。于是会有一种情况：一条特别细的三角形从像素角落擦过去，采样点一个都没碰到，这个像素就当它不存在。<b>保守光栅化</b>换了个判定：只要三角形与像素方块<b>有任意大小的重叠</b>，这个像素就算数。结果只有「碰到 / 没碰到」两档，不再有「盖住了 37%」这种比例——硬件不负责告诉你盖了多少，需要的话得自己在像素着色器里算。它主要用在「漏掉比多画更糟」的地方：把图元分配进分块列表、像素级碰撞或拾取、往图集里逐纹素光栅化。代价是沿边缘多画一圈像素，拿来做正常着色画面反而会变粗，所以显示上不用它。",
+    flow: [
+      {
+        t: "换判定方式",
+        d: "关掉常规的按样本点判覆盖，改成「三角形与像素区域有任何重叠就出片元」。像素着色器在这圈边缘像素上同样被调用，硬件不再替你区分盖了多少。"
+      },
+      {
+        t: "覆盖率只剩两档",
+        d: "覆盖信号对片元是「全盖 / 没盖」的二值，真实覆盖比例要像素着色器自己用三角形边解析地算；D3D 另外把内部覆盖单独提供，供需要精确值的用法读取。"
+      },
+      {
+        t: "多画换不漏",
+        d: "得到的像素集合保证包含常规光栅化的全部像素。欠估计保证包含所有至少碰到像素中心的像素；过估计更宽，连只是「可能」碰到的像素也算。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 12 glossary「conservative rasterization」。它是光栅化阶段的一种工作模式：停用常规的按样本点光栅化，改为只要图元覆盖像素的<b>任意一部分</b>就光栅化该像素。关键区别在于：虽然任何覆盖都会出像素，硬件却<b>不刻画覆盖程度</b>，像素着色器看到的覆盖只有「全盖 / 没盖」两档，真实覆盖率要着色器代码自己解析计算。官方列出的用途是碰撞与命中检测、分块（binning）、遮挡剔除。<br><br><b>二、原理</b><br>① 常规光栅化是在像素内取若干样本点问「在不在三角形里」，是抽样判定，亚像素宽的细三角形可能一个样本都不中；保守光栅化问的是「三角形与像素方块有没有交集」，是集合判定，天然不漏；② 结果是常规像素集合的超集，沿三角形外圈多出一层像素——拿它做正常着色会让边缘变粗；③ D3D 分两档语义：欠估计保证不漏掉任何至少覆盖到像素中心的像素，过估计更宽，连可能被覆盖的边缘像素也算，按硬件支持的能力层级开放；④ 需要精确覆盖率时（例如软边过渡）在像素着色器里用三角形边方程自己算，或读 D3D 提供的内部覆盖输入。<br><br><b>三、在本项目里</b><br><b>本项目未使用</b>：渲染代码里没有保守光栅化的状态或旗标，管线全部按常规样本点光栅化。现役链路也不依赖「像素归属不漏」：可见性缓冲按常规覆盖写编号，遮挡剔除在簇级用包围球做。在 renderer / core / viewer / docs / tools 里检索英文 conservative，只命中 bevy 历史文档一处，讲的也不是光栅化。同一思想的另一种形态倒是在用：Hi-Z 金字塔逐级 2×2 取 max，让每个纹素记住区域内<b>最远</b>的表面，判定「宁粗勿漏」——方向取反（取 min）会漏画，见 <code>hiz.slang:9</code> 的说明与 <code>hiz.slang:141</code> 的实现。<br><br><b>四、三处对照</b><br>UE：RHI 层保留了入口——D3D12 与 Vulkan 两个后端都把保守光栅化枚举放进管线状态与散列键（<code>D3D12State.cpp:653</code>、<code>VulkanRHI.cpp:2003</code>），但渲染模块（Renderer/Private）内未找到使用处。bevy：未找到对应实现；只有深度图保守下采样的注释——单遍下采样要求每级边长为 2 的幂才保守（<code>depth.rs:666</code>）。Carrot：未找到对应实现。<br><br><b>五、常见误区</b><br>① 以为保守光栅化能给出更准的抗锯齿覆盖率——恰恰相反，它把覆盖变成二值，边缘更粗；② 以为它只是「多开一个开关、没有代价」——外圈多出的像素全都要跑像素着色器，小块图元密集时开销明显；③ 把「保守」理解成「保守地少画」——方向正好相反：保守 = 宁可多画也不漏画。",
+    refs: [
+      {
+        file: "renderer/shaders/hiz.slang",
+        line: 9,
+        note: "注释：不保守会漏画——Hi-Z 金字塔的保守方向"
+      },
+      {
+        file: "renderer/shaders/hiz.slang",
+        line: 141,
+        note: "csHizDown：逐级 2×2 取 max 降采样"
+      },
+      {
+        file: "docs/bevy-history.md",
+        line: 31,
+        note: "bevy 历史：SPD 下采样只在边长为 2 的幂时保守"
+      }
+    ],
+    see: ["rasterization", "rasterization-rules", "hiz-occlusion", "cluster-culling"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12State.cpp"
+    }
+  },
+{
+    id: "floating-point-rules",
+    term: "浮点规则（Floating-point Rules）",
+    aliases: ["浮点规则", "floating-point rules", "IEEE 754", "ULP", "单位最后位", "数据类型转换", "非规格化数", "半精度浮点"],
+    category: "fund",
+    brief: "GPU 浮点运算遵守 IEEE 754 的一个子集：除零得 Inf、负数开方得 NaN、非规格化数清零。本项目着色器全用 float，颜色类中间缓冲用 RGBA16F。",
+    plain: "电脑里的小数不是无限精确的：32 位浮点数只有大约 7 位十进制有效数字，每做一次加减乘除都可能差最后一点点，这一点点叫 <b>ULP</b>（最后一位的单位）。而且「除以零程序就出错」这种 CPU 上的常识，在 GPU 上另有规定——除以零会得到「无穷大」，负数开平方会得到「不是数」（NaN），并且 NaN 会传染：之后拿它算任何东西，结果还是 NaN。GPU 厂商把这些行为写成一套统一的<b>浮点规则</b>，让同一段着色器在不同显卡上至少在这些边界情况里表现一致。渲染里最常踩的坑是「除以几乎为零的数」和「点乘结果比 1 大了一点点，再拿去做乘方」——画面上会出现黑斑或白斑。对策很朴素：开方、除法之前，先把输入卡进安全范围。",
+    flow: [
+      {
+        t: "数值格式",
+        d: "32 位 float 是 1 位符号 + 8 位指数 + 23 位尾数；16 位 half 是 1 + 5 + 10，范围只到约 65504、约 3 位十进制有效数字；R11G11B10 没有符号位，负数会被钳到 0。"
+      },
+      {
+        t: "运算与特殊值",
+        d: "除以 0 得带符号的无穷大，0 除 0 得 NaN；负数开方得 NaN；NaN 参与任何运算结果仍是 NaN，与 NaN 比较大小一律为假。非规格化数在运算的输入输出处被清成带符号的零。"
+      },
+      {
+        t: "格式之间转换",
+        d: "从高范围格式转到低范围格式时，超出范围的值被钳到目标格式的最大有限值；转 UNORM / SNORM / sRGB 时 NaN 变 0、超界先钳到范围，再加 0.5 后舍去小数。"
+      }
+    ],
+    cases: [
+      {
+        ver: "pbr-direct",
+        note: "PBR 贴图采样：UNORM / sRGB 贴图转线性浮点的路径（naive 档是误当线性直读的反例）"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Floating-point rules、Data type conversion。Direct3D 的浮点运算都在 IEEE 754 单精度规则的<b>一个子集</b>内进行。遵守的部分：除以 0 得 ±Inf（0 除 0 得 NaN）；负数开方得 NaN；NaN 与任何值运算仍是 NaN；与 NaN 比较大小为假。偏离部分：没有浮点异常与陷阱；非规格化数在运算的输入输出处清成带符号的零；加减乘误差在 0.5 ULP 内；<b>min / max 遇到一个 NaN 操作数时返回另一个</b>。数据类型转换规则见流程第 3 步。<br><br><b>二、原理</b><br>① ULP 是该数值附近最小可表示的步长，是衡量浮点误差的尺子；② NaN 会传染：一个像素算出 NaN，模糊、时间累积会把它抹开成一片；③ 舍入误差会让「理论上不超过 1」的点乘结果略大于 1，拿去乘方或开方就出负底数；④ 不同编译器 / 后端的指令顺序与乘加融合可能不同，逐位一致不是天然保证。<br><br><b>三、在本项目里</b><br>着色器<b>全部用 float（32 位）</b>，未启用 half；精度靠格式分层：场景主 pass 渲染到 RGBA32F 离屏目标（<code>scene_meshlet.cpp:2052</code>），环境贴图用 RGBA16F（<code>scene.cpp:61</code>），探针辐照度也是 16F——注释写明「HDR 颜色 16F 足够，位置才用 32F」（<code>scene_probe.cpp:643</code>）。两个浮点坑已固化进代码：① 菲涅尔的 1−cosθ 先 clamp 再自乘 5 次，防点乘略大于 1 时得出 NaN 黑条纹（<code>pbr_shade.slangh:320</code>）；② padding 三角形写 NaN 裁剪坐标，让光栅化阶段整三角丢弃（<code>visbuf.slang:76</code>）。约定里的点光衰减同样写成 <code>saturate(dot(N,L))</code>（<code>SHADER-CONVENTIONS.md:169</code>）。<br><br><b>四、三处对照</b><br>UE：像素着色器里除非强制全精度，<code>MaterialFloat</code> 系列宏就是 half（<code>Common.ush:15</code>）；不少中间纹理用 16F 像素格式 PF_FloatRGBA（<code>DistanceFieldAmbientOcclusion.cpp:934</code>）。bevy：CPU 侧解码半精度数据时用 half 库转成 f32（<code>image.rs:1956</code>）。Carrot：限定目录内未找到对应实现。<br><br><b>五、常见误区</b><br>① 以为「float 精度足够，不用管」——除以零权重、归一化零向量都会产生 NaN，并在后续滤波里扩散；② 以为 min / max 能挡住 NaN——一个操作数是 NaN 时返回的是另一个，不是 NaN；③ 以为 16F 只是「范围小一点」——它只有约 3 位有效数字，位置类数据会直接出台阶。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2052,
+        note: "hdrInfo：场景主 pass 的离屏 HDR 目标格式 RGBA32F"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 61,
+        note: "环境贴图等中间量用 RGBA16F"
+      },
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 643,
+        note: "探针辐照度 RGBA16F：HDR 颜色 16F 足够，位置才用 32F"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 320,
+        note: "schlickPow5：先 clamp 再乘方，防 dot 略大于 1 得 NaN"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 76,
+        note: "padding 三角形写 NaN 裁剪坐标，光栅化阶段整三角丢弃"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 169,
+        note: "点光衰减约定：NoL = saturate(dot(N,L))"
+      }
+    ],
+    see: ["hdr", "gamma-srgb", "bytes-near-fail", "dual-backend", "nanite-origin"],
+    ext: {
+      ue: "Runtime/Renderer/Private/DistanceFieldAmbientOcclusion.cpp",
+      ueshader: "Private/Common.ush",
+      bevy: "crates/bevy_image/src/image.rs"
+    }
+  },
+{
+    id: "screen-derivative",
+    term: "屏幕空间导数与辅助调用（Screen-Space Derivatives & Helper Invocations）",
+    aliases: ["屏幕空间导数与辅助调用", "screen-space derivative", "屏幕空间导数", "辅助调用", "helper invocation", "ddx", "ddy", "fwidth"],
+    category: "fund",
+    brief: "ddx/ddy 给出某值在屏幕上往右、往下走一个像素的变化量，硬件据此为贴图选 mip，代价是按 2×2 像素块执行。本项目光栅 pass 用硬件导数，全屏 pass 用解析导数。",
+    plain: "贴图贴在一个斜着看的平面上，远处的部分一个屏幕像素要盖住成千上万个纹素——逐个读太慢也没意义，所以硬件会挑一张缩小过的 mip 图来读。可是「该挑第几级」得知道<b>这个像素旁边，贴图坐标变了多少</b>。屏幕空间导数就是干这个的：像素着色器里的 <code>ddx</code> / <code>ddy</code> 回答「这个值往右、往下走一个像素会变多少」。硬件算它的办法很粗暴：相邻 4 个像素打包成一小组一起跑，拿右减左、下减上。麻烦也随之而来：三角形边缘上的像素，它右边的邻居可能根本不属于这个三角形，甚至外面没有像素——硬件为了凑齐这一组，会把它们也跑一遍（<b>辅助调用</b>，结果不写出去），而减出来的差是两个三角形之间的跳变，大得离谱。",
+    flow: [
+      {
+        t: "2×2 像素一组",
+        d: "光栅化产出的片元按 2×2 像素块调度：块里即使只有 1 个像素被三角形覆盖，另外 3 个也会执行像素着色器，只是结果被丢弃——它们就是辅助调用，只为给被覆盖的像素提供导数。"
+      },
+      {
+        t: "相邻做差",
+        d: "ddx(p) 取同一行相邻像素的 p 相减（右减左），ddy 取同一列相邻像素相减（下减上）；水平相邻的一对像素拿到的是同一个差值，所以导数在 2 像素粒度上是台阶状的。"
+      },
+      {
+        t: "fwidth 与 mip 选择",
+        d: "fwidth(p) = |ddx(p)| + |ddy(p)|，粗略表示 p 在一个像素内变化了多少。带隐式 lod 的采样用贴图坐标导数乘以贴图尺寸，取较长的那条，再取以 2 为底的对数，就是 mip 级数。"
+      },
+      {
+        t: "边界处的坏导数",
+        d: "像素落在三角形边缘时，同组里辅助调用属于别的三角形（或没有几何），位置与属性是外推的；减出来的 uv 导数是跨三角形的跳变，隐式采样会选到很粗的 mip，边缘出现一圈糊。"
+      },
+      {
+        t: "绕开它：显式传导数",
+        d: "compute 着色器里没有屏幕邻接关系，硬件导数不可用；逐像素反解出的属性也没有邻接语义。做法是自己解析求导（本工程从三个顶点屏幕坐标求屏幕空间重心坐标的每像素导数），再用 SampleGrad 显式传入。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s7-pulling",
+        note: "vis buffer 材质反解：解析导数 + SampleGrad，与传统直画轮廓一致"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 280' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-screen-derivative' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' font-weight='bold' fill='#1b1f24'>① 2×2 像素块：只有左上格是真的</text><rect x='40' y='40' width='82' height='82' rx='6' fill='#eef3ff' stroke='#5b8def'/><rect x='126' y='40' width='82' height='82' rx='6' fill='#f7f9fc' stroke='#8fa6c2' stroke-dasharray='4,3'/><rect x='40' y='126' width='82' height='82' rx='6' fill='#f7f9fc' stroke='#8fa6c2' stroke-dasharray='4,3'/><rect x='126' y='126' width='82' height='82' rx='6' fill='#f7f9fc' stroke='#8fa6c2' stroke-dasharray='4,3'/><polygon points='40,40 196,40 40,196' fill='#2f6fd0' fill-opacity='0.10' stroke='#2f6fd0' stroke-width='2'/><circle cx='81' cy='81' r='4' fill='#ffffff' stroke='#1b1f24' stroke-width='1.5'/><circle cx='167' cy='81' r='4' fill='#ffffff' stroke='#c0392b' stroke-width='1.5'/><circle cx='81' cy='167' r='4' fill='#ffffff' stroke='#c0392b' stroke-width='1.5'/><circle cx='167' cy='167' r='4' fill='#ffffff' stroke='#c0392b' stroke-width='1.5'/><text x='81' y='106' text-anchor='middle' font-size='13' fill='#1b1f24'>真实像素</text><text x='167' y='106' text-anchor='middle' font-size='13' fill='#b25e09'>辅助调用</text><text x='81' y='192' text-anchor='middle' font-size='13' fill='#b25e09'>辅助调用</text><text x='167' y='192' text-anchor='middle' font-size='13' fill='#b25e09'>辅助调用</text><line x1='81' y1='81' x2='163' y2='81' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-screen-derivative)'/><line x1='81' y1='81' x2='81' y2='163' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-screen-derivative)'/><text x='98' y='70' font-size='13' fill='#2f6fd0'>ddx</text><text x='90' y='140' font-size='13' fill='#2f6fd0'>ddy</text><text x='20' y='236' font-size='13' fill='#4a5b73'>块内 4 格一起跑像素着色器</text><text x='20' y='260' font-size='13' fill='#4a5b73'>另 3 格是辅助调用：算完即丢</text><text x='340' y='24' font-size='13' font-weight='bold' fill='#1b1f24'>② 导数怎么变成 mip 级数</text><rect x='340' y='40' width='200' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='440' y='66' text-anchor='middle' font-size='13' fill='#1b1f24'>相邻像素做差</text><text x='440' y='88' text-anchor='middle' font-size='13' fill='#4a5b73'>ddx = 右 − 左</text><line x1='540' y1='72' x2='558' y2='72' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-screen-derivative)'/><rect x='560' y='40' width='200' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='660' y='66' text-anchor='middle' font-size='13' fill='#1b1f24'>fwidth = |ddx| + |ddy|</text><text x='660' y='88' text-anchor='middle' font-size='13' fill='#4a5b73'>一个像素内变化多少</text><line x1='660' y1='104' x2='660' y2='118' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-screen-derivative)'/><rect x='560' y='120' width='200' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='660' y='146' text-anchor='middle' font-size='13' fill='#1b1f24'>乘贴图尺寸，取 log2</text><text x='660' y='168' text-anchor='middle' font-size='13' fill='#4a5b73'>得到 mip 级数</text><line x1='558' y1='152' x2='542' y2='152' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-screen-derivative)'/><rect x='340' y='120' width='200' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='440' y='146' text-anchor='middle' font-size='13' fill='#1b1f24'>SampleGrad 显式传入</text><text x='440' y='168' text-anchor='middle' font-size='13' fill='#4a5b73'>全屏 pass 必须用它</text><line x1='440' y1='184' x2='440' y2='198' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-screen-derivative)'/><rect x='340' y='200' width='420' height='76' rx='6' fill='#fff6e0' stroke='#d9a400'/><text x='550' y='222' text-anchor='middle' font-size='13' fill='#7a5600'>compute 无屏幕导数 → 解析求导</text><text x='550' y='244' text-anchor='middle' font-size='13' fill='#7a5600'>边界像素：邻居属于别的三角形</text><text x='550' y='264' text-anchor='middle' font-size='13' fill='#7a5600'>导数 = 跨三角形跳变 → 选到粗 mip</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Derivative Group」「Helper Invocation」，以及 Microsoft Learn · Rasterization rules 的「Derivative Calculations When Multisampling」一节。<b>导数组</b>指一组相互协作计算导数的着色器调用——片元调用算一种，compute / mesh / task 阶段的调用也算，采样操作的隐式导数同样由它们算出。<b>辅助调用</b>指纯粹为了给别的（非辅助）片元调用算导数而创建的片元着色器调用，自身没有副作用。D3D 的口径是：像素着色器总是至少在一个 2×2 像素区域内执行，以支持导数计算——导数取相邻像素数据的差值，并假定每个像素的数据在水平 / 垂直方向以单位间距采样；这与是否多重采样无关。同一页还提醒：对带 centroid 采样的属性求导时硬件不做调整，导数可能不准，不建议把导数和 centroid 采样组合使用。<br><br><b>二、原理</b><br>① <b>为什么是 2×2</b>：导数本质是「跟邻居比」，单个像素算不出来。硬件把片元按 2×2 像素块打包调度，块里没被三角形覆盖的格子也照样执行像素着色器，只为提供邻居值，结果不写出——这就是辅助调用。它没有副作用，但开销是真的：细小三角形密集时，大量算力花在辅助像素上（UE 为此专门有 quad overdraw 视图）。<br>② <b>粗导数</b>：<code>ddx(p)</code> 取同一行相邻两个像素的 p 相减（右减左），<code>ddy(p)</code> 取同一列相邻两个像素相减（下减上）；水平相邻的一对像素拿到的是同一个差值，所以导数是 2 像素粒度的台阶，不是逐像素精确值。要区分奇偶像素得用 <code>ddx_fine</code> 一类接口——UE 的 <code>Platform.ush:1386</code> 就把 <code>ddx_fine</code> 直接映射到 <code>ddx</code>，等于放弃这种区分。<br>③ <b>典型用途</b>：<code>fwidth(p) = |ddx(p)| + |ddy(p)|</code> 粗略表示 p 在一个像素内变化了多少，用于贴图 mip 选择、法线导数折算抗锯齿粗糙度、alpha 裁剪的软边、轮廓线抗锯齿。隐式 mip 级数的算法是：贴图坐标导数乘以贴图尺寸，取 x / y 两条里较长的那条，再取以 2 为底的对数。<br>④ <b>边界为什么坏</b>：三角形边缘的像素，同组里的辅助调用可能属于另一个三角形，位置和属性是外推出来的；相减得到的不再是「在这个表面上走一个像素的变化」，而是两个三角形之间的跳变——隐式采样于是选到很粗的 mip，边缘出现一圈糊。<br>⑤ <b>哪些地方没有导数</b>：只有部分像素进入的分支里（邻居可能没执行）、compute 着色器里（没有屏幕邻接关系），硬件导数要么未定义要么不可用。Vulkan 把协作算导数的那组调用统称导数组；SM 6.6 起 compute 着色器也能用导数（UE 材质模板的注释直接链到这份规范）。<br><br><b>三、在本项目里</b><br>同一个概念在两条链路上有两种拿法，这是本词条最该记住的地方。<br>① <b>光栅 pass：硬件导数，显式喂给 SampleGrad</b>。全屏像素着色器把贴图坐标求导后传给 <code>SampleGrad</code>（<code>material.slang:254</code>）。被求导的 <code>uvF</code> 是顶点着色器输出、由硬件插值的输入，所以三角形内部像素的导数可靠——2026-11-22 的四通道 GPU 探针实锤：三角形内部 <code>ddx(uvF)</code> 与解析导数逐像素一致，此前「恒为 0」是 8bit·64 探针阈值造成的误诊；保留硬件导数的理由记录在同一段注释里：它在三角形边界测到的是跨三角形的 uv 跳变，正好当作亚像素三角形密度的信号，供距离淡出使用（<code>material.slang:266</code>）。不用隐式采样、坚持 <code>SampleGrad</code> 的另一个原因写在 <code>material.slang</code> 的注释里：材质走 bindless 间接表，槽号逐像素非一致。<br>② <b>导数的第二个用途：手算 mip 级数</b>。窗户距离淡出函数 <code>applyFacadeFade</code> 用 <code>ddx_uv</code> / <code>ddy_uv</code> 乘贴图尺寸、取对数算出实际采样级数（<code>material.slang:140</code>），超过阈值就把 baseColor 混向顶 mip 的均值色——与硬件隐式选 mip 是同一个公式，只是把决定权拿回自己手里。<br>③ <b>全屏 / compute 链路：解析导数</b>。从可见性缓冲反解出的三角形每个像素都不一样，相邻像素没有「同一个表面」的邻接关系，硬件导数没有意义。<code>gbuffer_common.slangh</code> 的 <code>gbInterpolateVisTriangle</code> 改为从三个顶点的屏幕坐标解析求屏幕空间重心坐标的每像素导数（<code>gbuffer_common.slangh:90</code> 起的 <code>db1_dx</code> 等四个量），进而得到透视正确的 <code>duv_dx</code> / <code>duv_dy</code>，供 compute 侧的直光与 SSR 消费。这套做法移植自 bevy 的 <code>compute_partial_derivatives</code>。<br>④ <b>落地纪律</b>：全屏 pass 的纹理采样必须 <code>SampleGrad</code>（<code>S7-PLAN.md:92</code>）；bevy 的 <code>ddy *= -1.0</code> 翻转不带过来——本项目的 <code>SV_Position.xy</code> 已是像素坐标（y 向下），直接用片元位置即可（UE-DIFFS 的 D16 条）。<br>⑤ <b>compute 里没有导数</b>：屏幕探针的法线改用深度邻域重建，不走 <code>ddx/ddy</code>（<code>probe.slang</code> 文件头有说明）。<br>⑥ <b>非贴图用途</b>：<code>pbr_shade.slangh</code> 里 <code>aaRoughnessFactors</code> 用 <code>ddx(nrm)</code> / <code>ddy(nrm)</code> 折算几何粗糙度；两套法线扰动函数用 <code>ddx(pos)</code> / <code>ddy(pos)</code> 与 <code>ddx(nuv)</code> 构建切线基，并对过小的 uv 导数设了基向量兜底、对退化行列式设了除数保护。<br><br><b>四、三处对照</b><br>UE：① 着色器对「没有导数」的场合做了兜底——光线追踪着色器把 <code>ddx</code> / <code>ddy</code> / <code>fwidth</code> 宏定义成 0（<code>Common.ush:257</code>）；Nanite 的 compute 着色路径（COMPUTE_SHADED）则注明线程被重排成 2×2 像素块布局，像素块读写可直接用于 <code>ddx/ddy</code>，并链到 SM 6.6 导数规范（<code>MaterialTemplate.ush:168</code>）——等于在 compute 里人为恢复像素块邻接；非着色的 compute 路径则同样置 0（<code>MaterialTemplate.ush:171</code>）。② 材质模板专门解释过网格边缘的 2×2 像素伪影：硬件按 <code>ddx(uv)</code> / <code>ddy(uv)</code> 选 mip，而像素着色器按 2×2 成组调用，边缘上同组像素可能取到另一个相距很远的网格的深度，差值过大导致选到过粗的 mip（<code>MaterialTemplate.ush:1345</code>）。③ 法线曲率转粗糙度直接用世界空间法线的导数（<code>MaterialTemplate.ush:4282</code>）；渲染器侧把材质纹理的 mip 偏移折算成 2 的幂，作为「导数倍率」写进视图常量（<code>SceneRendering.cpp:1828</code>）——导数乘大等于选粗 mip，两者是一回事。<br>bevy：硬件光栅的可见性缓冲材质反解用解析函数 <code>compute_partial_derivatives</code>（<code>visibility_buffer_resolve.wesl:39</code>），由三个顶点的世界位置算出裁剪坐标，同时给出 <code>ddx</code> / <code>ddy</code> 与透视正确的重心坐标，调用处按片元坐标求值（<code>visibility_buffer_resolve.wesl:125</code>）。像素着色器里 <code>fwidth</code> 的两个典型用法：alpha 裁剪阈值按 alpha 的导数展宽成软边（<code>pbr_fragment.wesl:225</code>），大气散射的太阳圆盘边缘抗锯齿（<code>functions.wesl:236</code>）。<br>Carrot：材质着色器目录内未找到 <code>dFdx</code> / <code>dFdy</code> 的使用，与本字典 UE-DIFFS D16 记录的「三方口径一致走解析导数」相符；<code>fwidth</code> 的用例都在文字光栅化模块，注释写明「在统一控制流处只算一次 fwidth」（<code>hb_gpu_paint.slang:247</code>）——正是「别在会发散的分支里求导」这条纪律。<br><br><b>五、常见误区</b><br>① 以为 <code>ddx</code> 是精确的逐像素导数——它是 2 像素粒度的粗导数，同一行相邻两个像素值相同；辅助调用虽然没有副作用，像素着色器却完整执行，开销真实存在。<br>② 在分支里求导——只有部分像素进入的分支中邻居可能没执行，结果未定义；Carrot 的文字着色器特意把 <code>fwidth</code> 提到统一控制流处。<br>③ 以为全屏 pass 里 <code>ddx</code> 一定没意义——关键看被求导的值从哪来：是硬件插值的输入就有效（本项目 GPU 探针实锤），是逐像素现算的（反解、拉顶点）就没有邻接语义，必须解析求导。",
+    refs: [
+      {
+        file: "renderer/shaders/material.slang",
+        line: 254,
+        note: "光栅像素着色器：硬件 ddx/ddy(uvF) 显式喂给 SampleGrad"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 140,
+        note: "applyFacadeFade：用导数手算采样 LOD（与硬件隐式 mip 选择同式）"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 266,
+        note: "GPU 探针勘误：三角形内部 ddx 与解析导数一致，边界处是跨三角形跳变"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 90,
+        note: "gbInterpolateVisTriangle：屏幕空间重心坐标的每像素导数（解析求导）"
+      },
+      {
+        file: "docs/s7/S7-PLAN.md",
+        line: 92,
+        note: "落地纪律：全屏 pass 的纹理采样必须 SampleGrad"
+      }
+    ],
+    see: ["mip-chain", "texture-filtering", "material-resolve", "normal-map", "pixel-shader"],
+    ext: {
+      ueshader: "Private/MaterialTemplate.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_resolve.wesl",
+      carrot: "engine/resources/shaders/modules/harfbuzz/hb_gpu_paint.slang"
+    }
+  },
+{
+    id: "texture",
+    term: "纹理（Texture）",
+    aliases: ["纹理", "texture", "贴图", "纹理资源", "texture resource", "VkImage", "纹素网格"],
+    category: "material",
+    brief: "GPU 里按网格排列、可被着色器随机采样的图像数据，由尺寸、格式、mip 级数描述。本项目贴图统一走 NVRHI TextureDesc 创建，glTF 图片解码成 RGBA8。",
+    plain: "纹理就是贴在模型表面的「图像数据」，但和硬盘上的图片不同：它住在显存里、按二维网格一格一格排好，着色器可以随时报一个坐标（UV）问「这个位置是什么颜色」。每一格叫一个<b>纹素</b>（texel），相当于纹理世界的「像素」。<code>UV=(0,0)</code> 在左上角、<code>(1,1)</code> 在右下角，坐标是比例，所以同一张贴图贴到大面或小面上都会自动拉伸。除了颜色，纹理还能存法线、粗糙度、深度等任何「按位置查」的数据——环境图、阴影图、查找表本质上都是纹理。本项目所有纹理都用 <code>nvrhi::TextureDesc</code>（宽高、格式、mip 级数、维度）描述后创建。",
+    flow: [
+      {
+        t: "描述纹理",
+        d: "填一张「身份证」：宽、高、维度（2D / 3D / 立方图 / 数组）、像素格式、mip 级数、初始状态与允许的用途（能否当渲染目标、能否被着色器读、能否用 compute 写）。"
+      },
+      {
+        t: "创建显存",
+        d: "驱动按描述分配显存并决定内部排布。此时内容未定义，必须先写数据再读；用途标志决定了后面能不能当渲染目标或可写资源。"
+      },
+      {
+        t: "上传内容",
+        d: "把 CPU 侧解码好的像素经上传缓冲拷进纹理，每一级 mip 分别写。本项目的 glTF 贴图先统一补成 RGBA8，再由 CPU 预烤整条 mip 链逐级上传。"
+      },
+      {
+        t: "绑定与采样",
+        d: "着色器通过绑定集或 bindless 索引拿到纹理，配合采样器用 UV 取值。谁持有句柄谁负责释放——本项目的纹理统一挂在 Scene 成员上。"
+      },
+      {
+        t: "换个身份当渲染目标",
+        d: "同一张纹理换个身份就能当渲染目标：光栅化直接往里画，compute 往里写，下一帧再被读。深度图、探针图集、调试输出都是这样用的。"
+      }
+    ],
+    cases: [
+      {
+        ver: "pbr-direct",
+        note: "PBR 直射光 + glTF 贴图采样：Suzanne 的 baseColor / normal / MR 贴图真实上屏"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='24' y='30' font-size='13' fill='#1b1f24'>纹素网格 + 格式 + mip 链 = 纹理</text><rect x='24' y='56' width='168' height='168' rx='6' fill='#eef3ff' stroke='#5b8def'/><circle cx='45' cy='77' r='10' fill='#5b8def'/><circle cx='87' cy='77' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='129' cy='77' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='171' cy='77' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='45' cy='119' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='87' cy='119' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='129' cy='119' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='171' cy='119' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='45' cy='161' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='87' cy='161' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='129' cy='161' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='171' cy='161' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='45' cy='203' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='87' cy='203' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='129' cy='203' r='10' fill='#ffffff' stroke='#5b8def'/><circle cx='171' cy='203' r='10' fill='#ffffff' stroke='#5b8def'/><text x='108' y='244' text-anchor='middle' font-size='13' fill='#4a5b73'>4×4 纹素（示意）</text><rect x='420' y='56' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='83' font-size='13' fill='#1b1f24'>GPU 里的多维数据：1D/2D/3D/立方图</text><line x1='590' y1='102' x2='590' y2='113' stroke='#5b8def' marker-end='url(#ar-texture)'/><rect x='420' y='116' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='143' font-size='13' fill='#1b1f24'>像素格式：每个纹素怎么存</text><line x1='590' y1='162' x2='590' y2='173' stroke='#5b8def' marker-end='url(#ar-texture)'/><rect x='420' y='176' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='203' font-size='13' fill='#1b1f24'>mip 链 + 采样器决定取到什么色</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表把纹理定义为一类<b>多维</b>资源：内存布局针对 GPU 的多维访问做了优化，通常存放「光照与混合之前」渲染到表面所需的原始图像数据。Khronos Vulkan 术语表里的对应概念叫 <b>Image</b>——对设备内存做多维、带格式的解释；其中某一级 mip、某一层、某一组 aspect 合称一个 Image Subresource（图像子资源）。三家 API 口径一致：<b>纹理 = 形状（维度 × 尺寸 × mip 级数 × 数组层数）+ 格式 + 一块显存</b>。出处：Microsoft Learn · Direct3D 12 glossary、Basic texturing concepts；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>①<b>形状四件套</b>：维度（1D / 2D / 3D / 立方图）、各维尺寸、mip 级数、数组层数共同决定纹素总数；立方图固定 6 层，本项目的注释写明 NVRHI 会校验这一点。<br>②<b>格式</b>决定每个纹素占几位、怎么解释，见 pixel-format。<br>③<b>坐标是归一化的</b>：着色器里的 UV 是 0~1 的比例，硬件乘上纹理尺寸才落到具体纹素，所以换一张分辨率不同的贴图，模型上的贴图位置不变。<br>④<b>随机访问 + 二维局部性</b>：纹理可以在任意位置被读，这点与按顺序读的缓冲不同；相邻像素通常采相邻纹素，显存排布和缓存为此优化，见 texture-tiling。<br>⑤<b>状态与用途</b>：同一时刻纹理只能处于一种资源状态（着色器读 / 渲染目标 / 可写 / 拷贝），切换要插屏障，见 resource-barrier。<br><br><b>三、在本项目里</b><br>所有纹理都用 <code>nvrhi::TextureDesc</code> 描述、<code>device-&gt;createTexture</code> 创建，DX12 与 Vulkan 两个后端由 NVRHI 分别映射成 D3D12 资源与 VkImage。两个典型例子：PBR 材质贴图用 <code>RGBA8_UNORM</code>（<code>scene_meshlet.cpp:1782</code>），环境全景图用 <code>RGBA16_FLOAT</code>（<code>scene.cpp:66</code>）；创建调用（含 staging）分布在 scene.cpp（39 处）、scene_meshlet.cpp（37 处）、scene_probe.cpp（20 处）等 13 个文件。贴图来源两条：glTF 图片经 tinygltf 解码后统一补成 RGBA8（<code>mesh_io.cpp:94</code>）；KTX2 容器里的 BC7 压缩块，见 texture-compression。没有贴图的材质用 1×1 的占位纹理兜底。立方图用 <code>TextureCube</code> 维度创建，且数组层数必须是 6（<code>scene.cpp:85</code>）。生命周期上，bindless 纹理由 Scene 成员 <code>modelTexKeep_</code> 持有（<code>scene_material.cpp:832</code>）——命令列表只追踪显式绑定的资源，直接按堆索引访问的纹理无人追踪，曾经因此出过 TDR。<br><br><b>四、三处对照</b><br><b>UE</b>：纹理对象是 <code>FRHITexture</code> 一族，围绕它的各种「看法」用 SRV / RTV / DSV 创建信息描述，例如 SRV 创建信息带 mip 起点、级数和格式（<code>RHIResources.h:5670</code>）；DX12 后端建交换链后缓冲时填 D3D12 资源描述，布局留空交给驱动（<code>D3D12Viewport.cpp:94</code>）。着色器侧把 Texture2D 和 SamplerState 包成组合类型（<code>MaterialTexture.ush:74</code>）。<br><b>bevy</b>：<code>GpuImage</code> 把「wgpu 纹理 + 它的视图 + 采样器 + 描述符」打成一个资源对象（<code>gpu_image.rs:20</code>）。<br><b>Carrot</b>：直接填 vulkanhpp 的 <code>vk::ImageCreateInfo</code>，按范围、格式、层数、mip 数创建 vk::Image（<code>Image.cpp:35</code>），最贴近 API 本身。<br><br><b>五、常见误区</b><br>①<b>把纹理当「图片文件」</b>：PNG / JPG 只是磁盘编码，进显存前必须解码成 GPU 认识的格式，解码后的位深和通道数才是像素格式关心的。<br>②<b>以为 UV 必须落在 0~1</b>：出界后是重复、钳制还是镜像由采样器的寻址模式决定，见 texture-addressing；平铺的地面靠的就是 UV 大于 1。<br>③<b>忽略 mip 级数</b>：只建一级的纹理在缩小采样时无路可退，会满屏闪烁，本项目城市资产出过「麻点」，见 mip-chain。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1782,
+        note: "PBR 材质贴图用 RGBA8_UNORM 创建"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 66,
+        note: "环境全景图 createTexture（RGBA16_FLOAT）"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 85,
+        note: "立方图数组层数必须是 6"
+      },
+      {
+        file: "core/src/mesh_io.cpp",
+        line: 94,
+        note: "glTF 图片统一补成 RGBA8"
+      },
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 832,
+        note: "Scene 成员 modelTexKeep_ 持有纹理句柄"
+      }
+    ],
+    see: ["texture-filtering", "texture-sampler", "texture-compression", "normal-map", "pixel-format"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIResources.h",
+      ueshader: "Private/MaterialTexture.ush",
+      bevy: "crates/bevy_render/src/texture/gpu_image.rs",
+      carrot: "engine/engine/render/resources/Image.cpp"
+    }
+  },
+{
+    id: "gpu-buffer",
+    term: "缓冲区（GPU Buffer · Buffer Object）",
+    aliases: ["缓冲区", "GPU Buffer", "Buffer Object", "VkBuffer", "GPU 缓冲区", "缓冲区对象"],
+    category: "arch",
+    brief: "显存里一段连续的字节，是顶点、索引、常量、可读写数据的统一容器。本项目经 NVRHI BufferDesc 创建，meshlet 主线的几何与剔除产物全是缓冲区。",
+    plain: "显卡干活要读数据、也要写数据，这些数据都放在显存里。<b>缓冲区</b>就是显存中一段首尾相接的字节——可以想成一排编号的抽屉：每个抽屉一样大，按编号取。往里面装什么由你决定：装顶点它就叫顶点缓冲，装索引就叫索引缓冲，装每次绘制都不变的小参数就叫常量缓冲，装着色器既要读又要写的大表就叫结构化缓冲 / SSBO。它和贴图的区别是「没有形状」：不分行列、没有 mip、不能过滤采样，只能按字节偏移取。本项目所有 GPU 数据的底座都是它：簇的顶点池、可见列表、可见性缓冲、间接绘制参数，全是同一类缓冲区换不同标签。",
+    flow: [
+      {
+        t: "描述",
+        d: "告诉 API 这块缓冲多大、每个元素几字节（步长）、打算怎么用——当顶点缓冲、索引缓冲、常量缓冲，还是允许着色器读写。用途是创建时就定死的声明，后面不能越权使用。"
+      },
+      {
+        t: "创建",
+        d: "显存里划出一段连续空间，拿到一个句柄。此时内容未定义——驱动不保证清零，必须接着上传或清零才能读，直接当数据用会读到上一任主人留下的垃圾值。"
+      },
+      {
+        t: "上传",
+        d: "CPU 侧先在普通内存里填好数据，再经暂存区拷进显存。NVRHI 的 <code>writeBuffer</code> 把这两步包在一起，并自动插入所需的状态转换。"
+      },
+      {
+        t: "绑定",
+        d: "绘制或计算前，把缓冲按某个角色挂到管线上：图形管线的顶点 / 索引槽，或绑定集里的只读 / 可写视图。同一块缓冲可以同时挂多个角色。"
+      },
+      {
+        t: "回读",
+        d: "GPU 写完后，结果仍在显存里。需要 CPU 看时，先拷到一块 CPU 可映射的暂存缓冲，等 GPU 真正执行完（往往是若干帧之后）再读。"
+      },
+      {
+        t: "释放",
+        d: "确认没有飞行中的帧还在用它之后再还回显存。本项目要求每个 GPU 对象都登记进 shutdown 清单，漏一个就会在退出时崩溃。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='30' font-size='13' fill='#1b1f24'>连续显存按用途当不同缓冲</text><rect x='8' y='60' width='148' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='82' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点缓冲</text><text x='82' y='107' font-size='13' fill='#4a5b73' text-anchor='middle'>Vertex Buffer</text><rect x='162' y='60' width='148' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='236' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>索引缓冲</text><text x='236' y='107' font-size='13' fill='#4a5b73' text-anchor='middle'>Index Buffer</text><rect x='316' y='60' width='148' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>常量缓冲</text><text x='390' y='107' font-size='13' fill='#4a5b73' text-anchor='middle'>Constant Buffer</text><rect x='470' y='60' width='148' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='544' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>结构化缓冲</text><text x='544' y='107' font-size='13' fill='#4a5b73' text-anchor='middle'>StructuredBuffer</text><rect x='624' y='60' width='148' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='698' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>可读写缓冲</text><text x='698' y='107' font-size='13' fill='#4a5b73' text-anchor='middle'>UAV / SSBO</text><line x1='82' y1='124' x2='82' y2='147' stroke='#5b8def' marker-end='url(#ar-gpu-buffer)'/><line x1='236' y1='124' x2='236' y2='147' stroke='#5b8def' marker-end='url(#ar-gpu-buffer)'/><line x1='390' y1='124' x2='390' y2='147' stroke='#5b8def' marker-end='url(#ar-gpu-buffer)'/><line x1='544' y1='124' x2='544' y2='147' stroke='#5b8def' marker-end='url(#ar-gpu-buffer)'/><line x1='698' y1='124' x2='698' y2='147' stroke='#5b8def' marker-end='url(#ar-gpu-buffer)'/><rect x='8' y='150' width='764' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='172' font-size='13' fill='#1b1f24' text-anchor='middle'>共同点：一段连续字节，没有 mip</text><text x='390' y='194' font-size='13' fill='#4a5b73' text-anchor='middle'>不做纹理过滤，也不能多重采样</text><text x='390' y='228' font-size='13' fill='#4a5b73' text-anchor='middle'>本项目：同一个 BufferDesc 加标志位区分</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念文档「Introduction to buffers」与「Direct3D 12 glossary」；Khronos · Vulkan Specification 术语表。Direct3D 把缓冲区资源定义为「按元素分组的一组完全带类型的数据」，每个元素含 1~4 个分量；D3D12 术语表说得更直白——缓冲区就是一整块连续的内存分配。Vulkan 的口径相同：缓冲区是设备内存里一段线性的数据数组，用 <code>VkBuffer</code> 对象表示，数组由元素组成、每个元素有自己的下标。两家都点明它是「非结构化资源」：没有 mip 层级、读取时不做过滤、不能多重采样——这三条正是它与纹理的分界线。<br><br><b>二、原理</b><br>①<b>一段连续字节 + 元素步长</b>。缓冲区本身没有「形状」，所有结构都来自两件事：元素多大（步长）、从哪个字节偏移开始取。步长是 4 它就是一串 float / uint；步长等于某个结构体的大小，它就是结构化缓冲。<br>②<b>视图决定怎么看它</b>。同一块缓冲可以按不同角色挂到管线上：当顶点数据（VBV）、当索引（IBV）、当常量（CBV）、当只读资源（SRV）、当可读写资源（UAV）。缓冲是内存本身，视图是「管线所见的、与格式相关的那种解释方式」。<br>③<b>用途在创建时声明</b>。顶点缓冲、索引缓冲、常量缓冲、可读写、间接绘制参数……都是创建标志，不是运行时随手切换的角色；没声明就不能这样用，校验层会拦。<br>④<b>同一时刻只处于一种状态</b>。拷贝目标、着色器资源、无序访问、间接参数……跨状态要插入转换。读写交替的缓冲（剔除先写、绘制再读）靠状态跟踪自动插转换。<br>⑤<b>上传与回读都经暂存区</b>。CPU 写显存通常先填暂存缓冲再拷贝；GPU 结果要给 CPU 看则反向拷到可映射缓冲，且必须等 GPU 真正执行完。<br><br><b>三、在本项目里</b><br>本项目的缓冲全部经 NVRHI 创建，入口是 <code>device-&gt;createBuffer(BufferDesc)</code>；描述结构见 <code>nvrhi.h:761</code>——大小、步长（非零即结构化）、<code>isVertexBuffer</code> / <code>isIndexBuffer</code> / <code>isConstantBuffer</code> / <code>isDrawIndirectArgs</code> 等用途标志、<code>canHaveUAVs</code>、易变标志与初始状态都在这一个结构里。三条并存的用法：<br>• <b>传统直画路径</b>（HUD、RmlUi、调试线、ECS 场景）：顶点缓冲与索引缓冲成对创建，<code>scene.cpp:1349</code> 起就是一个例子——同一种 <code>BufferDesc</code>，置 <code>isVertexBuffer</code> 得到顶点缓冲，置 <code>isIndexBuffer</code> 得到索引缓冲。<br>• <b>meshlet 主线</b>：几何与剔除产物全是结构化缓冲。可见性缓冲的描述在 <code>scene_meshlet.cpp:2957</code>（每像素一个 u64、步长 8、开 <code>canHaveUAVs</code>），顶点池、簇元数据、可见列表同理。<br>• <b>常量缓冲</b>：<code>scene.cpp:1365</code>，在同一种 <code>BufferDesc</code> 上置 <code>isConstantBuffer</code> + <code>isVolatile</code> + <code>maxVersions=16</code>。<br>上传用 <code>writeBuffer</code>（NVRHI 上传管理器内部：暂存缓冲 + 拷贝 + 自动转换）；回读用 <code>copyBuffer</code> 拷到回读槽，延迟两帧再读。状态方面有一条硬纪律写在 SHADER-CONVENTIONS §2.15（<code>SHADER-CONVENTIONS.md:203</code>）：每帧写回的缓冲不能钉死永久状态，每条命令列表开头都要用 <code>beginTrackingBufferState</code> 如实声明当前态。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层是统一的 <code>FRHIBuffer</code>（<code>RHIResources.h:1627</code>），用途全靠 <code>EBufferUsageFlags</code> 位标志表达（<code>RHIDefinitions.h:937-939</code>：VertexBuffer / IndexBuffer / StructuredBuffer，另有 UnorderedAccess、ByteAddressBuffer、DrawIndirect、AccelerationStructure 等）；创建走建造者式的 <code>FRHIBufferCreateDesc::CreateVertex</code> / <code>CreateIndex</code> / <code>CreateStructured</code>（<code>RHIResources.h:1488</code>、<code>RHIResources.h:1504</code>）。渲染层多数时候不直接持有缓冲，而是经渲染图用 <code>FRDGBufferRef</code>；真正绘制时由 <code>SetStreamSource</code> 把顶点缓冲挂到流槽（<code>RHICommandList.h:3767</code>）。<br><b>bevy</b>：没有自己的缓冲抽象——<code>Buffer</code> 只是 wgpu 缓冲的薄包装（<code>buffer.rs:13</code>），用途用 <code>BufferUsages</code> 位标志表达（VERTEX / INDEX / UNIFORM / STORAGE / INDIRECT / COPY_DST），怎么解释由 WGSL 的 <code>var&lt;vertex&gt;</code> / <code>var&lt;uniform&gt;</code> / <code>var&lt;storage&gt;</code> 决定。<br><b>Carrot</b>：Vulkan 后端，<code>Carrot::Buffer</code> 构造时直接给 <code>vk::BufferUsageFlags</code> 与内存属性（<code>Buffer.h:28</code>）；数据通路有三条——直接上传、暂存上传、拷到 CPU 可读缓冲（<code>Buffer.cpp:72</code>）；并且创建时无条件追加「着色器设备地址」用途（见 缓冲设备地址 词条）。<br><br><b>五、常见误区</b><br>①<b>把「缓冲区」等同于「顶点缓冲」</b>——顶点缓冲只是用途之一；本项目 meshlet 主线恰恰不用顶点缓冲，顶点数据放在结构化缓冲里由着色器自己取。<br>②<b>创建完就能读</b>——新建缓冲内容未定义。本工程的可见性缓冲每帧先清到 <code>VIS_EMPTY</code> 哨兵值再光栅，可见列表在几何上传时先写成恒等映射。<br>③<b>以为一块缓冲只能当一种角色</b>——同一块缓冲可以既是只读视图又是可写视图，但创建时必须开 <code>canHaveUAVs</code>，且同一帧内「写完再读」之间要有状态转换。<br>④<b>回读当帧就取</b>——GPU 是异步的，当帧提交的命令可能还没执行；本工程的剔除计数与金字塔顶值都延迟两帧读取。",
+    refs: [
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 761,
+        note: "NVRHI BufferDesc：一块缓冲的全部描述（大小 / 步长 / 用途标志 / 易变 / 初始状态）"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1349,
+        note: "传统模型路径：同一种 BufferDesc 置 isVertexBuffer 得顶点缓冲，置 isIndexBuffer 得索引缓冲"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2957,
+        note: "ensureVisbufTargets：vis buffer 的描述（每像素 u64、structStride=8、canHaveUAVs、keepInitialState）"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1365,
+        note: "常量缓冲也是 BufferDesc：isConstantBuffer + isVolatile + maxVersions=16"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 203,
+        note: "§2.15 缓冲每帧写回的状态跟踪纪律（不设 permanent、beginTracking 如实声明当前态）"
+      }
+    ],
+    see: ["constant-buffer", "ssbo", "vertex-buffer", "srv-uav", "upload-readback"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIDefinitions.h",
+      bevy: "crates/bevy_render/src/render_resource/buffer.rs",
+      carrot: "engine/engine/render/resources/Buffer.cpp"
+    }
+  },
+{
+    id: "vertex-buffer",
+    term: "顶点缓冲（Vertex Buffer · VBV）",
+    aliases: ["顶点缓冲", "Vertex Buffer", "顶点缓冲区", "Vertex Buffer View", "VBV", "顶点缓冲视图"],
+    category: "arch",
+    brief: "装顶点数组的缓冲区：每格一个顶点、按步长切分，输入装配器按语义取给顶点着色器。本项目 HUD、调试线、ECS 场景在用；meshlet 主线不用，改走顶点拉取。",
+    plain: "画一个三角形需要三个顶点的信息：位置、法线、贴图坐标。<b>顶点缓冲</b>就是把所有顶点按同样格式排成一排的数组，像一张表格：一行一个顶点，列固定是「位置 / 法线 / UV」。显卡的输入装配器照着一张「读表说明」（顶点输入布局）一行行读，把每一列送到顶点着色器对应的入口。好处是数据只写一遍、可以反复使用。本项目里界面、调试线这类简单几何走这条路；但 Nanite 主线不走——簇的顶点放在一整块结构化缓冲里，由顶点着色器自己按编号去取，连「顶点缓冲」这层手续都省了。",
+    flow: [
+      {
+        t: "定格式",
+        d: "先定一个顶点长什么样：位置 float3、法线 float3、贴图坐标 float2，加起来 32 字节。这个结构体的大小就是「步长」，CPU 与着色器两侧必须一字不差。"
+      },
+      {
+        t: "建缓冲",
+        d: "按「顶点数 × 步长」算出字节数创建缓冲，创建时声明它当顶点缓冲用。新缓冲是空的，接着把 CPU 侧填好的顶点数组上传进去。"
+      },
+      {
+        t: "配读表说明",
+        d: "输入布局告诉输入装配器：第几个字节开始是位置、什么格式、第几个字节开始是法线……这份说明必须和着色器的输入结构逐字段对上。"
+      },
+      {
+        t: "绑定并绘制",
+        d: "绘制前把缓冲挂到某个流槽，可以同时挂几个（比如模型顶点一个槽、每实例数据另一个槽），再由索引缓冲或顶点编号决定取哪几行。"
+      },
+      {
+        t: "另一种用法",
+        d: "也可以不给顶点缓冲，让着色器凭顶点编号自己去结构化缓冲里取——叫顶点拉取。本项目 meshlet 主线、粒子、全屏三角形都走这条路。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s8-blas",
+        note: "M8.0 BLAS 预建：fallback 的 32 字节交错顶点缓冲（步长 32、位置偏移 0、RGB32_FLOAT）直接作加速结构构建输入"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-vertex-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='30' font-size='13' fill='#1b1f24'>顶点缓冲 = 顶点数组，每格 stride 字节</text><rect x='30' y='70' width='110' height='130' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='85' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点 0</text><text x='85' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>POSITION</text><text x='85' y='138' font-size='13' fill='#4a5b73' text-anchor='middle'>NORMAL</text><text x='85' y='158' font-size='13' fill='#4a5b73' text-anchor='middle'>TEXCOORD</text><text x='85' y='182' font-size='13' fill='#4a5b73' text-anchor='middle'>共 32 字节</text><rect x='150' y='70' width='110' height='130' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='205' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点 1</text><text x='205' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>POSITION</text><text x='205' y='138' font-size='13' fill='#4a5b73' text-anchor='middle'>NORMAL</text><text x='205' y='158' font-size='13' fill='#4a5b73' text-anchor='middle'>TEXCOORD</text><text x='205' y='182' font-size='13' fill='#4a5b73' text-anchor='middle'>共 32 字节</text><rect x='270' y='70' width='110' height='130' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='325' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点 2</text><text x='325' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>POSITION</text><text x='325' y='138' font-size='13' fill='#4a5b73' text-anchor='middle'>NORMAL</text><text x='325' y='158' font-size='13' fill='#4a5b73' text-anchor='middle'>TEXCOORD</text><text x='325' y='182' font-size='13' fill='#4a5b73' text-anchor='middle'>共 32 字节</text><rect x='390' y='70' width='110' height='130' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='445' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点 3</text><text x='445' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>POSITION</text><text x='445' y='138' font-size='13' fill='#4a5b73' text-anchor='middle'>NORMAL</text><text x='445' y='158' font-size='13' fill='#4a5b73' text-anchor='middle'>TEXCOORD</text><text x='445' y='182' font-size='13' fill='#4a5b73' text-anchor='middle'>共 32 字节</text><line x1='85' y1='218' x2='205' y2='218' stroke='#5b8def' marker-end='url(#ar-vertex-buffer)'/><text x='145' y='236' font-size='13' fill='#4a5b73' text-anchor='middle'>stride</text><rect x='530' y='70' width='230' height='130' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='645' y='105' font-size='13' fill='#1b1f24' text-anchor='middle'>shader 按语义取值</text><text x='645' y='130' font-size='13' fill='#4a5b73' text-anchor='middle'>POSITION / NORMAL</text><text x='645' y='155' font-size='13' fill='#4a5b73' text-anchor='middle'>/ TEXCOORD</text><text x='645' y='180' font-size='13' fill='#4a5b73' text-anchor='middle'>不靠字节偏移猜</text><line x1='500' y1='135' x2='527' y2='135' stroke='#5b8def' marker-end='url(#ar-vertex-buffer)'/><text x='645' y='236' font-size='13' fill='#4a5b73' text-anchor='middle'>本项目 meshlet 主线改走拉取</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念文档「Vertex buffer view (VBV) and Index buffer view (IBV)」「Introduction to buffers」；Khronos · Vulkan Specification 术语表（Vertex Input Binding）。Direct3D 的说法：顶点缓冲持有一列顶点的数据，每个顶点可以包含位置、颜色、法线、贴图坐标等；单个顶点怎么定义由应用自己决定（给了一个位置 / 法线 / 颜色 / UV 的结构体示例），并在创建顶点缓冲时交给驱动。要取其中一个顶点，除了「第几个」还要知道偏移、基顶点位置这些缓冲参数。Vulkan 把「顶点输入绑定」定义为：绑定到某块缓冲、并带有影响该缓冲内寻址计算之状态的管线资源——也就是步长和「逐顶点还是逐实例前进」。<br><br><b>二、原理</b><br>①<b>步长与布局</b>。一个顶点的各属性可以交错存在同一块缓冲里（位置、法线、UV 首尾相接），也可以拆成多个流分开存；两种都合法，交错更常见。<br>②<b>视图 = 缓冲 + 偏移 + 大小 + 步长</b>。D3D 叫 VBV。输入装配器按「起始地址 + 顶点编号 × 步长」定位每个顶点，再按各属性的偏移取分量。<br>③<b>按语义取，不按字节猜</b>。着色器声明的是 POSITION / NORMAL / TEXCOORD 这类语义，CPU 侧的输入布局把语义映射到「第几个流、偏移几字节、什么格式」；两边必须一致。<br>④<b>逐顶点或逐实例</b>。同一个流可以设成每个实例前进一次，于是每实例数据（矩阵、颜色）也能放进顶点缓冲。<br>⑤<b>只读</b>。着色器不能往顶点缓冲里写；GPU 生成的顶点要落到可写缓冲，再以拉取方式使用。<br>⑥<b>取代方案：顶点拉取</b>。不挂顶点缓冲，着色器凭顶点编号去结构化缓冲里取数据。省掉输入装配这一层，适合 GPU 驱动管线；代价是输入装配器自带的顶点复用帮不上忙，数据复用要靠离线索引重排自己安排。<br><br><b>三、在本项目里</b><br>顶点格式定义在 <code>scene.hpp:23</code>：<code>SceneVertex</code> = 位置 / 法线 / 贴图坐标共 32 字节，<code>static_assert</code> 锁死大小。<b>传统直画路径</b>照常使用顶点缓冲：创建时置 <code>isVertexBuffer</code>（<code>scene.cpp:1351</code>），绘制时 <code>addVertexBuffer</code> 挂到 0 号槽（<code>hud.cpp:692</code>），着色器侧的输入结构见 <code>hud.slang:21</code>。HUD、RmlUi、调试线、ECS 场景都走这条路。<br><b>meshlet 主线不走顶点缓冲</b>：<code>scene_meshlet.cpp:2205</code> 的注释写明「簇光栅：无顶点输入（VS 只读 SV_InstanceID / SV_VertexID + SSBO）」——簇的顶点池、局部索引、簇元数据都是结构化缓冲，顶点着色器按「实例号 → 簇元数据 → 顶点 / 索引」三级查表取数。另外顶点缓冲还会以别的身份出现：构建光追加速结构时，fallback 的顶点缓冲以「加速结构构建输入」的角色交给 <code>GeometryTriangles</code>（步长 32、位置偏移 0、RGB32_FLOAT）。<br><br><b>四、三处对照</b><br><b>UE</b>：没有单独的「顶点缓冲类」，就是带 <code>VertexBuffer</code> 用途标志的 <code>FRHIBuffer</code>；创建入口是 <code>FRHIBufferCreateDesc::CreateVertex</code>（<code>RHIResources.h:1488</code>）。可读写缓冲的封装 <code>FRWBuffer</code> 也按顶点缓冲用途创建（<code>RHIUtilities.h:253</code>），因为它的内容常被当作顶点流消费。绘制时由 <code>SetStreamSource</code> 把缓冲挂到流槽（<code>RHICommandList.h:3767</code>），怎么解释由顶点工厂的顶点声明决定。Nanite 主路径同样不走顶点流：几何在字节地址缓冲里按需解码。<br><b>bevy</b>：顶点数据是「属性列」而不是交错结构体——<code>Mesh</code> 持有若干 <code>MeshVertexAttribute</code>（如 <code>ATTRIBUTE_POSITION</code>，<code>mesh.rs:360</code>），绑定时由 <code>VertexBufferLayout</code> 描述（<code>vertex.rs:1069</code>：步长、步进模式、属性列表）。meshlet 路径不用顶点流，顶点与索引放在 storage buffer 里。<br><b>Carrot</b>：<code>Mesh</code> 接口直接暴露 <code>getVertexBuffer()</code>（<code>Mesh.h:27</code>，返回 <code>BufferView</code>）；顶点格式是一组枚举（Vertex / SkinnedVertex / SimpleVertex 等），由它生成管线的顶点输入。Nanite 式簇渲染则把顶点与索引放进带设备地址的缓冲。<br><br><b>五、常见误区</b><br>①<b>以为顶点缓冲必须交错存放</b>——交错与多流分开存都合法，按访问模式选。<br>②<b>改了 C++ 结构体不去动 shader</b>——两侧必须逐字段一致，否则能编译但顶点错乱或黑屏（本项目 SHADER-CONVENTIONS §1.2 的明文约定）。<br>③<b>以为顶点缓冲里只能放逐顶点数据</b>——把步进模式设成逐实例，就能放每实例数据；本项目的粒子与精灵则把实例数据放进了结构化缓冲。<br>④<b>以为所有现代管线都必须有顶点缓冲</b>——UE Nanite、bevy meshlet 与本项目主线都不用，走的是顶点拉取。",
+    refs: [
+      {
+        file: "renderer/src/scene.hpp",
+        line: 23,
+        note: "SceneVertex：位置 / 法线 / UV 共 32 字节，static_assert 锁大小"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1351,
+        note: "传统模型路径：顶点缓冲创建（isVertexBuffer = true）"
+      },
+      {
+        file: "renderer/src/hud.cpp",
+        line: 692,
+        note: "HUD 绘制：把顶点缓冲绑到 slot 0，随后绑索引缓冲"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2205,
+        note: "meshlet 主线不走顶点缓冲：簇光栅无顶点输入，VS 只读 SV_InstanceID / SV_VertexID + SSBO"
+      },
+      {
+        file: "renderer/shaders/hud.slang",
+        line: 21,
+        note: "HUD 顶点着色器输入结构 VSInput（POSITION / TEXCOORD / COLOR）"
+      }
+    ],
+    see: ["index-buffer", "vertex-input", "vertex-pulling", "gpu-buffer", "input-assembler"],
+    ext: {
+      ue: "Runtime/RenderCore/Public/VertexFactory.h",
+      bevy: "crates/bevy_mesh/src/vertex.rs",
+      carrot: "engine/engine/render/resources/Mesh.h"
+    }
+  },
+{
+    id: "index-buffer",
+    term: "索引缓冲（Index Buffer · IBV）",
+    aliases: ["索引缓冲", "Index Buffer", "索引缓冲区", "Index Buffer View", "IBV", "索引缓冲视图"],
+    category: "arch",
+    brief: "一串 16 / 32 位整数，指回顶点缓冲里的顶点，让共享顶点只存一份。本项目传统路径与 BLAS 构建用真索引；meshlet 主线绑恒等索引，真索引在结构化缓冲里。",
+    plain: "一个正方体只有 8 个角，画出来却要用 12 个三角形、36 个顶点次。如果每个三角形都把三个顶点完整写一遍，同一个角要重复存四五次。<b>索引缓冲</b>就是解决办法：顶点只存 8 份，另开一张「点名册」写明每个三角形用第几号顶点——0 号、1 号、2 号……点名册就是索引缓冲，里面全是整数，显卡照着它去顶点缓冲里取人。它还带来一个好处：相邻三角形的公共顶点会被连续取到，显卡的顶点缓存容易命中。本项目的 Nanite 主线有点特别：为了让整条管线不碰传统顶点通路，点名册本身也放进了结构化缓冲，由着色器自己查。",
+    flow: [
+      {
+        t: "存顶点",
+        d: "先把网格里所有不同的顶点各存一份进顶点缓冲。原来靠位置焊接在一起的点这里也要焊接，否则后面的索引复用没有意义，白占一份显存。"
+      },
+      {
+        t: "写点名册",
+        d: "每个三角形记三个整数，指向顶点缓冲里的行号。顶点少于 65536 个可以用 16 位索引，更多就换 32 位——格式在创建索引缓冲时定死。"
+      },
+      {
+        t: "一起绑定",
+        d: "绘制前把顶点缓冲和索引缓冲成对挂上，并声明索引格式。只绑索引缓冲不绑顶点缓冲没有意义：索引离开顶点表什么也指不到，一个三角形都画不出来。"
+      },
+      {
+        t: "按范围绘制",
+        d: "一次绘制可以只取点名册的一段（起始索引 + 数量），同一对缓冲就能画出模型的不同部分。这是多材质拆分子网格的常用做法，还省掉了重复上传。"
+      },
+      {
+        t: "进阶用法",
+        d: "GPU 也能写索引，比如剔除之后把可见三角形重新排紧凑。本项目主线更直接：索引留在结构化缓冲里由着色器读，管线只挂一份 0..N-1 的恒等索引。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s8-blas",
+        note: "M8.0 BLAS 预建：fallback 的 R32_UINT 索引缓冲与 32 字节交错顶点缓冲一起作加速结构构建输入"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-index-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='30' font-size='13' fill='#1b1f24'>索引缓冲存整数，指回顶点缓冲</text><rect x='60' y='60' width='110' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='115' y='90' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点 0</text><rect x='200' y='60' width='110' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='255' y='90' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点 1</text><rect x='340' y='60' width='110' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='395' y='90' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点 2</text><rect x='480' y='60' width='280' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='620' y='90' font-size='13' fill='#4a5b73' text-anchor='middle'>索引 16 位或 32 位整数</text><rect x='40' y='170' width='100' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='90' y='200' font-size='13' fill='#1b1f24' text-anchor='middle'>索引 0</text><rect x='170' y='170' width='100' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='220' y='200' font-size='13' fill='#1b1f24' text-anchor='middle'>索引 1</text><rect x='300' y='170' width='100' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='350' y='200' font-size='13' fill='#1b1f24' text-anchor='middle'>索引 2</text><rect x='430' y='170' width='330' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='200' font-size='13' fill='#4a5b73' text-anchor='middle'>同一个顶点可被多个索引复用</text><line x1='90' y1='168' x2='113' y2='109' stroke='#5b8def' marker-end='url(#ar-index-buffer)'/><line x1='220' y1='168' x2='253' y2='109' stroke='#5b8def' marker-end='url(#ar-index-buffer)'/><line x1='350' y1='168' x2='393' y2='109' stroke='#5b8def' marker-end='url(#ar-index-buffer)'/><text x='390' y='245' font-size='13' fill='#4a5b73' text-anchor='middle'>本项目主线真索引放结构化缓冲</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念文档「Index buffers」「Vertex buffer view (VBV) and Index buffer view (IBV)」「Introduction to buffers」；Khronos · Vulkan Specification 术语表（Index Buffer）。Direct3D 的说法：索引缓冲存的是「指向顶点缓冲的整数偏移」，用来更高效地渲染图元；内容是一串连续的 16 位或 32 位索引，每个索引标识顶点缓冲里的一个顶点。取用时由三个参数定位——缓冲偏移、起始索引位置、索引数量，起点等于基址加偏移再加「起始索引 × 每个索引的字节数」。文档还点明一条硬关系：没有对应的顶点缓冲，索引缓冲就不能使用。Vulkan 术语表把它定义为：经绑定命令挂上、为索引绘制（含间接索引绘制）提供索引值来源的那块缓冲。<br><br><b>二、原理</b><br>①<b>把「存储」和「引用」拆开</b>。顶点表存数据，点名册存引用；一个顶点被多少个三角形共用，都只占一份显存。<br>②<b>复用带来缓存命中</b>。相邻三角形共享顶点时，按索引顺序取数会连续命中同一批顶点，输入装配器后面的顶点缓存因此更有效。<br>③<b>索引格式两档</b>。16 位最多编号 65535 个顶点，超出必须换 32 位；格式在创建时确定，绑定时声明。<br>④<b>按范围绘制</b>。起始索引、索引数量加上基顶点偏移，让同一对「顶点表 + 点名册」能画出模型的各个子网格；间接绘制的参数结构里同样带这几个字段。<br>⑤<b>索引可以由 GPU 写</b>。剔除或 LOD 选择之后，把可见三角形重排成一段紧凑索引流再间接绘制，是 GPU 驱动管线的常规手法。<br>⑥<b>索引顺序决定绕序</b>。三个下标的先后就是三角形的正面朝向，重排索引时不能打乱它，否则背面剔除会翻面。<br><br><b>三、在本项目里</b><br><b>传统路径</b>照常使用索引缓冲：创建时置 <code>isIndexBuffer</code>（<code>scene.cpp:1357</code>，32 位索引），HUD 绘制时以 R32_UINT 格式绑定（<code>hud.cpp:694</code>）；多材质直画靠共享的顶点 / 索引缓冲加起始索引区间来分批。<br><b>meshlet 主线</b>则把索引「搬了个家」：管线挂的是一份恒等索引——值恰好是 0..N-1，于是 <code>SV_VertexID</code> 本身就是索引号（<code>scene_meshlet.cpp:566</code>）；绘制时绑上它并配合间接参数（<code>scene.cpp:2220</code>）。真正的簇内索引放在结构化缓冲 <code>g_localIndices</code> 里，顶点着色器按「实例号 → 簇元数据 → 局部索引 → 顶点池」查表取数。<br>索引缓冲还以「光追加速结构构建输入」的身份出现：<code>scene_raytrace.cpp:62</code> 把 fallback 网格的索引缓冲交给 <code>GeometryTriangles</code>（R32_UINT）。<br><br><b>四、三处对照</b><br><b>UE</b>：同样是带 <code>IndexBuffer</code> 用途标志的 <code>FRHIBuffer</code>，创建入口是 <code>CreateIndex</code>（<code>RHIResources.h:1504</code>，可同时给出大小与步长）。Nanite 主路径不走索引流，簇内三角形在字节地址缓冲里按位域解码。<br><b>bevy</b>：<code>Mesh</code> 持有索引，类型是 <code>Indices</code> 枚举（<code>index.rs:86</code>：U16 与 U32 两档），绑定时转成 wgpu 的 <code>IndexFormat</code>（<code>index.rs:186</code>），原始字节由 <code>get_index_buffer_bytes</code> 提供（<code>mesh.rs:942</code>）。meshlet 路径把每个簇的索引放进 storage buffer（meshlet 的 <code>bindings.wesl:195</code>）。<br><b>Carrot</b>：<code>Mesh::getIndexBuffer()</code>（<code>Mesh.h:34</code>）；Nanite 式簇渲染把簇内索引放进带设备地址的缓冲，光追着色器直接按指针解引用。<br><br><b>五、常见误区</b><br>①<b>以为索引缓冲能单独使用</b>——索引离开顶点表什么也不是，两者必须成对绑定。<br>②<b>以为索引越界只是「画错一点」</b>——越界读到的是缓冲里别处的数据，表现为拉丝或整块错乱，而且往往没有编译期或校验层报错。<br>③<b>以为 16 位索引够所有模型用</b>——顶点数超过 65535 必须换 32 位；本项目统一用 32 位（R32_UINT）。<br>④<b>以为索引只能是静态数据</b>——剔除后重排索引流是 GPU 驱动管线的常规操作；本项目用「实例号间接寻址 + 可见列表」达到了同样效果。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1357,
+        note: "传统模型路径：索引缓冲创建（isIndexBuffer = true，32 位索引）"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 566,
+        note: "恒等索引缓冲：值 0..N-1，让 SV_VertexID 即索引号"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2220,
+        note: "vis raster 绘制：绑恒等索引 + 间接参数，真索引由 VS 从结构化缓冲查"
+      },
+      {
+        file: "renderer/src/scene_raytrace.cpp",
+        line: 62,
+        note: "BLAS 构建：索引缓冲作加速结构输入（R32_UINT）"
+      },
+      {
+        file: "renderer/src/hud.cpp",
+        line: 694,
+        note: "HUD 绘制：索引缓冲绑定，格式 R32_UINT"
+      }
+    ],
+    see: ["vertex-buffer", "vertex-input", "indirect-draw", "gpu-buffer", "vertex-pulling"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIResources.h",
+      bevy: "crates/bevy_mesh/src/index.rs",
+      carrot: "engine/engine/render/resources/Mesh.h"
+    }
+  },
+{
+    id: "vertex-input",
+    term: "顶点输入布局（Vertex Input · Input Layout）",
+    aliases: ["顶点输入布局", "Vertex Input", "Vertex Input Layout", "Vertex Input Binding", "Vertex Input Attribute", "Input Layout", "输入布局", "InputLayout"],
+    category: "arch",
+    brief: "「读表说明」：顶点缓冲里第几字节是什么语义、什么格式、隔几字节换下一个顶点。本项目用 NVRHI VertexAttributeDesc 描述；meshlet 主线无输入布局。",
+    plain: "顶点缓冲只是一排字节，显卡并不知道「第 0 到 11 字节是位置、第 12 到 23 是法线」。<b>顶点输入布局</b>就是贴在这排字节上的读表说明：每一列叫什么名字（POSITION、NORMAL、TEXCOORD）、从第几字节开始、是什么格式、一行多长。画之前必须把这份说明和顶点着色器一起交给显卡核对——着色器要 POSITION，说明里就得有 POSITION，格式也得对得上。任何一侧改了字段而另一侧没跟着改，程序照样能编译、能运行，但顶点会读串行，画面变成一堆乱线或全黑。本项目里界面、调试线这类几何走这条路；Nanite 主线没有顶点输入，着色器自己从结构化缓冲取数。",
+    flow: [
+      {
+        t: "定顶点结构",
+        d: "CPU 侧先定好一个顶点结构体：位置 float3 在开头，法线 float3 跟在后面，贴图坐标 float2 收尾。每个字段的偏移由结构体布局决定，加起来一共 32 字节。"
+      },
+      {
+        t: "写读表说明",
+        d: "逐个属性声明四件事：语义名（POSITION）、格式（RGB32_FLOAT）、字节偏移（0）、所在流与步长。流号决定用哪块顶点缓冲，步长决定下一行从哪里开始。"
+      },
+      {
+        t: "交给驱动核对",
+        d: "创建输入布局时要同时给出顶点着色器字节码，驱动据此把说明里的语义和着色器入口对上。着色器没声明的属性可以不提供，着色器要的属性缺了就建不出来。"
+      },
+      {
+        t: "挂进管线",
+        d: "输入布局是管线状态的一部分，创建管线时固定下来。绘制时再把实际的顶点缓冲挂到对应的流槽，说明与数据两者按流号一一对应起来。"
+      },
+      {
+        t: "没有输入布局时",
+        d: "全屏三角形、粒子、meshlet 簇光栅都不挂顶点输入：着色器只靠顶点编号和实例号定位，真正要用的数据从结构化缓冲里按编号取，输入装配器空转。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-vertex-input' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='30' font-size='13' fill='#1b1f24'>输入布局：字节怎么拆成属性</text><text x='290' y='52' font-size='13' fill='#4a5b73' text-anchor='middle'>字节偏移</text><text x='465' y='52' font-size='13' fill='#4a5b73' text-anchor='middle'>格式</text><text x='660' y='52' font-size='13' fill='#4a5b73' text-anchor='middle'>每顶点步长</text><rect x='20' y='64' width='150' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='95' y='92' font-size='13' fill='#1b1f24' text-anchor='middle'>POSITION</text><rect x='210' y='64' width='160' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='290' y='92' font-size='13' fill='#4a5b73' text-anchor='middle'>offset 0</text><rect x='380' y='64' width='170' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='465' y='92' font-size='13' fill='#4a5b73' text-anchor='middle'>RGB32_FLOAT</text><rect x='560' y='64' width='200' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='660' y='92' font-size='13' fill='#4a5b73' text-anchor='middle'>stride 32</text><rect x='20' y='122' width='150' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='95' y='150' font-size='13' fill='#1b1f24' text-anchor='middle'>NORMAL</text><rect x='210' y='122' width='160' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='290' y='150' font-size='13' fill='#4a5b73' text-anchor='middle'>offset 12</text><rect x='380' y='122' width='170' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='465' y='150' font-size='13' fill='#4a5b73' text-anchor='middle'>RGB32_FLOAT</text><rect x='560' y='122' width='200' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='660' y='150' font-size='13' fill='#4a5b73' text-anchor='middle'>stride 32</text><rect x='20' y='180' width='150' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='95' y='208' font-size='13' fill='#1b1f24' text-anchor='middle'>TEXCOORD</text><rect x='210' y='180' width='160' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='290' y='208' font-size='13' fill='#4a5b73' text-anchor='middle'>offset 24</text><rect x='380' y='180' width='170' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='465' y='208' font-size='13' fill='#4a5b73' text-anchor='middle'>RG32_FLOAT</text><rect x='560' y='180' width='200' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='660' y='208' font-size='13' fill='#4a5b73' text-anchor='middle'>stride 32</text><line x1='172' y1='87' x2='207' y2='87' stroke='#5b8def' marker-end='url(#ar-vertex-input)'/><line x1='172' y1='145' x2='207' y2='145' stroke='#5b8def' marker-end='url(#ar-vertex-input)'/><line x1='172' y1='203' x2='207' y2='203' stroke='#5b8def' marker-end='url(#ar-vertex-input)'/><text x='390' y='250' font-size='13' fill='#4a5b73' text-anchor='middle'>shader 与 C++ 两侧必须逐字段一致</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan Specification 术语表（Vertex Input Attribute / Vertex Input Binding / Vertex Input Interface）；Microsoft Learn · Direct3D 概念文档「Introduction to buffers」。Vulkan 把这件事拆成三层：<b>顶点输入绑定</b>是绑定到某块缓冲、并带有影响该缓冲内寻址计算之状态的资源（步长，以及逐顶点还是逐实例前进）；<b>顶点输入属性</b>是从某个绑定读出数据、转换成属性格式、为顶点着色器产出输入值的资源；<b>顶点输入接口</b>是顶点着色器入口里带 Input 存储类的那组变量，属性的值最终送到它们手里。Direct3D 的说法更朴素：创建顶点缓冲之前必须先定义它的布局，布局对象建好后绑定到输入装配器阶段。<br><br><b>二、原理</b><br>①<b>三处必须对齐</b>：CPU 侧的顶点结构体、输入布局声明、顶点着色器的输入签名。字段顺序、偏移、格式任一处不一致都是运行期错乱。<br>②<b>语义名与位置</b>。HLSL 用语义名（POSITION、COLOR）表达「这一列是什么」；Vulkan 与 WGSL 直接用位置编号。本工程的 Slang 单源在编 SPIR-V 时会把语义映射到位置。<br>③<b>输入装配器顺手做格式转换</b>。按声明的格式解码并转成着色器期望的类型，例如 8 位无符号归一化格式进来就是 0~1 的浮点。<br>④<b>多流与逐实例</b>。可以声明多个绑定，各用各的缓冲与步长；某个流设成逐实例前进，就能承载每实例数据。<br>⑤<b>属于管线状态</b>。输入布局在创建管线时固化，换布局等于换管线状态对象。<br>⑥<b>可以没有</b>。属性数为 0 时输入装配器不出数据，着色器只凭顶点编号与实例号去缓冲里取。<br><br><b>三、在本项目里</b><br>本工程用 NVRHI 的 <code>VertexAttributeDesc</code> 逐属性声明（语义名、格式、偏移、流号、步长），再以 <code>createInputLayout(attrs, N, vs)</code> 连同顶点着色器一起创建。三个现成的例子：HUD（<code>hud.cpp:156</code>：POSITION 在 0、TEXCOORD 在 8、COLOR 在 16，步长取 <code>sizeof(HudVertex)</code>）、簇场景（<code>scene_meshlet.cpp:96</code>：多一个 CLUSTERCOLOR，步长 44 字节）、调试线（<code>scene.cpp:3791</code>：POSITION 加 COLOR，步长 24）。创建点见 <code>scene_meshlet.cpp:110</code>。<br>这条对齐关系是本项目的明文约定：SHADER-CONVENTIONS §1.2（<code>SHADER-CONVENTIONS.md:42</code>）写着 shader 里的顶点输入布局（语义、格式、步长）必须与 C++ 侧的 <code>VertexAttributeDesc</code> 完全一致，否则「能编译但顶点错乱 / 黑屏」，改任一侧都要同步另一侧。<br>反过来，<b>meshlet 主线没有输入布局</b>：簇光栅、Hi-Z 预通道、材质全屏三角形、粒子都不挂顶点输入，着色器靠 <code>SV_VertexID</code> / <code>SV_InstanceID</code> 加结构化缓冲取数。<br><br><b>四、三处对照</b><br><b>UE</b>：每个属性是一条 <code>FVertexElement</code>（<code>RHI.h:171</code>：流号、偏移、类型、属性下标、步长 <code>RHI.h:177</code>、是否按实例前进），一组元素组成顶点声明列表，经 <code>RHICreateVertexDeclaration</code> 得到声明句柄；顶点工厂持有这份声明（<code>VertexFactory.h:851</code>），绘制时再给出实际的缓冲与偏移。<br><b>bevy</b>：<code>VertexBufferLayout</code>（<code>vertex.rs:1069</code>）只讲三件事：<code>array_stride</code>（<code>vertex.rs:1071</code>）、<code>step_mode</code>（<code>vertex.rs:1073</code>：逐顶点或逐实例）、<code>attributes</code>（<code>vertex.rs:1075</code>：格式与着色器位置）。不用语义名，靠位置对应。<br><b>Carrot</b>：顶点格式是一组枚举（Vertex / SkinnedVertex / SimpleVertex 等），<code>getBindingDescriptions</code>（<code>VertexFormat.cpp:34</code>）与 <code>getAttributeDescriptions</code> 按枚举生成绑定与属性描述，再组装进管线的顶点输入状态（<code>Pipeline.cpp:206</code>）；Slang 侧的语义名与之一一对应。<br><br><b>五、常见误区</b><br>①<b>两边都能编译就以为没问题</b>——语义、偏移、格式任一不符都不报编译错，只在画面上暴露。<br>②<b>把步长当性能参数</b>——步长错了会读到相邻顶点的字段，整个网格扭曲。<br>③<b>以为输入布局能随时换</b>——它属于管线状态，换布局就要换管线。<br>④<b>以为所有几何都需要输入布局</b>——全屏三角形与 GPU 驱动的 meshlet 管线都把它省掉了，本项目主线正是如此。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 96,
+        note: "簇场景输入布局：4 个属性（POSITION / NORMAL / TEXCOORD / CLUSTERCOLOR），步长 sizeof(ClusterVertex)=44"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 110,
+        note: "输入布局与顶点着色器一起创建：createInputLayout(attrs, 4, vs_)"
+      },
+      {
+        file: "renderer/src/hud.cpp",
+        line: 156,
+        note: "HUD 输入布局：POSITION@0 / TEXCOORD@8 / COLOR@16，步长 sizeof(HudVertex)"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3791,
+        note: "调试线输入布局：POSITION + COLOR，步长 24"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 42,
+        note: "§1.2 约定：shader 侧顶点输入布局必须与 C++ 侧 VertexAttributeDesc 完全一致，否则能编译但顶点错乱 / 黑屏"
+      }
+    ],
+    see: ["vertex-buffer", "index-buffer", "vertex-pulling", "pso", "input-assembler"],
+    ext: {
+      ue: "Runtime/RenderCore/Public/VertexFactory.h",
+      bevy: "crates/bevy_mesh/src/vertex.rs",
+      carrot: "engine/engine/render/resources/VertexFormat.cpp"
+    }
+  },
+{
+    id: "ssbo",
+    term: "着色器存储缓冲（SSBO · Storage Buffer）",
+    aliases: ["着色器存储缓冲", "SSBO", "Storage Buffer", "Shader Storage Buffer", "Shader Storage Buffer Object", "着色器存储缓冲（SSBO）", "RWStructuredBuffer", "Dynamic Storage Buffer"],
+    category: "arch",
+    brief: "着色器可读可写的缓冲：GL / Vulkan 叫 SSBO，D3D12 对应 UAV 形式的 RWStructuredBuffer。本项目剔除、可见性缓冲、世界缓存全靠它。",
+    plain: "常量缓冲像贴在墙上的通知：所有人读到的都一样，而且谁也不能上去改。<b>着色器存储缓冲</b>更像一块公共白板——成千上万个线程既能看，也能往上写，还能「抢着改同一个格子」而不互相覆盖（靠原子操作）。它是 GPU 通用计算的主力容器：剔除结果写进去、光追缓存放进去、每像素的可见性信息也存进去。名字有两套：OpenGL 和 Vulkan 叫它 SSBO 或存储缓冲；Direct3D 不这么叫，而是把「着色器可读写的缓冲视图」叫 UAV，写成 <code>RWStructuredBuffer</code>。两边说的是同一件事。本项目 GPU 驱动管线一半以上的工序都靠它。",
+    flow: [
+      {
+        t: "建缓冲",
+        d: "创建时声明「允许无序访问」，并给出元素步长。只读的结构化缓冲可以不开这个标志，但同一块缓冲只要有一处要写，创建时就必须开，事后补不了。"
+      },
+      {
+        t: "两种视图",
+        d: "同一块缓冲按需挂成只读视图（SRV / StructuredBuffer）或可写视图（UAV / RWStructuredBuffer）。计算管线写、图形管线读，是本项目最常见的组合。"
+      },
+      {
+        t: "着色器读写",
+        d: "着色器按下标读写元素，也可以做原子加减、原子比较交换、原子取最值。多个线程改同一个元素时，只有原子操作能保证不丢更新，普通写入会互相覆盖。"
+      },
+      {
+        t: "状态转换",
+        d: "写和读不能发生在同一时刻。帧内先 UAV 后 SRV，中间由状态跟踪器插入转换；绑定布局里两种视图都要提前声明好，少一个就绑不上。"
+      },
+      {
+        t: "间接消费",
+        d: "计算阶段写出的计数与参数可以直接喂给间接绘制或间接分发，CPU 全程不参与——这是 GPU 驱动管线最关键的一环，也是省 CPU 开销的来源。"
+      },
+      {
+        t: "回读",
+        d: "需要 CPU 知道结果时（比如可见簇数），把它拷到回读缓冲并延迟两帧再读。GPU 是异步的，当帧读到的往往还是上一次的旧值。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s4-cull",
+        note: "M4.1 GPU 视锥剔除：compute 往可见列表 RWStructuredBuffer 追加并回写 indirectArgs.instanceCount"
+      },
+      {
+        ver: "s7-visbuf",
+        note: "M7.0 64 位 vis buffer：RWStructuredBuffer<uint64_t> + InterlockedMin 打包写入（介质偏离 UE / bevy 的 R64 纹理）"
+      },
+      {
+        ver: "particles-pt0",
+        note: "M-PT0 粒子叠加层：每帧写回实例 StructuredBuffer（32 B/实例）后由 GPU 实例化绘制"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 280' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-ssbo' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='30' font-size='13' fill='#1b1f24'>存储缓冲：着色器能读也能写</text><rect x='20' y='60' width='200' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='120' y='80' font-size='13' fill='#1b1f24' text-anchor='middle'>GL / Vulkan</text><text x='120' y='100' font-size='13' fill='#4a5b73' text-anchor='middle'>SSBO / Storage Buffer</text><rect x='240' y='60' width='220' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='350' y='80' font-size='13' fill='#1b1f24' text-anchor='middle'>D3D12</text><text x='350' y='100' font-size='13' fill='#4a5b73' text-anchor='middle'>RWStructuredBuffer UAV</text><rect x='480' y='60' width='220' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='80' font-size='13' fill='#1b1f24' text-anchor='middle'>bevy WGSL</text><text x='590' y='100' font-size='13' fill='#4a5b73' text-anchor='middle'>var&lt;storage, read_write&gt;</text><line x1='120' y1='110' x2='120' y2='132' stroke='#5b8def' marker-end='url(#ar-ssbo)'/><line x1='350' y1='110' x2='350' y2='132' stroke='#5b8def' marker-end='url(#ar-ssbo)'/><line x1='590' y1='110' x2='590' y2='132' stroke='#5b8def' marker-end='url(#ar-ssbo)'/><rect x='20' y='135' width='680' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='360' y='158' font-size='13' fill='#1b1f24' text-anchor='middle'>同一件事：着色器可读写的缓冲</text><text x='360' y='178' font-size='13' fill='#4a5b73' text-anchor='middle'>大（规范最小 128 MiB）、可原子操作</text><line x1='250' y1='197' x2='185' y2='212' stroke='#5b8def' marker-end='url(#ar-ssbo)'/><line x1='470' y1='197' x2='535' y2='212' stroke='#5b8def' marker-end='url(#ar-ssbo)'/><rect x='20' y='215' width='330' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='185' y='243' font-size='13' fill='#1b1f24' text-anchor='middle'>常量缓冲：只读、小、每次 draw 一份</text><rect x='370' y='215' width='330' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='535' y='243' font-size='13' fill='#1b1f24' text-anchor='middle'>SSBO：可写、大、能存任意结构数组</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan Specification 术语表（Storage Buffer / Dynamic Storage Buffer）与「Required Limits」；Khronos · OpenGL Wiki 术语表（Buffer Object）。Vulkan 术语表的口径：<b>存储缓冲</b>是一种描述符类型，代表一块缓冲，在着色器里<b>支持读、写与原子操作</b>；<b>动态存储缓冲</b>是其中「偏移量在每次经描述符集绑定到命令缓冲时才指定」的那一类。规范的必备限制表给出容量下限：单个存储缓冲的范围至少可达 2 的 27 次方字节（128 MiB），而常量缓冲（uniform buffer）只保证 16384 字节——差三个数量级，这是两者最直观的分界。D3D 侧：D3D12 术语表没有为它单列词条，对应物是「无序访问视图」（UAV）加上 HLSL 的 <code>RWStructuredBuffer</code>；只读场景则退回 <code>StructuredBuffer</code> 配 SRV。<br><br><b>二、原理：与常量缓冲的五点区别</b><br>①<b>读写性</b>。常量缓冲在着色器里只读；存储缓冲可读可写，还支持原子操作，是着色器之间、线程之间交换数据的主要通道。<br>②<b>容量</b>。常量缓冲走专用的小容量通路（Vulkan 最小保证 16 KiB，Direct3D 文档给的常用上限是 4096 个常量）；存储缓冲最小保证 128 MiB，放得下整张场景表。<br>③<b>访问模式</b>。常量缓冲的内容在一次绘制内对所有线程相同，硬件可以广播；存储缓冲每个线程可以读不同下标，走的是普通显存缓存路径。<br>④<b>布局规则</b>。常量缓冲的打包规则严（16 字节对齐的一套限制）；存储缓冲松得多，允许运行时长度数组。<br>⑤<b>谁来写</b>。常量缓冲通常由 CPU 每帧填写；存储缓冲更多是 GPU 自己写、自己读，CPU 只建不清。<br>D3D 侧同一个概念有几种写法：<code>StructuredBuffer</code>（只读，SRV）、<code>RWStructuredBuffer</code>（可读写，UAV）、带隐藏计数器的 <code>AppendStructuredBuffer</code>、按字节寻址的 <code>ByteAddressBuffer</code> / <code>RWByteAddressBuffer</code>。它们在 Vulkan 里统统对应存储缓冲。<br><br><b>三、在本项目里</b><br><b>着色器侧</b>：资源统一用 D3D 风格寄存器声明——<code>StructuredBuffer&lt;T&gt;</code> 落在 t 槽表示只读，<code>RWStructuredBuffer&lt;T&gt;</code> 落在 u 槽表示可读写。剔除着色器里两种并存：只读的簇元数据与包围球在 t1 / t2，可写的可见列表、剔除参数、三角计数在 u0~u2（<code>cull.slang:35</code> 起三行）。Vulkan 侧靠 slangc 的 <code>-fvk-u-shift 384 0</code> 把 u 槽平移到 NVRHI 约定的 binding 384（t 槽平移 0、b 槽 256、s 槽 128），DX12 原样用寄存器号；本项目禁写 <code>[[vk::binding]]</code>。全树没有 <code>ByteAddressBuffer</code> / <code>RWBuffer</code>，清一色 <code>RWStructuredBuffer</code>；也没用 Append / Consume。<br><b>C++ 侧</b>：绑定用 <code>BindingSetItem::StructuredBuffer_SRV(slot, buf)</code> 与 <code>StructuredBuffer_UAV(slot, buf)</code>，布局侧用同名的 <code>BindingLayoutItem</code>。<b>同一块缓冲可以有两个视图</b>：可见列表 <code>visibleList_</code> 在图形管线里是 <code>StructuredBuffer_SRV(4, …)</code>，在计算管线里是 <code>StructuredBuffer_UAV(0, …)</code>（<code>scene_meshlet.cpp:648</code>）；可见性缓冲在光栅 pass 是 UAV，在可视化 pass 是 SRV（<code>scene_meshlet.cpp:2974</code>）。本项目的注释与文档也直接管它们叫 SSBO——建缓冲的小工具就叫 <code>makeSsbo</code>，约定文档里写「实例 SSBO 每帧写回」「材质间接表 SSBO」。<br><b>创建要点</b>：① 步长 <code>structStride</code> 必须等于着色器视角的元素大小，UAV 视图必须带步长；② 同一块缓冲只要有一处要写，创建时就要开 <code>canHaveUAVs</code>（<code>scene_meshlet.cpp:532</code>，NVRHI 校验实测）；③ 每帧写回的缓冲以 CopyDest 起步并开 <code>keepInitialState</code>，不钉永久状态；④ 64 位原子另需三件事——DXIL 用 SM 6.6 profile、Vulkan 建设备时启用原子特性、DX12 能力位要查 Options11 里对应 structured/raw UAV 的那一项（SHADER-CONVENTIONS §2.9）。<br><b>约定与坑</b>（SHADER-CONVENTIONS，均为实测踩出来的）：<br>• §2.7（<code>SHADER-CONVENTIONS.md:139</code>）<b>一个管线只用一个 BindingSet</b>：Vulkan 的 legacy 模式会把多个绑定布局拆成多个描述符集，第二个集里的资源根本绑不上而校验层不报，DX12 却完全正常——这类 bug 只在 Vulkan 爆。<br>• §2.10 <b>不走「同一缓冲绑 SRV 子范围」</b>：<code>StructuredBuffer_SRV</code> 虽支持范围参数，但 Vulkan 的缓冲偏移受最小存储缓冲偏移对齐约束，批次起点按 80 字节递增会踩对齐；定稿为每个批次各持一块实例缓冲。<br>• §2.14 材质间接表是只读 SSBO；材质号逐像素非一致，资源数组选槽必须声明非一致索引；空槽必须绑占位纹理，否则校验层拒绝空纹理绑定。<br>• §2.15 <b>状态跟踪不跨命令列表</b>：每条列表开头都要 <code>beginTrackingBufferState</code>，而且参数是「当前态」不是「目标态」；<code>setPermanentBufferState</code> 是一次性冻结，读写交替的缓冲不能用。<br>• 反射铁律：slang 会消除入口未用到的绑定，而根签名必须覆盖着色器实际用到的每一个——布局里多于着色器无害，少了则管线创建失败。<br>• <code>probe.slang</code> 留下的诊断：<code>RWStructuredBuffer</code> 与 <code>StructuredBuffer_UAV</code> 绑定项一一对应；一次「探针数为 0」曾怀疑描述符类型，真根因是帧首清零与「原子取最小」的起始值冲突——0 与任何数取最小还是 0，把收敛结果压死，改用全 1 哨兵才对。<br>• <code>scene_shadow.cpp</code> 留下的教训：剔除参数缓冲的步长必须等于 4，写成 16 时着色器下标错位 4 倍，间接参数全歪。<br><b>用在哪</b>：剔除可见列表 / 间接参数 / 三角计数、DAG 遍历、Hi-Z 顶值回读、可见性缓冲（每像素 u64）、世界缓存（校验和 / 寿命 / 几何 / 辐照度 / 活跃表）、ReSTIR 的 reservoir 双缓冲、粒子与精灵的每实例数据、VSM 的页表与页级剔除参数、只读的材质表。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层把「可读写缓冲 + 它的 UAV 与 SRV」打包成 <code>FRWBufferStructured</code>（<code>RHIUtilities.h:430</code>），初始化时同时建 UAV 与 SRV，用途标志同时带无序访问与着色器资源（<code>RHIUtilities.h:453</code>）；初始化函数还带「UAV 计数器 / 追加缓冲」开关，对应 Append 语义。渲染层经渲染图绑定，例如 Nanite 剔除把候选簇缓冲声明为字节地址缓冲形式的 UAV 参数（<code>NaniteCullRaster.cpp:920</code>）。着色器侧 UE 几乎一律用字节地址缓冲而不是结构化缓冲：Nanite 剔除读写可见簇数据的函数都以一块可读写的字节地址缓冲为参数（<code>NaniteCulling.ush:123</code>），位域靠手工打包解包。<br><b>bevy</b>：WGSL 里就是 <code>var&lt;storage&gt;</code>，读写性写进类型：<code>read_write</code> 可写、<code>read</code> 只读。meshlet 剔除的计数器是存储缓冲里的原子量（meshlet 的 <code>bindings.wesl:104</code>），间接分发参数也在存储缓冲里；Solari 的 world cache 与 reservoir 是 <code>read_write</code> 存储（Solari 的 <code>bindings.wesl:19</code>、<code>bindings.wesl:29</code>），而视图矩阵是 <code>var&lt;uniform&gt;</code>（<code>bindings.wesl:17</code>）。Rust 侧封装 <code>StorageBuffer&lt;T&gt;</code>（<code>storage_buffer.rs:37</code>）自动按 std430 布局打包（<code>storage_buffer.rs:24</code>）；用途默认 STORAGE，兼作间接参数时再并上 INDIRECT（<code>prepare.rs:235</code>）。<br><b>Carrot</b>：Slang 写法与本项目同款，只是把资源收进 <code>ParameterBlock</code>：只读的簇表与可写的活跃簇列表都是带 <code>ScalarDataLayout</code> 标量布局限定符的结构化缓冲；计算蒙皮读入原始顶点与实例数据、写出蒙皮后的顶点（<code>animation-skinning.slang:28</code>）；还把存储缓冲的设备地址塞进推送常量，让预通道直接按指针解释缓冲内容（<code>draw_virtual_geometry.slang:61</code>）。<br><br><b>五、常见误区</b><br>①<b>以为 SSBO 是 Vulkan 专属、D3D 没有</b>——D3D 有同一概念，只是叫 UAV 加 <code>RWStructuredBuffer</code>。<br>②<b>把大表塞进常量缓冲</b>——常量缓冲容量小（bevy 的封装注释同样只保证每次绑定 16 KB，<code>uniform_buffer.rs:23</code>），场景级的表必须用存储缓冲。<br>③<b>以为写了立刻能读</b>——无序访问的写在同一批次内对其它线程不保证可见，跨 pass 要靠屏障；本项目靠状态跟踪加单一绑定集纪律。<br>④<b>原子操作的初始值随便填</b>——原子取最小遇到初始值 0 会把结果压死在 0；本项目的自适应探针掩码改用全 1 哨兵。<br>⑤<b>把结构化缓冲与字节地址缓冲混着移植</b>——前者按元素下标寻址，后者按 4 字节整数寻址；UE 偏好后者、本项目只用前者，抄算法时偏移要换算。",
+    refs: [
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 35,
+        note: "csCull 的三个 UAV：可见列表 g_visibleList / 剔除参数 g_cullArgs / 三角计数 g_triCounter（u0..u2）；上方 t1 / t2 是只读 StructuredBuffer"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 648,
+        note: "计算管线把可见列表绑成 UAV(0)；图形管线里同一块缓冲绑成 StructuredBuffer_SRV(4)——两个视图"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 532,
+        note: "同一块缓冲既被 compute 写又被 VS 读，创建时必须开 canHaveUAVs（NVRHI validation 实测）"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2974,
+        note: "vis buffer：RWStructuredBuffer<uint64_t>，光栅时 UAV(u0)，viz 时同一块绑成 SRV(t0)"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 139,
+        note: "§2.7 一个管线只用一个 BindingSet：多 layout 在 Vulkan 会被拆成多个 descriptor set 而绑不上，DX12 却正常"
+      }
+    ],
+    see: ["structured-buffer", "constant-buffer", "cb-srv-uav", "srv-uav", "compute-shader"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIUtilities.h",
+      ueshader: "Private/Nanite/NaniteCulling.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/bindings.wesl",
+      carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
+    }
+  },
+{
+    id: "structured-buffer",
+    term: "结构化缓冲（StructuredBuffer）",
+    aliases: ["结构化缓冲", "StructuredBuffer", "Structured Buffer", "结构化缓冲区", "ByteAddressBuffer", "字节地址缓冲", "AppendStructuredBuffer", "结构化缓冲（StructuredBuffer）"],
+    category: "arch",
+    brief: "按固定步长切成等长元素的缓冲：每格一个结构体，着色器像数组一样按下标访问。本项目几何、材质、灯数据全用 StructuredBuffer，未用字节地址缓冲与 Append。",
+    plain: "同样是往显存里放一张表，有两种放法。一种是「只给一长条字节，自己数到第几字节」；另一种是<b>结构化缓冲</b>——建表时就规定每格多大，比如每格 16 字节，于是第 3 格永远从第 48 字节开始，着色器写 <code>buf[3]</code> 就能取到。它像一张表格：列的顺序和每列的宽度在建表时定死，读写都按行号来，不用手工算偏移。只读的叫 <code>StructuredBuffer</code>，可写的叫 <code>RWStructuredBuffer</code>。本项目的簇元数据、顶点池、材质表、灯表全是它；UE 则更喜欢「只给一条字节」的字节地址缓冲，自己手工打包——所以照搬 UE 算法时要把字节偏移换算成下标。",
+    flow: [
+      {
+        t: "定结构体",
+        d: "先在着色器里定义每格装什么：比如位置 float3 加半径 float，共 16 字节。C++ 侧要有逐字节一致的同构结构体，两边用 static_assert 锁住大小。"
+      },
+      {
+        t: "建缓冲",
+        d: "创建时把步长设成结构体大小，元素个数乘步长就是总字节数。步长在创建时定死，之后着色器一律用「下标 × 步长」寻址，不再手填偏移。"
+      },
+      {
+        t: "只读或可写",
+        d: "只读用 StructuredBuffer 配 SRV；要写就用 RWStructuredBuffer 配 UAV，并在创建时开无序访问标志——只读时不开也能跑，要写时漏开就会被校验层拒绝。"
+      },
+      {
+        t: "对齐规则",
+        d: "结构体成员按 16 字节边界对齐最省事：让 float4 打头、数组长度取 4 的倍数，这样 CPU 与 GPU 两侧对同一份字节流的理解不会打架。"
+      },
+      {
+        t: "兄弟类型",
+        d: "不想要固定格子、只想按字节随机访问，用字节地址缓冲（按 4 字节整数寻址）；要边追加边自动计数，用带隐藏计数器的 Append 缓冲。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s4-indirect",
+        note: "M4.0 簇数据常驻显存：VS 经簇元数据 / 顶点池 / 局部索引三块 StructuredBuffer 做 vertex pulling"
+      },
+      {
+        ver: "s7-pulling",
+        note: "M7.1 vis buffer 材质反解：按 u64 解包后从 StructuredBuffer 拉三顶点"
+      },
+      {
+        ver: "s15-vsm",
+        note: "M15.0 VSM：StructuredBuffer<uint> 页表（256 项）与页级剔除参数缓冲"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 280' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-structured-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='30' font-size='13' fill='#1b1f24'>结构化缓冲是等长结构体的数组</text><rect x='40' y='64' width='160' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='120' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>元素 0</text><text x='120' y='120' font-size='13' fill='#4a5b73' text-anchor='middle'>structStride</text><text x='120' y='144' font-size='13' fill='#4a5b73' text-anchor='middle'>= 16 字节</text><rect x='220' y='64' width='160' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='300' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>元素 1</text><text x='300' y='120' font-size='13' fill='#4a5b73' text-anchor='middle'>structStride</text><text x='300' y='144' font-size='13' fill='#4a5b73' text-anchor='middle'>= 16 字节</text><rect x='400' y='64' width='160' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='480' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>元素 2</text><text x='480' y='120' font-size='13' fill='#4a5b73' text-anchor='middle'>structStride</text><text x='480' y='144' font-size='13' fill='#4a5b73' text-anchor='middle'>= 16 字节</text><rect x='580' y='64' width='160' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='660' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>元素 3</text><text x='660' y='120' font-size='13' fill='#4a5b73' text-anchor='middle'>structStride</text><text x='660' y='144' font-size='13' fill='#4a5b73' text-anchor='middle'>= 16 字节</text><line x1='40' y1='168' x2='200' y2='168' stroke='#5b8def'/><text x='120' y='186' font-size='13' fill='#4a5b73' text-anchor='middle'>一格 = 一个结构体</text><line x1='300' y1='162' x2='300' y2='197' stroke='#5b8def' marker-end='url(#ar-structured-buffer)'/><line x1='480' y1='162' x2='480' y2='197' stroke='#5b8def' marker-end='url(#ar-structured-buffer)'/><line x1='660' y1='162' x2='660' y2='197' stroke='#5b8def' marker-end='url(#ar-structured-buffer)'/><rect x='20' y='200' width='740' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='223' font-size='13' fill='#1b1f24' text-anchor='middle'>只读 StructuredBuffer（SRV）/ 可写 RWStructuredBuffer（UAV）</text><text x='390' y='245' font-size='13' fill='#4a5b73' text-anchor='middle'>ByteAddressBuffer：不按结构体，按字节寻址</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan Specification 术语表（Storage Buffer / Storage Texel Buffer）；Microsoft Learn · Direct3D 概念文档「Introduction to buffers」。先说清一点：D3D12 术语表没有为「结构化缓冲」单列词条——它是 HLSL 的资源类型，不是 API 层术语。Vulkan 术语表把存储缓冲定义为支持读、写与原子操作的缓冲描述符，结构化缓冲在 Vulkan 里就是它的一种布局。与之并列的「存储纹素缓冲」则是另一回事：代表一个缓冲视图，支持不经滤波的带格式读写与原子操作，对应的是 Direct3D 的带格式缓冲，而不是结构化缓冲——两者都能让着色器写，区别在按元素寻址还是按带格式解释的纹素寻址。Direct3D 文档对缓冲资源的定义是「按元素分组的一组带类型的数据」；结构化缓冲正是把「元素」落实成等长结构体的那一类。<br><br><b>二、原理</b><br>①<b>步长即结构</b>。创建时给一个步长（NVRHI 叫 <code>structStride</code>，UE 叫每元素字节数，WGSL 由 std430 布局推出），寻址永远是「基址 + 下标 × 步长」，着色器像用数组一样访问。<br>②<b>只读与可写两种形态</b>。<code>StructuredBuffer</code> 配 SRV，<code>RWStructuredBuffer</code> 配 UAV；可写要原子操作时也在这上面做。<br>③<b>与字节地址缓冲的分工</b>。结构化按元素下标走，字节地址按 4 字节整数走。数据本来就是定长记录时用结构化最省心；数据是变长位域、需要紧凑打包时用字节地址更灵活。<br>④<b>追加与消费</b>。<code>AppendStructuredBuffer</code> 带一个隐藏计数器，每次追加自动递增，常用来在着色器里边筛边攒列表，再把计数器接给间接绘制。<br>⑤<b>与顶点拉取的关系</b>。现代 meshlet 管线把顶点、索引、簇元数据都放结构化缓冲，由顶点着色器按下标取——比传统顶点缓冲灵活，也让整条几何通路可以由 GPU 写入。<br>⑥<b>越界是静默的</b>。Direct3D 的规定是越界读返回 0、越界写丢弃；不会崩，但画面会悄悄错。<br><br><b>三、在本项目里</b><br><b>声明</b>：几乎每个几何类着色器开头都是一组 <code>StructuredBuffer</code>——顶点池（步长 4 的 float）、局部索引与簇元数据（步长 4 的 uint，如 <code>cull.slang:33</code> 的 <code>g_clusterMeta</code>）、每实例数据与灯表（步长 16 的 float4）、材质表（<code>StructuredBuffer&lt;ModelMaterial&gt;</code>）。<br><b>创建</b>：定长的标量表走 <code>makeSsbo</code>，统一把步长设为 4（<code>scene_meshlet.cpp:501</code>）；带结构体的把步长设成 <code>sizeof(结构体)</code>。<br><b>对齐实例</b>：<code>ModelMaterial</code> 由 13 个 float4 加 12 个 uint 组成，共 256 字节；源码注释写明「16B 对齐，无尾 pad；CPU 同构」（<code>model.slang:144</code>）。做法就是让每段都是 16 字节的整倍数，不留需要补齐的尾巴。<br><b>逐入口编译纪律</b>（<code>model.slang:34</code>）：slangc 按入口单独编译，只收进入口引用到的资源。于是同一个寄存器号可以在不同入口的调用图里各绑各的——t1 在像素着色器调用图里是金属度 / 粗糙度贴图，在簇光栅调用图里是顶点池——互不冲突。这条纪律在本工程反复使用，新加资源前要先看清它所在入口的调用图。<br><b>踩过的坑</b>：VSM 的页级剔除参数缓冲步长必须等于 4，写成 16 时着色器下标错位 4 倍、间接参数全歪（<code>scene_shadow.cpp:506</code>）。<br><b>没有用到的</b>：<code>ByteAddressBuffer</code>、原始缓冲视图（<code>RawBuffer_SRV/UAV</code>）、<code>AppendStructuredBuffer</code> / <code>ConsumeStructuredBuffer</code>——全库零命中。需要计数的地方一律用显式原子加。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层是 <code>FRWBufferStructured</code>，初始化时按「字节数 + 每元素字节数」建（<code>RHIUtilities.h:452</code>）；用途标志里 <code>StructuredBuffer</code>（<code>RHIDefinitions.h:939</code>）与 <code>ByteAddressBuffer</code> 是两种独立用途。初始化函数带 UAV 计数器 / 追加缓冲开关（<code>RHIUtilities.h:444</code>）；字节地址缓冲另有封装 <code>FRWByteAddressBuffer</code>（<code>RHIUtilities.h:550</code>）。着色器侧 UE 偏爱字节地址缓冲：Nanite 的簇数据按位域紧凑打包，解码函数以只读的字节地址缓冲为参数（<code>NaniteDataDecode.ush:652</code>）。<br><b>bevy</b>：WGSL 没有单独的「结构化缓冲」关键字，<code>var&lt;storage&gt;</code> 绑定的数组就是它，布局按 std430（<code>storage_buffer.rs:24</code>）；Rust 侧 <code>StorageBuffer&lt;T&gt;</code>（<code>storage_buffer.rs:37</code>）用派生的着色器类型自动算对齐。meshlet 的三张定长表：每簇一条的 meshlet、每簇若干的索引、每簇若干的顶点位置（meshlet 的 <code>bindings.wesl:194</code>、<code>bindings.wesl:195</code>、<code>bindings.wesl:196</code>）。<br><b>Carrot</b>：Slang 结构化缓冲带 <code>ScalarDataLayout</code> 标量布局限定符；计算蒙皮读入原始顶点、写出蒙皮后的顶点（<code>animation-skinning.slang:28</code>）；剔除的可见簇、回读计数与回读列表都是可写结构化缓冲。<br><br><b>五、常见误区</b><br>①<b>以为结构化与字节地址只是写法不同</b>——寻址单位不同，偏移换算错一个量级就读到别的元素。<br>②<b>以为 C++ 与 shader 字段一样就对齐了</b>——两侧的默认对齐规则可能不同，必须显式保证；本项目的做法是用 float4 / uint4 整块设计并 <code>static_assert</code>。<br>③<b>以为本项目用了 Append 缓冲</b>——没有；需要「筛出来再计数」时用的是可见列表加显式原子加。<br>④<b>读到 0 就以为数据是 0</b>——越界读同样返回 0，先怀疑下标越界或缓冲还没被写。",
+    refs: [
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 33,
+        note: "csCull 只读输入：簇元数据 g_clusterMeta（t1）与包围球 g_clusterSpheres（t2）"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 501,
+        note: "makeSsbo：structStride = 4，即 StructuredBuffer<float> / <uint>"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 144,
+        note: "ModelMaterial：13×float4 + 12×uint = 256 B，16B 对齐无尾 pad，CPU 同构"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 34,
+        note: "逐入口编译纪律：同一寄存器号可在不同入口的调用图里绑不同资源，互不见面"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 506,
+        note: "坑：剔除参数缓冲 structStride 必须 = 4，写 16 时 shader 索引错位 4 倍"
+      }
+    ],
+    see: ["ssbo", "constant-buffer", "vertex-pulling", "srv-uav", "resource-lifetime"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIUtilities.h",
+      ueshader: "Private/Nanite/NaniteDataDecode.ush",
+      bevy: "crates/bevy_render/src/render_resource/storage_buffer.rs",
+      carrot: "engine/resources/shaders/compute/animation-skinning.slang"
+    }
+  },
+{
+    id: "constant-buffer",
+    term: "常量缓冲（Constant Buffer / UBO）",
+    aliases: ["常量缓冲", "Constant Buffer", "常量缓冲区", "UBO", "Uniform Buffer", "ConstantBuffer", "cbuffer", "常量缓冲视图"],
+    category: "arch",
+    brief: "给着色器的小块只读参数：矩阵、灯光、开关，一次绘制内所有线程读同一份。本项目每个管线从 b0 起挂易变常量缓冲（16 版本轮换），每帧整块重写。",
+    plain: "着色器算每个像素时都要用到一些「全场通用」的数：相机矩阵、太阳方向、当前是什么调试模式。这些数对一次绘制里的每个线程都一样，每次绘制前由 CPU 填好。<b>常量缓冲</b>就是装它们的小盒子：只读、很小、读取飞快。它像发给全班同一张考卷的「已知条件」——人手一份、内容相同、不许在上面改。与它相对的是可读写的存储缓冲，那是一块公共白板。Vulkan 里它叫 uniform buffer（UBO），HLSL 里写作 <code>cbuffer</code>。本项目每个管线从 b0 槽开始挂，用的是「易变常量缓冲」：CPU 每帧重写一版，底下有 16 个轮换的副本，保证 GPU 还在读上一帧时 CPU 可以接着写下一帧。",
+    flow: [
+      {
+        t: "两侧定义",
+        d: "着色器里用 cbuffer 声明一组字段，C++ 侧写一个逐字节对应的普通结构体。两边的大小和字段顺序必须一致，本项目用 static_assert 锁住字节数。"
+      },
+      {
+        t: "建缓冲",
+        d: "创建时声明它是常量缓冲。每帧都要改的那种再标成「易变」并给出轮换版本数，让底层在内部自动准备一串轮换副本，省去自己管理。"
+      },
+      {
+        t: "逐成员填写",
+        d: "CPU 往结构体里一个字段一个字段地写。不能把更大的参数结构整块拷进来——大小和排布对不上时会把后面的内存一起带进去，读出垃圾。"
+      },
+      {
+        t: "上传",
+        d: "每次绘制前整块上传。易变常量缓冲是「全量覆写」语义：没写的字段不会保留上一次的值，而是保持未定义，所以漏写一个因子画面就会出错。"
+      },
+      {
+        t: "绑定",
+        d: "按槽位挂到绑定集里，着色器按 b 槽号读。着色器声明的字段范围可以比实际缓冲小，但绝不能比缓冲大——声明得更大就是越界，读到的是 0。"
+      },
+      {
+        t: "核对尺寸",
+        d: "落码后用反汇编工具读出着色器端真实的缓冲大小和字段偏移，与 CPU 侧对照。本项目有一次分配 64 字节而着色器需要 96 字节，画面静默全空。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-constant-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='30' font-size='13' fill='#1b1f24'>常量缓冲：每次一份的只读参数</text><rect x='20' y='64' width='200' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='120' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>CPU：填结构体</text><text x='120' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>逐成员写</text><text x='120' y='142' font-size='13' fill='#4a5b73' text-anchor='middle'>不整块 memcpy</text><rect x='280' y='64' width='190' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='375' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>GPU：常量缓冲</text><text x='375' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>b0 槽位</text><text x='375' y='142' font-size='13' fill='#4a5b73' text-anchor='middle'>易变 + 16 版本</text><rect x='550' y='64' width='210' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='655' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>着色器</text><text x='655' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>cbuffer</text><text x='655' y='142' font-size='13' fill='#4a5b73' text-anchor='middle'>只读</text><line x1='222' y1='112' x2='277' y2='112' stroke='#5b8def' marker-end='url(#ar-constant-buffer)'/><text x='250' y='100' font-size='13' fill='#4a5b73' text-anchor='middle'>上传</text><line x1='472' y1='112' x2='547' y2='112' stroke='#5b8def' marker-end='url(#ar-constant-buffer)'/><text x='510' y='100' font-size='13' fill='#4a5b73' text-anchor='middle'>只读绑定</text><line x1='375' y1='162' x2='375' y2='182' stroke='#5b8def' marker-end='url(#ar-constant-buffer)'/><rect x='20' y='185' width='740' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='207' font-size='13' fill='#1b1f24' text-anchor='middle'>容量小（最小 16 KiB）：放矩阵、灯光</text><text x='390' y='229' font-size='13' fill='#4a5b73' text-anchor='middle'>放不下的顶点表、可见列表走 SSBO</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念文档「Constant buffer view (CBV)」「Introduction to buffers」与「Direct3D 12 glossary」；Khronos · Vulkan Specification 术语表（Uniform Buffer / Dynamic Uniform Buffer / Inline Uniform Block）。Direct3D 12 术语表：常量缓冲装着色器常量数据，例如相机视图、投影矩阵和世界矩阵；「常量缓冲视图」是管线所见的、与格式相关的那一份缓冲视图。概念文档补了三点：常量缓冲的价值在于数据持久——放进去后任何 GPU 着色器都能访问，直到需要改；典型内容是一帧绘制期间保持不变的世界 / 投影 / 视图矩阵；<b>缓冲布局必须与 HLSL 的布局一致</b>（另见常量变量的打包规则）。Vulkan 术语表：uniform buffer 是一种代表缓冲、在着色器里<b>只读</b>的描述符类型；动态 uniform buffer 是偏移量在每次经描述符集绑定时才指定的那一类。规范的描述符章节点出它与推送常量的一个差别：内联 uniform 块里的同一份常量数据，可以在多段互不相邻的绘制 / 分发命令之间重用。<br><br><b>二、原理</b><br>①<b>打包规则</b>。HLSL 常量缓冲以 16 字节为一排：一个向量不能跨排；标量占一格、可以挤进同一排的空位；数组的每个元素独占一排并按 16 字节对齐。WGSL 的 std140 是同一套思路。这就是「C++ 结构体照抄过去却对不上」的根源。<br>②<b>容量小</b>。Direct3D 文档给的常用限制是每个常量缓冲最多 4096 个常量；Vulkan 只保证每次绑定 16384 字节。放不下的数据走存储缓冲。<br>③<b>只读 + 可广播</b>。一次绘制里所有线程读同一份，硬件可以放进专用的常量缓存。<br>④<b>怎么绑上去</b>。DX12 可以走描述符表，也可以走根描述符（直接给一段显存地址）；Vulkan 走描述符集，可用动态偏移在一块大缓冲里挪位置。<br>⑤<b>易变常量缓冲</b>（NVRHI 的叫法）。内容只活在当前命令列表内，每次写新的一版，底层用版本环保证 CPU 写下一版时 GPU 还能读上一版。<br>⑥<b>声明范围可小不可大</b>。着色器只声明缓冲的前缀是合法的；声明得比缓冲大就是越界读 0。<br><br><b>三、在本项目里</b><br><b>定义</b>：最基础的一块是 <code>SceneConstants</code>（<code>scene.hpp:46</code>）——40 个 float 共 160 字节，与着色器里的 <code>cbuffer SceneConstants : register(b0)</code> 逐字节对应，<code>static_assert</code> 锁死大小。<br><b>创建</b>：<code>scene_meshlet.cpp:56</code> 起，在同一种缓冲描述上置「是常量缓冲 + 易变 + 16 个版本」。<br><b>绑定</b>：<code>BindingSetItem::ConstantBuffer(slot, buf)</code>；NVRHI 按缓冲自身的易变标志自动决定绑成易变还是普通类型（<code>nvrhi.h:2330</code>），布局侧要对应写成易变常量缓冲项。Vulkan 侧 b 槽经编译期平移落到 binding 256（SRV 0、Sampler 128、UAV 384）。<br><b>约定</b>：禁整块 memcpy（帧参数结构体尾部还有别的字段，只能拷前 160 字节）；易变常量缓冲是全量覆写语义，每次绘制前整块重写，漏写一个因子就是首帧之后随机变色；绑定布局与绑定集必须同步扩槽位，漏扩的那一槽在 Vulkan 上读出 NaN；每条管线只用一个绑定集。<br><b>坑一</b>（SHADER-CONVENTIONS §2.21，<code>SHADER-CONVENTIONS.md:367</code>）：某块常量缓冲 CPU 侧分配了 64 字节，而着色器端的常量块实测 96 字节——着色器读到越界的 0，全线程提前返回，一个像素都不写，却没有任何校验错误。铁律：CPU 数组长度 = 着色器端实际字节 ÷ 4；新常量缓冲先反汇编核对大小与各字段偏移。<br><b>坑二</b>（SHADER-CONVENTIONS §2.20，<code>SHADER-CONVENTIONS.md:363</code>）：一块同时被计算与图形两个阶段使用的易变常量缓冲从 16 字节扩到 32 字节，两个后端先后设备丢失。推论：跨阶段共用的不许扩尺寸，要加参数就另开一个常量缓冲占新槽位。<br><b>现状</b>：着色器里的常量块占 b0~b7，尺寸从 16 字节到 288 字节不等，全部易变、每帧全量覆写。<br><br><b>四、三处对照</b><br><b>UE</b>：不叫常量缓冲而叫 uniform buffer——用宏声明全局着色器参数结构（<code>ShaderParameterMacros.h:1592</code>），最大的一块是每视图参数 <code>FViewUniformShaderParameters</code>（<code>SceneView.h:1157</code>）：把相机、视锥、光照等大量字段装在一块里，所有材质共享同一份。单个常量缓冲的上限是一个可查询的全局值（<code>RHIGlobals.h:327</code>）。<br><b>bevy</b>：Rust 侧 <code>UniformBuffer&lt;T&gt;</code>（文档注释：只读、适合小数据、每次绑定只保证 16 KB——<code>uniform_buffer.rs:20</code>、<code>uniform_buffer.rs:23</code>），自动按 std140 打包；多个对象共用一块大缓冲时用 <code>DynamicUniformBuffer</code>（<code>uniform_buffer.rs:176</code>），按设备的最小 uniform 偏移对齐（<code>uniform_buffer.rs:282</code>）排布，绑定时给动态偏移。<br><b>Carrot</b>：相机参数 <code>CameraBufferObject</code> 每帧在 CPU 侧逐字段更新（<code>CameraBufferObject.cpp:23</code>：视图矩阵、投影矩阵、抖动、视锥平面），着色器侧把它声明成常量缓冲类型，当前帧与上一帧各一份（<code>camera.slang:30</code>）；缓冲按 uniform 加传输目标用途分配（<code>Viewport.cpp:60</code>）。<br><br><b>五、常见误区</b><br>①<b>以为常量缓冲什么都能放</b>——它只读且有容量上限，要由 GPU 写的数据放存储缓冲。<br>②<b>以为 C++ 结构体照抄就自然对齐</b>——打包规则决定排布，标量与数组的对齐和 C++ 默认不同；本项目用 float4 数组排布并用 <code>static_assert</code> 锁大小。<br>③<b>以为分配小一点没关系</b>——越界读到的 0 常常让着色器走进「提前返回」的分支，画面静默出错（本项目 §2.21 实锤）。<br>④<b>想加参数就直接把缓冲扩大</b>——跨计算 / 图形共用的易变常量缓冲扩尺寸会导致设备丢失；正确做法是另开槽位。",
+    refs: [
+      {
+        file: "renderer/src/scene.hpp",
+        line: 46,
+        note: "SceneConstants：40 个 float = 160 B，与 model.slang 的 cbuffer 逐字节对应，static_assert 锁大小"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 56,
+        note: "易变常量缓冲创建：isConstantBuffer + isVolatile + maxVersions = 16"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2330,
+        note: "BindingSetItem::ConstantBuffer 按缓冲自身的 isVolatile 自动选 Volatile / 普通 ConstantBuffer 类型"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 367,
+        note: "§2.21 坑：分配 64 B 而着色器端 cbuffer 实测 96 B → 全线程静默早退；尺寸以 dxc -dumpbin 反汇编为准"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 363,
+        note: "§2.20 坑：跨 compute / graphics 共用的易变常量缓冲扩尺寸 → 双后端 device removed"
+      }
+    ],
+    see: ["scene-constants", "volatile-cb", "cb-srv-uav", "ssbo", "push-constants"],
+    ext: {
+      ue: "Runtime/Engine/Public/SceneView.h",
+      bevy: "crates/bevy_render/src/render_resource/uniform_buffer.rs",
+      carrot: "engine/engine/render/Viewport.cpp"
+    }
+  },
+{
+    id: "push-constants",
+    term: "推送常量（Push Constants）",
+    aliases: ["推送常量", "Push Constants", "push constant", "PushConstantRange", "vkCmdPushConstants", "root constants", "PushConstant"],
+    category: "arch",
+    brief: "随命令写入的一小组着色器常量，不用建缓冲也不用改描述符集，适合逐次绘制变化的小参数。本项目未使用，改用易变常量缓冲。",
+    plain: "常量缓冲要先建一块缓冲、再把数据上传进去、最后挂到管线上，手续不少。如果每次绘制只想改三四个数——比如「这一批画多少个实例」「用哪一级细节」——走这套手续太重。<b>推送常量</b>是条捷径：直接把几十字节的数据写进命令流，跟着绘制命令一起发给 GPU，着色器按固定布局读取。它像随订单一起附的一张便签：不用建档，订单发出去便签就生效。容量很小（规范只保证 128 字节），所以只放最要紧的几个数。Direct3D 12 没有同名机制，相近的是根常量；本项目两者都没用，统一走易变常量缓冲，由 NVRHI 在两个后端上抹平差异。",
+    flow: [
+      {
+        t: "声明布局",
+        d: "在管线布局里划出一段推送常量区间：从第几字节开始、多长、哪些着色器阶段可见。着色器里声明的变量必须落在这些区间之内，布局由着色器侧定义。"
+      },
+      {
+        t: "随命令写入",
+        d: "录制命令缓冲时把一小段字节写进去，之后的绘制或分发就按这份值执行；要换值就再写一次。它不占描述符，也不需要先建一块缓冲。"
+      },
+      {
+        t: "按偏移读取",
+        d: "着色器按自己声明的结构读取。CPU 侧结构体必须与之逐字节对齐——指针等 8 字节类型的对齐填充两侧都要写，差一个字节后面就全错位。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan Specification 术语表（Push Constants）与「Required Limits」。推送常量是一小组可由 API 写入、供着色器访问的值，让应用不必为每次更新创建缓冲或修改、绑定描述符集；规范称它是修改管线常量数据的高速通道，容量上限只保证 128 字节。它与「推送描述符」不是一回事——后者是直接写进命令缓冲的描述符。<br><br><b>二、原理</b><br>①它是管线布局里划出的一小段内存，按区间分给各着色器阶段；②录制命令时写入，对其后的绘制 / 分发立即生效，不需要屏障；③DX12 的近亲是根签名里的根常量，并非所有后端都有，跨后端抽象层常要模拟。<br><br><b>三、在本项目里</b><br><b>未使用</b>：全库没有推送常量的声明或写入。原因有台账：S0 阶段计划用推送常量，实现时改为易变常量缓冲（<code>S0-PLAN.md:158</code>）——NVRHI 教程主推、跨两个后端更稳；SHADER-CONVENTIONS §2.5（<code>SHADER-CONVENTIONS.md:135</code>）写明它语义接近推送常量而由 NVRHI 统一处理，比手写根常量更不易踩跨 API 坑；代码注释（<code>scene.cpp:1363</code>）点明两个后端各自的落地方式。<br><br><b>四、三处对照</b><br><b>UE</b>：只在 Vulkan 后端内部、且仅光追使用——光线生成着色器声明了一个只含 8 个绑定索引的结构（<code>VulkanCommon.ush:176</code>），由 <code>VulkanPipelineState.cpp:373</code> 写入；渲染层不碰。<br><b>bevy</b>：用 wgpu 的 immediates——WGSL 写作 <code>var&lt;immediate&gt;</code>（<code>bindings.wesl:90</code>），Rust 侧 <code>set_immediates</code>（<code>draw_state.rs:651</code>），meshlet 插件把它列为必需特性（<code>mod.rs:126</code>）。<br><b>Carrot</b>：常规使用，管线布局收集各阶段区间（<code>Pipeline.cpp:114</code>）；簇剔除把它们交给任务 / 网格着色器与计算预通道（<code>ClusterManager.cpp:572</code>、<code>ClusterManager.cpp:577</code>），还把一块缓冲的设备地址放了进去（<code>draw_virtual_geometry.slang:61</code>）。<br><br><b>五、常见误区</b><br>①当成小号常量缓冲——它没有后备缓冲，值随命令流走；②以为容量很大——规范只保证 128 字节；③两侧布局随便写——对齐填充必须一致，Carrot 用静态断言锁死两侧同为 48 字节（<code>BillboardRenderer.cpp:25</code>）。",
+    refs: [
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 135,
+        note: "§2.5：易变常量缓冲语义接近 push constant，两后端由 NVRHI 统一处理，比手写 root constants / 推送常量区间更稳"
+      },
+      {
+        file: "docs/s0/S0-PLAN.md",
+        line: 158,
+        note: "实现与计划的差异台账：push constant → volatile CB（NVRHI 教程主推、跨两后端更稳）"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1363,
+        note: "代码注释：DX12 root CBV / Vulkan push-descriptor 版本池由 NVRHI 统一管理"
+      }
+    ],
+    see: ["constant-buffer", "srv-uav", "cb-srv-uav", "descriptor-set"],
+    ext: {
+      ue: "Runtime/VulkanRHI/Private/VulkanPipelineState.cpp",
+      ueshader: "Public/Platform/Vulkan/VulkanCommon.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_raster_node.rs",
+      carrot: "engine/engine/render/ClusterManager.cpp"
+    }
+  },
+{
+    id: "buffer-device-address",
+    term: "缓冲设备地址（Buffer Device Address · BDA）",
+    aliases: ["缓冲设备地址", "Buffer Device Address", "BDA", "bufferDeviceAddress", "VK_KHR_buffer_device_address", "PhysicalStorageBuffer", "设备地址"],
+    category: "arch",
+    brief: "给缓冲一个 64 位 GPU 地址，着色器可以像用指针一样按地址读写。本项目只在 Vulkan 光追加速结构链路上启用它，着色器源码未使用；Carrot 大量使用。",
+    plain: "平时着色器找数据要经过「描述符」——先在一张大目录里登记这块缓冲放在哪、能读还是能写，着色器再按目录去取。如果数据之间想互相「指路」，比如「这条记录指向那块顶点数据」，经目录转一手就很别扭。<b>缓冲设备地址</b>给了另一条路：给每块缓冲一个 64 位地址，着色器拿到地址就能直接读写，像 C 语言里的指针。它像在文档里直接贴超链接，而不用每次都去翻目录。代价是少了一层保护——地址算错没有任何东西拦你。它是 Vulkan 的扩展特性（已并入核心），Direct3D 12 的着色器里没有这种指针。本项目只在光追加速结构的构建链路上由 NVRHI 内部启用它；Carrot 则用它让簇记录直接指向顶点数据。",
+    flow: [
+      {
+        t: "启用特性",
+        d: "建设备时打开对应特性并登记扩展，光追相关扩展本身就依赖它。只查询不启用是常见坑：着色器编得出来，运行时却被驱动拒绝执行，画面整块不对。"
+      },
+      {
+        t: "取地址",
+        d: "缓冲创建时带上「着色器设备地址」用途，再向驱动查询它的 64 位地址。这个地址可以加减字节偏移，然后经推送常量或缓冲交给着色器。"
+      },
+      {
+        t: "着色器解引用",
+        d: "着色器把 64 位整数转成指针再取值。指针访问要满足对齐要求，地址算错或指向已释放的缓冲都不会有友好提示，只会读出垃圾。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan Specification 术语表（Buffer Device Address）。缓冲设备地址是一个 64 位值，着色器用它、经由「物理存储缓冲」这一存储类去访问缓冲内存。D3D12 术语表没有对应词条：Direct3D 的着色器不能持有缓冲指针，API 层的 GPU 虚拟地址只供 API 自己使用。<br><br><b>二、原理</b><br>①它绕开描述符：地址可以直接存进另一块缓冲、或随推送常量传入，着色器按指针取值；②指针访问按字节计，要满足对齐，规范为这类存储类规定了标准缓冲布局；③没有描述符那层的越界与类型保护，算错地址就是静默读垃圾；④已并入 Vulkan 核心，但仍要在建设备时显式启用特性。<br><br><b>三、在本项目里</b><br>着色器源码<b>未使用</b>（全库没有指针式的缓冲访问）。只在 Vulkan 后端建设备时启用：<code>backend_vulkan.cpp:1053</code> 打开特性并挂进特性链，注释写明用途是「加速结构构建按设备地址取几何」；再把能力同步告知 NVRHI（<code>backend_vulkan.cpp:1102</code>）。取地址、建加速结构都在 NVRHI 内部完成，本工程只把顶点 / 索引缓冲声明为「加速结构构建输入」，TLAS 构建时读其设备地址（<code>scene_raytrace.cpp:455</code>）。DX12 后端不涉及。<br><br><b>四、三处对照</b><br><b>UE</b>：把它当作光追扩展链的依赖项——Vulkan 后端的「支持光追」判定里包含该扩展（<code>VulkanDevice.h:142</code>），并加载了取地址函数（<code>VulkanCommandWrappers.h:1704</code>）；UE 着色器仓里没有任何指针式缓冲访问。D3D12 后端的 GPU 虚拟地址（<code>D3D12Resources.h:311</code>）是 API 侧概念，不是给着色器用的指针。<br><b>bevy</b>：<b>未找到对应实现</b>——全仓没有设备地址相关代码。<br><b>Carrot</b>：<b>大量使用</b>。每块缓冲创建时都无条件追加该用途（<code>Buffer.cpp:21</code>）并缓存地址（<code>Buffer.h:92</code>）；光追几何按指针取顶点与索引（<code>raytracing.slang:35</code>）；簇记录里直接存顶点 / 索引缓冲的地址（<code>ClusterManager.cpp:178</code>），还把缓冲基址经推送常量传给预通道、在着色器里转成指针（<code>draw_virtual_geometry.slang:117</code>）。<br><br><b>五、常见误区</b><br>①当成描述符的替代品——它只解决「着色器按地址访问」，状态与同步一样都不能少；②以为 D3D12 也有——没有，跨后端代码不能依赖它；③以为查询到扩展就能用——必须建设备时启用，本项目 64 位原子也踩过同款坑。",
+    refs: [
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1053,
+        note: "Vulkan 建设备时启用 bufferDeviceAddress 特性（加速结构构建要按设备地址取几何）"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1102,
+        note: "把 BDA 能力同步告知 NVRHI（NVRHI 按扩展名映射内部能力标志）"
+      },
+      {
+        file: "renderer/src/scene_raytrace.cpp",
+        line: 455,
+        note: "BLAS 构建输入在 init 列表置永久态，TLAS build 只读其 device address——取地址在 NVRHI 内部完成"
+      }
+    ],
+    see: ["ssbo", "structured-buffer", "srv-uav", "blas-tlas", "gpu-buffer"],
+    ext: {
+      ue: "Runtime/VulkanRHI/Private/VulkanDevice.h",
+      carrot: "engine/resources/shaders/modules/raytracing.slang"
+    }
+  },
+{
+    id: "lighting-model",
+    term: "经典光照模型（Lighting Model · Phong 一族）",
+    aliases: ["经典光照模型", "光照模型", "Lighting Model", "局部光照模型", "Phong 光照模型", "Blinn-Phong 光照模型", "经验光照模型"],
+    category: "material",
+    brief: "像素亮度 = 环境光 + 漫反射 + 镜面高光，三项相加的经验公式（Phong 一族）。本项目 mode 0 贴图与 mode 6 卡通是其变体，PBR 不用它。",
+    plain: "给一个模型上色，最省事的办法不是去算光线怎么在场景里弹来弹去，而是当场列一个加法算式：这个点自己有多亮（环境光）、被灯照到多亮（漫反射）、有没有刺眼的亮斑（镜面高光），三样加起来就是最终颜色。这就像画石膏像：先铺一层淡淡的底色，再画受光面，最后点高光。Phong 在上世纪七十年代把这三步写成了公式，之后几十年游戏里的人物和场景都靠它。它便宜、好调，但不讲物理——同一个材质换一盏灯，明暗关系可能就不对了，所以现在的引擎主线都换成了基于物理的 BRDF，只在卡通、特效、低配路径上还留着这种加法模型。本项目的贴图路径和卡通路径就是它的两种简化版。",
+    flow: [
+      {
+        t: "拆成三项",
+        d: "把表面朝某个方向的出射亮度写成 ambient + diffuse + specular：分别回答「没被直射也有多少底亮」「被灯照到有多亮」「会不会出现亮斑」。三项各自独立计算，最后相加。"
+      },
+      {
+        t: "环境光兜底",
+        d: "ambient = 材质环境色 × 环境光颜色，是个与方向无关的常数。它假装代替了所有算不了的间接光（天空、别的物体反弹来的光），保证背光面不会全黑。"
+      },
+      {
+        t: "漫反射",
+        d: "diffuse = 材质漫反射色 × 光颜色 × max(N·L, 0)。N 是表面法线、L 是指向光源的方向，点积就是入射角的余弦：光越斜，单位面积接到的能量越少。"
+      },
+      {
+        t: "镜面高光",
+        d: "specular = 材质镜面色 × 光颜色 × (N·H)^p，H 是 L 与视线 V 的半程向量。指数 p 越大亮斑越小越锐，这就是材质「光泽度」的来源。"
+      },
+      {
+        t: "乘衰减再求和",
+        d: "每盏灯的三项先乘上该灯的距离衰减与聚光因子（见 light-attenuation），再把所有灯的结果相加，最后叠上自发光、雾与色调映射。"
+      }
+    ],
+    cases: [
+      {
+        ver: "pbr-direct",
+        note: "同一机位两种光照模型对照：textured 用例走 mode 0（环境光+漫反射的经验加法），pbr 用例走 mode 5 Cook-Torrance",
+        img: "example/pbr-direct/textured-dx12.png"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-lighting-model' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>一个像素的亮度 = 三项相加</text><rect x='20' y='50' width='230' height='150' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='30' y='74' font-size='13' fill='#1b1f24'>① 环境光</text><circle cx='135' cy='122' r='14' fill='#fff3cd' stroke='#d9a400'/><circle cx='177' cy='122' r='3' fill='#d9a400'/><circle cx='156' cy='158' r='3' fill='#d9a400'/><circle cx='114' cy='158' r='3' fill='#d9a400'/><circle cx='93' cy='122' r='3' fill='#d9a400'/><circle cx='114' cy='86' r='3' fill='#d9a400'/><circle cx='156' cy='86' r='3' fill='#d9a400'/><text x='30' y='186' font-size='13' fill='#4a5b73'>不看方向，哪儿都一样</text><rect x='275' y='50' width='230' height='150' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='74' font-size='13' fill='#1b1f24'>② 漫反射</text><line x1='295' y1='160' x2='485' y2='160' stroke='#8fa6c2' stroke-width='2'/><line x1='390' y1='160' x2='390' y2='98' stroke='#1b1f24' stroke-width='2'/><line x1='320' y1='95' x2='386' y2='157' stroke='#2f6fd0' stroke-width='2' marker-end='url(#ar-lighting-model)'/><text x='398' y='128' font-size='13' fill='#c0392b'>θ</text><text x='285' y='186' font-size='13' fill='#4a5b73'>亮度 ∝ cos θ</text><rect x='530' y='50' width='230' height='150' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='540' y='74' font-size='13' fill='#1b1f24'>③ 镜面高光</text><line x1='550' y1='160' x2='740' y2='160' stroke='#8fa6c2' stroke-width='2'/><line x1='645' y1='160' x2='645' y2='98' stroke='#1b1f24' stroke-width='2'/><line x1='575' y1='95' x2='641' y2='157' stroke='#2f6fd0' stroke-width='2' marker-end='url(#ar-lighting-model)'/><line x1='645' y1='160' x2='711' y2='98' stroke='#d9730d' stroke-width='2' marker-end='url(#ar-lighting-model)'/><text x='540' y='186' font-size='13' fill='#4a5b73'>反射光进眼睛才亮</text><line x1='135' y1='204' x2='135' y2='218' stroke='#5b8def' marker-end='url(#ar-lighting-model)'/><line x1='390' y1='204' x2='390' y2='218' stroke='#5b8def' marker-end='url(#ar-lighting-model)'/><line x1='645' y1='204' x2='645' y2='218' stroke='#5b8def' marker-end='url(#ar-lighting-model)'/><text x='390' y='242' text-anchor='middle' font-size='13' fill='#1b1f24'>相加 → 该像素的最终颜色</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 文档「Lighting overview」与「Mathematics of lighting」。Direct3D 的经典光照模型把一个顶点的颜色写成四项之和：环境光 + 漫反射光 + 镜面光 + 自发光。前三项都由「光源给的量 × 材质反射率」配对得出——材质回答「怎么反」，光源回答「给多少」；其中环境、漫反射、镜面三项都要先乘上该灯的衰减与聚光因子再逐灯累加。文档把光概括成两类：直射光总是带方向与颜色，负责明暗与高光；环境光没有位置和方向，只有颜色和强度，并且明确不参与镜面反射。官方也直说这是为了速度做的近似：自然里的光要弹射无数次，实时渲染算不起。<br><br><b>二、原理</b><br>①总式：出射颜色 = ambient + diffuse + specular + emissive。四项相互独立，缺哪项就少哪种视觉线索——只有 ambient 时球看起来像一张圆纸片，加上 diffuse 才有立体感，再加 specular 才看得出材质的光泽。<br>②环境项：一个与方向无关的常数底亮，代替所有「算不了的间接光」。<br>③漫反射项：材质漫反射色 × 灯的漫反射色 × max(N·L, 0)，N 是法线、L 是指向光源的方向；点积就是入射角的余弦，光越斜越暗。<br>④镜面项：材质镜面色 × 灯的镜面色 × (N·H)^p，H 是「指向光源」与「指向相机」两个向量的半程向量；p 叫镜面幂，越大亮斑越小越锐。<br>⑤经典模型原本是逐顶点算的：结果存在顶点上，再由光栅器插值，所以高光落在两个顶点之间时会丢——固定管线时代的特性，今天逐像素算就没有这个问题。<br>三项的推导细节各见 diffuse-lighting、specular-lighting、ambient-light；灯的衰减与锥角见 light-attenuation。<br><br><b>三、在本项目里</b><br>本项目有三条并排的着色路线，由 <code>model.slang:45</code> 的 <code>g_options.x</code> 分派，其中两条就是经典光照模型的变体：<br>① mode 0 贴图路径（最早的 M0.4 基线，至今逐字节保形）：只有「环境 + 漫反射」两项，没有镜面项。漫反射系数是 <code>ndl = abs(dot(n, normalize(g_lightDir.xyz)))</code>（<code>pbr_shade.slangh:1282</code>），带 abs 是为了关背面剔除时内壁也亮；合成式是 <code>albedo × (amb + (1−amb) × ndl)</code>（<code>pbr_shade.slangh:1293</code>），amb 是环境因子，整体是一个经验插值而不是物理量，也没有 1/π。<br>② mode 6 卡通路径（toon）：把漫反射的 N·L 量化成三段阶梯（阈值 0.5 / 0.85，色阶 0.35 / 0.70 / 1.0，<code>pbr_shade.slangh:1205</code>），镜面项是半程向量的 32 次幂再二值化成硬高光块（<code>pbr_shade.slangh:1225</code>，幂写成乘法链是为了双后端逐位一致），再加 rim 边缘光与 flat ambient。代码注释写明它「不追求能量守恒」，是风格化路线。<br>③ mode 5 PBR：Cook-Torrance 微表面模型，是 rendering-equation 的近似而不是三项加法，见 brdf / pbr-metal-rough。<br><br><b>四、三处对照</b><br>UE：引擎主线只有微表面 PBR，没有「三项加法」的经典模式，但函数库保留了经典模型的名字与形状——<code>BRDF.ush:157</code> 的 <code>Diffuse_Lambert</code> 就是漫反射项（漫反射色除以 π），<code>BRDF.ush:296</code> 的 <code>D_Blinn</code> 是把 Blinn-Phong 幂函数当法线分布来用的写法，注释标着它出自 1977 年的 Blinn 论文。<br>bevy：同样只有 PBR 一条路线，逐灯求值收在 <code>apply_pbr_lighting</code>（<code>pbr_functions.wesl:326</code>）里，环境光拆成独立函数单独算（见 ambient-light）；本次定向检索未找到 Phong / Lambert 式的经典光照路径。<br>Carrot：也是微表面路线，<code>lighting/brdf.glsl:66</code> 起是按 glTF 规范写的 BRDF 求值；本次定向检索未找到独立的经典三项加法实现。<br><br><b>五、常见误区</b><br>①把「光照模型」等同于 PBR：经典模型是经验加法，不讲能量守恒，换一盏灯明暗关系就可能不对；PBR 是把同一个问题写成积分再用 BRDF 近似，两者不是一回事。<br>②以为镜面高光是「材质发光」：它只是反射了光源的直射光，灯一关高光就没了；真正自己发光的是 emissive 项。<br>③给环境光也配高光：官方明确环境光不参与镜面反射；环境里的「高光」要靠 IBL 的预滤波镜面采样（见 ibl）。<br>④把 mode 0 的亮度当物理量去对拍：它是带 2.2 倍曝光提亮和 abs 的经验公式，与 PBR 路径的辐亮度不同量纲。",
+    refs: [
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1282,
+        note: "mode 0 贴图路径的漫反射系数 ndl（双面）"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1293,
+        note: "mode 0 合成式：albedo × (amb + (1−amb) × ndl)，经验插值"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1205,
+        note: "toon 三段阶梯漫反射阈值"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1225,
+        note: "toon 二值高光：半程向量 32 次幂后 step(0.5)"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 45,
+        note: "g_options.x 着色模式分派（0 textured / 5 pbr）"
+      }
+    ],
+    see: ["diffuse-lighting", "specular-lighting", "ambient-light", "light-types", "brdf"],
+    ext: {
+      ueshader: "Private/BRDF.ush",
+      bevy: "crates/bevy_pbr/src/render/pbr_functions.wesl",
+      carrot: "engine/resources/shaders/lighting/brdf.glsl"
+    }
+  },
+{
+    id: "light-types",
+    term: "光源类型与属性（Light Types · Light Properties）",
+    aliases: ["光源类型与属性", "光源类型", "光源属性", "Light types", "Light properties", "SceneLightDesc", "LightComponent", "矩形面光源"],
+    category: "material",
+    brief: "灯分三类：方向光（太阳）、点光（灯泡，有位置和范围）、聚光（手电，有锥角）。本项目有方向光 / 点光 / 矩形面光，无聚光灯。",
+    plain: "场景里的灯不是一种东西：太阳离得无穷远，所有光线平行，只需要一个方向；灯泡向四面八方发光，离得越远越暗，所以要知道它在哪、能照多远；手电筒只朝一个锥形范围发光，还要知道锥角多大、朝哪边。把它们抽象成数据，就是「类型 + 一组属性」：类型决定哪些属性有意义，属性描述这盏灯长什么样。渲染器拿着这份数据，对每个像素挑出照得到它的灯，按各自的公式算贡献。本项目的灯是场景里的一个纯数据组件，渲染侧再拷成一份定长结构打包上传给着色器；目前只有方向光、点光和后来加的矩形面光，手电筒那种聚光灯还没有。",
+    flow: [
+      {
+        t: "抽象成数据",
+        d: "一盏灯 = 类型 + 属性。类型只有方向光、点光、聚光三种（官方口径）；属性是颜色、强度、方向、位置、范围、衰减、锥角。类型决定哪些属性生效：方向光不用位置和范围，点光不用方向和锥角。"
+      },
+      {
+        t: "存进场景",
+        d: "本项目把灯做成 ECS 组件 LightComponent，只存纯数据（类型、方向、颜色、强度、位置、范围、阴影开关、光照组），不持有任何 GPU 资源；场景 JSON 反序列化出来就是它。"
+      },
+      {
+        t: "收集并校验",
+        d: "viewer 遍历世界，把每个灯组件拷成渲染侧的定长结构 SceneLightDesc，顺手做显式拒绝：未知类型、点光范围不为正、点光要求投影，都直接报错退出，不静默忽略。"
+      },
+      {
+        t: "打包上传",
+        d: "渲染器把所有灯排进一个结构化缓冲：头部两个 float4 放灯数、环境因子等摘要，之后每盏灯占四个 float4——方向与强度、颜色与类型、位置与半径倒数、光照组。着色器按类型字段走不同分支。"
+      },
+      {
+        t: "逐灯求值",
+        d: "着色器遍历灯缓冲：方向光直接取方向，点光算出到像素的向量再乘距离衰减，矩形面光走专门的面积分。不同类型的灯在累加与归一化上的待遇也不同（见 light-attenuation）。"
+      }
+    ],
+    cases: [
+      {
+        ver: "ltc-m0",
+        note: "矩形面光源验收卡：ltc-rect 用例（type=2 面光，LTC 解析积分）与 ltc-point 用例（等位点光对照）",
+        img: "example/ltc-m0/shot-rect-DX12.png"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-light-types' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>同一份光源描述，三类灯各取所需</text><text x='420' y='28' font-size='13' fill='#c0392b'>（本项目无聚光灯）</text><rect x='20' y='46' width='740' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='71' font-size='13' fill='#1b1f24'>类型 · 方向 · 颜色 · 强度 · 位置</text><text x='36' y='92' font-size='13' fill='#1b1f24'>范围 · 阴影开关 · 光照组 · 面光轴向</text><line x1='135' y1='112' x2='135' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><line x1='390' y1='112' x2='390' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><line x1='645' y1='112' x2='645' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><rect x='20' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='30' y='176' font-size='13' fill='#1b1f24'>方向光</text><text x='30' y='198' font-size='13' fill='#4a5b73'>只读方向 / 颜色 / 强度</text><text x='30' y='220' font-size='13' fill='#4a5b73'>无位置、无衰减</text><rect x='275' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='176' font-size='13' fill='#1b1f24'>点光</text><text x='285' y='198' font-size='13' fill='#4a5b73'>读位置 + 范围</text><text x='285' y='220' font-size='13' fill='#4a5b73'>按距离衰减</text><rect x='530' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='540' y='176' font-size='13' fill='#1b1f24'>矩形面光</text><text x='540' y='198' font-size='13' fill='#4a5b73'>读位置 + 两条半轴</text><text x='540' y='220' font-size='13' fill='#4a5b73'>按面积积分</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 文档「Light types」与「Light properties」。灯分三类，计算开销依次上升：①方向光只有颜色和方向、没有位置，发射平行光，像太阳那样来自近乎无限远，不受衰减和范围影响，是最省的一类；②点光有颜色和位置、没有单一方向，向四面八方均匀发光，像灯泡，受衰减和范围影响——渲染时用灯的位置和被照点的位置推出「指向灯的向量」和「光走过的距离」，再连同法线算贡献；③聚光有颜色、位置和发光方向，由一个亮的内锥和一个更大的外锥组成，两锥之间强度递减，受衰减、范围和三个锥角参数影响，是三类里最贵的。属性方面：一盏灯带三种颜色（漫反射色、环境色、镜面色），分别与材质的对应属性相乘；方向只有方向光和聚光用，位置只有方向光不用，范围决定超过多远就不再受光。文档特别强调：不是所有灯都用得上所有属性。<br><br><b>二、原理</b><br>①类型的本质是「位置项失效 / 方向项失效」的组合：方向光把位置推到无穷远，于是距离和方向对场景里所有点都一样；点光把方向抹掉，于是每个点都有自己的 L；聚光在点光之上再加一个「朝向」。所以三类灯可以共用同一条漫反射 / 镜面公式，只是衰减与聚光因子不同（见 light-attenuation）。<br>②属性的单位：固定管线时代颜色分量是 0~1 的无单位值；现代 PBR 里点光的强度是光通量、方向光是照度、面光是亮度，各引擎各有一套换算，bevy 在提取聚光时就把强度除以 4π。<br>③数据布局：灯必须在 GPU 上以定长结构出现才能被索引，所以引擎都会把「组件里的灯」抽取成「渲染侧的紧凑数组」，类型字段用整数枚举或专门的标志位表达。<br><br><b>三、在本项目里</b><br>本项目的灯数据分两层，都是纯数据，不碰图形 API：<br>①场景层：ECS 组件 <code>LightComponent</code>，字段是 <code>type</code>（<code>Component.hpp:242</code>，0=方向光 / 1=点光）、<code>direction</code>（光的传播方向，不是指向光源）、<code>color</code>、<code>intensity</code>、<code>position</code>、<code>range</code>（衰减截断半径，缺省 12 米）、<code>shadow</code>、<code>group</code>。<br>②渲染层：公开头里的 POD <code>SceneLightDesc</code>（<code>renderer.hpp:625</code>），字段一一对应，另外为矩形面光追加了类型值 2 和四个几何字段（两条单位轴 + 两个半长）。<br>③上传：每盏灯打包成四个 float4，类型写在第二个 float4 的 w 分量（<code>scene.cpp:2094</code>）；缓冲头部两个 float4 存灯数、环境因子、方向灯强度和的倒数、点光数。<br>④类型现状：方向光、点光、矩形面光三种。没有聚光灯——着色器的灯循环里只有这三个分支；viewer 对实体灯的类型做白名单校验，不是 0 或 1 就报错退出（<code>viewer_mode_scene.cpp:591</code>），矩形面光 2 是 <code>--rect-light</code> 旗标在后面注入的测试灯，不走这条校验。glTF 资产内嵌的灯也只认方向光，遇到点光和聚光直接跳过（<code>mesh_io.cpp:817</code>）。<br>⑤类型带来的待遇差异：只有方向灯能投影（最多 4 盏）；方向灯的累加结果按组内强度和的倒数归一化，点光按绝对强度独立累加；物体按「光照组」只吃本组的灯。<br><br><b>四、三处对照</b><br>UE：类型枚举有方向光、点光、聚光、矩形光等，运行时按类型逐个分支——<code>LightSceneInfo.cpp:210</code> 是方向光分支，<code>LightSceneInfo.cpp:222</code> 是聚光分支；移动端只认矩形 / 点 / 聚光三类局部灯（<code>LightSceneInfo.cpp:87</code>）。着色器侧不传枚举而是展开成一组标志位，是不是聚光看 <code>bSpotLight</code>（<code>DeferredLightingCommon.ush:276</code>）。<br>bevy：每种灯一个组件结构——<code>PointLight</code>（<code>point_light.rs:49</code>）、<code>SpotLight</code>（<code>spot_light.rs:34</code>，多出内外锥角，外锥角见 <code>spot_light.rs:129</code>）、<code>DirectionalLight</code>（<code>directional_light.rs:73</code>）；提取阶段统一成一个点光结构（<code>light.rs:81</code>），聚光就是带角度参数的点光，强度在这里换算（<code>light.rs:700</code>）。<br>Carrot：枚举 <code>LightType</code> 只有 Point / Directional / Spot 三种（<code>Lights.h:18</code>），GPU 结构用 union 让三种类型共用内存——点光存三个衰减系数，聚光存方向和内外锥角余弦，方向光只存方向；着色器侧对应 <code>lights.glsl:8</code> 注释里的布局。<br><br><b>五、常见误区</b><br>①以为「加一种灯」只是多一个枚举值：类型牵动衰减公式、阴影路径、剔除与分簇、强度单位，本项目加一个矩形面光就动了灯缓冲布局、常量缓冲和一整段面光求值。<br>②把方向字段的方向搞反：本项目存的是「光的传播方向」，PBR 求值里用的是「指向光源」的向量，两套约定在代码里并存，glTF 资产灯提取时专门取反过一次。<br>③给点光配阴影：本项目的阴影图只做方向光，场景 JSON 里点光写 shadow 会被显式拒绝，而不是悄悄忽略。",
+    refs: [
+      {
+        file: "renderer/include/nl/renderer/renderer.hpp",
+        line: 625,
+        note: "SceneLightDesc：渲染侧光源 POD（类型 / 位置 / 范围 / 面光几何）"
+      },
+      {
+        file: "core/include/nl/scene/Component.hpp",
+        line: 242,
+        note: "LightComponent 的 type 字段（0=方向光 1=点光）"
+      },
+      {
+        file: "core/src/mesh_io.cpp",
+        line: 817,
+        note: "glTF 资产灯只取 directional，点光 / 聚光跳过"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2094,
+        note: "灯类型写进每灯第 2 个 float4 的 w 分量"
+      ,
+          has: "d1[3] = static_cast<float>(lights[i].type);"
+        },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 591,
+        note: "类型白名单校验：非方向光 / 点光即报错"
+      }
+    ],
+    see: ["punctual-light", "light-attenuation", "shadow-map", "ecs-lite", "lighting-model"],
+    ext: {
+      ue: "Runtime/Renderer/Private/LightSceneInfo.cpp",
+      ueshader: "Private/DeferredLightingCommon.ush",
+      bevy: "crates/bevy_light/src/spot_light.rs",
+      carrot: "engine/engine/render/lighting/Lights.h"
+    }
+  },
+{
+    id: "light-attenuation",
+    term: "光衰减与聚光因子（Light Attenuation · Spotlight Factor）",
+    aliases: ["光衰减与聚光因子", "光衰减", "距离衰减", "聚光因子", "Light Attenuation", "Distance Attenuation", "Spotlight Factor", "衰减半径 range"],
+    category: "material",
+    brief: "点光越远越暗的两个乘子：距离衰减 1/(d²+1) 与到 range 归零的半径窗口，聚光再乘内外锥之间的过渡因子。本项目点光用 UE 口径，聚光未实现。",
+    plain: "灯泡照亮的东西，离得越远越暗——因为同样多的光摊在了更大的球面上，面积按距离的平方长，亮度就按平方跌。但真实世界里的「平方反比」永远不到零，一盏灯就得照亮全场景，太贵，所以游戏里都会给灯一个「范围」：到范围边缘强制淡出成零。衰减公式就是这两件事的乘积：物理的平方反比，再乘一个「到边归零」的圆滑窗口。手电筒还要再乘一层「聚光因子」：锥子中心最亮，往外逐渐变暗，出了外锥就是零。本项目的点光抄的是 UE 的写法，没有手电筒那种聚光灯。",
+    flow: [
+      {
+        t: "算距离",
+        d: "先算像素到灯位置的向量，长度平方 d² 用点积一次得到；不急着开方，因为后面的公式只需要 d² 和归一化方向 L。本工程用 rsqrt 求倒数平方根，d² 很小时钳住避免除零。"
+      },
+      {
+        t: "平方反比",
+        d: "物理项是 1/d²。直接写 1/d² 在灯心会爆成无穷大，所以分母加 1 变成 1/(d²+1)：远处与平方反比几乎一样，近处被压平成有限值。"
+      },
+      {
+        t: "半径窗口",
+        d: "令 q = d² × (1/range)²，窗口 = saturate(1 − q²)。q 在 0~1 之间时平滑下降，到 range 处正好为 0；再整体平方一次让边缘更圆、导数也更平滑。窗口与平方反比相乘就是最终衰减。"
+      },
+      {
+        t: "聚光因子",
+        d: "聚光灯在此基础上再乘一个只看方向的因子：拿「灯的朝向」与「灯到像素方向」的点积和内外锥角的余弦比较，内锥里为 1，外锥外为 0，中间线性或按幂过渡。本项目没有这一步。"
+      },
+      {
+        t: "乘进辐亮度",
+        d: "衰减后的辐亮度 = 灯颜色 × 强度 × 衰减，再乘 N·L 送进 BRDF。方向光的衰减恒为 1；矩形面光不用距离衰减，改用按面积积分的形状因子。"
+      }
+    ],
+    cases: [
+      {
+        ver: "ecs-e1b",
+        note: "point 用例：7 白模 × 3 彩色点光 + 1 弱方向灯，看距离衰减与灯池",
+        img: "example/ecs-e1b/shot-point-DX12.png"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-light-attenuation' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>距离衰减：越远越暗</text><circle cx='105' cy='150' r='95' fill='#ffffff' stroke='#e3c36b'/><circle cx='105' cy='150' r='70' fill='none' stroke='#e3c36b'/><circle cx='105' cy='150' r='40' fill='none' stroke='#e3c36b'/><circle cx='105' cy='150' r='7' fill='#f2b705' stroke='#b4860a'/><line x1='116' y1='150' x2='168' y2='150' stroke='#5b8def' marker-end='url(#ar-light-attenuation)'/><line x1='208' y1='62' x2='208' y2='238' stroke='#c0392b' stroke-dasharray='5,4'/><text x='216' y='74' font-size='13' fill='#c0392b'>range 截断</text><text x='228' y='128' font-size='13' fill='#1b1f24'>1/(d²+1)</text><text x='228' y='152' font-size='13' fill='#1b1f24'>× 半径窗口²</text><text x='228' y='176' font-size='13' fill='#1b1f24'>窗口=(1−(d²/r²)²)</text><text x='216' y='222' font-size='13' fill='#4a5b73'>越靠边越暗</text><text x='400' y='28' font-size='13' fill='#1b1f24'>聚光因子：锥内才亮</text><polygon points='430,90 560,230 700,230' fill='#fff6da' stroke='#d9a400'/><polygon points='430,90 600,230 660,230' fill='#ffe9a8' stroke='#d9a400'/><line x1='430' y1='90' x2='630' y2='230' stroke='#8a96a8' stroke-dasharray='5,4'/><circle cx='430' cy='90' r='6' fill='#f2b705' stroke='#b4860a'/><text x='640' y='60' font-size='13' fill='#c0392b'>外锥角以外 = 0</text><text x='640' y='84' font-size='13' fill='#4a5b73'>内外锥之间渐变</text><text x='640' y='108' font-size='13' fill='#1b1f24'>内锥里 = 全亮</text><text x='400' y='244' font-size='13' fill='#c0392b'>本项目：点光已实现，聚光未实现</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 文档「Attenuation and spotlight factor」。漫反射与镜面两项里各有一个描述光衰减与聚光锥的乘子。距离衰减的写法是「常数 + 线性 × 距离 + 二次 × 距离平方」取倒数，三个系数都取非负值，分别是常数、线性、二次衰减因子；方向光的衰减恒为 1；像素到灯的距离超过灯的范围时衰减为 0，并且不再做后续计算。聚光因子由四个量决定：灯朝向与「像素指向灯」方向的点积（即夹角余弦）、内锥角、外锥角、过渡幂；内锥里最亮、外锥外为零、两锥之间按幂函数过渡。官方还提醒了一个坑：按这个公式，在范围最大处的衰减并不是 0，灯会在边界处「突然出现」，要么把范围调大，要么把系数配成在边界处接近 0。<br><br><b>二、原理</b><br>①平方反比与窗口分开写：物理项 1/(d²+1) 只管「越远越暗」，窗口项只管「到边归零」，两者相乘。这样 range 只影响边缘一圈，不改变中段的衰减斜率——官方固定管线的三项式把两件事揉在三个系数里，调起来互相牵连。<br>②为什么要窗口：没有窗口时每盏灯都影响全场景，着色器得对每个像素遍历所有灯；有了 range，剔除与分簇才能按「灯的包围球」把无关像素排除掉。窗口保证截断处没有硬边。<br>③为什么用 d² 不用 d：距离 = sqrt(d²)，而窗口和平方反比都只依赖 d²，省一次开方；q = d²/range² 就是「距离 / range」的平方。<br>④聚光因子与距离无关，只看方向余弦，所以点光与聚光可以共用同一套距离衰减，聚光多乘一个因子。<br><br><b>三、在本项目里</b><br>本项目的点光衰减只有一处实现，在场景链的灯循环里（<code>scene_shade.slangh:325</code> 起）：先算 <code>q = d² × InvRadius²</code>，<code>radiusMask = saturate(1 − q²)</code>，最终 <code>att = 1/(d²+1) × radiusMask²</code>（<code>scene_shade.slangh:327</code>）。代码注释写明这是照 UE 延迟光照同名函数的口径抄的；CPU 侧把 1/range 预先算好写进灯缓冲（<code>scene.cpp:2090</code>），着色器里不做除法。范围来自灯组件的 <code>range</code> 字段，缺省 12 米（<code>Component.hpp:247</code>）；viewer 要求点光的 range 必须为正，否则报错退出（<code>viewer_mode_scene.cpp:599</code>）。<br>其余几类灯的衰减：方向灯不衰减，直接用颜色 × 强度；矩形面光不走距离衰减，而是用线性变换余弦（LTC）按面积积分出形状因子。聚光灯本项目未实现——灯循环里没有聚光分支，也就没有聚光因子。另一个工程细节：点光的贡献按绝对强度独立累加，不进方向灯那套「按强度和归一化」，否则衰减远小于 1 时点光会几乎看不见。<br><br><b>四、三处对照</b><br>UE：延迟光照里是同一个式子——<code>DeferredLightingCommon.ush:483</code> 是 1/(距离平方+1)，<code>DeferredLightingCommon.ush:485</code> 是半径窗口，两者相乘；非平方反比模式改用带衰减指数的 <code>RadialAttenuation</code>（<code>DynamicLightingCommon.ush:25</code>）；聚光再乘 <code>SpotAttenuation</code>（定义在 <code>DynamicLightingCommon.ush:62</code>，调用见 <code>DeferredLightingCommon.ush:276</code>）。<br>bevy：<code>getDistanceAttenuation</code>（<code>pbr_lighting.wesl:127</code>）= 范围淡出 × 1/max(d², 0.0001)，范围淡出 <code>getRangeFalloff</code>（<code>pbr_lighting.wesl:132</code>）就是同一个「(1 − q²) 饱和后平方」的窗口；聚光在 <code>spot_light</code>（<code>pbr_lighting.wesl:794</code>）里按 filament 的公式再乘一个方向因子并平方（<code>pbr_lighting.wesl:817</code>）。<br>Carrot：走的是官方固定管线的老写法——<code>lighting.glsl:223</code> 是「常数 + 线性 × 距离 + 二次 × 距离平方」，取倒数（<code>lighting.glsl:227</code>）；聚光是内外锥余弦之间的线性过渡（<code>lighting.glsl:248</code>）。<br><br><b>五、常见误区</b><br>①把 range 当成「到这么远才开始衰减」：它是截断半径，衰减从灯心就开始了，range 只决定在哪里归零。<br>②以为窗口平不平方无所谓：平方后边缘是圆滑的，不平方的话边界处导数有突变，移动物体时会看到一圈硬边。<br>③以为衰减公式各家通用：UE / bevy / 本项目是「平方反比 × 半径窗口」，Carrot 是「三项式取倒数」，两者的曲线形状与 range 的作用完全不同，跨引擎搬灯参数必须重调。",
+    refs: [
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 325,
+        note: "q = d² × InvRadius²（距离 / range 的平方）"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 327,
+        note: "点光衰减：1/(d²+1) × 半径窗口²（UE 口径）"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2090,
+        note: "CPU 预算 1/range 写进灯缓冲的 InvRadius 槽"
+      },
+      {
+        file: "core/include/nl/scene/Component.hpp",
+        line: 247,
+        note: "range 字段：衰减截断半径，缺省 12 米"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 599,
+        note: "点光 range 必须 > 0，否则退出码 2"
+      }
+    ],
+    see: ["punctual-light", "light-types", "radiometry", "lighting-model", "ibl"],
+    ext: {
+      ueshader: "Private/DeferredLightingCommon.ush",
+      bevy: "crates/bevy_pbr/src/render/pbr_lighting.wesl",
+      carrot: "engine/resources/shaders/includes/lighting.glsl"
+    }
+  },
+{
+    id: "ambient-light",
+    term: "环境光（Ambient Light）",
+    aliases: ["环境光", "Ambient Light", "Ambient Lighting", "环境光因子", "半球环境光", "flat ambient", "ambient 底亮"],
+    category: "material",
+    brief: "不来自任何方向、均匀照亮所有表面的底亮，用来顶替算不了的间接光。本项目有三种形态：贴图路径的常数、PBR 的半球天空色、环境贴图的辐照度。",
+    plain: "阴天在户外拍照，脸上没有明显的亮面暗面，但也不是黑的——光从整个天空均匀地洒下来，这就是环境光的感觉。在渲染里它是一个更偷懒的东西：不去算天空和周围物体到底反弹了多少光过来，直接给每个像素加一个固定的底亮，保证没被灯照到的地方不至于漆黑一片。它便宜到只需要一次乘法，代价是物体看起来扁、没有体积感，所以它总是和漫反射搭配着用。本项目里它从一个单纯的数字进化成了「朝上的面亮一点、朝下的面暗一点」的半球色，有环境贴图时还会被真正的辐照度采样替换掉。",
+    flow: [
+      {
+        t: "常数底亮",
+        d: "最朴素的形态：环境光 = 材质环境色 × 环境光颜色，和法线、灯方向都无关，整块表面一个亮度。便宜，但球体会被染成一张圆纸片。"
+      },
+      {
+        t: "按朝向变化",
+        d: "把常数换成随法线朝向变化的天空色：朝上的面收满，水平的减半，朝下的只剩地面反弹。这一步仍然只是几次乘加，却让物体有了体积感。"
+      },
+      {
+        t: "被真正的间接光替换",
+        d: "有环境贴图或探针时，环境光项让位给真正的辐亮度积分（漫反射部分的辐照度、镜面部分的预滤波采样）。注意别两头都算，否则间接光会被重复计费。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 文档「Ambient lighting」与「Lighting overview」。环境光在场景里无处不在：它不依赖顶点法线、灯的方向、位置、范围或衰减，各方向恒定，把物体所有像素染成同一个颜色，算得最快也最不真实。官方把它解释成「被散射得已经分不清方向和来源的光」，只有颜色和强度。计算式是：材质环境色 ×（全局环境色 + 各灯自带环境色之和，后者要乘该灯的衰减与聚光因子）。环境光不参与镜面反射。<br><br><b>二、原理</b><br>①它是对「间接光」的常数近似：渲染方程里四面八方的入射光被换成一个平均值，积分坍缩成一次乘法。<br>②正因为与方向无关，它抹掉了所有明暗信息，只能当兜底，不能单独用。<br>③改进方向都是「把方向找回来」：按法线朝向插值的半球色、球谐光照、辐照度环境贴图，逐级变贵也变准。<br><br><b>三、在本项目里</b><br>本项目没有独立的环境光源类型，环境因子跟着灯数据走：场景链放在灯缓冲头部（<code>scene_shade.slangh:275</code>），模型链放在光照常量的 w 分量里。三种形态：<br>①mode 0 贴图路径：纯常数 amb，合成式是 albedo × (amb + (1−amb) × N·L)（<code>pbr_shade.slangh:1291</code>），amb 同时充当「底亮」和「漫反射占比」。<br>②PBR 路径（无环境贴图）：半球环境光，模型链因子 = 环境值 × (0.35 + 0.65 × 朝上程度) + 0.03（<code>pbr_shade.slangh:707</code>）；场景链是同一思路的另一组系数，再乘一层淡天蓝（<code>scene_shade.slangh:450</code>）；金属没有漫反射环境光，遮蔽贴图只压环境光项。<br>③有环境贴图时：环境光项被辐照度采样替换；探针收集模式下环境因子置零，避免间接光被算两遍。<br><br><b>四、三处对照</b><br>UE：没有「环境光灯」这个类型，环境光就是天空光——漫反射部分取天空的球谐漫反射 × 天空光颜色（<code>BasePassPixelShader.usf:525</code>）。<br>bevy：全局资源 <code>AmbientLight</code>（颜色 + 亮度，<code>ambient_light.rs:12</code>），着色器函数 <code>ambient_light</code>（<code>pbr_ambient.wesl:8</code>）把它按环境 BRDF 近似分给漫反射和镜面，再乘遮蔽（<code>pbr_ambient.wesl:26</code>）。<br>Carrot：灯光数据块里的 <code>ambientColor</code>，直接加到光照贡献上（<code>lighting.glsl:496</code>），是最接近官方常数形态的写法。<br><br><b>五、常见误区</b><br>①环境光调得越大越「亮堂」：它同时压扁了明暗对比，物体看着像蒙了一层灰。<br>②环境光与漫反射环境贴图叠用：同一份间接光会被算两遍，本项目在探针模式下专门把前者置零。<br>③给金属配漫反射环境光：金属没有漫反射，环境光项要乘扣掉金属度后的漫反射色。",
+    refs: [
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 275,
+        note: "场景链：环境因子取自灯缓冲头部"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 450,
+        note: "半球天空环境光：ambient × (0.9 + 1.1 × hemi)"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 707,
+        note: "模型链 PBR 的半球环境光因子"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1291,
+        note: "mode 0 的常数环境光合成式"
+      ,
+          has: "lit.v = min((albedo * (amb + (1.0f - amb) * ndl)).v, 1.0f);"
+        }
+    ],
+    see: ["ibl", "gtao", "lighting-model", "diffuse-lighting", "irradiance"],
+    ext: {
+      ueshader: "Private/BasePassPixelShader.usf",
+      bevy: "crates/bevy_pbr/src/render/pbr_ambient.wesl",
+      carrot: "engine/resources/shaders/includes/lighting.glsl"
+    }
+  },
+{
+    id: "diffuse-lighting",
+    term: "漫反射光照（Diffuse Lighting）",
+    aliases: ["漫反射光照", "Diffuse Lighting", "漫反射项", "兰伯特漫反射", "Lambert 漫反射", "漫反射模型", "NdotL 余弦项"],
+    category: "material",
+    brief: "粗糙表面把光均匀散开，亮度只看入射角余弦 N·L，与视线无关。本项目经典路径用 |N·L| 经验式，PBR 路径用 baseColor/π 乘 (1−F) 与 (1−金属度)。",
+    plain: "拿一张白纸对着灯：正对着灯的那面很亮，慢慢把它侧过去，越来越暗，侧到与灯光平行时几乎全黑——但不管你的眼睛从哪个方向看，同一个位置的亮度都差不多。这就是漫反射：纸面粗糙，把照上来的光搅乱后朝四面八方均匀甩出去，所以亮度只和「灯照得多正」有关，和你站在哪无关。衡量「照得多正」的量是法线和光线方向夹角的余弦：正对是 1，擦边是 0。它是所有光照模型里最基础的一项，球有了它才看起来是球。",
+    flow: [
+      {
+        t: "取两边向量",
+        d: "N 是像素的法线（用法线贴图扰动之后的），L 是从像素指向光源的单位向量。两边都必须归一化且在同一空间，点积才等于夹角余弦；法线贴图扰动后要变换回世界空间。"
+      },
+      {
+        t: "点积得余弦",
+        d: "N·L 在 +1（正对）到 −1（背光）之间变化。背面不该受光，所以取 max(N·L, 0)；有些双面材质故意用 abs，让内壁也被照亮。"
+      },
+      {
+        t: "乘上到达的辐亮度",
+        d: "像素收到的光 = 灯颜色 × 强度 × 衰减（方向光不衰减）。N·L 已经把「斜着照摊薄」这件事算进去了，所以这里直接乘，不再除距离的平方第二次。"
+      },
+      {
+        t: "乘漫反射 BRDF",
+        d: "经典写法直接乘材质的漫反射色；物理写法是 baseColor/π——除以 π 是为了让「白板在均匀环境光下不比环境更亮」，也就是能量守恒。"
+      },
+      {
+        t: "扣掉被镜面反射走的部分",
+        d: "PBR 里漫反射和镜面反射分同一份入射光：介质要乘 (1−F) 把菲涅尔反射那份让出去，金属度还要再压掉漫反射（金属没有漫反射）。最后逐灯累加。"
+      }
+    ],
+    cases: [
+      {
+        ver: "pbr-direct",
+        note: "Suzanne 的 Cook-Torrance 直射光：漫反射项 baseColor/π × N·L 与镜面项叠加",
+        img: "example/pbr-direct/pbr-dx12.png"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-diffuse-lighting' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>光束斜着照，摊在更大面积上</text><line x1='30' y1='200' x2='340' y2='200' stroke='#8fa6c2' stroke-width='3'/><line x1='185' y1='200' x2='185' y2='110' stroke='#1b1f24' stroke-width='2'/><line x1='120' y1='110' x2='182' y2='197' stroke='#2f6fd0' stroke-width='2' marker-end='url(#ar-diffuse-lighting)'/><line x1='300' y1='120' x2='188' y2='197' stroke='#2f9e6f' stroke-width='2' marker-end='url(#ar-diffuse-lighting)'/><text x='192' y='116' font-size='13' fill='#1b1f24'>N</text><text x='96' y='100' font-size='13' fill='#2f6fd0'>正着照</text><text x='250' y='110' font-size='13' fill='#2f9e6f'>斜着照</text><text x='204' y='172' font-size='13' fill='#c0392b'>θ</text><text x='30' y='230' font-size='13' fill='#4a5b73'>受光面积 ∝ 1/cos θ</text><text x='400' y='28' font-size='13' fill='#1b1f24'>亮度随夹角按余弦下降</text><line x1='430' y1='200' x2='740' y2='200' stroke='#8a96a8' stroke-width='1.5'/><line x1='430' y1='200' x2='430' y2='70' stroke='#8a96a8' stroke-width='1.5'/><polyline points='430,70 482,74 533,87 585,108 637,135 688,166 740,200' fill='none' stroke='#c0392b' stroke-width='2'/><text x='414' y='74' font-size='13' fill='#4a5b73'>1</text><text x='414' y='204' font-size='13' fill='#4a5b73'>0</text><text x='744' y='204' font-size='13' fill='#4a5b73'>θ</text><text x='470' y='150' font-size='13' fill='#1b1f24'>亮度 = cos θ</text><text x='470' y='176' font-size='13' fill='#4a5b73'>正对 = 1，侧面 = 0</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 文档「Diffuse lighting」。漫反射光照同时取决于光的方向和物体表面的法线，正因为两者在表面上不断变化，它才能给出三维立体感（官方拿它和「只有环境光」对比：环境光把物体染成一片平色）。计算顺序是：先按衰减调整光强（方向光不衰减，跳过这一步），再按「顶点法线与入射光方向的夹角」算有多少光被反射。公式逐灯累加：材质漫反射色 × 灯的漫反射色 × (N·Ldir) × 衰减 × 聚光因子，其中 N 是顶点法线，Ldir 是从物体顶点指向灯的向量。算完的漫反射分量会被钳到 0~255，并与 ambient、emissive 分量合并成最终的漫反射顶点色。<br><br><b>二、原理</b><br>①余弦的来源是投影面积：一束固定截面的光斜着照到面上，摊开的面积变大，单位面积得到的能量就按 cos θ 缩小；从接收面那一侧看，垂直于光线的投影面积同样缩了 cos θ。两边都指向 N·L。<br>②Lambert 模型假设 BRDF 是常数（各方向反射一样），把它代进渲染方程的漫反射积分，结果正好是「到达的辐照度 × albedo」，所以 Lambert 面的亮度与视线无关。<br>③为什么是 /π：BRDF 的单位是 1/sr，半球积分的立体角是 π。albedo/π 在全半球均匀照明下积出来正好等于 albedo——反射的能量不超过收到的。<br>④它不产生高光、不随视角变化，所以单靠漫反射的物体看着像粉笔；光泽感来自镜面项（见 specular-lighting）。BRDF 的完整推导见 brdf，不在此展开。<br><br><b>三、在本项目里</b><br>漫反射项在三条着色路线里各有一份：<br>①经典贴图路径（mode 0）：<code>ndl = abs(dot(n, normalize(g_lightDir.xyz)))</code>（<code>pbr_shade.slangh:1282</code>），经验合成式里直接乘 albedo，没有 /π，用 abs 是为了关背面剔除时内壁也亮。<br>②glTF 模型链 PBR：<code>lDiffuse = baseColor / π</code>（<code>pbr_shade.slangh:639</code>）；整段直射光被 <code>NdotL &gt; 0</code> 闸住（<code>pbr_shade.slangh:593</code>），背光面贡献为零——注释记录了不加闸时清漆层会算出 NaN 变成黑斑的实锤。介质走「漫反射与镜面按菲涅尔插值」，金属只走镜面。<br>③场景链 PBR：<code>cDiff = albedo × (1 − metallic)</code>，漫反射 = <code>cDiff × (1 − F) × 1/π</code>（<code>scene_shade.slangh:415</code>），再与镜面项相加后整体乘 N·L（<code>scene_shade.slangh:417</code>）。这里方向灯用 abs(N·L)（双面照亮），点光用 max(N·L, 0)（单面，物理口径）。<br>另外卡通路径把 N·L 量化成三段阶梯再乘 albedo，属于漫反射的风格化变体（见 lighting-model）。<br><br><b>四、三处对照</b><br>UE：漫反射项是 <code>Diffuse_Lambert</code>（<code>BRDF.ush:157</code>，漫反射色除以 π），另备一个带粗糙度修正的 <code>Diffuse_Burley</code>（<code>BRDF.ush:163</code>）供次表面类着色模型用。<br>bevy：没有独立的 Lambert 光照函数，漫反射收在 PBR 逐灯求值里（入口 <code>apply_pbr_lighting</code>，<code>pbr_functions.wesl:326</code>）；本次定向检索未找到经典 N·L × albedo 的独立路径。<br>Carrot：微表面路线，<code>lighting/brdf.glsl:46</code> 起是 D、G 项，<code>lighting/brdf.glsl:66</code> 是按 glTF 规范写的 BRDF 求值；经典风格的朝向因子写法保留在灯光贡献函数里——点光的强度乘衰减后再乘 <code>inclinaisonFactor</code>（<code>lighting.glsl:227</code>）。<br><br><b>五、常见误区</b><br>①漫反射项再除一次距离平方：N·L 与衰减是两件事，衰减已经在「到达的辐亮度」里乘过，重复乘会让远处更暗。<br>②拿经典 N·L 与物理 albedo/π 直接比亮度：差一个 π 的因子，本项目注释里记录过场景链从 Lambert 换到 Cook-Torrance 后整体暗了约 3 倍，要靠布光补偿。<br>③金属的环境光项原样乘 albedo：本项目的注释记录过这会把金属暗部染成「粉底色」，所以环境光项乘的是扣掉金属度之后的漫反射色。",
+    refs: [
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1282,
+        note: "mode 0 经典路径的漫反射系数（双面 abs）"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 639,
+        note: "模型链 PBR 漫反射 BRDF：baseColor / π"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 593,
+        note: "NdotL > 0 闸：背光面零贡献，防清漆层 NaN"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 415,
+        note: "场景链漫反射：cDiff × (1−F) × 1/π"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 417,
+        note: "(漫反射 + 镜面) × NdotL"
+      }
+    ],
+    see: ["lighting-model", "brdf", "specular-lighting", "pbr-metal-rough", "radiometry"],
+    ext: {
+      ueshader: "Private/BRDF.ush",
+      bevy: "crates/bevy_pbr/src/render/pbr_functions.wesl",
+      carrot: "engine/resources/shaders/lighting/brdf.glsl"
+    }
+  },
+{
+    id: "specular-lighting",
+    term: "镜面光照（Specular Lighting）",
+    aliases: ["镜面光照", "Specular Lighting", "镜面高光", "Blinn-Phong 高光", "镜面反射项", "半程向量", "Specular Term"],
+    category: "material",
+    brief: "光滑表面朝某个方向集中反射形成的亮斑，强弱取决于半程向量与法线的夹角，随视角变化。本项目卡通路径用 Blinn-Phong 二值高光，PBR 路径用 D·V·F 微表面。",
+    plain: "乒乓球拍上那一点白亮的光斑、汽车车漆上倒映出的太阳，就是镜面高光。它和漫反射不一样：漫反射是「面把光均匀甩出去」，谁看都一样；镜面反射是「面像镜子把光弹向一个固定方向」，只有你的眼睛恰好站在那个方向附近才看得见亮斑，一转头它就跟着动。判断「你站得正不正」有个巧办法：把「光射来的方向」和「你看过去的方向」加起来取平均，得到一个夹在中间的半程向量，再看它和表面法线有多接近——越接近越亮。表面越光滑，这个亮斑越小越刺眼；越粗糙，摊得越大越柔和。",
+    flow: [
+      {
+        t: "取三个方向",
+        d: "L 从像素指向光源，V 从像素指向相机，N 是扰动后的法线，三个都归一化。L 与 V 都以像素为起点，方向约定搞反是高光跑到错误位置的常见原因。"
+      },
+      {
+        t: "求半程向量",
+        d: "H = normalize(L + V)，指向 L 与 V 的角平分线。只有表面法线正好朝着 H 时，光才能从光源镜面弹到相机——微表面模型把这解释成「微表面法线恰好对准 H 的比例」。"
+      },
+      {
+        t: "衡量对准程度",
+        d: "经典 Blinn-Phong 用 (N·H)^p：指数 p 越大亮斑越小越锐。PBR 把它换成 GGX 法线分布 D，用粗糙度控制斑的大小，长尾让高光边缘柔和不截断。"
+      },
+      {
+        t: "乘上遮蔽与菲涅尔",
+        d: "光走这条微表面路径时会被挡一部分（几何项 V / Smith），反射比例由菲涅尔 F 决定：正对只有 F0，越掠射越强。PBR 的镜面项就是 D × V × F。"
+      },
+      {
+        t: "乘光源并累加",
+        d: "再乘灯颜色、强度、距离衰减与聚光因子、N·L，逐灯累加后与漫反射项相加。经典写法则直接把高光加到颜色上，不管能量守恒，也不随粗糙度变化。"
+      }
+    ],
+    cases: [
+      {
+        ver: "pbr-direct",
+        note: "Cook-Torrance 直射光镜面瓣：金属与介质的 GGX 高光（可与 textured 用例的无高光路径对照）",
+        img: "example/pbr-direct/pbr-dx12.png"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-specular-lighting' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>高光看的是半程向量的方向</text><line x1='30' y1='200' x2='340' y2='200' stroke='#8fa6c2' stroke-width='3'/><line x1='185' y1='200' x2='185' y2='100' stroke='#1b1f24' stroke-width='2'/><line x1='185' y1='200' x2='95' y2='120' stroke='#2f6fd0' stroke-width='2' marker-end='url(#ar-specular-lighting)'/><line x1='185' y1='200' x2='285' y2='135' stroke='#2f9e6f' stroke-width='2' marker-end='url(#ar-specular-lighting)'/><line x1='185' y1='200' x2='200' y2='112' stroke='#c0392b' stroke-width='2'/><text x='160' y='100' font-size='13' fill='#1b1f24'>N</text><text x='206' y='110' font-size='13' fill='#c0392b'>H</text><text x='60' y='112' font-size='13' fill='#2f6fd0'>L</text><text x='292' y='132' font-size='13' fill='#2f9e6f'>V</text><text x='30' y='230' font-size='13' fill='#4a5b73'>N·H 越接近 1，高光越亮</text><text x='400' y='28' font-size='13' fill='#1b1f24'>表面越光滑，高光越小越亮</text><circle cx='420' cy='76' r='16' fill='#dfe9f5' stroke='#8fa6c2'/><circle cx='426' cy='70' r='3' fill='#ffffff' stroke='#2f6fd0'/><text x='450' y='80' font-size='13' fill='#1b1f24'>光滑：亮点小而锐</text><circle cx='420' cy='126' r='16' fill='#dfe9f5' stroke='#8fa6c2'/><circle cx='424' cy='121' r='6' fill='#ffffff' stroke='#2f6fd0'/><text x='450' y='130' font-size='13' fill='#1b1f24'>半粗糙：亮点变宽</text><circle cx='420' cy='176' r='16' fill='#dfe9f5' stroke='#8fa6c2'/><circle cx='421' cy='174' r='11' fill='#ffffff' stroke='#2f6fd0'/><text x='450' y='180' font-size='13' fill='#1b1f24'>粗糙：整片柔光</text><text x='400' y='230' font-size='13' fill='#4a5b73'>PBR：D·V·F（GGX / Smith / Schlick）</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 文档「Specular lighting」。镜面光照描述的是「光打到物体表面、再反射回相机」时出现的亮斑；它比漫反射更亮，在表面上的衰减也更快，计算更费，但能显著增加细节、提供材质线索。Direct3D 用的是 Phong 镜面反射模型的简化版：不显式求反射向量，而是用半程向量。公式是：材质镜面色 × 逐灯求和〔灯的镜面色 × (N·H)^p × 衰减 × 聚光因子〕，p 叫镜面反射幂，范围是 0 到正无穷。半程向量 H 位于「顶点指向灯的向量」与「顶点指向相机的向量」之间：相机相对模式下用相机位置和顶点位置现算；正交投影下可以当作视点在 z 轴无穷远，直接拿 (0,0,1) 与 L 相加，省算力但不准。官方注明默认光照状态并不计算镜面高光，需要显式打开；镜面分量同样会被钳到 0~255。<br><br><b>二、原理</b><br>①为什么是 H 而不是反射向量 R：Phong 原版比较「R 与 V」，看的是「反射方向是否对准眼睛」；Blinn 的改法比较「N 与 H」，几何上等价，但 H 只需一次加法和归一化，不需要逐顶点算反射。<br>②指数 p 的含义：它模拟的是表面越光滑、反射方向越集中。p 趋向无穷大就是完美镜面；p 小则亮斑大而暗。<br>③从幂函数到微表面：(N·H)^p 可以看成一种法线分布函数（NDF）——UE 的 BRDF 库里就保留着叫 D_Blinn 的写法。PBR 把它换成 GGX，并补上菲涅尔项 F 与遮蔽项 V，三者的含义见 ggx-ndf、fresnel，不在此推导。<br>④视角依赖性：镜面项同时依赖 L 和 V，相机一动高光就动，这是它和漫反射最直观的区别，也是时间性抗锯齿最头疼的闪烁来源之一。<br><br><b>三、在本项目里</b><br>镜面项有三份实现，对应三条路线：<br>①卡通路径（mode 6）：标准 Blinn-Phong——先求半程向量，32 次幂写成乘法链，再 <code>step(0.5)</code> 二值化成一块硬高光（<code>pbr_shade.slangh:1225</code>）。注释写明不用 pow，是因为两个后端对 pow 的快速数学重写有 1 ULP 分歧，而验收要求逐字节一致。场景链的卡通分支是同一套公式的另一份拷贝。<br>②glTF 模型链 PBR：先求半程向量 <code>h = normalize(l + v)</code>（<code>pbr_shade.slangh:514</code>），镜面瓣 <code>lSpecular = D × V</code>（<code>pbr_shade.slangh:635</code>），菲涅尔由调用侧乘：介质在「漫反射 / 镜面」之间按 F 插值，金属是 <code>baseColor 的菲涅尔 × 镜面瓣</code>（<code>pbr_shade.slangh:641</code>）。各向异性、清漆、绒毛各有一个独立的镜面瓣。<br>③场景链 PBR：<code>specular = D × Vis × F</code>（<code>scene_shade.slangh:416</code>），F 用半程向量的 Schlick 式；矩形面光的镜面不用这个式子，改用 LTC 矩阵拟合；没有环境贴图时还有一项「天空环境镜面」近似，避免玻璃和金属只剩直射高光、远看像黑棍。<br>经典贴图路径（mode 0）没有镜面项。<br><br><b>四、三处对照</b><br>UE：主线是 GGX 微表面镜面（<code>D_GGX</code>，<code>BRDF.ush:311</code>；菲涅尔 <code>F_Schlick</code>，<code>BRDF.ush:403</code>），同时保留经典的 Blinn 幂函数写法 <code>D_Blinn</code>（<code>BRDF.ush:296</code>），注释标明出自 1977 年的 Blinn 论文。<br>bevy：GGX 微表面镜面，菲涅尔用带 f90 参数的 Schlick 式 <code>F_Schlick</code>（<code>pbr_lighting.wesl:313</code>）；本次定向检索未找到 Blinn-Phong 式的经典高光路径。<br>Carrot：微表面路线，菲涅尔是 <code>schlickFresnel</code>（<code>lighting.glsl:106</code>），法线分布与遮蔽在 <code>lighting/brdf.glsl:46</code> 起；本次定向检索未找到经典幂函数高光。<br><br><b>五、常见误区</b><br>①把高光强度当「材质亮度」随手调：镜面强度由 F0 决定（介质约 0.04，金属取 baseColor），是物理量；想要「更亮的高光」通常该调粗糙度而不是乘系数（见 dielectric-f0）。<br>②镜面项漏乘 N·L：光在背光面到不了，镜面也必须是零；本项目的模型链用 NdotL &gt; 0 把整段直射光闸住。<br>③卡通高光的 pow 直接照搬：两个后端对 pow 的快速数学重写有 1 ULP 分歧，再 step 二值化会放大成可见的差异像素，本项目改成了乘法链。",
+    refs: [
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 514,
+        note: "模型链 PBR 的半程向量 h = normalize(l + v)"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 635,
+        note: "模型链 PBR 镜面瓣 lSpecular = D × V（F 由调用侧乘）"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 641,
+        note: "金属镜面：metalFresnel × lSpecular"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1225,
+        note: "卡通路径 Blinn-Phong 二值高光：32 次幂后 step(0.5)"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 416,
+        note: "场景链 PBR 镜面项 D × Vis × F"
+      }
+    ],
+    see: ["lighting-model", "fresnel", "ggx-ndf", "diffuse-lighting", "dielectric-f0"],
+    ext: {
+      ueshader: "Private/BRDF.ush",
+      bevy: "crates/bevy_pbr/src/render/pbr_lighting.wesl",
+      carrot: "engine/resources/shaders/includes/lighting.glsl"
+    }
+  },
+{
+    id: "hlsl",
+    term: "HLSL（高级着色器语言）",
+    aliases: ["HLSL", "高级着色器语言", "High-Level Shader Language", "HLSL 着色器语言", "HLSL 语义标注", "HLSL 兼容写法"],
+    category: "arch",
+    brief: "微软的着色器语言，各着色器阶段都用它写，编译产物是 DXIL 字节码。本项目不手写 .hlsl，但 Slang 源按 HLSL 兼容写法，DX12 后端走这条编译链。",
+    plain: "着色器是在显卡上跑的小程序，总得用一种语言来写。HLSL 就是微软给 Direct3D 准备的那一种：语法长得像 C，多了向量和矩阵运算，也多了「这个变量是像素屏幕坐标」「这个缓冲放在几号槽位」这类专门给显卡用的标注。写完的源码不能直接跑，要先编译成字节码，再交给显卡驱动。本项目的着色器不是用 HLSL 写的，而是用 Slang——一种可以同时编出 Vulkan 和 Direct3D 两种字节码的语言；但 Slang 的语法本身就沿袭 HLSL，所以读本项目的着色器时看到的 cbuffer、register、SV_Position 这些写法，全是 HLSL 的血统。",
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 12 术语表「High-Level Shader Language (HLSL)」。HLSL 是一种用来写着色器代码的计算机语言，与 C 相似但在很多方面不同；顶点、像素、几何、计算、域、壳着色器都用它写，编译器把 HLSL 源码转成二进制形式供显卡使用。<br><br><b>二、原理</b><br>①内置向量与矩阵类型（float4、float3x3），分量可重排（.xyz、.rgb）。<br>②语义标注：用冒号给输入输出贴标签（如 SV_Position），系统靠语义而非变量名接线。<br>③显式绑定：资源用 register(b0 / t0 / u0) 声明槽位，常量缓冲按 16 字节对齐——跨后端时最容易出事的地方。<br>④编译链：源码经 DXC 转成 DXIL 字节码，着色器模型版本（如 6.6）决定可用特性（见 spirv-dxil）。<br><br><b>三、在本项目里</b><br>本项目不手写 HLSL（着色器目录只有 .slang / .slangh），但 HLSL 以三种方式在场：<br>①写法约定：规范要求语法用 HLSL 兼容写法（<code>SHADER-CONVENTIONS.md:14</code>）；常量缓冲是典型 HLSL 形态，如 <code>cbuffer LightConstants : register(b1)</code>（<code>model.slang:54</code>），入口用 <code>SV_Position</code> 这类 HLSL 语义。<br>②编译目标：DX12 后端走 <code>-target dxil</code>（<code>renderer.cpp:430</code>），运行时按目标选产物（<code>renderer.cpp:320</code>）；网格着色器入口必须用库模式 6.6 编译（<code>CMakeLists.txt:991</code>）。<br>③编译链差异：DXIL 与 SPIR-V 对 pow 的快速数学重写有 1 ULP 分歧，要求逐字节一致处把幂写成乘法链。<br><br><b>四、三处对照</b><br>UE：着色器全是 HLSL（.usf / .ush），编译流程里有「HLSL Translation」统计项（<code>ShaderCore.h:113</code>）。<br>bevy：着色器用 WESL / WGSL 写，不用 HLSL；仅一处注释提到 naga 的 HLSL 后端未实现某 intrinsic（<code>rgb9e5.wesl:46</code>）。<br>Carrot：着色器用 Slang 与 GLSL，目标是 SPIR-V；仅第三方 harfbuzz 模块的注释称其片段着色器是 HLSL（<code>hb_gpu_draw.slang:26</code>）。<br><br><b>五、常见误区</b><br>①以为「用了 Slang 就和 HLSL 无关」：Slang 的语法、语义、寄存器绑定都是 HLSL 血统，DX12 后端的产物就是 HLSL 编译器的输出。<br>②把 HLSL 当成字节码：HLSL 是源语言，DXIL 才是字节码；着色器模型版本决定字节码能用哪些特性。<br>③往 Slang 源里塞后端专用写法：规范要求保持后端无关，同一份源才能出两个目标（见 slang、dual-backend）。",
+    refs: [
+      {
+        file: "renderer/src/renderer.cpp",
+        line: 430,
+        note: "DX12 后端编译行：slangc -target dxil（需要 DXC）"
+      },
+      {
+        file: "renderer/src/renderer.cpp",
+        line: 320,
+        note: "按目标选产物名 spv / dxil"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 14,
+        note: "着色器规范：语法用 HLSL 兼容写法，保持后端无关"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 54,
+        note: "HLSL 形态的常量缓冲声明：cbuffer + register(b1)"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 991,
+        note: "网格着色阶段入口的 DXIL 必须用库模式 6.6"
+      }
+    ],
+    see: ["slang", "spirv-dxil", "dual-backend", "pixel-shader", "vertex-shader"],
+    ext: {
+      ue: "Runtime/RenderCore/Public/ShaderCore.h",
+      ueshader: "Private/BRDF.ush",
+      carrot: "engine/resources/shaders/modules/harfbuzz/hb_gpu_draw.slang"
+    }
+  },
+{
+    id: "mesh-shader",
+    term: "网格着色器（Mesh Shader）",
+    aliases: ["网格着色器", "Mesh Shader", "mesh shading", "mesh stage 入口", "网格着色阶段", "msVisRaster", "--mesh-raster"],
+    category: "arch",
+    brief: "用计算着色器风格的线程组在 GPU 上自己组装三角形并送光栅化的管线阶段，取代逐顶点拉取。本项目有缺省关的硬件分支（M-MS0，--mesh-raster）。",
+    plain: "普通画法是「一个线程管一个顶点」：显卡帮你从索引缓冲里把三个顶点凑成一个三角形，着色器只管把顶点变换到屏幕上。网格着色器换了个思路：把这件事交给一个线程组，像写计算着色器那样，一组线程自己决定「我这批要吐出多少个顶点、多少个三角形」，自己从缓冲里取数据、自己做剔除，然后把结果直接交给光栅化器。好处是省掉了逐顶点重复取数据和中间的图元装配，特别适合本来就是一个个小块的模型。本项目的可见性缓冲光栅段有一条这样的硬件分支，缺省关闭，打开后和软件光栅的结果逐字节一致。",
+    flow: [
+      {
+        t: "线程组领任务",
+        d: "CPU 发一条网格绘制命令，指定多少个线程组。每个线程组负责一批几何（本项目是一个网格簇）。有的实现前面还挂一个任务着色器，负责决定要启动多少组。"
+      },
+      {
+        t: "组内自己取数",
+        d: "线程从缓冲里读自己的顶点与索引，做剔除、变形等处理，还能用组共享内存在组内交换中间结果——这是普通顶点着色器做不到的事。"
+      },
+      {
+        t: "声明输出数量",
+        d: "组内商量好要输出多少顶点、多少三角形，显式声明（DXIL 要求必须调用）。共享顶点可以只输出一次，比每个三角形各吐三个顶点省。"
+      },
+      {
+        t: "交给光栅化",
+        d: "输出被硬件直接装配成三角形并光栅化，后面的像素着色器与普通管线完全一样。不支持这个特性的设备上必须能回落到普通管线，不能直接崩掉。"
+      }
+    ],
+    cases: [
+      {
+        ver: "ms-m0",
+        note: "mesh 硬件光栅三角档 / 簇档（--mesh-raster），与软件光栅基线逐字节对拍",
+        img: "example/ms-m0/ms-hw-triangle-dx12.png"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Mesh Shading Pipeline」「Mesh Tasks Drawing Commands」。网格着色管线指「图元在着色器阶段里被显式组装」的图形管线，与之相对的是输入图元由固定功能装配的图元着色管线。<br><br><b>二、原理</b><br>①把「取顶点、组图元」搬进可编程阶段：一个线程组共同产出一批顶点和一份索引表，组内可共享内存协作。<br>②天然适合网格簇：一个簇一个线程组，簇级处理和顶点去重都能在组内一次做完。<br>③代价：输出规模有上限，小三角形的瓶颈仍在光栅化，且各平台支持情况不同。<br><br><b>三、在本项目里</b><br>本项目有一条网格着色器硬件光栅分支（渲染轨 M-MS0，缺省关，<code>--mesh-raster</code> 打开）：<br>①入口声明 <code>[shader(\"mesh\")]</code>（<code>visbuf_ms.slang:104</code>），一组 128 线程处理一个可见簇，一个线程一个三角形。<br>②顶点按簇内局部号去重输出，再显式声明输出数量 <code>SetMeshOutputCounts</code>（<code>visbuf_ms.slang:145</code>），DXIL 校验层要求必须调用。<br>③无任务 / 放大着色器：可见簇列表由前一个计算通道产出，CPU 直接 <code>dispatchMesh</code>（<code>scene.cpp:2930</code>）；不支持则回落软件光栅（<code>scene.cpp:2911</code> 起）。<br>④网格阶段的 DXIL 必须用库模式 6.6 编译（<code>CMakeLists.txt:727</code>）。缺省路径仍是软件光栅写可见性缓冲，验收卡要求两条路径逐字节一致。<br><br><b>四、三处对照</b><br>UE：Nanite 把光栅硬件路径列成枚举，含三种网格着色器形态（<code>NaniteShared.h:356</code>）；基通道顶点着色器里有网格着色器分支并做顶点去重（<code>BasePassVertexShader.usf:290</code>）。<br>bevy：网格簇可见性缓冲的「硬件光栅」是顶点 / 片段着色器形态（<code>visibility_buffer_hardware_raster.wesl:28</code>），不是网格着色阶段；底层抽象有相关入口说明（<code>draw_state.rs:287</code>），未见管线使用。<br>Carrot：完整的「放大 + 网格」两段式——<code>[shader(\"amplification\")]</code>（<code>draw_virtual_geometry.slang:143</code>）加 <code>[shader(\"mesh\")]</code>（<code>draw_virtual_geometry.slang:177</code>），绘制走间接网格任务命令。<br><br><b>五、常见误区</b><br>①以为网格着色器一定更快：它省的是顶点取数与图元装配，光栅化瓶颈不变。<br>②忘了声明输出数量：DXIL 校验层把漏调 SetMeshOutputCounts 当编译错误。<br>③把它和「网格的着色器」混为一谈：bevy 代码里的 mesh shader 有时只指网格管线的着色器。",
+    refs: [
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 104,
+        note: "网格着色阶段入口属性声明"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 145,
+        note: "显式声明输出顶点数与三角数（DXIL 校验要求）"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2930,
+        note: "CPU 直接 dispatchMesh，每线程组一个簇"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2911,
+        note: "分支入口与回落软件光栅的条件"
+      ,
+          has: "bool meshRasterActive = false;"
+        },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1017,
+        note: "Vulkan 侧按需启用 VK_EXT_mesh_shader 扩展"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 86,
+        note: "--mesh-raster 旗标解析（缺省关）"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 727,
+        note: "网格光栅入口登记：mesh 阶段 + 配套片段阶段"
+      }
+    ],
+    see: ["compute-shader", "visibility-buffer", "cluster-culling", "indirect-draw", "vertex-shader"],
+    ext: {
+      ue: "Runtime/Renderer/Private/Nanite/NaniteShared.h",
+      ueshader: "Private/BasePassVertexShader.usf",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
+      carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
+    }
+  },
+{
+    id: "variable-rate-shading",
+    term: "可变速率着色（Variable Rate Shading）",
+    aliases: ["可变速率着色", "Variable Rate Shading", "VRS", "着色速率", "Shading Rate", "Shading Rate Image", "片段密度", "Fragment Density"],
+    category: "arch",
+    brief: "让一块 2×2 或 4×4 的像素共用一次片元着色器调用的机制，不需要高频着色的区域可以少算。本项目未使用，所有管线逐像素着色。",
+    plain: "画面并不是每个角落都值得花一样的力气：天空、远处的地面、快速运动时模糊掉的地方，一片区域里的像素颜色几乎一样，却还是一个一个地跑完整的着色器，算出来的结果也差不多。可变速率着色就是允许「一块小方格里的像素合伙算一次」——比如 2×2 的四个像素只跑一遍着色器，结果四个像素共用，着色开销直接省下四分之三。代价是细节变糊，所以一般只用在看不清的地方，比如视线焦点以外或对比度低的区域。本项目没有用这个机制，每个像素都完整着色一遍。",
+    flow: [
+      {
+        t: "决定哪里可以偷懒",
+        d: "先得到一张「着色速率图」：每个格子写明这一块用 1×1、1×2、2×2 还是 4×4。来源可以是固定写死的、按内容对比度算的，或者按视线焦点算的。"
+      },
+      {
+        t: "按速率合并像素",
+        d: "光栅化时硬件把同一速率区域内的像素合成粗像素，片元着色器每个粗像素只调用一次，位置取粗像素中心。被覆盖的所有样本共用这一次的结果。"
+      },
+      {
+        t: "接受细节损失",
+        d: "粗像素里的纹理细节与导数变粗，高光、高频法线贴图会糊，边缘会出现块状。所以速率图要避开轮廓、文字和细线，这些区域保持逐像素。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Shading Rate」「Shading Rate Image」「Fragment Density」「Fragment Density Texel Size」「Fragment Area」等条目。着色速率的定义是：一块完全覆盖的帧缓冲区域里，片元着色器调用次数与该区域像素数之比。着色速率图是一张用来给帧缓冲区域设定着色速率的图像，图里每个像素控制一块对应的帧缓冲区域。另一条路线是片段密度：它表示 x、y 两个方向上「每单位帧缓冲面积的片段数」之比，密度图里的每个纹素对应一块 (w,h) 的帧缓冲区域；片段本身则定义为宽高以像素计的一小块。<br><br><b>二、原理</b><br>①依据是视觉冗余：低对比度、焦点外的区域，相邻像素的着色结果几乎一样，算一次复制给邻居就够了。<br>②速率以每个轴 1、2、4 像素组合表达，得到 1×1、1×2、2×1、2×2、2×4、4×2、4×4 几档；档位越粗，片元着色器调用次数越少。<br>③三条控制途径：管线写死的固定速率、逐绘制命令的速率、逐屏幕区域的速率图或密度图。引擎通常维护多个来源（焦点、对比度自适应）再合成一张。<br>④副作用：粗像素内的纹理导数变粗，mip 选得更高；法线贴图、镜面高光、细节文字会先糊；边缘轮廓和需要保持锐度的物体要另外保护。<br><br><b>三、在本项目里</b><br>本项目未使用。对渲染器源码、着色器目录、核心库、viewer 与文档做了定向检索，着色速率、可变速率、片段密度这几组关键词全部零命中；所有管线都是逐像素着色，也没有任何着色速率图或密度图的创建与绑定。省着色开销走的是另一条路：可见性缓冲把「几何与可见性」和「材质着色」拆成两个通道，材质通道只对可见像素做一次求值，几何量靠簇剔除与遮挡剔除控制。<br><br><b>四、三处对照</b><br>UE：RHI 层定义了逐轴速率枚举与组合后的着色速率枚举（<code>RHIDefinitions.h:853</code>，含 1x1 到 4x4）；渲染器有着色速率图管理器，把多个来源合成一张图（<code>VariableRateShadingImageManager.cpp:723</code>），来源包括按对比度自适应算出的速率图（<code>ContrastAdaptiveImageGenerator.cpp:71</code>），目录里还有按视线焦点生成速率图的模块。<br>bevy：本次定向检索（bevy_pbr、bevy_render、bevy_core_pipeline）未找到对应实现。<br>Carrot：本次定向检索（Vulkan 驱动与管线封装）未找到对应实现。<br><br><b>五、常见误区</b><br>①把它当成「降低分辨率」：它不改变几何光栅化的精度，只是让若干像素共用一次着色；几何边缘仍按原分辨率覆盖，只是颜色更粗。<br>②以为速率越粗越省：着色占比不高的帧里收益有限，而糊掉的细节很难挽回，通常只在特定区域启用。<br>③把速率图当成可随意绑定的普通资源：它需要专门的启用流程，不同平台的限制也不同。",
+    refs: [],
+    see: ["rasterization", "material-resolve", "msaa", "gpu-warp", "pixel-shader"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIDefinitions.h"
+    }
+  },
+{
+    id: "coordinate-systems",
+    term: "坐标系与手性（Coordinate systems）",
+    aliases: ["坐标系与手性", "Coordinate systems", "右手坐标系", "左手坐标系", "Y-up 右手系", "handedness", "轴向约定", "perspectiveZO"],
+    category: "fund",
+    brief: "规定三个轴各指哪、正面怎么绕的约定。本项目：世界 Y 向上、右手系、相机看 -Z，深度 0 到 1（DX12 与 Vulkan 共用一套矩阵），未用反向 Z。",
+    plain: "要说明一个东西在哪儿，得先约好三件事：哪边算「上」、用哪只手拿坐标、转到哪边算正面，这就叫坐标系。好比在房间里报位置：有人以门口为原点、向前是 x、向上是 y；另一个人以窗为原点，同一组数字指向的就是两个地方。引擎也一样：模型文件、相机、深度范围各有默认约定，接进来时必须对齐，否则模型躺着、面朝里，或者整个看不见。本项目用「y 朝上、右手」这一套，相机沿 -z 看；深度 0 是近、1 是远，D3D 和 Vulkan 共用同一组矩阵。",
+    flow: [
+      {
+        t: "定世界空间",
+        d: "先约定世界的原点和上轴。本项目是 y 向上、右手系，地面在 xz 平面，glTF 资产原样接入不换轴；UE 是 z 向上、左手系，Carrot 相机缺省 z 向上，互导资产必须换轴。"
+      },
+      {
+        t: "相机到视图空间",
+        d: "用 lookAt 把世界搬到「相机在原点、沿 -z 看」的视图空间。注意本项目的阴影通道另用一份左手 lookAt 配正交投影，两套不能混用，否则深度图整张被近平面裁掉。"
+      },
+      {
+        t: "投影到裁剪空间",
+        d: "perspectiveZO 把视锥压成 x、y 在 -1 到 1、深度在 0 到 1 的立方体，同时产出等于视深的 w。D3D 与 Vulkan 的深度范围都是 0 到 1，所以一份着色器双后端共用同一组矩阵。"
+      },
+      {
+        t: "透视除法与视口",
+        d: "裁剪坐标除以 w 得到 NDC，再经视口变换落到像素。屏幕原点在左上、y 向下，所以 NDC 的 y 要翻一次；着色器里手工把像素反投影回世界的地方都要记得这一翻。"
+      },
+      {
+        t: "存储主序要对齐",
+        d: "CPU 按列主序存矩阵并写进常量缓冲，Slang 的 cbuffer 却缺省按行主序解释。本项目要么在着色器里显式声明 column_major，要么在 CPU 侧预先转置，两条路都有先例，选哪条必须两侧一致。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 220' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-coordinate-systems' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto' markerUnits='userSpaceOnUse'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='18' font-size='13' fill='#1b1f24'>本项目：三站变换</text><rect x='20' y='28' width='250' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='145' y='50' font-size='13' fill='#1b1f24' text-anchor='middle'>世界空间：Y 向上，右手</text><line x1='145' y1='62' x2='145' y2='74' stroke='#5b8def' marker-end='url(#ar-coordinate-systems)'/><rect x='20' y='76' width='250' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='145' y='98' font-size='13' fill='#1b1f24' text-anchor='middle'>视图空间：相机看 -Z</text><line x1='145' y1='110' x2='145' y2='122' stroke='#5b8def' marker-end='url(#ar-coordinate-systems)'/><rect x='20' y='124' width='250' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='145' y='146' font-size='13' fill='#1b1f24' text-anchor='middle'>裁剪空间：深度 0 到 1</text><line x1='145' y1='158' x2='145' y2='170' stroke='#5b8def' marker-end='url(#ar-coordinate-systems)'/><rect x='20' y='172' width='250' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='145' y='194' font-size='13' fill='#1b1f24' text-anchor='middle'>屏幕：原点左上，Y 向下</text><text x='410' y='18' font-size='13' fill='#1b1f24'>各家约定</text><rect x='410' y='28' width='350' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='585' y='50' font-size='13' fill='#1b1f24' text-anchor='middle'>UE：左手，X 前 Y 右 Z 向上</text><rect x='410' y='76' width='350' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='585' y='98' font-size='13' fill='#1b1f24' text-anchor='middle'>bevy：右手，X 右 Y 上 Z 向后</text><rect x='410' y='124' width='350' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='585' y='146' font-size='13' fill='#1b1f24' text-anchor='middle'>Carrot：右手，相机缺省 Z 向上</text><rect x='410' y='172' width='350' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='585' y='194' font-size='13' fill='#1b1f24' text-anchor='middle'>本项目：右手，Y 向上，深度 0 到 1</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 图形概念 · Coordinate systems。3D 图形应用通常用两种笛卡尔坐标系之一：左手系或右手系；两者都是正 x 朝右、正 y 朝上，区别在正 z 指向哪边。记法是用左（或右）手的四指从正 x 方向弯向正 y 方向，拇指所指就是正 z。Direct3D 采用左手系；一些建模软件则用 y 朝向或背离观察者、z 朝上的坐标系。给定坐标系之后，一组 (x, y, z) 既可以是空间中的一点（顶点），也可以是一个 3D 方向（向量）。同一页还给出移植提示：把右手系的数据搬到 Direct3D 要改两处，一是把三角形顶点顺序改成从正面看顺时针（v0、v1、v2 换成 v0、v2、v1），二是用视图矩阵把世界空间沿 z 缩放负一。<br><br><b>二、原理</b><br>① 手性一次定三件事：三根轴的方向、三角形的正面绕序、叉积（也就是面法线）指向哪边，三者联动，改一个必须同步另外两个。② 一个引擎里其实同时住着好几个坐标系：资产的世界空间（看建模软件的约定）、相机的视图空间（看引擎约定）、GPU 的裁剪空间与 NDC（看图形 API 的约定：x、y 都在 -1 到 1，z 在 D3D、Vulkan、Metal 里是 0 到 1，在 OpenGL 里是 -1 到 1），最后是屏幕空间（D3D 与 Vulkan 都是原点在左上、y 向下）。③ 深度还有「常规」与「反向」之分：常规 Z 近处为 0、远处为 1；反向 Z 把近处放在 1，浮点精度在远处分布得更均匀。选了哪一种，深度比较方向、深度金字塔取最小还是最大、可见性缓冲的原子操作用 min 还是 max 都跟着变。④ 还有一层容易漏的「存储主序」：数学上采用列向量 v′ = M·v，并不决定内存里按列还是按行排。HLSL 与 Slang 的常量缓冲里 float4x4 缺省按行主序解释，mul(M, v) 又按列向量计算，所以 CPU 按列主序写入的矩阵在着色器看来是转置过的。<br><br><b>三、在本项目里</b><br>① 相机口径写在一行注释里：<code>camera.cpp:28</code>——右手系、沿 -Z 看、深度范围 0 到 1，D3D12 与 Vulkan 共用一套矩阵；<code>camera.cpp:29</code> 的 <code>perspectiveZO</code> 把 w 分量设成负的视深、近平面映射到 0、远平面映射到 1，没有用反向 Z。世界空间 y 向上，轨道相机的上轴固定 (0, 1, 0)；glTF 本身就是 y 向上的右手系，本项目原样接入，不换轴、不翻绕序，可见性光栅管线声明逆时针为正面并剔背面（<code>renderer/src/scene_meshlet.cpp</code>）。② 阴影通道是同一引擎里的例外：<code>scene_internal.hpp:9</code> 写明这是左手 lookAt（视线沿 +z），与 D3D 式正交投影的 0 到 1 深度配对使用；换成右手 lookAt 会让裁剪空间的 z 全为负，深度图整张被近平面裁掉。③ 手性不一致的真实事故：DAG 遍历里的视图空间是 -z 朝前，而借用的球投影公式按 +z 朝前推导，<code>dag.slang:122</code> 用 <code>wz = -vc.z</code> 换轴；不换轴时 Hi-Z 遮挡剔除会静默失效，表现为开不开遮挡结果一样（记在 <code>docs/SHADER-CONVENTIONS.md</code> 的遮挡金字塔口径条）。④ 存储主序两条路都有先例：CPU 侧全部列主序；着色器里要么显式声明，如 <code>model.slang:170</code> 的 <code>column_major</code>，要么在 CPU 侧按转置组合后写入。相机矩阵走的是后者，<code>renderer/src/scene.cpp</code> 阴影常量写入处的注释记录了漏转置导致阴影不落地的根因。⑤ 屏幕方向：NDC 的 y 向上，经视口变换后原点落到左上；<code>renderer/shaders/gbuffer_common.slangh</code> 里手工把像素反投影时显式做了 y 翻转。<br><br><b>四、三处对照</b><br>UE：左手系，x 向前、y 向右、z 向上（<code>Vector.h:85</code>、<code>Vector.h:91</code>）；旋转角另有约定——四元数把正角度当作左手旋转，而 Rotator 的 yaw 是左手、pitch 与 roll 是右手（<code>Rotator.h:31</code>）；物理侧烹饪时把三角形绕序统一成左手系下的顺时针，并注明这与引擎其余部分相反（<code>ChaosCooking.cpp:39</code>）；投影有专门的反向 Z 版本（<code>PerspectiveMatrix.h:67</code>）；渲染用的视图空间沿 +z 量深度，Nanite 的球投影公式（<code>NaniteHZBCull.ush:589</code>）直接拿 <code>Center.z</code> 当视深，本项目借这个公式时才需要换轴。UE 的世界坐标是双精度，收窄成单精度时有带精度阈值的校验（<code>Vector.h:2767</code>）。bevy：右手系，x 向右、y 向上、z 朝后（<code>components.rs:20</code>）；投影取自 glam 的右手、D3D 式深度范围模块（<code>lib.rs:50</code>），默认是无限远的反向投影（<code>projection.rs:339</code>）。Carrot：数学全交给 glm（右手系），相机构造函数的上轴缺省是 (0, 0, 1)（<code>Camera.h:21</code>），视图矩阵用 <code>glm::lookAt</code>（<code>Camera.cpp:38</code>）；它把投影矩阵的 y 分量取负来转成 Vulkan 坐标（<code>Camera.cpp:15</code>），并在编译期打开 0 到 1 的深度范围（<code>CMakeLists.txt:143</code>）。<br><br>横向看：深度范围四家都是 0 到 1；上轴 UE 与 Carrot 偏 z 向上，bevy 与本项目是 y 向上；反向 Z 是 UE 与 bevy 用、本项目与 Carrot 不用；手性只有 UE 是左手。<br><br><b>五、常见误区</b><br>① 以为一个引擎只有一种手性。本项目主相机右手、阴影正交左手，配对使用就没事，混用才出事。② 把别家的公式直接抄过来而不核对深度范围与 z 朝向：反向 Z 下深度取大者为近，常规 Z 取小者；z 朝向不同必须换轴。③ 忽略矩阵主序：CPU 列主序加着色器缺省行主序等于整体转置，症状是 clip.z 恒为 0。④ 资产上轴不同却不换轴，模型会「躺着」。",
+    refs: [
+      {
+        file: "core/src/camera.cpp",
+        line: 28,
+        note: "相机口径注释：右手系、沿 -Z 看、深度 0 到 1，双后端一套矩阵"
+      },
+      {
+        file: "core/src/camera.cpp",
+        line: 29,
+        note: "perspectiveZO：近平面映射 0、远平面映射 1，未用反向 Z"
+      },
+      {
+        file: "renderer/src/scene_internal.hpp",
+        line: 9,
+        note: "阴影通道的左手 lookAt，与正交投影配对使用"
+      },
+      {
+        file: "renderer/shaders/dag.slang",
+        line: 122,
+        note: "wz = -vc.z：视图空间 -z 朝前与 +z 口径公式之间换轴"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 170,
+        note: "显式 column_major 声明，抵消 cbuffer 缺省的行主序解释"
+      }
+    ],
+    see: ["transform-pipeline", "camera-system", "transform-mvp", "ndc", "view-frustum"],
+    ext: {
+      ue: "Runtime/Core/Public/Math/Vector.h",
+      ueshader: "Private/Nanite/NaniteHZBCull.ush",
+      bevy: "crates/bevy_camera/src/components.rs",
+      carrot: "engine/engine/render/Camera.cpp"
+    }
+  },
+{
+    id: "view-frustum",
+    term: "视锥体（View Frustum · View Volume）",
+    aliases: ["视锥体", "View Volume", "视锥平面", "视锥体剔除", "frustum planes", "sphereInFrustum", "视景体"],
+    category: "fund",
+    brief: "相机能看见的那块截头金字塔，由 6 个平面围成；整块在外面的物体可以直接不画。本项目只在 cull 模式做 5 平面球测试，DAG 主线未做视锥剔除。",
+    plain: "人站在屋里往前看，能看见的范围是一个从眼睛张开、越远越宽的喇叭形，近处窄、远处宽，这就是视锥体。它由六面墙围成：上、下、左、右，再加「最近能看多近」与「最远能看多远」。判断一个东西要不要画，只需看它是否整个躲在某一面墙之外：只要有一面把它完全隔在外面，就肯定看不见，直接跳过。这比先画出来再被挡掉省得多。注意它只回答「在不在镜头里」，不回答「有没有被别的东西挡住」，后者叫遮挡剔除。",
+    flow: [
+      {
+        t: "提取平面",
+        d: "把投影与视图矩阵相乘，得到世界到裁剪空间的矩阵。它的行与行相加减就是视锥的各个面：第三行加减第一行是左右两面，加减第二行是上下两面，第三行加第二行是近平面。"
+      },
+      {
+        t: "归一化",
+        d: "这些行组合只是平面的比例式，长度不一。除以法线长度之后，平面方程才能按真实的世界距离比较；本项目的剔除着色器对每个平面先求长度再除，长度为零视为退化矩阵，一律判不可见。"
+      },
+      {
+        t: "测试包围体",
+        d: "物体用一个包围球代替整块几何。球心到平面的有向距离小于负半径，说明整球在平面外侧，立刻判为不可见；逐面测过去都没被剔掉，才追加进可见列表并累加间接绘制的实例数。"
+      },
+      {
+        t: "接上后续剔除",
+        d: "视锥剔除只是第一道。之后还有按屏幕误差选层的 LOD，以及用上一帧深度判断有没有被挡住的遮挡剔除。这两步只需在通过视锥的物体上做，越早剔掉越省。"
+      },
+      {
+        t: "测得出才算数",
+        d: "轨道相机永远绕着模型看，模型总在画面中央，怎么转都几乎剔不掉。本项目的验收卡把距离拉到 0.45，视野里只剩模型一角，才测出 237 个簇只留 30 个；离线对拍脚本用同一组相机参数算出同样的数。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s4-cull",
+        note: "M4.1 视锥剔除卡：相机贴近模型（dist 0.45、640x720）时 237 簇只留 30，与 tools/frustum_check.py 的离线结果一致；正脸姿态与不剔除的基线逐字节相同"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-view-frustum' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto' markerUnits='userSpaceOnUse'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><polygon points='40,120 370,34 370,206' fill='#eef3ff' stroke='none'/><line x1='40' y1='120' x2='370' y2='34' stroke='#5b8def' stroke-width='2'/><line x1='40' y1='120' x2='370' y2='206' stroke='#5b8def' stroke-width='2'/><line x1='110' y1='102' x2='110' y2='138' stroke='#2f6fd0' stroke-width='3'/><line x1='370' y1='34' x2='370' y2='206' stroke='#2f6fd0' stroke-width='3'/><circle cx='40' cy='120' r='4' fill='#1b1f24'/><text x='26' y='142' font-size='13' fill='#1b1f24'>相机</text><text x='116' y='166' font-size='13' fill='#2f6fd0'>近平面</text><text x='352' y='226' font-size='13' fill='#2f6fd0' text-anchor='end'>远平面</text><circle cx='225' cy='112' r='22' fill='#dfe9f5' stroke='#2f6fd0'/><text x='225' y='150' font-size='13' fill='#1b1f24' text-anchor='middle'>内部，保留</text><circle cx='352' cy='52' r='20' fill='#dfe9f5' stroke='#2f6fd0'/><text x='330' y='90' font-size='13' fill='#1b1f24' text-anchor='middle'>跨面，保留</text><circle cx='260' cy='222' r='14' fill='#fde2e2' stroke='#c0392b'/><text x='238' y='227' font-size='13' fill='#c0392b' text-anchor='end'>在外，剔除</text><line x1='382' y1='127' x2='414' y2='127' stroke='#5b8def' marker-end='url(#ar-view-frustum)'/><text x='420' y='15' font-size='13' fill='#1b1f24'>本项目：五个平面</text><rect x='420' y='22' width='350' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='43' font-size='13' fill='#1b1f24' text-anchor='middle'>row3 + row0：左平面</text><rect x='420' y='66' width='350' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='87' font-size='13' fill='#1b1f24' text-anchor='middle'>row3 - row0：右平面</text><rect x='420' y='110' width='350' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='131' font-size='13' fill='#1b1f24' text-anchor='middle'>row3 + row1：下平面</text><rect x='420' y='154' width='350' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='175' font-size='13' fill='#1b1f24' text-anchor='middle'>row3 - row1：上平面</text><rect x='420' y='198' width='350' height='32' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='219' font-size='13' fill='#1b1f24' text-anchor='middle'>row2：近平面，远平面跳过</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan Registry · Vulkan 规范术语表 · View Volume（视见体）。它被定义为齐次坐标中的一个子空间：投影之后 x、y 取值在 -1 与 +1 之间，z 在 0 与 +1 之间。换句话说，视锥体首先是裁剪空间里那个规范立方体；把它经逆变换映射回世界空间，才得到平时画出来的那个「近窄远宽的截头金字塔」。<br><br><b>二、原理</b><br>① 六个面：左、右、下、上、近、远。透视投影下是截头金字塔（近平面切掉了塔尖），正交投影下是长方体。② 平面不用自己算：把视图矩阵与投影矩阵相乘，矩阵的行加减就是平面。记行向量为 R0 到 R3，则左平面 = R3 + R0、右平面 = R3 − R0、下平面 = R3 + R1、上平面 = R3 − R1；深度范围是 0 到 1 时近平面 = R2、远平面 = R3 − R2（范围是 −1 到 1 时则换成 R3 + R2 与 R3 − R2）。这套做法通常叫 Gribb-Hartmann 平面提取，法线一律朝内。要注意行与列：如果代码按列向量约定存矩阵、又按「取第 i 个 float4」的方式读，读到的其实是列，需要先转置，bevy 在 WGSL 里就是这么做的。③ 平面要归一化：除以法线长度后，「点乘法线加常量」才是以世界单位计的有向距离，才能和球半径直接比。④ 测试用包围体代替整块几何：球心到某平面的有向距离小于负半径，说明整球在该面外侧，直接剔除；包围盒则取朝平面方向的顶点（法线符号与半尺寸的乘积）做同样的比较，比球更贴。⑤ 它是保守的：只要与任何一面相交就保留，绝不误删；真正的「看不见却通过了」留给遮挡剔除。<br><br><b>三、在本项目里</b><br>① 视锥剔除在 <code>renderer/shaders/cull.slang</code> 的计算着色器里，每线程一个簇：<code>cull.slang:43</code> 的 <code>sphereInFrustum</code> 从 MVP 取五个平面，<code>cull.slang:45</code> 的数组依次是左、右、下、上与近平面；远平面跳过，注释写的是远景交给深度测试。<code>cull.slang:58</code> 先除以平面长度再比较，长度为零视为退化矩阵，一律判不可见。通过者用原子加追加进可见列表，并累加间接绘制的实例数。② 只在 cull 模式生效：<code>main.cpp:309</code> 的帮助文本写明这是 cull 模式下的开关（缺省开）；<code>scene.cpp:3209</code> 每帧按模式选计算管线。③ 如实说明现状：DAG 主线（S5 之后）没有做视锥剔除。<code>renderer/shaders/dag.slang</code> 的遍历入口只做两件事：按屏幕误差决定停留还是下钻，以及上一帧深度金字塔的遮挡测试，没有任何平面测试。视锥外的簇照样进入可见列表，靠硬件裁剪与深度测试丢弃。④ 离线对拍：<code>tools/frustum_check.py</code> 用 Python 逐行复刻相机数学与五平面球测试，注释声明它与相机源码、剔除着色器任何一处漂移都算 bug；<code>docs/s4/S4-TOOLS-GUIDE.md</code> 记了用法和一个坑：视口宽高比变了，可见簇数就变。<br><br><b>四、三处对照</b><br>UE：CPU 侧用 <code>FConvexVolume</code>（<code>ConvexVolume.h:43</code>）存一组平面，提供包围盒与包围球的相交测试（<code>ConvexVolume.h:96</code>、<code>ConvexVolume.h:114</code>）；平面由 <code>ConvexVolume.cpp:714</code> 的函数从视图投影矩阵提取，顺序是近、左、右、上、下、远，近平面与远平面可以分别关掉（<code>ConvexVolume.cpp:723</code>），远平面还能用自定义平面替换。Nanite 在 GPU 上用包围盒做视锥测试：<code>NaniteHZBCull.ush:444</code> 的函数把盒的角点变换到裁剪空间，判断是否整体落在某个侧面之外，同时顺手得到屏幕矩形，并记录是否跨过近平面或远平面；<code>NaniteCullingCommon.ush:530</code> 调用它，随后 <code>NaniteCullingCommon.ush:665</code> 的 FrustumHZB 先视锥、后遮挡，屏幕矩形直接复用。调试开关是 <code>NaniteCullRaster.cpp:258</code> 的控制台变量 r.Nanite.Culling.Frustum。bevy：CPU 侧 <code>ViewFrustum</code>（<code>view_frustum.rs:26</code>）存 6 个半空间，<code>view_frustum.rs:92</code> 逐行取平面并留一个未激活的远平面槽位，球测试在 <code>primitives.rs:252</code>（<code>primitives.rs:260</code>：点乘加半径不大于零即剔除）。GPU 侧 <code>cull_shared.wesl:44</code> 的 <code>aabb_in_frustum</code> 同样只取 5 个平面，最后一个在 <code>cull_shared.wesl:53</code>，对包围盒做测试；<code>cull_clusters.wesl:46</code> 说明误差与视锥剔除在两趟剔除中都会执行，这与本项目 DAG 主线不做视锥测试不同。Carrot：CPU 侧 <code>Camera.cpp:100</code> 的 <code>updateFrustum</code> 把视图投影矩阵转置（<code>Camera.cpp:118</code>）后取全 6 个平面，近平面见 <code>Camera.cpp:123</code>；<code>Camera.cpp:135</code> 的 <code>isInFrustum</code> 做球测试（<code>Camera.cpp:138</code>）。平面写进相机常量缓冲（<code>CameraBufferObject.cpp:46</code>）供 GPU 用；着色器侧是 <code>camera.slang:19</code> 的 <code>frustumCheck</code>（<code>camera.slang:21</code>）。虚拟几何的剔除函数（<code>draw_virtual_geometry.slang:81</code>）在放大着色器入口里调用视锥测试（<code>draw_virtual_geometry.slang:92</code>），而给光追用的计算入口则跳过视锥、只做层级判断。<br><br><b>五、常见误区</b><br>① 通过了视锥剔除不等于看得见：被挡住、太小、被近平面切掉一部分的都会通过，它只剔除确定在镜头外的。② 平面忘了归一化：球半径是真实距离，平面长度不是 1 时结果就错。③ 环着模型转相机发现一个都没剔，以为功能没生效。模型总在画面中央本来就该全通过，本项目的验收专门换了机位。④ 行、列约定弄反：同一个「取第 i 行」在列主序存储下取到的是列，要转置。",
+    refs: [
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 43,
+        note: "sphereInFrustum：五平面球测试，远平面跳过"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 45,
+        note: "planes[5]：左、右、下、上与近平面，直接取 MVP 的行"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 58,
+        note: "先除以平面长度再比较：有向距离小于负半径即剔除"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3209,
+        note: "每帧按模式选计算管线：DAG 跑 csDag，cull 才跑 csCull"
+      },
+      {
+        file: "viewer/main.cpp",
+        line: 309,
+        note: "帮助文本：视锥剔除是 cull 模式下的开关，缺省开"
+      }
+    ],
+    see: ["cluster-culling", "hiz-occlusion", "camera-system", "aabb", "depth-buffer"],
+    ext: {
+      ue: "Runtime/Engine/Public/ConvexVolume.h",
+      ueshader: "Private/Nanite/NaniteHZBCull.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/cull_shared.wesl",
+      carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
+    }
+  },
+{
+    id: "primitives",
+    term: "图元与拓扑（Primitives · Primitive Topology）",
+    aliases: ["图元与拓扑", "Primitives", "Primitive Topology", "图元拓扑", "三角形列表", "三角带", "TriangleList", "outputtopology"],
+    category: "fund",
+    brief: "点、线、三角形这些 GPU 能画的最小单元，以及一串顶点怎么拼成图元的规则。本项目几何主体是三角形列表，但顶点不走输入装配而由着色器按编号自取；点列表未使用。",
+    plain: "GPU 不会直接画「一只兔子」，它只认几种最简单的形状：一个个点、一段段线、一个个三角形，这些最小形状叫图元。给它一长串顶点，它按事先说好的规则自动拼：每 3 个顶点拼一个三角形、每 2 个拼一段线，或者相邻几个共用顶点连成一串带子。这套规则就叫拓扑。本项目的特别之处是：顶点数据并不放进「顶点缓冲」让固定硬件去读，而是着色器拿着编号自己去大仓库里取，取出来以后仍按「三个一组」交给硬件拼成三角形。",
+    flow: [
+      {
+        t: "拓扑决定怎么分组",
+        d: "同一串顶点，拓扑不同，拼出的形状完全不同：列表是每 N 个一组、互不相干；带是相邻图元共用顶点、连成一串。画之前必须在管线里声明拓扑，本项目的几何管线全部声明为三角形列表。"
+      },
+      {
+        t: "传统做法：输入装配",
+        d: "传统路径由输入装配阶段读顶点缓冲：按索引缓冲里的编号找到顶点，解开位置、法线、UV，喂给顶点着色器；索引流每 3 个编号就是一个三角形。本项目的界面与调试线仍走这条路，带完整的顶点布局。"
+      },
+      {
+        t: "本项目的顶点拉取",
+        d: "几何主体不绑顶点缓冲：一次间接绘制发出「这是第几个顶点」的编号，顶点着色器拿它当簇内索引流的下标，自己去结构化缓冲取数；每个实例代表一个簇，编号除以 3 就是簇内第几个三角形。"
+      },
+      {
+        t: "网格着色器发射",
+        d: "另一条路是网格着色器：没有顶点着色器与输入装配，一组线程自己声明输出拓扑是三角形、写明要发几个顶点几个图元，再逐个填三角形索引。本项目这条分支是可选开关，缺省关闭。"
+      },
+      {
+        t: "其他拓扑与填充三角形",
+        d: "后处理全屏用三角形带（四个顶点），调试线用线列表，点列表本项目未使用。每个实例固定发出 3 乘最大三角形数个编号；簇的三角形数不满时，多出的填充三角形被填成 NaN 坐标，光栅器整块丢弃。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s7-visbuf",
+        note: "M7.0 可见性缓冲卡：顶点拉取光栅把 64 位簇号、三角号与深度写进 vis buffer，按簇或按三角形着色"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-primitives' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto' markerUnits='userSpaceOnUse'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='22' font-size='13' fill='#1b1f24'>传统路径（HUD / 调试线）</text><rect x='16' y='32' width='160' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='96' y='57' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点缓冲 + 索引缓冲</text><line x1='176' y1='52' x2='198' y2='52' stroke='#5b8def' marker-end='url(#ar-primitives)'/><rect x='204' y='32' width='160' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='57' font-size='13' fill='#1b1f24' text-anchor='middle'>输入装配读出顶点</text><line x1='364' y1='52' x2='386' y2='52' stroke='#5b8def' marker-end='url(#ar-primitives)'/><rect x='392' y='32' width='160' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='472' y='57' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点着色器</text><line x1='552' y1='52' x2='574' y2='52' stroke='#5b8def' marker-end='url(#ar-primitives)'/><rect x='580' y='32' width='184' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='672' y='57' font-size='13' fill='#1b1f24' text-anchor='middle'>固定功能拼成三角形</text><text x='16' y='110' font-size='13' fill='#1b1f24'>本项目：顶点拉取</text><rect x='16' y='120' width='160' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='96' y='145' font-size='13' fill='#1b1f24' text-anchor='middle'>实例号查可见簇列表</text><line x1='176' y1='140' x2='198' y2='140' stroke='#5b8def' marker-end='url(#ar-primitives)'/><rect x='204' y='120' width='160' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='145' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点号来自恒等索引</text><line x1='364' y1='140' x2='386' y2='140' stroke='#5b8def' marker-end='url(#ar-primitives)'/><rect x='392' y='120' width='160' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='472' y='145' font-size='13' fill='#1b1f24' text-anchor='middle'>按顶点号取簇内顶点</text><line x1='552' y1='140' x2='574' y2='140' stroke='#5b8def' marker-end='url(#ar-primitives)'/><rect x='580' y='120' width='184' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='672' y='145' font-size='13' fill='#1b1f24' text-anchor='middle'>硬件拼成三角形</text><text x='16' y='198' font-size='13' fill='#1b1f24'>可选分支与其它拓扑</text><rect x='16' y='208' width='330' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='181' y='233' font-size='13' fill='#1b1f24' text-anchor='middle'>mesh 着色器：自己声明并发射三角形</text><rect x='380' y='208' width='384' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='572' y='233' font-size='13' fill='#1b1f24' text-anchor='middle'>全屏用三角形带，调试线用线列表</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 图形概念 · Primitives 及各拓扑专页；Khronos Vulkan 规范术语表。3D 图元是构成单个 3D 实体的顶点集合。点列表：被画成孤立点的一组顶点，可用于星空或多边形表面上的虚线，材质与纹理颜色只出现在画出的点上。线列表：互不相连的直线段，适合表现暴雨、雨夹雪，顶点数必须是大于等于 2 的偶数。线带：首尾相连的线段，可以拼出不闭合的多边形，但顶点不保证共面。三角形列表：彼此孤立的三角形，顶点数至少 3 且必须是 3 的倍数；适合由碎片拼成的物体，也适合带锐边、逐顶点着色的图元。三角形带：一串相连的三角形，N 个三角形只要 N + 2 个顶点；其中第二、第四个三角形的顶点顺序是「颠倒」的，目的是让它们都按顺时针绕向绘制。Vulkan 术语表把图元拓扑定义为控制顶点如何装配成图元的状态（例如三角形列表、线带）；与之相对，「图元着色管线」指输入图元由固定功能装配的图形管线，是网格着色的对应物。<br><br><b>二、原理</b><br>① 列表与带的差别在于顶点共享：列表每 K 个顶点出一个图元，图元之间毫无关系；带让相邻图元共用 K − 1 个顶点，省顶点，但绕序交替、属性在图元之间被平滑，不好做锐边或独立图元。有了索引缓冲之后，列表同样能复用顶点，所以现代 GPU 管线几乎只用带索引的三角形列表。② 拓扑只决定「哪几个顶点算一组」，哪一面朝前由绕序与管线状态（正面是顺时针还是逆时针、剔不剔背面）决定。③ 图元装配在哪里发生，取决于管线形态：传统管线在顶点着色器之后由固定功能完成；网格着色管线里没有顶点着色器与输入装配，由网格着色器自己声明输出拓扑（只有点、线、三角形三种，没有带）并写出索引；计算着色器软件光栅则连装配本身都是代码。④ 小图元很贵：传统管线里一个只覆盖一个像素的三角形，仍要走完顶点着色、装配、光栅整条链，这是虚拟几何按簇为单位、再按屏幕大小分流到硬件或软件光栅的动因。<br><br><b>三、在本项目里</b><br>① 几何主体是索引化的三角形列表：顶点拉取的可见性光栅管线声明为 TriangleList、不设输入布局（<code>scene_meshlet.cpp:2208</code>），可选的 mesh 分支管线是同样的拓扑。② 取数方式与传统不同：不绑顶点缓冲。一次间接绘制挂的索引缓冲是一块恒等索引，值正好是 0 到跨度减一（<code>scene_meshlet.cpp:561</code> 的注释：顶点编号即索引号），跨度是最大三角形数的三倍；于是硬件装配读出的「索引值」就是顶点编号。顶点着色器再拿编号去簇的索引流里取真正的局部顶点号：<code>visbuf.slang:86</code> 用编号除以 3 得到簇内第几个三角形，<code>visbuf.slang:89</code> 用编号去索引流取局部顶点号，再去顶点池按每顶点 8 个浮点取位置。每个实例对应可见列表里的一个簇。也就是说，图元装配仍由硬件按三角形列表完成，变的只是「顶点数据从哪来」：从输入装配解引用顶点缓冲，换成了着色器里的结构化缓冲读取。③ 填充三角形：每个实例固定发出「跨度」个编号，簇的三角形数不满时，多出的编号算出的三角形号越界，<code>renderer/shaders/visbuf.slang</code> 把它们输出成 NaN 裁剪坐标，光栅器把整个三角形丢掉。④ 写入可见性缓冲时只带两个 flat 的编号（簇号与簇内三角号），不传任何可插值属性。⑤ 可选的网格着色器分支（开关 <code>--mesh-raster</code>，缺省关）在 <code>renderer/shaders/visbuf_ms.slang</code>：声明输出拓扑为三角形，每线程负责一个三角形，用 SetMeshOutputCounts 给出顶点数与三角形数，<code>visbuf_ms.slang:153</code> 写出三个顶点索引；顶点按簇内局部号去重后输出，不存在填充三角形问题。⑥ 其它拓扑：后处理的直通 blit 用三角形带、四个顶点（<code>renderer/src/scene_postfx.cpp</code>）；全屏可视化用三个顶点组成的大三角形，靠顶点编号生成、不需要顶点缓冲（<code>renderer/shaders/visbuf.slang</code>）；物理调试线用线列表并带输入布局、不剔背面（<code>renderer/src/scene.cpp</code> 的 DebugLines）；点列表全库未使用。HUD 与早期的 model 链仍走「顶点缓冲 + 输入布局 + 索引绘制」的传统路径。<br><br><b>四、三处对照</b><br>UE：RHI 的图元类型枚举（<code>RHIDefinitions.h:815</code>）列出三角形列表（<code>RHIDefinitions.h:818</code>）、三角带、线列表、四边形列表、点列表（<code>RHIDefinitions.h:831</code>）与矩形列表。Nanite 不走硬件图元装配：计算着色器从簇的位流里解码三角形索引，每个三角形是一个基索引加两个 5 位偏移（<code>NaniteDataDecode.ush:780</code>）；光栅器自己从三个裁剪空间顶点装配三角形（<code>NaniteRasterizer.ush:29</code>），用行列式的符号判断背面（<code>NaniteRasterizer.ush:46</code>）；像素以 64 位原子 max 写进可见性缓冲（<code>NaniteWritePixel.ush:31</code>）。bevy：可见性缓冲的硬件光栅与本项目同构：顶点编号除以 3 得三角形号（<code>visibility_buffer_hardware_raster.wesl:35</code>），超过簇的三角形数就返回 NaN 顶点（<code>visibility_buffer_hardware_raster.wesl:36</code>、<code>visibility_buffer_hardware_raster.wesl:71</code>），打包的编号用 flat 插值（<code>visibility_buffer_hardware_raster.wesl:25</code>）；解析时每个三角形读 3 个索引（<code>visibility_buffer_resolve.wesl:110</code>）；簇结构里三角形数与顶点数各占一个字节（<code>asset.rs:92</code>）；屏幕上很小的簇改走计算着色器软件光栅，用边缘函数判覆盖（<code>visibility_buffer_software_raster.wesl:179</code>）；CPU 侧的翻转绕序函数（<code>mesh.rs:1664</code>）按拓扑分别处理，列表是每三个交换后两个，带是整体反转（<code>mesh.rs:1683</code>）。Carrot：虚拟几何走放大着色器加网格着色器，输出拓扑声明为三角形（<code>draw_virtual_geometry.slang:176</code>），按簇的顶点数与三角形数设置输出数量（<code>draw_virtual_geometry.slang:195</code>），逐三角形写出三个索引（<code>draw_virtual_geometry.slang:212</code>）。普通管线的拓扑由管线描述里的字符串决定，只认 triangles 与 lines 两种（<code>Pipeline.cpp:875</code>、<code>Pipeline.cpp:877</code>），缺省是三角形列表（<code>Pipeline.h:97</code>）。<br><br><b>五、常见误区</b><br>① 以为虚拟几何「不用三角形」。三角形仍是唯一被光栅化的图元，变的只是取数与发射方式。② 以为网格着色器能输出三角带：输出拓扑只有点、线、三角形。③ 忘了填充三角形：间接绘制按最大三角形数发顶点，越界编号不处理就会画出垃圾，本项目与 bevy 都用 NaN 坐标丢弃。④ 把同一串索引在列表与带之间混用：带会把相邻三角形连起来并交替绕序，画面直接错。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2208,
+        note: "visRasterPSO_：顶点拉取的可见性光栅管线，拓扑 TriangleList，不设输入布局"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 561,
+        note: "恒等索引缓冲：值即顶点编号，SV_VertexID 直接当索引号"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 86,
+        note: "vsVisRaster：顶点编号除以 3 得簇内三角形号"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 89,
+        note: "用顶点编号去簇内索引流取局部顶点号"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 153,
+        note: "mesh 分支：每线程写出一个三角形的三个索引"
+      }
+    ],
+    see: ["vertex-pulling", "visibility-buffer", "cluster-meshlet", "mesh-shader", "input-assembler"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIDefinitions.h",
+      ueshader: "Private/Nanite/NaniteRasterizer.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
+      carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
+    }
+  },
+{
+    id: "vertex-normal",
+    term: "法线向量（Face and Vertex Normal Vectors）",
+    aliases: ["法线向量", "Face and vertex normal vectors", "顶点法线", "面法线", "顶点法向量", "法线插值", "normal vector"],
+    category: "fund",
+    brief: "垂直于表面、指向朝外的单位向量，决定表面怎么受光。本项目顶点法线是 3 个浮点、不压缩；缺法线的 glTF 补零而不重算；切线基由屏幕导数现算，不读 TANGENT。",
+    plain: "一张纸平放着，它的法线就是竖直朝上的那根箭头，说明「这个面朝哪儿」。光照计算全靠它：正对光就亮，侧对光就暗。一个三角形只有一根面法线，但三个顶点可以各带一根，画的时候在三角形内部平滑过渡，于是棱角分明的方块也能被涂成圆滑的球。想让棱保持尖锐，就把棱两侧的顶点复制一份、各给各的法线。要小心两件事：法线是方向不是位置，模型被不均匀拉伸时要按专门的规矩变换；单位向量插值之后长度会变短，用之前要重新归一化。",
+    flow: [
+      {
+        t: "算面法线",
+        d: "三角形的两条边做叉积再归一化，得到垂直于该面的单位向量。方向由顶点绕序和坐标系手性共同决定：绕序反过来，法线就指向反面，所以剔除背面与法线是一对配套约定。"
+      },
+      {
+        t: "汇成顶点法线",
+        d: "平滑着色时，把一个顶点周围所有面的法线加起来再归一化，让顶点法线与各面等角；也可以按夹角或面积加权。需要锐边就复制顶点，各带各的法线，让插值在边上断开。"
+      },
+      {
+        t: "变换到世界空间",
+        d: "法线是方向，不能照搬位置的变换：模型带不均匀缩放时，要用变换矩阵的逆转置。本项目在加载 glTF 时就把节点变换的逆转置烘焙进顶点法线；着色期直接乘世界矩阵的 3×3 再归一化，这只在实例缩放均匀时严格成立。"
+      },
+      {
+        t: "插值与使用",
+        d: "光栅化时三个顶点的法线在三角形内透视校正插值，中间长度会小于 1，必须重新归一化。之后拿它算光照；双面材质在背面把法线翻向观察者，法线可视化模式把它映射成颜色。"
+      },
+      {
+        t: "着色法线与几何法线",
+        d: "法线贴图只扰动用来计算明暗的着色法线；清漆层等仍用没被扰动的几何法线。贴图里的切线空间方向要靠切线基转回世界空间，这个基可以用世界坐标与 UV 的屏幕导数现搭。"
+      },
+      {
+        t: "简化时的护栏",
+        d: "边折叠简化会让三角形变形甚至翻面。本项目比较折叠前后的面法线夹角，余弦不高于常量 kFlipCos（0.25）就拒绝这次折叠；所用顶点法线按规范化点累加并逐层继承，不随层重算。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-vertex-normal' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto' markerUnits='userSpaceOnUse'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='22' font-size='13' fill='#1b1f24'>面法线与顶点法线</text><line x1='40' y1='170' x2='170' y2='150' stroke='#8fa6c2' stroke-width='3'/><line x1='170' y1='150' x2='300' y2='110' stroke='#8fa6c2' stroke-width='3'/><line x1='105' y1='160' x2='116' y2='91' stroke='#5b8def' marker-end='url(#ar-vertex-normal)'/><text x='48' y='104' font-size='13' fill='#2f6fd0'>面法线</text><line x1='235' y1='130' x2='256' y2='63' stroke='#5b8def' marker-end='url(#ar-vertex-normal)'/><text x='266' y='76' font-size='13' fill='#2f6fd0'>面法线</text><line x1='170' y1='150' x2='191' y2='58' stroke='#5b8def' marker-end='url(#ar-vertex-normal)'/><text x='158' y='46' font-size='13' fill='#1b1f24'>顶点法线</text><circle cx='170' cy='150' r='4' fill='#1b1f24'/><text x='120' y='194' font-size='13' fill='#1b1f24'>两面的共享顶点</text><text x='16' y='232' font-size='13' fill='#4a5b73'>锐边 = 复制顶点，各带各的法线</text><text x='420' y='22' font-size='13' fill='#1b1f24'>本项目</text><rect x='420' y='32' width='350' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='55' font-size='13' fill='#1b1f24' text-anchor='middle'>顶点法线：3 个浮点，不压缩</text><rect x='420' y='82' width='350' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='105' font-size='13' fill='#1b1f24' text-anchor='middle'>glTF 缺法线：补零，不重算</text><rect x='420' y='132' width='350' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='155' font-size='13' fill='#1b1f24' text-anchor='middle'>加载期烘焙逆转置变换</text><rect x='420' y='182' width='350' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='595' y='205' font-size='13' fill='#1b1f24' text-anchor='middle'>切线基由屏幕导数现算</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 图形概念 · Face and vertex normal vectors。网格的每个面都有一根垂直于它的单位法向量，其方向由顶点的定义顺序与坐标系是左手还是右手共同决定；面法线指向正面外侧，而在 Direct3D 里只有正面可见，正面指的是顶点按顺时针顺序定义的面，其余的背面可以被剔除。顶点单位法线用于逐顶点着色、光照与纹理效果：先在顶点处按法线与光线的夹角算出颜色与强度，再在整个图元表面插值；夹角越大，照到的光越少。平坦表面上让顶点法线垂直于表面即可；弯曲表面想要平滑，就先求出顶点所属各面的面法线，再把顶点法线设成与它们等角。要锐边，就在需要的地方复制顶点法线，并用三角形列表而不是三角带来定义，因为带会在相邻面之间继续平滑。<br><br><b>二、原理</b><br>① 面法线等于两条边的叉积再归一化；绕序反过来，叉积方向也反过来，所以法线方向与「哪面是正面」是一回事。② 顶点法线是周围面法线的某种平均：等角（直接归一化求和）、按夹角加权或按面积加权，权重不同，高光在棱边的走向就不同。平滑与锐边的差别只在顶点是否分裂：同位置的顶点带两根法线，插值在边两侧各自进行。③ 变换：法线是方向，不能受矩阵平移部分影响；模型带非均匀缩放时，必须用矩阵的逆转置，否则法线不再垂直于表面。只用旋转与均匀缩放时，直接乘 3×3 再归一化即可。④ 插值：三个顶点的法线在三角形内做透视校正插值，插出来的长度小于 1，使用前必须归一化。⑤ 着色法线与几何法线要分开：法线贴图只扰动前者，清漆层、背面翻转等仍以后者为准；贴图存的是切线空间方向，需要一组切线基（切线、副切线、法线）转到世界空间，这组基可以由资产提供，也可以用位置与 UV 的屏幕导数现场构造。<br><br><b>三、在本项目里</b><br>① 顶点格式：法线是 3 个浮点，不压缩（<code>scene.hpp:25</code>），与位置、UV 一起按每顶点 8 个浮点放进顶点池。② 加载 glTF 时不重算法线：资产有 NORMAL 就读，没有就补零（<code>mesh_io.cpp:760</code>）；节点变换不是单位矩阵时，在加载期把它的逆转置烘焙进法线（<code>mesh_io.cpp:199</code> 的 <code>transformNormal</code>）。注释记录过一次事故：旧实现实际乘的是逆矩阵而不是逆转置，带旋转的节点整车法线朝反。③ 着色期直接乘世界矩阵的 3×3 再归一化（<code>renderer/shaders/model.slang</code> 与 <code>renderer/shaders/gbuffer_common.slangh</code>），这只在实例缩放均匀时严格成立；可见性缓冲路径里法线先按透视校正权重混合再归一化（<code>gbuffer_common.slangh:107</code>）。④ 双面材质在背面把法线翻向观察者，并保留一份未受扰动的几何法线给清漆层（<code>renderer/shaders/pbr_shade.slangh</code>）。⑤ 顶点里没有切线：切线基由世界坐标与 UV 的屏幕导数现搭。ECS 场景链用共切线框架（<code>renderer/shaders/scene_shade.slangh</code> 的 <code>perturbNormal</code>），模型链按参数集分两套实现（<code>renderer/shaders/pbr_shade.slangh</code> 的 <code>perturbNormalOfficial</code> 与 <code>.env</code> 参数集的共切线框架）；「顶点布局不动、不读 TANGENT 属性」是 2026-12-04 的拍板口径，写在该文件的注释里。各向异性所需的切线同样由导数派生。⑥ 法线还被当作 LOD 简化的护栏：<code>simplify.cpp:101</code> 的 <code>triNormal</code> 求三角形面法线，边折叠时比较折叠前后的夹角，夹角余弦不高于常量 kFlipCos（0.25）就拒绝这次折叠；所用的点法线按规范化点累加并逐层继承、不随层重算（<code>core/include/nl/core/simplify.hpp</code> 的 <code>pointNormals</code>）。<br><br><b>四、三处对照</b><br>UE：法线被打包成 32 位，即 4 个有符号字节（<code>PackedNormal.h:12</code>），写入时乘 127 取整并限幅（<code>PackedNormal.h:119</code>），读回时乘 127 的倒数（<code>PackedNormal.h:196</code>）。切线与法线合称 TangentX、TangentY、TangentZ，构建期可计算切线（<code>MeshUtilities.h:364</code>），并集成了 MikkTSpace（<code>MeshUtilities.cpp:40</code>）。Nanite 把法线量化成八面体映射的两个整数分量（<code>NaniteAttributeDecode.ush:168</code>），解码时先展开到单位正方形再折叠下半球（<code>NaniteAttributeDecode.ush:172</code>）；切线基结构里 TangentZ 就是法线（<code>NaniteAttributeDecode.ush:36</code>），副切线由叉积乘手性符号得出（<code>NaniteAttributeDecode.ush:41</code>）。像素处法线按重心坐标插值（<code>NaniteVertexFactory.ush:743</code>），顶点法线直接用 4×4 矩阵、w 取 0 来变换（<code>NaniteVertexFactory.ush:373</code>），不做逆转置。bevy：网格有独立的法线属性（<code>mesh.rs:367</code>）；计算法线的入口（<code>mesh.rs:1728</code>）只接受三角形列表，有索引时默认平滑、无索引时默认平直（<code>mesh.rs:1733</code>）；平直法线让每个三角形的三个顶点共用同一根面法线（<code>mesh.rs:1787</code>）；平滑法线按顶点处的夹角加权累加（<code>mesh.rs:1832</code>、<code>mesh.rs:1864</code>）。可见性缓冲解析时用世界矩阵转置的 3×3 变换法线并归一化，零向量则原样返回（<code>visibility_buffer_resolve.wesl:195</code>、<code>visibility_buffer_resolve.wesl:199</code>），再按重心坐标混合（<code>visibility_buffer_resolve.wesl:140</code>）；切线由导数现算（<code>visibility_buffer_resolve.wesl:210</code>）。Carrot：顶点结构里法线是 3 浮点、切线是 4 浮点（<code>vertex_buffers.slang:49</code>、<code>vertex_buffers.slang:50</code>）；资产工具在 glTF 缺法线时生成平直法线（<code>ModelProcessing.cpp:210</code>、<code>ModelProcessing.cpp:557</code>），缺切线时生成 MikkTSpace 切线（<code>ModelProcessing.cpp:563</code>）；材质解析时逐像素算法线矩阵的逆转置（<code>material-pass.slang:131</code>），切线的第四个分量同样插值后当副切线的符号（<code>material-pass.slang:134</code>）。<br><br><b>五、常见误区</b><br>① 把法线当位置变换：带非均匀缩放时必须逆转置，否则表面会错亮或发黑。② 插值后忘了归一化：插出来的长度小于 1，点积与高光都会偏。③ 以为插值法线就能得到一切平滑：要锐边必须分裂顶点，要细节要用法线贴图，两者解决的是不同尺度的问题。④ 缺法线时各家默认不同：本项目加载器补零、不重算；bevy 的网格库提供平直与平滑两套计算入口，其可见性缓冲解析对零法线原样返回；Carrot 的资产工具缺法线时生成平直法线。资产来源不同，画面可能完全不同。",
+    refs: [
+      {
+        file: "renderer/src/scene.hpp",
+        line: 25,
+        note: "SceneVertex 的法线字段：三个浮点，不压缩"
+      },
+      {
+        file: "core/src/mesh_io.cpp",
+        line: 760,
+        note: "glTF 缺 NORMAL 时补零，不重算法线"
+      },
+      {
+        file: "core/src/mesh_io.cpp",
+        line: 199,
+        note: "transformNormal：加载期按逆转置把节点变换烘焙进法线"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 107,
+        note: "法线按透视校正权重混合后归一化"
+      },
+      {
+        file: "core/src/simplify.cpp",
+        line: 101,
+        note: "triNormal：三角形面法线，边折叠的朝向检查用"
+      }
+    ],
+    see: ["normal-transform", "normal-map", "pbr-metal-rough", "material-resolve", "flat-shading"],
+    ext: {
+      ue: "Runtime/RenderCore/Public/PackedNormal.h",
+      ueshader: "Private/Nanite/NaniteAttributeDecode.ush",
+      bevy: "crates/bevy_mesh/src/mesh.rs",
+      carrot: "engine/resources/shaders/material-pass.slang"
+    }
+  },
+{
+    id: "vectors-quaternions",
+    term: "向量、顶点与四元数（Vectors, Vertices, and Quaternions）",
+    aliases: ["向量、顶点与四元数", "Vectors, vertices, and quaternions", "四元数", "球面插值", "slerp", "四元数插值", "旋转四元数"],
+    category: "fund",
+    brief: "向量是有方向的量，顶点是带属性的位置，四元数用四个数记一次旋转并能平滑插值。本项目自写 nl/math，四元数只用于动画与层级变换，相机用 yaw/pitch。",
+    plain: "向量就像一根带箭头的小棍：有长度、有方向。说「向前三步、向上一格」就是一个三维向量；图形学里位置、方向都可能用它装。顶点则是模型上的一个点，除了位置还背着法线、UV 这些附带信息。旋转如果用三个角度来记，拼在一起容易出怪毛病（比如两个轴转到重合），插值时还会乱转；四元数用四个数记一次旋转，两个姿势之间能沿着最短的路平滑过渡，所以骨骼动画几乎都用它。本项目的数学库是自己手写的最小一套，够用就好，相机部分则干脆只用两个角度。",
+    flow: [
+      {
+        t: "向量与顶点",
+        d: "三维向量有三个浮点分量，既能表示位置也能表示方向；顶点是位置加上法线、UV 等属性的打包。着色器里对应 float3、float2，本项目的顶点在结构化缓冲里按每顶点 8 个浮点一组存放。"
+      },
+      {
+        t: "齐次坐标",
+        d: "透视投影要处理「越远越往中间挤」，三个分量不够用，于是加上第四个 w：位置通常 w 为 1，方向 w 为 0。投影之后 w 等于视深，除以它才得到屏幕上的位置。"
+      },
+      {
+        t: "四元数记旋转",
+        d: "单位四元数用四个数表示绕某根轴转某个角度。它没有万向节死锁，占用比矩阵小，而且两个姿势之间可以球面插值，这是骨骼动画的标配。注意 q 与负 q 是同一个旋转。"
+      },
+      {
+        t: "插值与复合",
+        d: "球面插值先看两个四元数的点积：小于 0 就把其中一个取反，保证走最短路径；两者几乎平行时退化成线性插值再归一化，避免除以极小的数。多次旋转的复合用四元数乘法，顺序不能交换。"
+      },
+      {
+        t: "落成矩阵",
+        d: "GPU 变换用矩阵，最终要把平移、旋转、缩放组合成 4×4：先缩放、再旋转、后平移。列向量约定下缩放要乘在矩阵的列上，乘错成行就等价于先转后缩，带旋转与非均匀缩放的物体会走形。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-vectors-quaternions' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto' markerUnits='userSpaceOnUse'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><circle cx='150' cy='132' r='80' fill='#f7f9fc' stroke='#8fa6c2'/><path d='M102,82 Q150,34 200,86' fill='none' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-vectors-quaternions)'/><text x='150' y='40' font-size='13' fill='#1b1f24' text-anchor='middle'>slerp(a, b, t)</text><circle cx='102' cy='82' r='5' fill='#2f6fd0'/><text x='78' y='76' font-size='13' fill='#2f6fd0'>q1</text><circle cx='200' cy='86' r='5' fill='#2f6fd0'/><text x='214' y='90' font-size='13' fill='#2f6fd0'>q2</text><circle cx='150' cy='59' r='5' fill='#d9a400'/><text x='150' y='238' font-size='13' fill='#4a5b73' text-anchor='middle'>两个姿势之间走最短路径</text><text x='410' y='22' font-size='13' fill='#1b1f24'>本项目的数学库 nl/math</text><rect x='410' y='32' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='55' font-size='13' fill='#1b1f24' text-anchor='middle'>Vec3：加、减、点乘、长度</text><line x1='590' y1='68' x2='590' y2='80' stroke='#5b8def' marker-end='url(#ar-vectors-quaternions)'/><rect x='410' y='82' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='105' font-size='13' fill='#1b1f24' text-anchor='middle'>Quat：乘法、slerp、旋转向量</text><line x1='590' y1='118' x2='590' y2='130' stroke='#5b8def' marker-end='url(#ar-vectors-quaternions)'/><rect x='410' y='132' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='155' font-size='13' fill='#1b1f24' text-anchor='middle'>Mat4：列主序，TRS 组合</text><line x1='590' y1='168' x2='590' y2='180' stroke='#5b8def' marker-end='url(#ar-vectors-quaternions)'/><rect x='410' y='182' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='205' font-size='13' fill='#1b1f24' text-anchor='middle'>相机：yaw 与 pitch，不用四元数</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 图形概念 · Vectors, vertices, and quaternions；Khronos Vulkan 规范术语表 · Vector Type。Direct3D 里顶点描述位置与朝向：图元中的每个顶点由一个向量给出位置、颜色、纹理坐标，另有一根法向量给出它的朝向。四元数是在定义三分量向量的 x、y、z 之外再加第四个元素；它是矩阵之外表示三维旋转的另一种办法，表示空间中的一根轴以及绕这根轴的一次旋转。四元数真正的价值在两种运算：复合与插值。复合相当于把两次旋转合成一次，先绕第二根轴转、再绕第一根轴转，结果等价于绕某一根轴的一次旋转；插值则能从一个朝向到另一个朝向算出一条平滑合理的路径，因此是从一种朝向动画到另一种朝向的简便手段。Vulkan 术语表的「向量类型」指 SPIR-V 里的向量类型（OpTypeVector），也就是着色器代码中 float2、float3、float4 这类向量的来源。<br><br><b>二、原理</b><br>① 向量既可表示位置也可表示方向，但两者的变换规则不同：位置会被平移影响，方向不会。齐次坐标用第四个分量 w 区分：位置 w 为 1，方向 w 为 0。透视投影后 w 等于视深，坐标要除以 w 才落到屏幕，这是透视校正的根源。② 四元数 (x, y, z, w) 表示绕单位轴 n 转 θ 角：向量部分是 n 乘 sin(θ/2)，标量部分是 cos(θ/2)。单位四元数与旋转一一对应，q 与负 q 是同一个旋转。③ 复合用四元数乘法，不可交换，顺序要对；作用到向量上等价于 q·v·q 的共轭。④ 插值用球面插值（slerp）：先看两个四元数的点积，若为负就把其中一个取反，保证走最短路径；夹角很小时分母接近 0，退化成线性插值再归一化更稳。相比用三个角度记旋转，四元数没有万向节死锁，也没有角度插值的乱转问题。<br><br><b>三、在本项目里</b><br>① 数学库是自写的最小一套，零第三方依赖（<code>core/include/nl/math/math.hpp</code>）：<code>math.hpp:28</code> 的 <code>Vec3</code> 只有加、减、数乘、点乘、长度与线性插值，没有单列的向量叉积与向量归一化函数；<code>math.hpp:63</code> 的 <code>slerpQuat</code> 点积小于 0 先取反、点积大于 0.99995 时退化成线性插值再归一化；另有四元数乘法、四元数旋转向量、轴角转四元数、四元数转旋转矩阵。文件头的选型记录写明不引入 glm，理由是纯逻辑层的数学面极窄。② 顶点：CPU 侧每顶点 3 个浮点位置、3 个浮点法线、2 个浮点 UV，共 32 字节（<code>scene.hpp:23</code>）；GPU 侧按每顶点 8 个浮点放在结构化缓冲里，着色器用 float3、float4 与 4×4 矩阵，裁剪坐标等于矩阵乘 float4(位置, 1)。③ 矩阵全部是列主序 float[16]、列向量约定；<code>math.hpp:193</code> 的 <code>mat4TRS</code> 按平移乘旋转乘缩放组合，缩放乘在矩阵的列上。注释记录了旧实现按行乘、等价于先旋转后缩放的事故：带旋转与非均匀缩放的道路板被压成斜的，全城一万多块一起错位。④ 四元数的实际消费者是动画与层级：<code>core/src/anim/anim.cpp:112</code> 在关键帧采样后做球面插值并归一化，骨骼正向运动学用父旋转乘子旋转；glTF 节点的旋转也是四元数，加载时转成旋转矩阵（<code>core/src/mesh_io.cpp</code>）。⑤ 相机不用四元数：轨道相机用 yaw 与 pitch 两个角度加距离，再用 lookAt 构造视图矩阵（<code>core/src/camera.cpp</code>）。⑥ 代码注释里做过三处口径对齐：球面插值走最短路径并归一化对照 UE 的动画工具，退化阈值对照 ozz，加法混合的旋转语义对照 bevy。<br><br><b>四、三处对照</b><br>UE：轴向常量直接写在向量类型里，上向量 (0,0,1)、前向量 (1,0,0)（<code>Vector.h:85</code>、<code>Vector.h:91</code>）；世界坐标是双精度，收窄成单精度时有带精度阈值的校验（<code>Vector.h:2767</code>）。四元数是 16 字节对齐的结构（<code>Quat.h:38</code>），分量可为单精度或双精度；球面插值分成未归一化（<code>Quat.h:655</code>）与归一化（<code>Quat.h:658</code>）两层；注释提醒四元数乘法的先后顺序与 FTransform 的乘法顺序相反（<code>Quat.h:31</code>）。bevy：向量与四元数类型直接复用 glam（<code>lib.rs:81</code>）；额外的 <code>Dir3</code>（<code>direction.rs:409</code>）把「必须是单位向量」做成类型，构造时归一化，长度为零或非法就返回错误（<code>direction.rs:564</code>、<code>direction.rs:705</code>）；<code>Transform</code>（<code>transform.rs:86</code>）由平移向量、缩放向量与旋转四元数（<code>transform.rs:98</code>）组成；动画叠加旋转用「从单位四元数到目标旋转的球面插值，再乘基准旋转」（<code>blendable.rs:152</code>），本项目加法混合的写法与此一致。Carrot：数学全部交给 glm。变换结构由位置、缩放两个向量和一个四元数旋转组成（<code>Transform.h:19</code>）；组合成矩阵时先四元数转旋转矩阵（<code>Transform.cpp:15</code>），再按平移乘旋转乘缩放相乘（<code>Transform.cpp:16</code>）；从矩阵反解变换时要把 glm 分解出的旋转取共轭（<code>Transform.cpp:44</code>）。未找到对应实现：Carrot 引擎源码里没有四元数球面插值的调用。<br><br><b>五、常见误区</b><br>① 把位置和方向用同一个矩阵乘：方向不该被平移影响，法线还有逆转置的额外要求。② 四元数不归一化就拿来用：只有单位四元数才对应旋转，多次乘法与插值之后要归一化。③ 忽略 q 与负 q 是同一个旋转：直接对点积为负的两个四元数插值会绕远路，所以要先取反。④ TRS 顺序与行列约定弄混：先缩放、后旋转、再平移，列向量约定下缩放乘在列上。",
+    refs: [
+      {
+        file: "renderer/src/scene.hpp",
+        line: 23,
+        note: "SceneVertex：位置 3 浮点 + 法线 3 浮点 + UV 2 浮点，共 32 字节"
+      },
+      {
+        file: "core/include/nl/math/math.hpp",
+        line: 28,
+        note: "Vec3：只有加减、数乘、点乘、长度与线性插值"
+      },
+      {
+        file: "core/include/nl/math/math.hpp",
+        line: 63,
+        note: "slerpQuat：点积小于 0 先取反，近平行时退化为线性插值再归一化"
+      },
+      {
+        file: "core/include/nl/math/math.hpp",
+        line: 193,
+        note: "mat4TRS：平移乘旋转乘缩放，缩放乘在矩阵的列上"
+      },
+      {
+        file: "core/src/anim/anim.cpp",
+        line: 112,
+        note: "关键帧采样后做球面插值并归一化"
+      }
+    ],
+    see: ["transform-pipeline", "normal-transform", "camera-system", "transform-mvp", "ecs-lite"],
+    ext: {
+      ue: "Runtime/Core/Public/Math/Quat.h",
+      bevy: "crates/bevy_transform/src/components/transform.rs",
+      carrot: "engine/engine/math/Transform.cpp"
+    }
+  },
+{
+    id: "perspective-interpolation",
+    term: "三角形插值与透视校正（Triangle Interpolation）",
+    aliases: ["三角形插值与透视校正", "Triangle interpolation", "三角形插值", "透视校正插值", "gbInterpolateVisTriangle", "flat 插值"],
+    category: "fund",
+    brief: "顶点属性在三角形内怎么随像素变化。屏幕上直接线性插值是错的，必须按各自的 1/w 加权。本项目可见性缓冲不靠硬件插值，材质解析时手工算透视校正重心坐标与导数。",
+    plain: "给三角形的三个角各标一个数，中间的像素该取多少？最直觉的办法是按到三个角的远近做加权平均。但相机有透视：离得近的角在屏幕上被放大，直接按屏幕距离加权，会让远处的颜色被「拉」到前面来，地板上的格子线就会弯。正确的做法是先给每个角的权重除以它自己的深度，加权后再除回来。本项目的三角形在光栅化时什么属性都不传，只记下「这是哪个三角形」；等要着色了再把这个三角形的三个顶点重新拿出来，按上面的规矩手工算每个像素的属性。",
+    flow: [
+      {
+        t: "屏幕空间重心坐标",
+        d: "像素位置相对三个顶点的位置可以用三个权重描述，三者相加为 1。屏幕上它们逐像素线性变化，所以每往右或往下走一格的增量是常数，在三角形设置时算一次就够。"
+      },
+      {
+        t: "为什么不能直接用",
+        d: "透视投影把三维直线仍然映成屏幕直线，但「中点」不再落在中点，远的那一半在屏幕上被压短。屏幕上线性变化的不是属性本身，而是「属性除以深度」。"
+      },
+      {
+        t: "透视校正",
+        d: "正确权重等于屏幕权重除以该顶点的 w，再除以三者之和。位置、法线、UV 都用这一组权重混合；法线混合后长度会变短，要重新归一化。"
+      },
+      {
+        t: "解析导数",
+        d: "采样贴图要知道 UV 每像素变化多少。屏幕重心坐标的增量是常数，可以按商法则直接推出 UV 的逐像素导数，不必依赖硬件在 2×2 像素块上做的屏幕导数。"
+      },
+      {
+        t: "本项目的做法",
+        d: "可见性缓冲只存三角形编号与深度，属性一律不插值；材质解析时按同一组矩阵把三个顶点重新投影，算出透视校正权重与导数。这条解析式与 bevy 的实现同源。"
+      },
+      {
+        t: "flat 与硬件路径",
+        d: "只想原样传编号、不做任何插值时用 flat 语义：本项目写入可见性缓冲时两个编号就是这样传的。早期直接画模型的路径仍由硬件完成校正插值，着色器什么都不用做。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s9-gbuffer",
+        note: "M9.0：可见性缓冲的属性反解抽进 gbuffer_common.slangh（纯搬移），直光 compute 与材质解析共用同一份数学"
+      },
+      {
+        ver: "m0.3",
+        note: "顶点色三角形：三个顶点各一种颜色，颜色在三角形内由硬件插值成渐变，插值最直观的样子"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-perspective-interpolation' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto' markerUnits='userSpaceOnUse'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='22' font-size='13' fill='#1b1f24'>同一条地面，两种分法</text><polygon points='60,160 340,160 290,50 110,50' fill='#eef3ff' stroke='#8fa6c2'/><line x1='91' y1='91' x2='309' y2='91' stroke='#2f6fd0' stroke-width='2'/><line x1='102' y1='68' x2='298' y2='68' stroke='#2f6fd0' stroke-width='2'/><line x1='107' y1='57' x2='293' y2='57' stroke='#2f6fd0' stroke-width='2'/><line x1='73' y1='133' x2='327' y2='133' stroke='#c0392b' stroke-width='2' stroke-dasharray='4,3'/><line x1='85' y1='105' x2='315' y2='105' stroke='#c0392b' stroke-width='2' stroke-dasharray='4,3'/><line x1='98' y1='78' x2='302' y2='78' stroke='#c0392b' stroke-width='2' stroke-dasharray='4,3'/><text x='30' y='164' font-size='13' fill='#1b1f24'>近</text><text x='30' y='54' font-size='13' fill='#1b1f24'>远</text><line x1='16' y1='195' x2='48' y2='195' stroke='#2f6fd0' stroke-width='2'/><text x='56' y='200' font-size='13' fill='#1b1f24'>透视校正：等距</text><line x1='16' y1='221' x2='48' y2='221' stroke='#c0392b' stroke-width='2' stroke-dasharray='4,3'/><text x='56' y='226' font-size='13' fill='#1b1f24'>屏幕线性分界线偏向近处</text><line x1='352' y1='135' x2='404' y2='135' stroke='#5b8def' marker-end='url(#ar-perspective-interpolation)'/><text x='410' y='22' font-size='13' fill='#1b1f24'>本项目的材质解析</text><rect x='410' y='32' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='55' font-size='13' fill='#1b1f24' text-anchor='middle'>读可见性缓冲：三角号与深度</text><line x1='590' y1='68' x2='590' y2='78' stroke='#5b8def' marker-end='url(#ar-perspective-interpolation)'/><rect x='410' y='80' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='103' font-size='13' fill='#1b1f24' text-anchor='middle'>拉出三个顶点并重新投影</text><line x1='590' y1='116' x2='590' y2='126' stroke='#5b8def' marker-end='url(#ar-perspective-interpolation)'/><rect x='410' y='128' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='151' font-size='13' fill='#1b1f24' text-anchor='middle'>算屏幕重心坐标 b0 b1 b2</text><line x1='590' y1='164' x2='590' y2='174' stroke='#5b8def' marker-end='url(#ar-perspective-interpolation)'/><rect x='410' y='176' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='199' font-size='13' fill='#1b1f24' text-anchor='middle'>各除以 w 再归一化</text><line x1='590' y1='212' x2='590' y2='222' stroke='#5b8def' marker-end='url(#ar-perspective-interpolation)'/><rect x='410' y='224' width='360' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='247' font-size='13' fill='#1b1f24' text-anchor='middle'>得属性与 UV 的逐像素导数</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 图形概念 · Triangle interpolation。渲染过程中，管线会对每个三角形插值顶点数据；可被插值的数据不限于漫反射颜色、镜面颜色、透明度与雾因子。其中一部分数据的插值方式取决于着色模式：平面模式下只有雾因子被插值，其余数值一律取三角形第一个顶点的值铺满整个面；Gouraud 模式下则在三个顶点之间线性插值。透明度单独当作一个插值量处理，因为驱动可以用纹理混合或点画两种方式实现透明。<br><br><b>二、原理</b><br>① 重心坐标：三角形内任意一点可以写成三个顶点的加权组合，三个权重之和为 1，这就是该点的重心坐标。投影到屏幕之后，屏幕上的重心坐标随像素位置线性变化，每向右或向下一个像素的增量是常数，所以只需在三角形设置时算一次。② 为什么不能直接用：透视投影把直线仍然映成直线，但「中点」不再落在中点，远的那一半在屏幕上被压短。屏幕上线性变化的不是属性本身，而是「属性除以视深」。③ 透视校正：正确的权重是屏幕权重除以各顶点的 w，再除以三者之和；等价的说法是先对「属性除以 w」做屏幕线性插值，再除以「1 除以 w」的同样插值。位置、法线、UV 都用这一组权重混合。④ 导数：采样贴图需要知道 UV 每像素变化多少。屏幕重心坐标的增量是常数，按商法则可以直接推出 UV 的逐像素导数，不必依赖硬件在 2×2 像素块上做的屏幕导数。⑤ 硬件与手算：传统管线的可插值输出由光栅器自动完成以上全部步骤；可见性缓冲这类延迟着色架构在光栅化时只记编号，属性要等之后手工重建，于是同样的数学要在着色器里再写一遍。<br><br><b>三、在本项目里</b><br>① 可见性缓冲路径不靠硬件传属性：光栅化时只带两个 flat 的编号（<code>visbuf.slang:67</code> 的簇号与簇内三角号），像素着色器把编号与深度打包成一个 64 位数。② 属性在材质解析时重建，全部收在一个函数里：<code>gbuffer_common.slangh:44</code> 的 <code>gbInterpolateVisTriangle</code>，按注释是 The-Forge 的解析式。它先用与光栅化相同的矩阵把三个顶点重新投影成裁剪坐标，<code>gbuffer_common.slangh:75</code> 取每个顶点的 1/w；再算屏幕重心坐标与它们每像素的增量。<code>gbuffer_common.slangh:97</code> 的注释写明插值公式：各权重除以对应 w 后加权，再除以「权重除 w」之和。位置、法线、UV 都按此混合，法线随后归一化。③ 导数：UV 的逐像素导数用同样的增量按商法则解析求出（<code>gbuffer_common.slangh:113</code>），采样贴图时显式传入。<code>renderer/shaders/material.slang</code> 的注释解释了保留硬件屏幕导数的理由：全屏三角形下相邻像素可能属于不同三角形，而且在三角形边界测到的 UV 跳变正好反映亚像素三角形的密度，被复用为远景淡出的信号。④ 等价性：该文件的文件头注释写明，因为重新投影用的是同一份矩阵，反解出的属性与硬件光栅插值得到的是同一个数学量，单材质输出应逐像素一致。⑤ 传统路径（早期的 model 链）仍由硬件完成透视校正插值：顶点着色器输出位置、法线、UV，片元着色器直接使用。最早的示例 <code>renderer/shaders/triangle.slang</code> 里三个顶点各带一种颜色，颜色在三角形内由硬件插值成渐变。屏幕方向的小细节：屏幕坐标由 NDC 经视口变换得到，y 是翻转的（原点在左上），片元位置直接取像素坐标。<br><br><b>四、三处对照</b><br>UE：Nanite 自己做光栅化，重心坐标也要自己算。它的重心坐标类型是「值加两个屏幕导数」的对偶数（<code>Barycentrics.ush:11</code>），属性按它加权时连导数一起算（<code>Barycentrics.ush:14</code>）。<code>Barycentrics.ush:61</code> 的函数先取三个顶点 w 的倒数（<code>Barycentrics.ush:65</code>），算三条边函数，再把各边函数乘 1/w，除以「边函数乘 1/w」之和，得到透视校正权重（<code>Barycentrics.ush:85</code>），导数按商法则给出（<code>Barycentrics.ush:98</code>）。光栅器在三角形设置时就备好重心坐标的每像素增量与深度平面（<code>NaniteRasterizer.ush:121</code>、<code>NaniteRasterizer.ush:124</code>）；像素的世界位置与法线都用同一套权重混合（<code>NaniteVertexFactory.ush:739</code>、<code>NaniteVertexFactory.ush:743</code>）。bevy：解析出处标注为 The-Forge 的可见性缓冲工具（<code>visibility_buffer_resolve.wesl:37</code>），与本项目同源。<code>visibility_buffer_resolve.wesl:46</code> 取 1/w，<code>visibility_buffer_resolve.wesl:51</code> 用行列式求重心坐标的屏幕导数，再利用「1/w 在屏幕上线性」直接插值出该点的 1/w（<code>visibility_buffer_resolve.wesl:59</code>），于是得到的权重已经是透视校正后的（<code>visibility_buffer_resolve.wesl:62</code>），之后位置与 UV 只需线性混合（<code>visibility_buffer_resolve.wesl:131</code>、<code>visibility_buffer_resolve.wesl:146</code>）。Carrot：走另一条路，出处标注为 Scheid 与 Dachsbacher 的延迟属性插值论文（<code>material-pass.slang:29</code>）。插值器（<code>material-pass.slang:32</code>）在构造时把三个顶点重新投影并取 1/w（<code>material-pass.slang:47</code>），在 NDC 平面上解出两个重心分量（<code>material-pass.slang:59</code>）；属性等于「各权重乘 1/w 再乘属性」之和，再乘分母的倒数（<code>material-pass.slang:61</code>、<code>material-pass.slang:65</code>）。另外它在光栅化阶段把裁剪坐标原样当作可插值输出，像素处除以插值后的 w 就还原出 NDC（<code>draw_virtual_geometry.slang:233</code>）。<br><br><b>五、常见误区</b><br>① 以为硬件插值是「屏幕上线性」。硬件做的是透视校正，手算时若直接用屏幕重心坐标加权就会出错，地板上的贴图会弯。② 法线插值后忘了归一化。③ 在可见性缓冲路径里直接依赖硬件屏幕导数：相邻像素可能属于不同三角形，导数在边界不可靠，要显式传入解析导数或做保护。④ 以为 flat 与透视校正只是精度差别。flat 是整张面取一个顶点的值，语义完全不同，只适合编号、索引这类不能插值的数据。",
+    refs: [
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 44,
+        note: "gbInterpolateVisTriangle：可见性缓冲三角形的透视校正插值入口"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 75,
+        note: "取三个顶点裁剪坐标 w 的倒数"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 97,
+        note: "透视正确插值公式注释：各权重除以 w 后加权再归一化"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 113,
+        note: "UV 的透视正确逐像素导数（商法则）"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 67,
+        note: "光栅化输出：簇号用 nointerpolation（flat）透传，不插值属性"
+      }
+    ],
+    see: ["visibility-buffer", "material-resolve", "rasterization", "pixel-shader", "vertex-shader"],
+    ext: {
+      ueshader: "Private/Barycentrics.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_resolve.wesl",
+      carrot: "engine/resources/shaders/material-pass.slang"
+    }
+  },
+{
+    id: "fence",
+    term: "围栏与信号量（Fence / Semaphore）",
+    aliases: ["围栏与信号量", "fence", "GPU 围栏", "GPU 信号量", "Semaphore", "Timeline Semaphore", "时间线信号量", "VkFence"],
+    category: "arch",
+    brief: "CPU 与 GPU 互等的计数闸：GPU 走到某处把计数往前拨，CPU 在某个值上等。本项目 DX12 用围栏、Vulkan 用信号量门控，在途帧最多 2 帧。",
+    plain: "CPU 和 GPU 是两个各干各的工人。CPU 把一帧的命令打包丢给 GPU 后并不等它画完，转头去准备下一帧——但有些时刻必须等：比如要往一块 GPU 还在画的画布上涂新颜色，就得先确认它画完了。<code>fence</code>（围栏）就是一个两边都能看的进度牌：GPU 每完成一段工作，就把牌上的数字加一；CPU 想等，就盯着牌子问「到 N 了吗」，没到就睡觉，到了再醒。Vulkan 里还分出<code>semaphore</code>（信号量）——它不是给 CPU 看的，而是让 GPU 内部两段工作互相等，比如「取到画布」通知「开始画」、「画完」通知「可以上屏」。",
+    flow: [
+      {
+        t: "建围栏",
+        d: "初始化时向设备要一条围栏，初值 0，再配一个 CPU 事件对象。DX12 后端在这一步建它；Vulkan 后端不建，改用两个二值信号量分别管取图和呈现。"
+      },
+      {
+        t: "提交后发信号",
+        d: "一帧命令全部交给队列之后，往队列里塞一条发信号命令，值 v 每次加一。GPU 按顺序执行，执行到这一条就把围栏的完成值抬到 v。"
+      },
+      {
+        t: "记下槽位对应的值",
+        d: "只有 2 个交换链槽，第 N 帧画进哪个槽，就把这一帧的 v 记在该槽的名下。两帧之后轮到同一个槽时，凭这个值知道该等到几。"
+      },
+      {
+        t: "下一轮前等待",
+        d: "下一帧开始录制前先查完成值：没到记下的 v，CPU 就在事件上睡到 GPU 追上为止。这样 CPU 绝不会在 GPU 还握着那块后台缓冲时往里写。"
+      },
+      {
+        t: "退出前清空在途工作",
+        d: "关窗口前要把所有在途工作等干净再销毁资源。NVRHI 的 waitForIdle 只等它自己提交的序列，所以 DX12 后端在退出路径上另做一次原生发信号加 CPU 等待来兜底。"
+      }
+    ],
+    cases: [
+      {
+        ver: "m0.3",
+        note: "M0.3「三角形 + 帧同步」：frame-in-flight=2 的槽围栏门控落地版本，双后端三角基线"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-fence' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>DX12：一条围栏，完成值只增不减</text><rect x='20' y='40' width='150' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='95' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>CPU 录制第 N 帧</text><text x='95' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>提交命令列表</text><line x1='170' y1='62' x2='204' y2='62' stroke='#5b8def' marker-end='url(#ar-fence)'/><rect x='210' y='40' width='150' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>发信号：值 = v</text><text x='285' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>记下此槽对应 v</text><line x1='285' y1='84' x2='285' y2='116' stroke='#5b8def' marker-end='url(#ar-fence)'/><rect x='210' y='120' width='150' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='139' font-size='13' text-anchor='middle' fill='#1b1f24'>GPU 按序执行</text><text x='285' y='156' font-size='13' text-anchor='middle' fill='#4a5b73'>做完把完成值抬到 v</text><line x1='210' y1='142' x2='176' y2='142' stroke='#5b8def' marker-end='url(#ar-fence)'/><rect x='20' y='120' width='150' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='95' y='139' font-size='13' text-anchor='middle' fill='#1b1f24'>两帧后复用此槽</text><text x='95' y='156' font-size='13' text-anchor='middle' fill='#4a5b73'>先睡到完成值到 v</text><text x='20' y='196' font-size='13' fill='#4a5b73'>没到 v = GPU 还在用，CPU 必须等</text><text x='400' y='24' font-size='13' fill='#1b1f24'>Vulkan：两个二值信号量在 GPU 内交接</text><rect x='400' y='40' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='455' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>取到可画的图</text><text x='455' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>acquire</text><line x1='510' y1='62' x2='534' y2='62' stroke='#5b8def' marker-end='url(#ar-fence)'/><rect x='540' y='40' width='100' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>录制并提交</text><text x='590' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>draw</text><line x1='640' y1='62' x2='664' y2='62' stroke='#5b8def' marker-end='url(#ar-fence)'/><rect x='670' y='40' width='100' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='720' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>呈现上屏</text><text x='720' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>present</text><text x='400' y='116' font-size='13' fill='#4a5b73'>图可用信号量：取到图后才能画</text><text x='400' y='140' font-size='13' fill='#4a5b73'>画完信号量：画完后才能呈现</text><text x='400' y='164' font-size='13' fill='#4a5b73'>CPU 不等，在途帧不超过交换链张数</text><text x='400' y='188' font-size='13' fill='#4a5b73'>DX12 用围栏，Vulkan 用信号量</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表把围栏定义为「用来同步 GPU 与 CPU 的机制，双方都可以被要求停在围栏处等对方追上」。Khronos 的 Vulkan 术语表分得更细：<code>Fence</code> 是「队列上一批工作执行完成后被置为已信号、可供宿主等待的同步原语」（对应 VkFence）；<code>Semaphore</code> 是「支持 signal 与 wait 两种操作、可在队列内或跨队列做同步的原语」；<code>Binary Semaphore</code> 是「载荷只有真假两态的信号量」；<code>Timeline Semaphore</code> 则是「载荷为严格递增的 64 位整数的信号量」。按这个分类，D3D12 的 <code>ID3D12Fence</code> 自带一个计数值，更接近 Vulkan 的时间线信号量，而不是一次性的 VkFence。出处：Microsoft Learn · Direct3D 12 glossary；Khronos · Vulkan Glossary。<br><br><b>二、原理</b><br>①<b>三种「谁等谁」</b>。CPU 等 GPU：GPU 执行到某条命令时抬高完成值，CPU 轮询完成值或睡在事件上。GPU 等 GPU：同一队列的命令本来就按序执行，跨队列才需要信号量的 wait 与 signal 配对。GPU 等 CPU：只有时间线信号量做得到（让队列等某个值）。<br>②<b>计数型与二值型</b>。计数型围栏建一次可以一直用：每次提交用一个更大的值，等的时候比较「完成值到没到」。二值型用完要复位才能再次等待，所以通常一个在途帧配一个。<br>③<b>等待放在哪</b>。同步的目的不是「提交后等 GPU 画完」，而是「复用某块 GPU 可能还在用的资源之前先等」。前者会让 CPU 与 GPU 完全串行，后者只在真正冲突时才停。<br>④<b>信号的时机</b>。信号在 GPU 执行到那条命令时置位，表示「此前的命令都做完了」，不包含之后的呈现与显示合成。<br><br><b>三、在本项目里</b><br>本项目 frame-in-flight=2（M0.3 起），两条后端用不同的原语守同一条规则。DX12 后端在初始化时建一条围栏（<code>backend_dx12.cpp:159</code>），再配一个 CPU 事件；每帧命令提交之后发信号（<code>backend_dx12.cpp:816</code>），值每次加一，并记到「这个交换链槽对应的值」表里；下一帧轮到同一槽、开始录制之前先检查（<code>backend_dx12.cpp:582</code>）：完成值没到就睡在事件上，到了才继续。这样 CPU 永远不会在 GPU 还握着那块后台缓冲时往里写。Vulkan 后端不建围栏，改用两个二值信号量：取图时带「图可用」信号量，提交后用 <code>backend_vulkan.cpp:745</code> 给「画完」信号量发信号，呈现时等它；<code>backend_vulkan.cpp:768</code> 的注释写明不再每帧全量等待，在途帧由这对信号量门控。两条后端都没有用时间线信号量，也没有「GPU 等 CPU」的场景。退出路径上另有 <code>flushGpu</code> 兜底：NVRHI 的 waitForIdle 只等它自己提交的序列，所以 DX12 后端对原生队列再发一次信号并等待，保证后台缓冲没有被在途工作占用（资源释放顺序见 resource-lifetime 词条）。<br><br><b>四、三处对照</b><br><b>UE</b>：围栏藏在 RHI 内部。D3D12RHI 在设备初始化时为队列创建围栏（<code>D3D12Device.cpp:65</code>），提交线程轮询完成值（<code>D3D12Submission.cpp:1116</code>）并与「最后发信号的值」比较，来判断 GPU 是否做完了某批工作、能否回收命令分配器等资源；上层渲染图不直接接触围栏。<br><b>bevy</b>：不暴露围栏，同步由 wgpu 内部管理。bevy 只提供 <code>render_device.rs:130</code> 的 <code>poll</code>，把「等到什么程度」和结果交给调用方；Tracy 的 GPU 计时集成里用 <code>tracy_gpu.rs:74</code> 的无限等待取回时间戳。<br><b>Carrot</b>：标准的 Vulkan 写法——每个在途帧一个围栏（<code>Engine.cpp:1251</code>），帧首先在 <code>Engine.cpp:1004</code> 等它再复位；每张交换链图一个「画完」信号量（<code>Engine.cpp:1246</code>）；另外还建了一个时间线信号量（<code>Engine.cpp:1258</code>）记录最后完成的帧。<br><br><b>五、常见误区</b><br>①<b>提交后立刻等围栏</b>。这等于退回 frame-in-flight=1，CPU 与 GPU 完全串行；应该等的是「即将复用的那一槽」。<br>②<b>以为 waitForIdle 能兜住一切</b>。NVRHI 的 waitForIdle 只等它自己提交过的围栏序列，绕过 NVRHI 直接提交给原生队列的工作要自己发信号。<br>③<b>把信号当成「画面已上屏」</b>。围栏只说明 GPU 做完了命令，不包含呈现与显示合成的耗时；GPU 计时要靠时间戳查询（见 gpu-timer 词条）。<br>④<b>两套 API 的用法混为一谈</b>。Vulkan 的 VkFence 用完必须复位，D3D12 的围栏靠递增的值区分批次、不需要复位。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 159,
+        note: "初始化时创建 frame-in-flight=2 用的围栏，并配一个事件对象"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 582,
+        note: "beginFrame 开头：该槽上一帧还没被 GPU 用完就先等"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 816,
+        note: "endFrame 提交后发信号，值每次加一并记入该槽"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 745,
+        note: "Vulkan 侧不靠围栏：提交后给「画完」信号量发信号"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 768,
+        note: "注释原文：不再每帧 waitForIdle，在途帧由取图与呈现信号量门控"
+      }
+    ],
+    see: ["frame-in-flight", "swap-chain", "gpu-timer", "resource-lifetime", "command-queue"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12Submission.cpp",
+      bevy: "crates/bevy_render/src/renderer/render_device.rs",
+      carrot: "engine/engine/Engine.cpp"
+    }
+  },
+{
+    id: "graphics-device",
+    term: "图形设备（Graphics Device）",
+    aliases: ["图形设备", "Graphics Device", "Logical Device", "Physical Device", "逻辑设备", "物理设备", "nvrhi::DeviceHandle", "DeviceDesc"],
+    category: "arch",
+    brief: "显卡在 API 里的化身：物理设备是机器里的一块 GPU，逻辑设备是应用与它打交道的通行证，资源、队列、交换链都从它创建。本项目由两个 backend 各建一次 NVRHI 设备。",
+    plain: "显卡是一块真实硬件，但程序不能直接跟芯片说话，得先向系统「开户」。第一步查机器里有哪些显卡（物理设备，独显和核显各算一个）；第二步挑一个，声明要用哪些功能，换回一张「通行证」——逻辑设备。之后创建缓冲、纹理、管线、命令队列，全都拿这张通行证去办。逻辑设备还是整个生命周期的根：它一关，从它那儿创建的所有东西都作废，所以释放顺序必须反过来——先放资源，最后放设备。本项目把 DX12 与 Vulkan 两套开户流程分别封装在两个 backend 里，对上只露出同一个 NVRHI 设备接口。",
+    flow: [
+      {
+        t: "枚举适配器",
+        d: "向系统列出可用显卡。DX12 后端取 DXGI 工厂的 0 号适配器并读出名字写进设备信息；Vulkan 后端经实例枚举物理设备，再挑出支持渲染的队列族。"
+      },
+      {
+        t: "创建原生设备",
+        d: "DX12 以特性级别 12_0 创建原生设备，可先开调试层；Vulkan 按扩展与特性清单创建逻辑设备。这是整个引擎唯一一处直接向厂商 API 要设备的地方。"
+      },
+      {
+        t: "包一层描述",
+        d: "把原生设备指针、命令队列、消息回调等填进 NVRHI 的 DeviceDesc。两条后端各有一份描述结构，字段一一对应，内部类型不同。"
+      },
+      {
+        t: "交给 NVRHI 建设备",
+        d: "NVRHI 读描述创建自己的设备对象，之后缓冲、纹理、管线、命令列表都经它的创建方法产生。DX12 侧在外面再套一层校验，Vulkan 侧直接用原始设备。"
+      },
+      {
+        t: "查询能力并收尾",
+        d: "从设备查询特性支持，决定网格着色器、光追等走硬件路径还是回落；退出时按先资源后设备的逆序释放，Vulkan 侧还要先放掉 NVRHI 句柄再销毁原生设备。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-graphics-device' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>设备是资源工厂，也是所有权根</text><rect x='20' y='40' width='170' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='105' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>物理设备</text><text x='105' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>机器里的一块显卡</text><line x1='190' y1='62' x2='224' y2='62' stroke='#5b8def' marker-end='url(#ar-graphics-device)'/><rect x='230' y='40' width='170' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='315' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>逻辑设备</text><text x='315' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>应用的通行证</text><line x1='400' y1='62' x2='416' y2='62' stroke='#5b8def'/><line x1='416' y1='42' x2='416' y2='192' stroke='#5b8def'/><line x1='416' y1='42' x2='434' y2='42' stroke='#5b8def' marker-end='url(#ar-graphics-device)'/><line x1='416' y1='92' x2='434' y2='92' stroke='#5b8def' marker-end='url(#ar-graphics-device)'/><line x1='416' y1='142' x2='434' y2='142' stroke='#5b8def' marker-end='url(#ar-graphics-device)'/><line x1='416' y1='192' x2='434' y2='192' stroke='#5b8def' marker-end='url(#ar-graphics-device)'/><rect x='440' y='22' width='200' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='540' y='46' font-size='13' text-anchor='middle' fill='#1b1f24'>命令队列</text><rect x='440' y='72' width='200' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='540' y='96' font-size='13' text-anchor='middle' fill='#1b1f24'>交换链</text><rect x='440' y='122' width='200' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='540' y='146' font-size='13' text-anchor='middle' fill='#1b1f24'>缓冲 / 纹理</text><rect x='440' y='172' width='200' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='540' y='196' font-size='13' text-anchor='middle' fill='#1b1f24'>管线 / 绑定集</text><text x='20' y='116' font-size='13' fill='#4a5b73'>本项目：两个 backend 各建一次</text><text x='20' y='140' font-size='13' fill='#4a5b73'>DX12：D3D12CreateDevice → DeviceDesc → NVRHI</text><text x='20' y='164' font-size='13' fill='#4a5b73'>Vulkan：instance + VkDevice → DeviceDesc → NVRHI</text><text x='20' y='188' font-size='13' fill='#4a5b73'>校验层：DX12 套 validation，Vulkan 用 raw 设备</text><text x='20' y='212' font-size='13' fill='#4a5b73'>释放顺序反过来：先资源后设备</text></svg><b>一、官方口径</b><br>Khronos 的 Vulkan 术语表把「设备」拆成两层：<b>物理设备</b>（Physical Device）是「系统中单个设备的表示」，对应 VkPhysicalDevice；<b>逻辑设备</b>（Logical Device）是「应用与物理设备之间的接口，绝大多数 Vulkan 对象的父对象」，对应 VkDevice；广义的<b>设备</b>则指「执行应用经 Vulkan API 提交的任务的处理器与执行环境」。Microsoft Learn 的「Device types」一页从另一角度分类：主要的设备类型是 <b>HAL 设备</b>（硬件抽象层设备，支持硬件加速光栅化），另有<b>参考光栅器</b>——用软件实现全部特性、保证正确但很慢，只用于调试；应用并不直接访问显卡，而是通过 Direct3D 经 HAL 访问硬件。该页还给了一个排查方法：HAL 出了怪结果时用参考设备对照，参考设备也错就是应用的 bug，参考设备正确则是「假设了显卡不支持的功能」或驱动问题。出处：Khronos · Vulkan Glossary；Microsoft Learn · Device types。<br><br><b>二、原理</b><br>①<b>三层结构</b>。发现层（适配器 / 实例）负责「有哪些显卡」；物理设备是其中一块的能力清单；逻辑设备是应用在这块显卡上开出的会话，带自己的命令队列、内存堆与特性开关。<br>②<b>设备是资源工厂</b>。缓冲、纹理、管线、命令列表、帧缓冲、交换链，全部经设备的创建方法得到；交换链还要指明交给哪条命令队列。<br>③<b>设备是所有权根</b>。子对象的寿命不能超过设备：释放顺序必须是「先子后父」。原生设备一销毁，上面所有对象都成悬空指针，再访问就是退出时段错误。<br>④<b>能力查询</b>。能不能开某功能，取决于从设备查到的特性与限制：网格着色器、光线追踪、缓冲设备地址等。本项目据此决定走硬件路径还是回落。<br>⑤<b>软件设备</b>。用 CPU 模拟 GPU 的设备（如 WARP）走同一套接口，只是很慢；它的用途是做对照——软件设备也挂，问题在自己的用法或编译产物；只有硬件挂，才指向驱动层。<br><br><b>三、在本项目里</b><br>两条后端各自完成一次「开户」。DX12 后端：先建 DXGI 工厂、取 0 号适配器的名字写进设备信息，再以特性级别 12_0 创建原生设备（<code>backend_dx12.cpp:119</code>）；随后建一条 DIRECT 类型的命令队列，把原生设备指针、这条队列和日志回调填进 <code>backend_dx12.cpp:138</code> 的 DeviceDesc（其中打开了 heap-directly-indexed 开关，供绑定堆直接索引用），交给 <code>backend_dx12.cpp:148</code> 创建 NVRHI 设备，外面再套一层 validation。Vulkan 后端：自己建实例、挑物理设备与队列族、按扩展清单建原生设备，然后填 <code>backend_vulkan.cpp:1091</code> 的 DeviceDesc（实例、物理设备、逻辑设备、图形队列、扩展名单、缓冲设备地址开关），由 <code>backend_vulkan.cpp:1103</code> 创建 NVRHI 设备；这一侧直接用 raw 设备、不套 validation，因为 NVRHI 的信号量协调方法只在 raw 设备上暴露。上层只看到 <code>backend.hpp</code> 的抽象 Backend 接口（见 backend-dx12-vk 词条）。<b>本项目没做的</b>：没有适配器选择界面（DX12 恒取 0 号）、后端代码里没有 WARP 适配器的枚举调用（排查时靠换 Vulkan 后端对照）、没有设备丢失后的重建（见 device-lost 词条）。<br><br><b>四、三处对照</b><br><b>UE</b>：把「选卡」与「用卡」分成两层——适配器层负责枚举（<code>D3D12Adapter.cpp:440</code>，带 GPU 偏好参数）和创建原生设备（<code>D3D12Adapter.cpp:726</code>）；<code>D3D12Device.h:153</code> 的设备类包装原生设备，并挂上命令列表管理器、上传堆等配套设施。Vulkan 侧由 <code>VulkanDevice.cpp:431</code> 创建逻辑设备。<br><b>bevy</b>：向适配器请求设备与队列一次到手（<code>renderer/mod.rs:364</code>），分别包成 <code>render_device.rs:20</code> 的 RenderDevice 与 RenderQueue 两个资源，系统里只注入这两个包装；另有一个可选特性走原生 Vulkan 初始化。<br><b>Carrot</b>：驱动类负责枚举物理设备（<code>VulkanDriver.cpp:370</code>）与创建逻辑设备（<code>VulkanDriver.cpp:710</code>）；全引擎经 <code>Engine.cpp:1309</code> 的入口取逻辑设备。<br><br><b>五、常见误区</b><br>①<b>把设备和窗口绑死</b>。窗口与交换链只是挂在设备某条队列上的呈现目标；一个设备可以没有窗口，也可以带多个窗口。<br>②<b>资源比设备活得久</b>。设备先销毁、资源后析构，就是操作已销毁的设备——本项目 Vulkan 侧的退出段错误正是这个机制（见 resource-lifetime 词条）。<br>③<b>以为校验层会自动开启</b>。本项目 DX12 侧显式套 validation、Vulkan 侧刻意不套，两侧的报错灵敏度并不对称，「VK 没报错」不等于用法正确。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 119,
+        note: "以特性级别 12_0 创建原生 ID3D12Device"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 138,
+        note: "把原生设备、命令队列、消息回调填进 NVRHI 的 DeviceDesc"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 148,
+        note: "NVRHI 建设备；随后在外面再套一层 validation"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1091,
+        note: "Vulkan 侧 DeviceDesc：实例 / 物理设备 / 扩展名单 / 缓冲设备地址开关"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1103,
+        note: "Vulkan NVRHI 设备创建（内部初始化 dispatcher）"
+      }
+    ],
+    see: ["nvrhi", "backend-dx12-vk", "device-lost", "resource-lifetime", "command-queue"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12Adapter.cpp",
+      bevy: "crates/bevy_render/src/renderer/render_device.rs",
+      carrot: "engine/engine/vulkan/VulkanDriver.cpp"
+    }
+  },
+{
+    id: "device-lost",
+    term: "设备丢失（Device Lost / Device Removed）",
+    aliases: ["设备丢失", "Device Lost", "Device Removed", "DXGI_ERROR_DEVICE_REMOVED", "VK_ERROR_DEVICE_LOST", "TDR", "Timeout Detection and Recovery", "设备被移除"],
+    category: "arch",
+    brief: "GPU 出错后设备进入不可恢复状态，之后所有调用只返回错误码（Device Removed / Device Lost）。本项目不重建设备，靠排查纪律找根因。",
+    plain: "显卡执行命令时如果卡死或驱动内部出错，系统的看门狗会把这块 GPU 上正在跑的工作强行掐掉并复位，这就是「设备丢失」。之后程序手里的那个逻辑设备就成了废票：再调任何接口都只会得到一个错误码，画面定格或黑屏。它不是普通的「某一帧画错了」，而是整个设备作废，理论上唯一的出路是销毁全部资源、重建设备。实时引擎大多不去实现重建，而是把它当作致命错误的信号：真正要查的不是「怎么恢复」，而是「哪条命令把 GPU 搞挂了」——本项目就是这个路子，台账里的三起事故最后全查到了自己的用法上。",
+    flow: [
+      {
+        t: "触发",
+        d: "某条命令让 GPU 超时（单次提交跑太久）、访问了非法的描述符或资源，或驱动内部出错。本项目三起事故全属于前两类，没有一起是驱动问题。"
+      },
+      {
+        t: "系统复位",
+        d: "操作系统的看门狗在 GPU 约 2 秒无响应后掐掉在途工作并复位。之后设备的每个接口都返回同一类错误码，呈现也会失败，画面定格或黑屏。"
+      },
+      {
+        t: "感知",
+        d: "应用层在下一个返回错误的调用处发现：呈现返回失败、等待围栏抛异常，或校验层打出消息。本项目的 NVRHI 回调把错误送进独立计数的日志通道。"
+      },
+      {
+        t: "定性",
+        d: "先分清是驱动层还是自己的用法：换 Vulkan 后端对照，换软件设备对照。只有硬件挂、软件不挂，才指向驱动或编译产物；两边都挂就是自己的问题。"
+      },
+      {
+        t: "找根因",
+        d: "先读全量调试层日志，报错点名什么先修什么；确认 GPU 状态干净之后再做二分实验。本项目不重建设备，根因修掉才算结案。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-device-lost' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>发生经过</text><rect x='20' y='40' width='170' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='105' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>① 某条命令出问题</text><text x='105' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>超时或非法资源</text><line x1='190' y1='62' x2='224' y2='62' stroke='#5b8def' marker-end='url(#ar-device-lost)'/><rect x='230' y='40' width='170' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='315' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>② 系统复位 GPU</text><text x='315' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>约 2 秒无响应</text><line x1='400' y1='62' x2='434' y2='62' stroke='#5b8def' marker-end='url(#ar-device-lost)'/><rect x='440' y='40' width='170' height='44' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='525' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>③ 设备作废</text><text x='525' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>接口只返回错误码</text><text x='20' y='120' font-size='13' fill='#1b1f24'>排查顺序：先读日志，再打三炮</text><rect x='20' y='136' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='75' y='155' font-size='13' text-anchor='middle' fill='#1b1f24'>0 读全量日志</text><text x='75' y='172' font-size='13' text-anchor='middle' fill='#4a5b73'>debug layer</text><line x1='130' y1='158' x2='154' y2='158' stroke='#5b8def' marker-end='url(#ar-device-lost)'/><rect x='160' y='136' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='215' y='155' font-size='13' text-anchor='middle' fill='#1b1f24'>一炮 GBV</text><text x='215' y='172' font-size='13' text-anchor='middle' fill='#4a5b73'>GPU 侧校验</text><line x1='270' y1='158' x2='294' y2='158' stroke='#5b8def' marker-end='url(#ar-device-lost)'/><rect x='300' y='136' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='355' y='155' font-size='13' text-anchor='middle' fill='#1b1f24'>二炮 VK</text><text x='355' y='172' font-size='13' text-anchor='middle' fill='#4a5b73'>换后端对照</text><line x1='410' y1='158' x2='434' y2='158' stroke='#5b8def' marker-end='url(#ar-device-lost)'/><rect x='440' y='136' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='495' y='155' font-size='13' text-anchor='middle' fill='#1b1f24'>三炮 WARP</text><text x='495' y='172' font-size='13' text-anchor='middle' fill='#4a5b73'>换软件设备</text><text x='570' y='150' font-size='13' fill='#4a5b73'>结论不同 → 问题在不同层</text><text x='570' y='172' font-size='13' fill='#4a5b73'>脏状态下实验 = 假阴性</text><rect x='20' y='196' width='160' height='36' rx='6' fill='#fdecea' stroke='#c0392b'/><text x='100' y='218' font-size='13' text-anchor='middle' fill='#1b1f24'>提交过长 → 分块</text><rect x='190' y='196' width='170' height='36' rx='6' fill='#fdecea' stroke='#c0392b'/><text x='275' y='218' font-size='13' text-anchor='middle' fill='#1b1f24'>非法 mip 描述 → 重算</text><rect x='370' y='196' width='170' height='36' rx='6' fill='#fdecea' stroke='#c0392b'/><text x='455' y='218' font-size='13' text-anchor='middle' fill='#1b1f24'>绑定类型错配 → 改对</text></svg><b>一、官方口径</b><br>Khronos 的 Vulkan 术语表把<b>丢失的设备</b>（Lost Device）定义为「逻辑设备因不可恢复的实现错误或其他异常情况而进入的状态」。Microsoft Learn 的「Lost devices」一页描述得更细：设备有「运行态」和「丢失态」两种状态；丢失态的特征是<b>所有渲染操作静默失败</b>——渲染方法甚至可能返回成功码；导致丢失的场景没有被完整列出，典型例子有全屏应用失去焦点、电源管理事件、设备重置失败；丢失后每个函数有三种表现：返回「设备丢失」错误、静默失败并返回成功、或返回别的返回码。该页还强调两点：恢复时必须重建资源（包括显存资源），重置是回到运行态的唯一途径；并建议把「响应设备丢失」写成与启动初始化相同的单一代码路径。需要注意那一页讲的是经典 Direct3D 的「可重置」模型；D3D12 的设备移除没有重置接口，只能销毁后重建。出处：Khronos · Vulkan Glossary；Microsoft Learn · Lost devices。<br><br><b>二、原理</b><br>①<b>怎么触发</b>。三类：单次提交跑得太久，被操作系统的超时检测与恢复机制（TDR）掐断；命令访问了非法的资源或描述符；驱动内部出错。桌面显卡没有「中断后重来」的机制，系统只能复位。<br>②<b>错误码</b>。DX12 这边由 DXGI 的返回值表达，常见的一类是「设备已移除」，另有「设备挂起」等变体，可以用设备的「取移除原因」接口查具体原因；Vulkan 这边统一是一个「设备丢失」错误码，可能从任何一个带返回值的调用里冒出来。<br>③<b>不可恢复的含义</b>。设备对象连同它创建的全部资源都不再可用；规范允许把旧交换链当作参数传给新建交换链的调用，但之后就不能再从旧链取图。想继续渲染只能整条链重建。<br>④<b>与普通崩溃的区别</b>。设备丢失时进程往往还活着，只是每次调用都失败——画面定格、黑屏，或在退出时因为资源状态混乱而崩溃。它是一个「症状」，真正的病因在某条更早的命令里。<br><br><b>三、在本项目里</b><br>本项目<b>不实现设备重建</b>：设备一旦丢失，当作致命错误处理，靠日志与排查纪律找根因。错误有两条暴露路径：NVRHI 的消息回调把错误送进 <code>log::deviceError</code> 独立计数（验收要求为 0，见 resource-lifetime 词条）；API 返回值经 <code>backend_dx12.cpp:38</code> 的 hrMessage 转成十六进制串上报，没有对设备移除做特判。台账里有三起实测事故，全部是「自己的用法非法」，没有一起是驱动问题：<br>①<b>单次提交过长</b>。BLAS 构建时把几万次 build 塞进一个命令列表，GPU 耗时超过 TDR 的 2 秒阈值（<code>scene_raytrace.cpp:260</code> 的注释记为 0x887a0005 DEVICE_REMOVED）；修法是按 2048 个一块分块提交，块间等待。<br>②<b>非法的纹理描述</b>。复制纹理描述时把 mip 层数一并继承，一张 1×1 的占位纹理带上了 12 级 mip，是 D3D12 不接受的描述，创建出来的纹理是残废的，一上传就挂（<code>scene_material.cpp:605</code>）；修法是 mip 层数显式重算。<br>③<b>绑定类型错配</b>。绑定布局里把结构化缓冲写成了纹理类型，DX12 恰好容错、Vulkan 直接丢失设备（<code>scene_probe.cpp:2199</code>）。<br>排查纪律固化在 <code>docs/DEV-PITFALLS.md:104</code>：挂死类问题第一动作是读全量调试层日志、不设过滤，报错点名什么先修什么；随后按 GBV、VK、WARP 的顺序打三炮（分别切掉「CPU 侧还是 GPU 侧」「DX12 特有层还是引擎」「编译产物还是驱动层」）；在脏的 GPU 状态下做的任何二分实验都是假阴性。<br><br><b>四、三处对照</b><br><b>UE</b>：D3D12RHI 的提交线程专门检查设备是否被移除（<code>D3D12Submission.cpp:1098</code>），并把原因码写进崩溃上下文（<code>D3D12Util.cpp:1004</code>），方便事后定位；策略同样是记录并触发崩溃报告，不是热重建。<br><b>bevy</b>：未找到专门的设备丢失处理。wgpu 在设备丢失时由轮询返回错误，bevy 只在 <code>render_device.rs:130</code> 把这个错误原样返回给调用方，没有对应的恢复流程。<br><b>Carrot</b>：三处参考里唯一显式写出这个分支的——帧首等待围栏时捕获设备丢失异常（<code>Engine.cpp:1005</code>），转交驱动的设备丢失回调。<br><br><b>五、常见误区</b><br>①<b>一丢就钻进着色器做二分</b>。本项目的事故里几十轮着色器级二分全是假阴性，根因在资源层；先读日志、先打三炮。<br>②<b>把 TDR 当成驱动或硬件的锅</b>。绝大多数是自己的非法资源描述或单次提交过长，先假设是自己的问题。<br>③<b>在脏状态下继续实验</b>。设备已经丢失之后的任何读数都不可信；每轮实验要先确认构建独占、构建没有静默失败、产物比源码新。<br>④<b>以为「没报错」就没事</b>。绑定类型错配在 DX12 上恰好容错，只在一个后端上测会漏掉。",
+    refs: [
+      {
+        file: "renderer/src/scene_raytrace.cpp",
+        line: 260,
+        note: "单列表塞几万次 BLAS build，GPU 耗时超过 TDR 2 秒阈值 → DEVICE_REMOVED"
+      },
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 605,
+        note: "纹理描述整体复制把 mipLevels 一并继承 → 1×1×12mip 非法 desc → TDR"
+      },
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 2199,
+        note: "绑定布局类型错配：DX12 容错、Vulkan 直接 device lost"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 38,
+        note: "HRESULT 只转成十六进制串上报，没有对设备移除做特判"
+      },
+      {
+        file: "docs/DEV-PITFALLS.md",
+        line: 104,
+        note: "GPU 资源排查纪律：先读全量日志，GBV → VK → WARP 三炮"
+      }
+    ],
+    see: ["graphics-device", "resource-lifetime", "backend-dx12-vk", "regression-flow", "bytes-near-fail"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12Submission.cpp",
+      bevy: "crates/bevy_render/src/renderer/render_device.rs",
+      carrot: "engine/engine/Engine.cpp"
+    }
+  },
+{
+    id: "swap-chain",
+    term: "交换链（Swap Chain）",
+    aliases: ["交换链", "swap chain", "swapchain", "交换链后缓冲", "vkQueuePresentKHR", "DXGI_SWAP_EFFECT_FLIP_DISCARD", "呈现 Present"],
+    category: "arch",
+    brief: "一排轮换的后台缓冲，画完一张交给显示器、再换下一张：交换链决定「哪张图现在归我画、哪张正在上屏」。本项目 DX12 用 2 张且不等垂直同步，Vulkan 用先进先出模式。",
+    plain: "显示器每个瞬间只显示一张完整的图，而程序总在画「下一张」。如果直接往正在显示的那张图上涂改，观众就会看到半帧新半帧旧的撕裂。交换链就是解决它的排队机制：准备两三张画布排成一圈，程序每次领到一张没人看的画布来画，画完举手说「这张可以了」，系统在合适的时刻把它换成屏幕上那张，旧的那张回到圈里等下次用。「换」这个动作叫呈现。它顺带决定了要不要等显示器的垂直同步——等，画面稳但帧率被刷新率锁住；不等，帧率高但可能撕裂。",
+    flow: [
+      {
+        t: "创建",
+        d: "按窗口尺寸、像素格式、缓冲张数建交换链，并指明属于哪条命令队列。DX12 走 DXGI 的翻转丢弃模型；Vulkan 先查表面支持的格式、张数范围与呈现模式再建。"
+      },
+      {
+        t: "取图",
+        d: "每帧开始先向交换链要一张可画的图。DX12 只是读当前后台缓冲的序号；Vulkan 的取图可能返回「已失效」（比如窗口尺寸变了），这时整条链要重建。"
+      },
+      {
+        t: "包成可画的目标",
+        d: "后端把原生后台缓冲包装成 NVRHI 纹理句柄，再为每个槽建一个绑定「颜色 + 深度」的帧缓冲；之后所有画到屏幕的步骤都以它为目标。"
+      },
+      {
+        t: "画完呈现",
+        d: "命令提交之后调用呈现。DX12 是带同步间隔的 Present；Vulkan 先让队列给「画完」信号量发信号，呈现时等这个信号量，保证画完才上屏。"
+      },
+      {
+        t: "轮转与重建",
+        d: "呈现之后这一槽在 GPU 用完前不能再画，靠围栏或信号量门控。窗口改变尺寸时，两条后端都先等在途工作结束，再销毁旧链、重建并重建帧缓冲。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-swap-chain' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>两张画布轮流画与显示</text><rect x='20' y='40' width='170' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='105' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>第 N 帧：画缓冲 0</text><text x='105' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>缓冲 1 在屏幕上</text><line x1='190' y1='62' x2='434' y2='62' stroke='#5b8def' marker-end='url(#ar-swap-chain)'/><rect x='440' y='40' width='170' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='525' y='59' font-size='13' text-anchor='middle' fill='#1b1f24'>第 N+1 帧：画缓冲 1</text><text x='525' y='76' font-size='13' text-anchor='middle' fill='#4a5b73'>缓冲 0 在屏幕上</text><text x='20' y='116' font-size='13' fill='#4a5b73'>每张缓冲画完 → 呈现 → 交换指针</text><rect x='20' y='136' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='75' y='155' font-size='13' text-anchor='middle' fill='#1b1f24'>取图</text><text x='75' y='172' font-size='13' text-anchor='middle' fill='#4a5b73'>acquire</text><line x1='130' y1='158' x2='154' y2='158' stroke='#5b8def' marker-end='url(#ar-swap-chain)'/><rect x='160' y='136' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='215' y='155' font-size='13' text-anchor='middle' fill='#1b1f24'>画进帧缓冲</text><text x='215' y='172' font-size='13' text-anchor='middle' fill='#4a5b73'>颜色 + 深度</text><line x1='270' y1='158' x2='294' y2='158' stroke='#5b8def' marker-end='url(#ar-swap-chain)'/><rect x='300' y='136' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='355' y='155' font-size='13' text-anchor='middle' fill='#1b1f24'>提交</text><text x='355' y='172' font-size='13' text-anchor='middle' fill='#4a5b73'>command list</text><line x1='410' y1='158' x2='434' y2='158' stroke='#5b8def' marker-end='url(#ar-swap-chain)'/><rect x='440' y='136' width='110' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='495' y='155' font-size='13' text-anchor='middle' fill='#1b1f24'>呈现</text><text x='495' y='172' font-size='13' text-anchor='middle' fill='#4a5b73'>present</text><text x='570' y='150' font-size='13' fill='#4a5b73'>DX12：同步间隔 0，不等垂直同步</text><text x='570' y='172' font-size='13' fill='#4a5b73'>Vulkan：FIFO 模式，等垂直同步</text><text x='20' y='212' font-size='13' fill='#4a5b73'>改窗口尺寸：先等在途，再重建</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表说，交换链「控制后台缓冲的轮换，是图形动画的基础」，由底层的 DXGI 负责。它的「Swap chains」概念页讲得更细：交换链是「用于向用户显示帧的一组缓冲」；显卡持有一个指向「正在被显示器显示的那张图」的指针（前台缓冲）；显示器刷新远慢于渲染，刷新中途改前台缓冲会出现上半新下半旧的<b>撕裂</b>；避免撕裂有两条路——只在垂直回扫期间更新（垂直同步），以及<b>后台缓冲</b>：先画到一张离屏表面上，再在合适的时机换到前台；交换的动作叫<b>翻转</b>，实现上只是交换两个表面的指针；呈现请求可以排队等到垂直同步时才执行，这个设置叫<b>呈现间隔</b>。Khronos 的 Vulkan 术语表把交换链给出的图叫<b>可呈现图</b>（「从交换链取得、用于呈现到表面的图」），并定义了<b>退役交换链</b>——被当作参数交给新建调用的旧链，不能再从它取图；以及<b>共享可呈现图</b>——呈现模式设为共享刷新类（按需刷新或持续刷新）的交换链所创建的可呈现图。出处：Microsoft Learn · Direct3D 12 glossary 与 Swap chains；Khronos · Vulkan Glossary。<br><br><b>二、原理</b><br>①<b>张数与在途帧</b>。2 张叫双缓冲、3 张叫三缓冲。一张在显示，其余的可画；所以「同时在途的帧数」受张数约束，这正是 frame-in-flight 的上限来源之一。<br>②<b>呈现模式</b>。Vulkan 有四种：立即（不等垂直同步，可能撕裂）、邮箱（画好的最新一张等着替换，不撕裂也不阻塞）、先进先出（排队等垂直同步，必须支持）、宽松先进先出。DX12 不设模式而设「同步间隔」：0 表示有图就呈现，1 表示每个垂直空白最多呈现一次。<br>③<b>翻转与复制</b>。旧模型是画到离屏缓冲再整幅复制到前台；翻转模型直接交换指针，省一次拷贝，也是 D3D12 的要求。<br>④<b>丢弃语义</b>。「翻转并丢弃」模式下，呈现之后那张图的原内容不作保证，所以每一帧都必须把整张图画满。<br>⑤<b>失效与重建</b>。窗口尺寸、显示模式变化后表面与交换链不再匹配，API 返回「已失效」或「次优」，此时要销毁旧链、带着旧链建新链，并重建所有绑到它上面的帧缓冲。<br><br><b>三、在本项目里</b><br>DX12 后端：后台缓冲固定 2 张（<code>backend_dx12.cpp:35</code>），格式 R8G8B8A8、翻转丢弃模型；<code>backend_dx12.cpp:953</code> 填交换链描述时把张数与命令队列一起交给 DXGI（交换链必须属于某条队列）。每帧取图只是读一个序号——<code>backend_dx12.cpp:530</code> 的「当前后台缓冲索引」决定这一帧画进哪一槽；呈现是 <code>backend_dx12.cpp:841</code> 的 Present，同步间隔传 0，也就是<b>不等垂直同步</b>（全库没有 <code>--vsync</code> 旗标）。Vulkan 后端：最小张数取表面要求的最小值加一；<code>backend_vulkan.cpp:1205</code> 把呈现模式固定为先进先出，也就是<b>等垂直同步</b>——两条后端在这一点上并不对称，同样的场景帧率上限不同。取图时带「图可用」信号量，返回已失效就整条链重建；呈现前先让队列给「画完」信号量发信号。两条后端都为每个槽建一个绑定「该槽后台缓冲 + 共享深度图」的帧缓冲（见 framebuffer 词条），窗口改尺寸时先等所有在途工作结束，再清空引用、销毁旧链、重建。自动化截图不靠呈现节拍：显式 <code>--frames N</code> 时到帧数即退出。<br><br><b>四、三处对照</b><br><b>UE</b>：把交换链封装进视口类。呈现时按「是否锁垂直同步」决定同步间隔——锁则取控制变量的值，否则为 0（<code>D3D12Viewport.cpp:647</code>）；后台缓冲张数也由控制变量决定（<code>D3D12Viewport.cpp:842</code>）。Vulkan 侧的呈现入口在 <code>VulkanViewport.cpp:716</code>。<br><b>bevy</b>：窗口组件直接持有 wgpu 的表面，每帧 <code>view/window/mod.rs:489</code> 取当前可画的图，成功与「次优」两种结果都写进窗口的交换链纹理字段（<code>view/window/mod.rs:91</code>）；呈现模式是窗口的一个属性（<code>view/window/mod.rs:85</code>），缓冲张数与重建都由 wgpu 的表面配置管理。<br><b>Carrot</b>：<code>Window.cpp:159</code> 用 vulkan.hpp 创建交换链，呈现模式在 <code>Window.cpp:451</code> 按表面支持的列表挑选；<code>Engine.cpp:1014</code> 取图（带每帧的图可用信号量），返回已失效就 <code>Engine.cpp:1022</code> 重建；最后由 <code>Engine.cpp:952</code> 呈现。<br><br><b>五、常见误区</b><br>①<b>呈现完就以为那张图归自己了</b>。GPU 与显示合成器可能还在读它，必须等围栏或信号量（见 fence 词条）。<br>②<b>以为两条后端呈现行为一致</b>。本项目 DX12 同步间隔 0、Vulkan 先进先出，一个不限帧、一个锁在刷新率上。<br>③<b>不把后台缓冲画满</b>。翻转丢弃模式下旧内容不作保证，漏画的区域会残留上一帧。<br>④<b>尺寸变了只重建交换链</b>。绑在旧缓冲上的帧缓冲、深度图与依赖它们的管线都要一起重建。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 35,
+        note: "后台缓冲张数 2（双缓冲）"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 953,
+        note: "交换链描述：R8G8B8A8、翻转丢弃模型、张数与命令队列"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 530,
+        note: "每帧读当前后台缓冲序号，决定画进哪一槽"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 841,
+        note: "呈现：同步间隔 0 = 不等垂直同步（全库无 --vsync 旗标）"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1205,
+        note: "Vulkan 侧固定先进先出（等垂直同步），与 DX12 不对称"
+      }
+    ],
+    see: ["frame-in-flight", "fence", "render-target", "framebuffer", "backend-dx12-vk"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12Viewport.cpp",
+      bevy: "crates/bevy_render/src/view/window/mod.rs",
+      carrot: "engine/engine/Window.cpp"
+    }
+  },
+{
+    id: "render-pass",
+    term: "渲染通道与子通道（Render Pass / Subpass）",
+    aliases: ["渲染通道与子通道", "render pass", "RenderPass", "渲染通道", "子通道", "subpass", "RHIBeginRenderPass"],
+    category: "arch",
+    brief: "一段「只往固定几张附件里画」的区间：开始时声明附件怎么加载与保存，中间全是绘制，结束时统一收尾。本项目不直接开通道，由 NVRHI 的 setGraphicsState 隐式管理。",
+    plain: "往屏幕上画东西之前要先说清楚几件事：这次画到哪几张图上、图里原来的内容要不要保留、画完要不要存下来。渲染通道就是把这一组声明打包成一个「括号」：括号里连续画一批三角形，它们共享同一组目标；括号一合，目标就不再可写。Vulkan 还能把一个大通道切成几个「子通道」——比如先写材质数据、紧接着读它来算光照，中间的数据可以留在芯片的高速缓存里不落显存。驱动看到整个括号的结构，就能提前安排显存怎么用。",
+    flow: [
+      {
+        t: "声明附件",
+        d: "列出颜色附件与深度模板附件，每个写明加载方式（保留原内容、清成固定值或不关心）与保存方式（存回、解析或丢弃）。"
+      },
+      {
+        t: "录制绘制",
+        d: "通道内只能做图形绘制与固定功能的清除；缓冲拷贝、计算分派这类会打断通道的命令必须放到通道之外。"
+      },
+      {
+        t: "结束收尾",
+        d: "通道结束时按声明把结果解析（多重采样）或存回纹理；之后的拷贝与分派要等通道结束才能开始。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>Khronos 的 Vulkan 术语表：<b>渲染通道</b>（Render Pass）是「一组帧缓冲附件以及使用这些附件的若干渲染阶段的表示」，对应 VkRenderPass；<b>子通道</b>（Subpass）是「渲染通道内的一个渲染阶段，读写附件的一个子集」；<b>附件</b>（Attachment）是创建通道时使用的从 0 起的索引，指向帧缓冲里的附件并关联一份附件描述；<b>子通道依赖</b>是「两个子通道之间的执行或内存依赖，通道实例进行时自动执行」；<b>通道实例</b>（Render Pass Instance）是「渲染通道在命令缓冲里的一次使用」。同页还定义了<b>输入附件</b>（只能在当前片元位置做未过滤的只读访问）与<b>保留附件</b>（本子通道不读写、但前后子通道都读写、内容须保持）。出处：Khronos · Vulkan Glossary。<br><br><b>二、原理</b><br>①每个附件带「加载」与「保存」动作：清除、保留原内容、不关心；画完存回、解析或丢弃。驱动靠它们安排数据在片上缓存与显存之间的搬动。<br>②通道内只能做图形绘制与固定功能清除；缓冲拷贝、计算分派会打断通道，必须放到通道之外。<br>③子通道之间的依赖由驱动自动插入，不必手写屏障。在分块渲染的 GPU 上，一个子通道写、下一个子通道读的中间结果可以一直留在片上缓存里不落显存。<br>④D3D12 没有必须创建的通道对象，附件靠「设置渲染目标」逐个绑定；Vulkan 1.3 起也可以不建通道对象，开始渲染时直接声明附件。<br><br><b>三、在本项目里</b><br>本项目<b>不直接开通道</b>：<code>beginRenderPass</code> 与 <code>endRenderPass</code> 在全库 0 命中。替代做法是 NVRHI 的图形状态接口——把管线、帧缓冲、绑定集、视口、间接参数装进一个状态对象（<code>sprite2d.cpp:371</code>），一次 <code>sprite2d.cpp:376</code> 的 setGraphicsState 交给命令列表，通道的开始与结束由 NVRHI 在内部完成。<code>scene.cpp:2894</code> 的注释写得很清楚：「必须在首个 setGraphicsState 之前（Vulkan 实现会 endRenderPass）」——清缓冲这类非绘制命令要排在图形状态之前，否则会隐式结束通道。本项目没有子通道。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 有显式的通道接口——<code>RHIResources.h:5346</code> 的结构列出颜色附件数组与深度模板附件（各带动作用），<code>RHIContext.h:834</code> 的开始通道与 <code>RHICommandList.h:4062</code> 的结束通道成对；子通道以「提示」的形式存在（<code>RHIResources.h:4609</code> 的枚举，如深度读取、延迟着色）。<br><b>bevy</b>：每个渲染阶段在 <code>render_context.rs:278</code> 开一个 wgpu 渲染通道，包成 <code>draw_state.rs:132</code> 的 TrackedRenderPass 来跟踪管线状态；wgpu 不暴露子通道。<br><b>Carrot</b>：有自己的通道抽象，<code>RenderPass.cpp:232</code> 收集附件描述、<code>RenderPass.cpp:233</code> 收集输入附件引用；创建 vk::RenderPass 的代码在限定目录内未找到。<br><br><b>五、常见误区</b><br>①把通道当成「性能提示」。在 Vulkan 里它是硬边界，附件的布局转换依赖它。<br>②在通道里插计算分派或拷贝。<br>③把渲染通道与帧缓冲混为一谈：前者说「怎么用附件」，后者说「这次具体用哪几张图」（见 framebuffer 词条）。",
+    refs: [
+      {
+        file: "renderer/src/sprite2d.cpp",
+        line: 371,
+        note: "把管线、帧缓冲、绑定集、视口装进一个图形状态（代替显式开通道）"
+      },
+      {
+        file: "renderer/src/sprite2d.cpp",
+        line: 376,
+        note: "一次提交给命令列表；通道的开始与结束由 NVRHI 内部完成"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2894,
+        note: "注释原文：必须在首个 setGraphicsState 之前（Vulkan 实现会 endRenderPass）"
+      }
+    ],
+    see: ["framebuffer", "nvrhi", "render-target", "resource-barrier", "command-list"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIResources.h",
+      bevy: "crates/bevy_render/src/renderer/render_context.rs",
+      carrot: "engine/engine/render/RenderPass.cpp"
+    }
+  },
+{
+    id: "framebuffer",
+    term: "帧缓冲（Framebuffer）",
+    aliases: ["帧缓冲", "framebuffer", "Framebuffer", "FramebufferDesc", "nvrhi::FramebufferHandle", "帧缓冲附件", "VkFramebuffer"],
+    category: "arch",
+    brief: "一次绘制实际绑定的那几张图的集合：若干颜色附件加一个深度模板附件。本项目每个交换链槽一个 NVRHI 帧缓冲，管线也按它的格式来建。",
+    plain: "渲染通道说的是「我打算怎么用附件」，帧缓冲说的是「这一次具体用哪几张图」——好比岗位说明书和排班表。同一个通道描述可以配不同的帧缓冲：屏幕大小的、阴影图大小的、后处理用的半分辨率小图，只要附件的格式和数量对得上。把它单独做成对象的好处是，驱动可以提前算好「这些图合在一起怎么接到渲染硬件上」，绘制时一条绑定就全部生效。本项目里屏幕用的帧缓冲是「当前交换链那张图 + 共享的深度图」，窗口改尺寸时它们要整体重建。",
+    flow: [
+      {
+        t: "备好附件",
+        d: "颜色与深度附件都是纹理视图：屏幕颜色来自交换链的当前槽，深度图按同一尺寸单独创建一份、各槽共用。"
+      },
+      {
+        t: "组装",
+        d: "把附件列表填进描述并创建帧缓冲对象；附件的格式与数量决定了它与哪些管线兼容，所以格式信息会被交给管线创建。"
+      },
+      {
+        t: "绑定使用",
+        d: "绘制时随图形状态一起绑定；附件尺寸变了（窗口改大小）就先全部清空再重建，依赖它的管线也要跟着重建。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>Khronos 的 Vulkan 术语表：<b>帧缓冲</b>（Framebuffer）是「一组图像视图加一组尺寸，与渲染通道一起定义绘制命令使用的输入输出」，对应 VkFramebuffer；<b>帧缓冲附件</b>（Framebuffer Attachment）是「帧缓冲中使用的一个图像视图」。同页还有一串以它命名的坐标与依赖术语：帧缓冲坐标以左上角为原点、相邻像素相差 1、像素中心在半整数处；帧缓冲区域是采样坐标的一个子集；帧缓冲局部依赖只保证同一区域内操作的先后，帧缓冲全局依赖保证所有区域；多视图下还有控制「广播到哪些视图」的视图掩码。出处：Khronos · Vulkan Glossary。<br><br><b>二、原理</b><br>①帧缓冲 = 渲染通道 + 具体的图。通道描述只说「有一个颜色附件和一个深度附件」，帧缓冲指明「就是这张交换链图和这张深度图」。同一个通道可以配任意多个帧缓冲。<br>②帧缓冲不拥有像素，只是若干纹理视图的引用；它的尺寸由各附件共同决定。<br>③管线必须与帧缓冲的格式匹配：附件数量或格式对不上，绘制就是非法的。所以「帧缓冲的格式信息」通常被拿去创建管线。<br>④D3D12 没有对应的持久对象，渲染目标是逐个绑定的；NVRHI 在 DX12 上把帧缓冲实现成一张渲染目标与深度模板的绑定表。<br><br><b>三、在本项目里</b><br>本项目在用，而且每个交换链槽一个：<code>backend_dx12.cpp:1085</code> 是按槽存放的帧缓冲句柄数组；第一次用到某个槽时才建——<code>backend_dx12.cpp:1096</code> 起填描述，加「该槽的后台缓冲」为颜色附件、加共享的深度图为深度附件，再由 <code>backend_dx12.cpp:1099</code> 创建。建场景管线时把帧缓冲的格式信息传进去（<code>backend_dx12.cpp:1108</code>），保证渲染目标格式与附件一致。窗口改尺寸时这些帧缓冲先全部置空再重建，依赖它们的管线也要重新创建。Vulkan 后端是同型的对称实现。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 没有独立的帧缓冲对象，附件集合直接写在 <code>RHIResources.h:5346</code> 的通道描述结构里，由「设置渲染目标」一类接口绑定。<br><b>bevy</b>：<code>view/mod.rs:794</code> 的 ViewTarget 把一个视图的输出颜色附件打包，各渲染阶段向它取纹理视图；wgpu 每次开通道时在描述里直接写附件，没有持久的帧缓冲对象。<br><b>Carrot</b>：未找到对应实现（限定目录内没有帧缓冲对象的创建代码）。<br><br><b>五、常见误区</b><br>①以为帧缓冲是一块内存。它只是对已有纹理视图的引用，释放它不会释放像素。<br>②窗口改尺寸只重建交换链，忘了重建帧缓冲与深度图——那就画到了已销毁的图上。<br>③管线格式与帧缓冲不匹配。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 1085,
+        note: "每个交换链槽一个帧缓冲（按槽存放的句柄数组）"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 1096,
+        note: "懒建：加颜色附件（该槽后台缓冲）与深度附件"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 1099,
+        note: "经设备创建帧缓冲；其格式信息随后交给管线创建"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 1108,
+        note: "建场景管线时把帧缓冲的格式信息传进去，保证渲染目标格式与附件一致"
+      }
+    ],
+    see: ["render-pass", "render-target", "depth-buffer", "pso", "nvrhi"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIResources.h",
+      bevy: "crates/bevy_render/src/view/mod.rs"
+    }
+  },
+{
+    id: "stencil-buffer",
+    term: "模板缓冲与 DSV（Stencil Buffer · Depth Stencil View）",
+    aliases: ["模板缓冲", "模板缓冲与 DSV", "Stencil Buffer", "stencil buffer", "模板测试", "深度模板视图", "DSV", "Depth Stencil View"],
+    category: "vis",
+    brief: "与深度同住一张纹理的逐像素整数标记，按「参考值 & 掩码」比较决定像素许不许画。本项目未使用：全链 D32 无模板平面，区域遮罩靠 shader 的 discard。",
+    plain: "喷漆时常用一块挖好形状的漏印板：油漆只落在镂空处，板子挡住的地方一律不沾。模板缓冲就是屏幕上的这块板子——每个像素配一个 0~255 的小整数标签，画东西之前先比一下：这个像素的标签符合条件才许画，不符合就整像素丢弃。标签可以边画边改（加一、减一、清零、换成参考值），所以能用「先画一遍做标记、再画一遍只画在标记区里」的办法拼出特效：墙上的贴花、物体描边、按图案淡入淡出、老式阴影体积。它和深度缓冲存在同一张纹理的两个平面上，接口合称「深度模板视图（DSV）」。本项目没有用它：深度格式是不带模板平面的 D32，相关调用都是把模板测试显式关掉；需要「只画某些像素」的地方改在着色器里判断。",
+    flow: [
+      {
+        t: "建深度模板附件",
+        d: "选带模板平面的格式（如 D24S8 / D32S8），一个 DSV 同时说明深度和模板各怎么存。本项目只建纯 D32，没有模板平面。"
+      },
+      {
+        t: "清屏",
+        d: "每帧开头把模板清成初值（通常是 0），之后由各个 pass 的写操作改写标签。本项目的清屏调用里「清模板」开关恒为 false，模板平面从未被用到。"
+      },
+      {
+        t: "设置模板状态",
+        d: "管线状态里给正面 / 背面各配一套：比较函数、参考值、读掩码与写掩码，以及模板失败、深度失败、全部通过三种结果下对标签做什么。"
+      },
+      {
+        t: "逐像素测试",
+        d: "片元到达后先做「(参考值 &amp; 读掩码) 比较 (标签值 &amp; 读掩码)」，通过才进入深度测试并写颜色；无论通过与否，标签都按预设操作更新。"
+      },
+      {
+        t: "多 pass 组合",
+        d: "经典用法是两遍：第一个 pass 关掉颜色写入、只写模板（把标记区做出来）；后面的 pass 读模板，只在标记区内绘制。贴花与描边都这么做。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-stencil-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>模板测试在像素管线里的位置</text><rect x='20' y='70' width='130' height='48' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='85' y='99' text-anchor='middle' font-size='13' fill='#1b1f24'>片元到达</text><line x1='150' y1='94' x2='186' y2='94' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-stencil-buffer)'/><rect x='188' y='70' width='170' height='48' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='273' y='90' text-anchor='middle' font-size='13' fill='#1b1f24'>模板测试</text><text x='273' y='108' text-anchor='middle' font-size='13' fill='#1b1f24'>参考值 &amp; 掩码 比较标签值</text><line x1='358' y1='94' x2='394' y2='94' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-stencil-buffer)'/><text x='376' y='84' text-anchor='middle' font-size='13' fill='#4a5b73'>通过</text><rect x='396' y='70' width='150' height='48' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='471' y='99' text-anchor='middle' font-size='13' fill='#1b1f24'>深度测试</text><line x1='546' y1='94' x2='582' y2='94' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-stencil-buffer)'/><rect x='584' y='70' width='176' height='48' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='672' y='99' text-anchor='middle' font-size='13' fill='#1b1f24'>写颜色 + 更新标签</text><line x1='273' y1='118' x2='273' y2='168' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-stencil-buffer)'/><text x='283' y='150' font-size='13' fill='#4a5b73'>失败</text><rect x='188' y='170' width='170' height='48' rx='6' fill='#fdecea' stroke='#c0392b'/><text x='273' y='190' text-anchor='middle' font-size='13' fill='#1b1f24'>测试失败</text><text x='273' y='208' text-anchor='middle' font-size='13' fill='#1b1f24'>丢弃片元，标签按规则改</text><text x='20' y='160' font-size='13' fill='#4a5b73'>本项目：D32 无模板平面</text><text x='20' y='184' font-size='13' fill='#4a5b73'>模板测试全部关闭</text><text x='20' y='208' font-size='13' fill='#4a5b73'>区域遮罩改用 discard</text><text x='396' y='160' font-size='13' fill='#4a5b73'>标签 = 每像素 0~255 的整数</text><text x='396' y='184' font-size='13' fill='#4a5b73'>前一个 pass 写标签做标记</text><text x='396' y='208' font-size='13' fill='#4a5b73'>后一个 pass 读标签定去留</text><text x='396' y='232' font-size='13' fill='#4a5b73'>用途：贴花 / 轮廓 / 溶解</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念「Stencil buffers」与「Depth stencil view (DSV)」。官方定义：模板缓冲用来遮罩图像中的像素以产生特效，掩码控制像素是否被绘制；测试逐像素执行，把「参考值与掩码按位与」和「缓冲值与掩码按位与」用比较函数相比，通过才写入目标表面；应用可以自定义比较函数、掩码、参考值，以及测试通过或失败后执行的动作。典型用途列为：合成、贴花、溶解 / 淡入淡出 / 划像、轮廓与剪影、双面模板（阴影体积）。同一页指出模板信息嵌在深度缓冲数据里；DSV 则提供保存深度与模板信息的格式和缓冲。<br><br><b>二、原理</b><br>① 数据：每像素一个整数（常见 8 位），和深度共用一张纹理，是两个独立的平面，可以分别清零、分别读写。<br>② 测试三要素：比较函数、参考值、掩码。掩码让不同特效各占标签的不同二进制位、互不打架。<br>③ 三种结果操作：模板测试失败 / 模板通过但深度失败 / 全部通过，各自可设为保持、清零、替换、饱和加一、饱和减一、按位取反。<br>④ 双面模板：正面与背面三角形各一套操作，阴影体积从两遍画变一遍画。<br>⑤ 代价：通常要多一个 pass；它是「像素级的开关」，不负责判断整个物体该不该提交。<br><br><b>三、在本项目里</b><br>本项目未使用。证据链：全库深度格式恒为 <code>nvrhi::Format::D32</code>（<code>scene_meshlet.cpp:2053</code>、<code>scene_meshlet.cpp</code>）——纯浮点深度，没有 S8 模板平面；清屏调用 clearDepthStencilTexture 的「清模板」实参恒为 false（<code>backend_dx12.cpp:706</code>、<code>backend_vulkan.cpp</code>）；代码里凡是提到模板的地方都是 disableStencil()，即显式关闭（<code>scene_gi.cpp:581</code>、<code>scene_demo.cpp</code>、<code>scene_demo.cpp</code>）；全库检索不到模板参考值、模板比较函数或模板操作的任何设置。<br>替代做法：需要「只画某些像素」时在着色器里判断并丢弃——光柱的圆形灯珠与探针可视化圆盘都是用 discard 裁掉外部像素（<code>godrays.slang:72</code>、<code>probe_viz.slang</code>）；物体级别的可见性用 Hi-Z 金字塔剔除（见 hiz-occlusion 词条），不靠阴影体积模板。<br><br><b>四、三处对照</b><br>UE：模板是延迟管线的日常工具。基础通道把光照通道等标记位写进模板（<code>BasePassRendering.cpp:1876</code>），绘制前设置模板参考值（<code>BasePassRendering.cpp:260</code>）；CustomDepth / Stencil 让物体写入自定义模板值供后续 pass 筛选（<code>CustomDepthRendering.cpp:607</code>）；深度模板状态用模板参数静态类缓存，避免反复构建（<code>RHIStaticStates.h:155</code>）。<br>bevy：只核到类型层——深度模板状态直接复用 wgpu 的类型（<code>render_resource/mod.rs:60</code> 导出 StencilFaceState / StencilOperation / StencilState），视图深度模板纹理按数据分型，其中有「仅模板」变体（<code>texture_attachment.rs</code>）；哪些 pass 实际开启模板测试，本次限定目录内未定位，不作结论。<br>Carrot：深度模板附件随 GBuffer 创建并使用到模板平面（<code>GBuffer.cpp:91</code>、<code>GBuffer.cpp:127</code>），但管线的模板测试开关写死为 false（<code>Pipeline.cpp:252</code>）——有模板平面、没开模板测试。<br><br><b>五、常见误区</b><br>① 把「模板缓冲」与「模板测试」当同义词——前者是数据，后者是管线状态；有数据不开测试照样没用。<br>② 以为所有深度格式都带模板——D32 / D16 没有，D24S8 / D32S8 才有。<br>③ 指望模板做遮挡剔除——它只决定单个像素让不让画，物体照样要走完光栅化之前的所有步骤。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2053,
+        note: "D32 纯深度格式：没有 S8 模板平面"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 706,
+        note: "清屏：清深度、不清模板（清模板开关为 false）"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 581,
+        note: "全库涉及模板的调用都是 disableStencil（显式关闭）"
+      },
+      {
+        file: "renderer/shaders/godrays.slang",
+        line: 72,
+        note: "替代做法：区域遮罩在着色器里用 discard 判断"
+      }
+    ],
+    see: ["depth-buffer", "shadow-map", "hiz-occlusion", "msaa", "output-merger"],
+    ext: {
+      ue: "Runtime/Renderer/Private/BasePassRendering.cpp",
+      bevy: "crates/bevy_render/src/texture/texture_attachment.rs",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "blending",
+    term: "颜色混合（Blending）",
+    aliases: ["blending", "混合状态", "BlendState", "颜色混合", "alpha 混合", "Alpha Blending", "Blend Constant", "混合模式"],
+    category: "fund",
+    brief: "片元颜色与帧缓冲旧颜色按方程合成，常见如「源 × alpha + 目标 × (1−alpha)」。本项目界面、粒子、网面用 alpha / 加法混合，阴影图用 MIN 混合。",
+    plain: "画面上已经有一种颜色，现在要往上画一块半透明的红布——最后这个像素该是什么色？混合就是这道算式：新颜色（叫「源」）乘一个系数，原来的颜色（叫「目标」）乘一个系数，两者加起来写回去。系数取「新颜色的不透明度」和「1 减它」，就是最常见的 alpha 混合：越不透明，新颜色占的比重越大。换个系数就能变成「只往上加亮度」的加法混合（火焰、光斑），或者「谁小留谁」的 MIN 混合。要注意它和绘制顺序绑在一起：先画红布再画玻璃，和反过来画，结果不一样——所以半透明物体要排好队、放在不透明物体之后画，而且只和深度缓冲比大小、不往里写。本项目只在不多的几处开混合：HUD 与界面、粒子、透明网面，另外用 MIN 混合来攒阴影深度。",
+    flow: [
+      {
+        t: "片元输出",
+        d: "像素着色器算出 RGBA。alpha 通道的语义由管线约定：普通 alpha 混合里是不透明度，预乘模式下颜色已事先乘过 alpha。"
+      },
+      {
+        t: "取目标值",
+        d: "从当前渲染目标读出该像素已有的颜色，作为目标值。这也是混合必须逐像素、按顺序做的原因——后画的片元看到的是先画片元的结果。"
+      },
+      {
+        t: "配混合状态",
+        d: "每个渲染目标一组设置：开关、源因子、目标因子、运算符（加 / 减 / 反减 / 最小 / 最大）。状态属于管线对象（PSO），改配方就得换管线。"
+      },
+      {
+        t: "求值写回",
+        d: "结果 = 源 × 源因子 ⊕ 目标 × 目标因子，写回同一像素；alpha 通道可以另配一套因子与运算。常用因子有 Zero / One / SrcAlpha / InvSrcAlpha，以及运行时可改的 BlendConstant。"
+      },
+      {
+        t: "排序与深度",
+        d: "不透明物体先全部画完，半透明物体再由远到近画；半透明绘制只做深度测试、不写深度，否则会把后面还要参与混合的片元整片挡掉，排序就白做了。"
+      }
+    ],
+    cases: [
+      {
+        ver: "particles-pt1",
+        note: "M-PT1：.nfx 加载闭环，其中引入粒子 additive 变体管线（One / One 混合）"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-blending' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>混合：源与目标各乘因子再运算</text><rect x='20' y='52' width='150' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='95' y='77' text-anchor='middle' font-size='13' fill='#1b1f24'>片元颜色 src</text><rect x='200' y='52' width='170' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='77' text-anchor='middle' font-size='13' fill='#1b1f24'>帧缓冲已有颜色 dst</text><line x1='95' y1='92' x2='95' y2='110' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-blending)'/><line x1='285' y1='92' x2='285' y2='110' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-blending)'/><rect x='20' y='112' width='150' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='95' y='137' text-anchor='middle' font-size='13' fill='#1b1f24'>× 源因子 SrcFactor</text><rect x='200' y='112' width='170' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='137' text-anchor='middle' font-size='13' fill='#1b1f24'>× 目标因子 DstFactor</text><line x1='95' y1='152' x2='148' y2='170' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-blending)'/><line x1='285' y1='152' x2='232' y2='170' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-blending)'/><rect x='110' y='172' width='170' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='195' y='197' text-anchor='middle' font-size='13' fill='#1b1f24'>相加 / 取最小 / 取最大</text><text x='20' y='236' font-size='13' fill='#4a5b73'>结果写回该像素的帧缓冲</text><text x='400' y='28' font-size='13' fill='#1b1f24'>本项目的四种混合配方</text><rect x='400' y='52' width='130' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='465' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>Alpha 混合</text><text x='545' y='75' font-size='13' fill='#1b1f24'>SrcAlpha / InvSrcAlpha</text><rect x='400' y='94' width='130' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='465' y='117' text-anchor='middle' font-size='13' fill='#1b1f24'>预乘 alpha</text><text x='545' y='117' font-size='13' fill='#1b1f24'>One / InvSrcAlpha</text><rect x='400' y='136' width='130' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='465' y='159' text-anchor='middle' font-size='13' fill='#1b1f24'>加法混合</text><text x='545' y='159' font-size='13' fill='#1b1f24'>One / One</text><rect x='400' y='178' width='130' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='465' y='201' text-anchor='middle' font-size='13' fill='#1b1f24'>MIN 混合</text><text x='545' y='201' font-size='13' fill='#1b1f24'>One / One + BlendOp Min</text><text x='400' y='236' font-size='13' fill='#4a5b73'>用于：HUD / 界面 / 粒子 / 网面 / 阴影</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan Specification glossary「Blending」「Blend Constant」及「Advanced Blend Operation」。官方把混合定义为：片元颜色值与颜色附件中已有值之间的算术运算，产生最终写入附件的颜色值；Blend Constant 是四个浮点 RGBA 值，作为混合的输入之一；Advanced Blend Operation 指 VK_EXT_blend_operation_advanced 扩展引入的一类混合运算枚举，在加 / 减 / 最小 / 最大之外提供更多预定义组合。<br><br><b>二、原理</b><br>① 通式：对每个渲染目标，<code>结果 = 源 × SrcFactor ⊕ 目标 × DstFactor</code>，颜色与 alpha 各一套；不开混合就是「源 × One」的覆盖写。<br>② 三个常用配方：alpha 混合 SrcAlpha / InvSrcAlpha；预乘 alpha 用 One / InvSrcAlpha（着色器已先把 RGB 乘过 alpha，混合时不能再乘一次）；加法混合 One / One，适合火焰、光斑、泛光累加。<br>③ MIN / MAX 混合与顺序无关：每个像素留下最小（或最大）值——正好是「不建深度附件的软件深度测试」。<br>④ 顺序相关与深度：alpha 混合不可交换，所以半透明要排序并关深度写入；MIN / MAX 与加法可交换，无需排序。<br>⑤ 进阶：对偶源混合（一个片元输出两份颜色给两套因子）与高级混合运算。<br><br><b>三、在本项目里</b><br>混合状态都写在管线描述的 <code>renderState.blendState</code> 里，3D 场景主通道与后处理链不开混合（覆盖写）。逐处配方：<br>HUD：<code>hud.cpp:237</code> 取 SrcAlpha、<code>hud.cpp</code> 取 InvSrcAlpha，运算 Add；alpha 通道用 One / InvSrcAlpha（<code>hud.cpp</code>）。<br>RmlUi 界面：顶点颜色是预乘 alpha，所以源因子改 One、目标因子 InvSrcAlpha（<code>rmlui_backend.cpp:684</code>、<code>rmlui_backend.cpp</code>），理由记在 <code>rmlui_backend.hpp</code>——与 HUD 的差别只在「颜色有没有预乘」。<br>粒子：普通管线 SrcAlpha / InvSrcAlpha（<code>scene_particles.cpp</code>），加法变体 One / One（<code>scene_particles.cpp:518</code>）；两条管线只差混合方程，共享同一份绑定布局（<code>scene_particles.cpp</code> 的说明）。<br>透明网面：专用管线 <code>pipelineSceneBlend_</code>（<code>scene_meshlet.cpp:2116</code>）同样 SrcAlpha / InvSrcAlpha，并把深度设成只测不写（<code>scene_meshlet.cpp</code>）；绘制分两遍，先不透明、后混合（<code>scene.cpp</code>）。<br>阴影图：R32F 目标 + MIN 混合取最近深度（<code>scene_shadow.cpp</code>、<code>scene_shadow.cpp:266</code>）；项目注释写明 D3D12 对 float32 目标强制支持 MIN / MAX 混合、Vulkan 规范有同一张强制表，所以双后端对称。<br><br><b>四、三处对照</b><br>UE：混合因子与运算枚举定义在 RHI 层（<code>RHIDefinitions.h:453</code>、<code>RHIDefinitions.h:440</code>），具体配方用模板参数静态类缓存成少量常驻对象（<code>RHIStaticStates.h:274</code>）。<br>bevy：透明材质选预乘 alpha 混合（<code>mesh.rs:3542</code>），着色器侧有该混合状态对应的混合函数说明（<code>pbr_functions.wesl:932</code>）。<br>Carrot：管线描述里的 alphaBlending 开关为真才开混合，配方 SrcAlpha / OneMinusSrcAlpha + Add（<code>Pipeline.cpp:256</code>、<code>Pipeline.cpp:260</code>），其余附件 blendEnable 为 false。<br><br><b>五、常见误区</b><br>① 预乘与直通 alpha 的配方混用——要么透明处发黑（少乘），要么边缘过亮（乘两次）。<br>② 半透明物体仍写深度——后画的半透明物体被它挡掉，排序白做。<br>③ 把混合等同于「半透明」——加法混合与 MIN / MAX 混合不是透明效果，而是累加与逐像素取极值。",
+    refs: [
+      {
+        file: "renderer/src/hud.cpp",
+        line: 237,
+        note: "HUD 的 alpha 混合：源因子 SrcAlpha（下一行目标因子 InvSrcAlpha）"
+      },
+      {
+        file: "renderer/src/rmlui_backend.cpp",
+        line: 684,
+        note: "RmlUi 预乘 alpha：源因子 One、目标因子 InvSrcAlpha"
+      },
+      {
+        file: "renderer/src/scene_particles.cpp",
+        line: 518,
+        note: "粒子加法变体：One / One 混合"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 266,
+        note: "阴影图：MIN 混合取最近深度"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2116,
+        note: "透明网面专用混合管线 pipelineSceneBlend_"
+      }
+    ],
+    see: ["depth-buffer", "alpha-texture", "post-chain", "frame-overview", "output-merger"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIDefinitions.h",
+      bevy: "crates/bevy_pbr/src/render/mesh.rs",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "frame-rate",
+    term: "帧率与刷新率（Frame Rate · Refresh Rate）",
+    aliases: ["帧率与刷新率", "帧率", "Frame Rate", "frame rate", "刷新率", "Refresh Rate", "图像呈现速率", "Image Present Rate"],
+    category: "arch",
+    brief: "帧率是每秒呈现的图像数，刷新率是显示器每秒刷新次数，两者靠垂直同步对齐。本项目 HUD 实时显示 FPS；DX12 后端呈现不等垂直同步，Vulkan 后端固定 FIFO。",
+    plain: "动画是一张张静止画面快速连播。显卡每秒能「画完并交出去」多少张，叫帧率；显示器每秒把整块屏幕重画多少次，叫刷新率（60Hz 约每 16.7 毫秒一次）。这两件事各管各的：显卡画得再快，显示器没到刷新点也显示不出来；显卡画得慢，同一个画面就会停满两个刷新周期，看起来就是卡顿。中间靠「画好的后台缓冲与正在显示的前台缓冲互换」衔接，可以选「等刷新点再换」（垂直同步，画面不撕裂但可能多等一帧），也可以选「画完就换」（延迟低但可能撕裂）。本项目的窗口程序在 HUD 上实时打印 FPS；离屏截图模式下则把时序数字固定下来，保证基线图逐字节可比。",
+    flow: [
+      {
+        t: "CPU 录制一帧",
+        d: "模拟、剔除、把绘制命令录进命令表并提交。本项目交互模式的主循环每帧休眠约 16 毫秒，让开着窗口的程序不至于空转满负荷。"
+      },
+      {
+        t: "GPU 执行并画进后台缓冲",
+        d: "GPU 按队列执行命令，结果写进交换链的后台缓冲；交换链一般有 2~3 张缓冲轮转，让 CPU 能提前录制下一帧而不必等 GPU 画完。"
+      },
+      {
+        t: "呈现与对齐刷新",
+        d: "Present 把画完的缓冲交给显示器：FIFO 模式排队等下一个刷新点（即垂直同步），立即 / 邮箱模式不等。帧率上限由刷新率与呈现模式共同决定。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan Specification glossary。Frame Rate 被说明为非 Vulkan 术语，对应 Image Present Rate（应用打算每秒呈现的新图像数，固定刷新率显示器上宜为刷新率的整数倍）；Refresh Rate 是每秒刷新周期的个数，Refresh Cycle Duration 是相邻两个刷新周期起点之间的时长；Image Present Duration 是应用希望每张新图像可见的时间，应为刷新周期时长的整数倍。<br><br><b>二、原理</b><br>帧率由应用与 GPU 决定，刷新率由显示器决定，二者靠呈现模式对齐：FIFO 相当于垂直同步，帧率被钳到刷新率的整数分之一；不等垂直同步时帧率只受渲染耗时限制，但缓冲可能在扫描中途被换掉而撕裂。每帧预算约为 1000 / 刷新率 毫秒（60Hz 约 16.7ms）。<br><br><b>三、在本项目里</b><br>FPS 由帧间隔换算（<code>viewer_mode_normal.cpp:2360</code>）；交互模式每帧休眠 16ms（<code>viewer_mode_normal.cpp</code>），自动化模式（截图、计时或显式 <code>--frames</code>，<code>viewer_options.cpp:754</code>）不节流、到帧数即退（<code>viewer_mode_normal.cpp</code>），测的是纯渲染吞吐。交换链：DX12 后端 2 张缓冲（<code>backend_dx12.cpp</code>），Present 的同步间隔为 0、不主动等垂直同步（<code>backend_dx12.cpp:841</code>）；Vulkan 后端最少图像数取能力下限加一（<code>backend_vulkan.cpp</code>），呈现模式固定 FIFO、垂直同步恒开（<code>backend_vulkan.cpp:1205</code>）。全库没有 <code>--vsync</code> 旗标，两个后端的呈现节拍并不对称。<br><br><b>四、三处对照</b><br>UE 的 D3D12 视口默认 3 张缓冲（<code>WindowsD3D12RHIDefinitions.h:9</code>），呈现调用带同步间隔参数（<code>D3D12Viewport.cpp:527</code>）。bevy 把更新节奏与垂直同步明确分开：前者由 UpdateMode 决定（<code>winit_config.rs:84</code>），后者由窗口的呈现模式控制（<code>winit_config.rs:80</code>）。Carrot 飞行帧上限为 3（<code>constants.h:10</code>），呈现模式优先邮箱、否则 FIFO（<code>Window.cpp:454</code>、<code>Window.cpp:460</code>）。<br><br><b>五、常见误区</b><br>① 把帧率与刷新率混为一谈——前者每秒画几张，后者每秒刷几次。② 以为垂直同步只是限帧——它同时消除撕裂，并可能引入最多一帧的等待。③ 截图里 FPS 高就等于交互流畅——离屏模式不节流，测的是吞吐上限。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 841,
+        note: "DX12 呈现：Present 同步间隔 0，不主动等垂直同步"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1205,
+        note: "Vulkan 呈现模式固定 FIFO（垂直同步恒开）"
+      },
+      {
+        file: "viewer/viewer_mode_normal.cpp",
+        line: 2360,
+        note: "HUD 的 FPS 由帧间隔换算"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 754,
+        note: "--frames 旗标：到指定帧数即退出"
+      }
+    ],
+    see: ["swap-chain", "frame-in-flight", "gpu-timer", "frame-overview", "render-pass"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12Viewport.cpp",
+      bevy: "crates/bevy_winit/src/winit_config.rs",
+      carrot: "engine/engine/Window.cpp"
+    }
+  },
+{
+    id: "msaa-resolve",
+    term: "多重采样解析（Resolve）",
+    aliases: ["多重采样解析", "MSAA 解析", "解析附件", "Resolve Attachment", "深度模板解析附件"],
+    category: "vis",
+    brief: "把多采样纹理里每像素的 N 个样本合成一个值、写进单采样纹理，是 MSAA 进入后处理之前的必经一步。本项目未使用：全库 sampleCount=1，没有解析附件。",
+    plain: "开了多重采样抗锯齿以后，每个像素里存着 4 份颜色和 4 份深度，像一格记了四笔的账本。可是后面的处理——泛光、色调映射、各种全屏特效——只会读「一格一笔」的普通纹理。所以中间得有人把四笔合成一笔，这一步就叫解析（resolve）。颜色一般按覆盖比例取平均，锯齿边缘就是这样变平滑的；深度不能随手平均——把墙和天的深度平均一下会得到一个根本不存在的表面——所以要先规定好取最大、最小还是第几个样本。本项目没有多重采样，所有纹理都是单样本，所以不存在解析这一步；代码里出现的「resolve」是另外的意思。",
+    flow: [
+      {
+        t: "多采样通道结束",
+        d: "MSAA 下颜色与深度 / 模板附件每像素有 N 个样本；这些多采样附件不能直接被当作普通纹理采样，必须先合成成单样本。"
+      },
+      {
+        t: "合成单样本",
+        d: "通道末尾由硬件做解析：颜色按覆盖平均写入解析附件；深度 / 模板要单独指定解析附件与取值规则（例如取最大值或最小值的那个样本）。"
+      },
+      {
+        t: "后续链只认单样本",
+        d: "解析出的单采样纹理才能交给后处理链去采样；多采样纹理若后面还要继续往上画，可以用「回写」把解析结果拷回多采样附件，再接着绘制。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan Specification glossary。Resolve Attachment 指子通道的附件点或图像视图，是子通道结束时对应颜色附件多重采样解析操作的目标；Depth/Stencil Resolve Attachment 同理，是深度 / 模板附件解析的目标。换句话说，解析是渲染通道声明的一部分：多采样附件与单采样附件成对出现，由实现负责在 pass 收尾时完成合成。<br><br><b>二、原理</b><br>解析只做「多对一」的压缩，不新增信息。颜色解析按样本覆盖做加权平均；深度解析不能平均，需要显式选择样本或取极值。解析的位置必须排在后处理之前，否则后续采样到的仍是多采样纹理。<br><br><b>三、在本项目里</b><br>未使用。全库渲染目标与管线 <code>sampleCount</code> 恒为 1（<code>scene_probe.cpp:1092</code>），没有解析附件，也没有任何解析命令调用。代码里的 resolve 是另外三种含义：材质解析 pass（<code>scene_meshlet.cpp</code>，把可见性缓冲解成材质参数）、froxel 体积雾的解析步（<code>froxel.slang:234</code>，把体积数据投影并合成到颜色上）、GPU 计时里把查询结果搬到缓冲（<code>gpu_timer.hpp</code> 注释提到的 ResolveQueryData）——共同点只是「把多份信息收敛成一份」。替代做法：不靠 MSAA，几何边缘抗锯齿留给计划内的 TSR。<br><br><b>四、三处对照</b><br>UE 在 RHI 层为解析留了专门的纹理创建标志（<code>RHIDefinitions.h:1094</code>、<code>RHIDefinitions.h:1152</code>），MSAA 由 <code>r.MSAACount</code> 控制（<code>SceneTextures.cpp:49</code>）。bevy 的颜色附件带可选的解析目标字段（<code>texture_attachment.rs</code>）。Carrot 管线光栅化样本数固定为 1（<code>Pipeline.cpp:241</code>），与本项目一样没有解析。<br><br><b>五、常见误区</b><br>① 以为解析是「缩小」——它只把 N 个样本合成 1 个，分辨率不变。② 对深度做平均解析——会产生不存在的深度值。③ 把本项目的材质解析 / froxel 解析当成 MSAA 解析——只是同名。",
+    refs: [
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 1092,
+        note: "渲染目标显式单样本：无 MSAA、无解析附件"
+      },
+      {
+        file: "renderer/shaders/froxel.slang",
+        line: 234,
+        note: "同名的 resolve：froxel 体积雾解析步（不是 MSAA 解析）"
+      }
+    ],
+    see: ["msaa", "material-resolve", "volumetric-fog", "post-chain", "render-pass"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIDefinitions.h",
+      bevy: "crates/bevy_render/src/texture/texture_attachment.rs",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "texture-blending",
+    term: "纹理混合与多重纹理（Texture Blending · Multitexturing）",
+    aliases: ["纹理混合与多重纹理", "纹理混合", "多重纹理", "Texture Blending", "texture blending", "多 pass 纹理混合", "Multipass Texture Blending", "纹理混合级联"],
+    category: "material",
+    brief: "把多张纹理按算式合成到同一表面：老办法是固定功能「纹理级联」或多 pass 叠画，现代全在像素着色器里完成。本项目单 pass 采样多张材质贴图、按 matFlags 开关合成。",
+    plain: "一面墙既要表现出砖的照片，又要带上光照的明暗，可是一张贴图只有一种信息。最早的解决办法是在显卡里固定装一排「搅拌机」，每台吃两个输入——一张纹理、上一台的结果或者一个常数——做一个写死的动作（相乘、相加……），结果再流给下一台，像瀑布一样一级级往下，这叫纹理级联，也叫单 pass 多重纹理。搅拌机不够用时就换个笨办法：同一面墙画两遍，第一遍画光照，第二遍靠「和已有颜色混合」把砖的照片叠上去，这叫多 pass 纹理混合。可编程着色器出现后，这些搅拌机全被一行行算式取代，想要什么合成方式自己写。本项目就是现代做法：材质需要的几张贴图在一次绘制里一起采样、按公式合成。",
+    flow: [
+      {
+        t: "分别采样",
+        d: "每张纹理有自己的 UV 与采样器；同一次绘制里同时取基本色、法线、金属度粗糙度等多个纹素，后面再决定该怎么把它们合起来。"
+      },
+      {
+        t: "按算式合成",
+        d: "老硬件是固定功能的纹理级联（乘 / 加 / 插值），级数有限；现代管线在像素着色器里写算式，因子与贴图纹素相乘、按比例插值。"
+      },
+      {
+        t: "进入光照",
+        d: "合成结果作为材质参数进入光照计算；若采用多 pass，则靠帧缓冲混合把各 pass 的贡献叠起来，代价是几何要多画几遍。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念「Texture blending」「Blending stages」「Multipass texture blending」。官方说明 Direct3D 可在单 pass 内把至多八张纹理混合到图元上，靠的是纹理级：每一级取两个参数做一次混合运算，结果交给下一级或送去光栅化；参数可以是对应的纹理、插值得到的颜色或 alpha、任意颜色，或上一级的结果，这种逐级下流的结构叫纹理混合级联。多 pass 纹理混合则是把各种纹理在多个渲染 pass 中依次施加到图元上，典型用途是模拟复杂的光照模型（例如光照贴图）。<br><br><b>二、原理</b><br>固定功能纹理级在 DX12 / Vulkan 里已不存在，但概念完整搬进了像素着色器——「级联」就是一连串乘加与插值，「多 pass」就是单独一个 pass 加帧缓冲混合。单 pass 省几何与带宽，是默认选择；多 pass 只在合成方式需要混合阶段的能力（如加法叠加）时才用。<br><br><b>三、在本项目里</b><br>全部在着色器里做。材质位掩码 <code>matFlags</code>（<code>scene.hpp</code>）在像素着色器里解码成 hasMR / hasNormal / hasOccl / hasEmissive（<code>scene_shade.slangh:244</code>），有哪张贴图才采哪张，缺图走中性兜底、零采样（<code>model.slang</code>）；因子与纹素相乘即「级联」里的乘法级（<code>material.slang:220</code>）；多 pass 版的合成表现为独立 pass 加帧缓冲混合（粒子加法、泛光叠加，见 blending 词条）。<br><br><b>四、三处对照</b><br>UE 在本次限定目录（Renderer / RHI / RenderCore）内未找到固定功能纹理混合——该概念在 UE 中不存在，贴图合成交给材质系统编译出的着色器；多 pass 合成用静态混合状态（<code>RHIStaticStates.h:274</code>）。bevy 把材质贴图平铺在材质绑定组的固定槽位里，如基本色（<code>pbr_bindings.wesl:43</code>）与金属度粗糙度（<code>pbr_bindings.wesl:47</code>）。Carrot 在材质通道里由可见性缓冲还原出 UV 后统一调用材质计算采样（<code>material-pass.slang:106</code>）。<br><br><b>五、常见误区</b><br>① 把「纹理混合」与帧缓冲的「混合」混为一谈——前者合成多张纹理，后者合成片元与帧缓冲。② 以为现代 GPU 还有纹理级——那是固定功能时代的结构。③ 以为 UE 目录里没搜到就是没有多纹理——它在材质着色器里。",
+    refs: [
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 244,
+        note: "matFlags 解码：有哪张贴图才采哪张（单 pass 多重纹理）"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 220,
+        note: "因子 × 纹素：纹理级联里的乘法级，如今是一行着色器算式"
+      }
+    ],
+    see: ["blending", "texture-sampler", "normal-map", "pbr-metal-rough", "texture"],
+    ext: {
+      ue: "Runtime/RenderCore/Public/RHIStaticStates.h",
+      bevy: "crates/bevy_pbr/src/render/pbr_bindings.wesl",
+      carrot: "engine/resources/shaders/material-pass.slang"
+    }
+  },
+{
+    id: "lightmap",
+    term: "光照贴图（Lightmap）",
+    aliases: ["光照贴图", "Lightmap", "light map", "光照图", "Light Mapping", "烘焙光照贴图"],
+    category: "material",
+    brief: "离线算好、存在纹理里的静态光照结果，运行时按专用 UV 采样即得间接光。本项目未使用：已钉死「烘焙只烘 BaseColor/Emissive，光照实时算」，GI 走 Lumen。",
+    plain: "算一间屋子里光线怎么弹来弹去很费时间——墙上的光有一大半是别处弹过来的。如果房间和灯都不动，就没必要每一帧重算：提前离线算好，把「每个点接受了多少光」画成一张贴图贴到墙上，运行时读一下就行。这张贴图叫光照贴图。它便宜、柔和，能表现墙把红色映到旁边地板上这类多次弹射的效果；代价是东西一动或灯一变就失效，还得给模型另备一套不重叠的展开坐标（光照 UV），精细度也被贴图分辨率锁死。所以它适合墙壁、地板这种静态场景，会动的角色和会变的灯要另找办法。本项目选择了另一条路：光照全部实时算。",
+    flow: [
+      {
+        t: "展开光照 UV",
+        d: "给静态模型额外生成一套互不重叠的 UV，保证贴图上每个纹素只对应表面上的一个位置，再把多个模型的图表打包拼进同一张贴图里。"
+      },
+      {
+        t: "离线烘焙",
+        d: "用辐射度、光子映射或路径追踪等离线方法，算出每个位置接受的间接光并写进贴图；可以只存单色的强度，也可以存带颜色的光照结果。"
+      },
+      {
+        t: "运行时采样",
+        d: "着色器按光照 UV 采样，把结果与反照率相乘或加进间接光项；会动的物体和会变的灯不在这张贴图里，需要另行处理（如光照探针）。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念「Light mapping with textures」及「Monochrome / Color / Diffuse / Specular light maps」。官方定义：光照贴图是一张或一组纹理，保存 3D 场景中的光照信息，把明暗区域映射到图元上；光照信息可以存在 alpha 值里、颜色值里或两者皆有。同一组文档给出两套施加办法：多 pass 时先画光照贴图、第二遍再画基本纹理（镜面光照贴图相反，先画基本纹理再把光照图加上去）；硬件支持多重纹理时可在单 pass 内同时采样光照贴图与基本纹理。<br><br><b>二、原理</b><br>光照贴图保存的是预计算的漫反射（或镜面）光照结果，运行时与表面反照率相乘。它的价值在于用一次纹理采样换掉昂贵的间接光计算，并自然包含颜色渗透；局限是只能表达静态光与静态几何、分辨率固定、边缘易漏光，还需要光照 UV 与图表打包。<br><br><b>三、在本项目里</b><br>未使用。渲染器、核心库与着色器目录检索不到光照贴图；决策记录在吸收计划的排除项里：2026-11-18 已钉死「烘焙只烘 BaseColor/Emissive，光照实时算」，加光照贴图等于并行维护两套光照管线，判为负收益（<code>ABSORB-PLAN.md:23</code>）。替代做法是 Lumen 路线的动态全局光照——屏幕探针、ReSTIR、世界缓存，静态与动态场景走同一套算法。<br><br><b>四、三处对照</b><br>UE 有专门的光照贴图渲染模块（<code>LightmapRendering.cpp</code>），着色器公共头经虚拟纹理采样光照贴图（<code>LightmapCommon.ush:69</code>），并分别取两张光照图叠用（<code>LightmapCommon.ush:83</code>）。bevy 提供光照贴图插件与组件（<code>lightmap/mod.rs:77</code>、<code>lightmap/mod.rs:88</code>）及渲染侧资源（<code>lightmap/mod.rs:141</code>）。Carrot 未找到对应实现。<br><br><b>五、常见误区</b><br>① 以为光照贴图能表现会动的光——烘焙完成即冻结，动态物体只能另行处理。② 把光照贴图与阴影贴图混同——前者存「接受了多少光」，后者存「从光源看到的深度」。③ 以为换成实时 GI 只是「更贵一点」——本项目排除它的理由是两套光照管线并行维护的成本，而不是算力。",
+    refs: [
+      {
+        file: "docs/ABSORB-PLAN.md",
+        line: 23,
+        note: "决策记录：光照贴图列为路线冲突项（烘焙只烘 BaseColor/Emissive，光照实时算）"
+      }
+    ],
+    see: ["lumen", "screen-probe", "restir", "surface-cache", "shadow-map"],
+    ext: {
+      ue: "Runtime/Renderer/Private/LightmapRendering.cpp",
+      ueshader: "Private/LightmapCommon.ush",
+      bevy: "crates/bevy_pbr/src/lightmap/mod.rs"
+    }
+  },
+{
+    id: "alpha-texture",
+    term: "Alpha 通道纹理（Alpha Texture）",
+    aliases: ["Alpha 通道纹理", "Alpha Texture", "alpha texture", "alpha 通道", "透明贴图", "1 位 alpha 纹理", "Alpha Channel Texture"],
+    category: "material",
+    brief: "RGBA 纹理的第四个通道，逐纹素记录透明度（0 全透、1 全不透），可硬切可软混合。本项目只实现 glTF 的 BLEND 路线，MASK / alphaCutoff 未使用。",
+    plain: "一张贴图除了红、绿、蓝，还可以带第四个通道，叫 alpha，记录「这个像素有多不透明」。画树叶最典型：叶子所在的地方 alpha 是 1，叶子之间的空隙 alpha 是 0，于是一张方方正正的贴片也能画出镂空的树冠。用它有两条路：硬切——alpha 低于某个阈值就把整个像素扔掉，要么在、要么不在，边缘干净但没有半透明；软混合——按 alpha 的比例和背景颜色混合，得到烟雾、玻璃、球网那种若隐若现的效果。存储上可以很省：只留 1 位（非 0 即 1），或者 4 位、8 位保留过渡。本项目读取 glTF 模型时，只把标了 BLEND 的材质送进透明混合管线，其余一律当不透明画。",
+    flow: [
+      {
+        t: "采样得到 alpha",
+        d: "像素着色器取到 RGBA 纹素；alpha 可能还要乘上材质自带的透明度因子。预乘格式则 RGB 已经含了 alpha，后面不能再乘一次。"
+      },
+      {
+        t: "硬切或软混合",
+        d: "硬切：alpha 小于阈值就丢弃片元，剩下的按不透明画；软混合：不丢弃，把 alpha 原样交给输出合并阶段，由它决定新颜色占多少比重。"
+      },
+      {
+        t: "排序与深度",
+        d: "硬切可以照常写深度、进阴影、不用排序；软混合通常关深度写入，并需要由远到近排序，否则前后关系会画错，半透明物体互相穿插时尤其明显。"
+      }
+    ],
+    cases: [
+      {
+        ver: "ref-m0",
+        note: "AlphaBlendModeTest：Khronos 的 OPAQUE / MASK / BLEND 三模式资产（定性对照卡）"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念「Opaque and 1-bit alpha textures」「Textures with alpha channels」。前者说明 BC1 块格式用于不透明、或只带单一透明色的纹理：块内比较两个端点色，第一个大于第二个则只定义不透明纹素（四色编码），否则三色加一个保留码表示透明纹素，并建议混合前把透明纹素的 RGBA 清零。后者说明更复杂透明度的两种块编码：显式编码给 4×4 块每个纹素 4 位 alpha、不做插值；线性插值编码存两个 8 位 alpha 端点、每纹素 3 位索引，端点有序时插出 6 个中间值，否则只插 4 个、另加隐含的 0 与 255。<br><br><b>二、原理</b><br>alpha 通道是逐纹素的覆盖 / 不透明度。硬切（alpha 测试）保留不透明管线的全部好处——深度写入、进阴影、无需排序——代价是边缘锯齿与 mip 缩小后覆盖率失真；软混合（alpha 混合）有渐变，但要排序并关闭深度写入。<br><br><b>三、在本项目里</b><br>只有 glTF 的 BLEND 一条路线。加载时把 alphaMode 为 BLEND 的材质分进透明批次（<code>mesh_io.cpp:279</code>）；透明管线入口把 base.a 透传给混合阶段（<code>model.slang:595</code>），不透明入口则强制 alpha 恒为 1（<code>model.slang</code>）——否则带 0 alpha 背景的贴图会把画面打穿（<code>scene_shade.slangh</code>）；透明批次也不进镜像等 pass（<code>scene_demo.cpp</code>）。MASK / alphaCutoff 与 alpha-to-coverage 未使用：MASK 材质没有专门的 alpha 测试路径，按不透明批次绘制、裁剪阈值不生效；着色器里的 discard 只用于空像素与圆形裁剪（<code>material.slang:310</code>）。<br><br><b>四、三处对照</b><br>UE 着色器在 Masked 混合模式下按材质的不透明度裁剪阈值丢弃片元（<code>MaterialTemplate.ush:3899</code>、<code>MaterialTemplate.ush:3875</code>），并定义了用像素覆盖率替代裁剪的分支（<code>MaterialTemplate.ush:4600</code>）。bevy 由 alpha 模式决定管线键：Mask 走可能丢弃的管线，AlphaToCoverage 在关闭 MSAA 时退化为同样的丢弃管线（<code>material.rs:696</code>、<code>material.rs:697</code>）。Carrot 在材质通道里对 alpha 小于 0.01 的片元丢弃（<code>material-pass.slang:107</code>）。<br><br><b>五、常见误区</b><br>① 以为贴图带 alpha 就会自动透明——取决于材质的 alpha 模式，本项目 OPAQUE / MASK 都按不透明画。② 硬切与软混合混用同一条管线——前者要写深度，后者不能写。③ 忽略贴图里「看不见」的 0 alpha 背景——透传就会打出洞。",
+    refs: [
+      {
+        file: "core/src/mesh_io.cpp",
+        line: 279,
+        note: "唯一的 alpha 模式分流：glTF alphaMode 为 BLEND 才进透明批次"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 595,
+        note: "透明管线入口：alpha 透传 base.a 供 SrcAlpha/InvSrcAlpha 混合"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 310,
+        note: "着色器里的 discard 只用于空像素，不是 alpha 测试"
+      }
+    ],
+    see: ["blending", "depth-buffer", "pbr-metal-rough", "transmission-thinwall", "overdraw"],
+    ext: {
+      ueshader: "Private/MaterialTemplate.ush",
+      bevy: "crates/bevy_pbr/src/material.rs",
+      carrot: "engine/resources/shaders/material-pass.slang"
+    }
+  },
+{
+    id: "predication",
+    term: "谓词化绘制（Predication）",
+    aliases: ["谓词化绘制", "谓词化", "Predication", "GPU 谓词", "条件渲染", "Conditional Rendering", "遮挡谓词"],
+    category: "vis",
+    brief: "让 GPU 自己根据一个查询结果决定后续绘制 / 复制 / 分发要不要执行，省掉 CPU 等回读。本项目未使用；替代做法是计算着色器剔除后压紧可见列表、一次间接绘制。",
+    plain: "想知道一个物体是不是被墙完全挡住了，最快的办法是让 GPU 画一画它的包围盒，数数有多少像素通过了深度测试。可是结果留在 GPU 里，CPU 想用就得停下来等——这一等往往就是一帧的卡顿。谓词化绘制的思路是：CPU 不等，提前把绘制命令全部录好，再附一句「这条命令执不执行，看刚才那个查询的结果」。于是 GPU 执行到那里时自己判断：通过的像素是零，就直接跳过，不用把结果传回 CPU。它适合「一个大物体可能整块被挡」的场合，比如大件道具、粒子系统、贴花；判断依据通常是上一帧的可见性，会晚一拍。本项目没有走这条路，而是让 GPU 在计算着色器里先把看不见的簇删掉、只提交看得见的。",
+    flow: [
+      {
+        t: "发查询",
+        d: "先画一遍包围盒并发出遮挡查询，统计有多少样本通过了深度测试；结果留在 GPU 的查询对象里，不会自动传回 CPU，要用了才去取。"
+      },
+      {
+        t: "录制被谓词化的命令",
+        d: "CPU 不等结果，把真正想画的绘制命令照常录进命令表，再把这些命令绑定到该查询上，等于附一句「通过的样本数为零就跳过」。"
+      },
+      {
+        t: "GPU 自行取舍",
+        d: "命令表执行到查询结果已就绪的位置时，GPU 自己读取结果决定这些命令执行还是跳过；CPU 全程不必停下来等回读，没有同步停顿。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s6-cull",
+        note: "M6.1：Hi-Z 遮挡剔除串进 DAG 遍历（消费上一帧金字塔，一帧延迟）——谓词化的替代做法"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 12 glossary「predication」。官方定义：谓词化是一项让 GPU（而非 CPU）决定不去绘制、复制或分发某个对象的能力；例如一个物体的包围盒被另一物体完全遮挡，或透视把物体缩到不足一个像素时，再去画它就没有意义。<br><br><b>二、原理</b><br>谓词化把「可见性判断」和「绘制」都留在 GPU 上，消除了遮挡查询加 CPU 回读带来的同步停顿。它与两种近亲不同：遮挡查询加回读由 CPU 决定（要等）；间接绘制由 GPU 直接写出绘制参数（实例数、可见列表），被剔除的对象根本不进绘制。谓词化只能整条命令开关，粒度是「一次绘制」，且判断依据通常是上一帧的结果。<br><br><b>三、在本项目里</b><br>未使用。渲染器、核心库与 viewer 目录检索不到谓词化或遮挡查询；唯一的 GPU 查询是 GPU 计时的时间戳（<code>gpu_timer.hpp</code>）。替代做法是 GPU 侧剔除加间接绘制：计算着色器把可见簇压进可见列表（<code>cull.slang</code>），并用原子加更新参数缓冲里的实例计数（<code>cull.slang:36</code>、<code>cull.slang:76</code>），绘制时一次间接绘制（scene.cpp）——看不见的簇压根不在提交列表里，比「画到一半再跳过」更省。Hi-Z 遮挡判定则内联在 DAG 遍历里、消费上一帧的金字塔（见 s6-cull 用例卡）。<br><br><b>四、三处对照</b><br>UE 在限定的 D3D12RHI / VulkanRHI / RHI 目录内未找到设置谓词的调用，只有增强屏障里与谓词相关的同步位（<code>D3D12EnhancedBarriers.cpp:191</code>）和渲染查询池（<code>DynamicRHI.h:78</code>）。bevy 提供两阶段遮挡剔除：给视图加 OcclusionCulling 组件（<code>occlusion_culling/mod.rs:73</code>），先画上一帧可见的网格建深度金字塔、再测所有包围盒（<code>occlusion_culling/mod.rs:51</code>），默认关闭。Carrot 未找到对应实现。<br><br><b>五、常见误区</b><br>① 把谓词化与遮挡查询画等号——查询只是取数，谓词化是让 GPU 按结果跳过。② 以为它能省掉逐像素的深度测试开销——它省的是整次绘制的提交与顶点阶段。③ 以为结果当帧可用——谓词结果通常要等查询完成，判断往往滞后。",
+    refs: [
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 36,
+        note: "替代做法：GPU 剔除把结果写进参数缓冲，供间接绘制消费"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 76,
+        note: "原子加把可见簇压进列表并累加实例计数"
+      }
+    ],
+    see: ["hiz-occlusion", "cluster-culling", "indirect-draw", "depth-buffer", "gpu-instancing"],
+    ext: {
+      ue: "Runtime/RHI/Public/DynamicRHI.h",
+      bevy: "crates/bevy_render/src/occlusion_culling/mod.rs"
+    }
+  },
+{
+    id: "texture-filtering",
+    term: "纹理过滤（Texture filtering）",
+    aliases: ["纹理过滤", "texture filtering", "双线性过滤", "bilinear filtering", "三线性过滤", "trilinear filtering", "各向异性过滤", "anisotropic filtering"],
+    category: "material",
+    brief: "UV 落在纹素之间、或屏幕像素盖住多个纹素时如何取出一个颜色。本项目采样器全线性加 4 级各向异性，bindless 路径用解析导数驱动 SampleGrad。",
+    plain: "屏幕上的一个像素，对应到贴图上可能是不到一个纹素（贴图被放大），也可能盖住一大片纹素（贴图被缩小）。<b>过滤</b>就是「遇到这种对不上的情况取什么颜色」的规则。<b>最近点</b>直接取最近的那个纹素，快但有马赛克；<b>双线性</b>取周围 4 个纹素按距离加权，平滑；<b>三线性</b>再在相邻两级 mip 之间混合；<b>各向异性</b>照顾的是「斜着看」——地板远处的像素在贴图上是一个被拉长的细条，只取 4 个纹素会糊成一片，各向异性沿细条方向多采几次再平均。本项目所有采样器都是「最小 / 放大 / mip 三项全线性」，主场景再加 4 级各向异性。材质走 bindless 索引时硬件导数不可靠，所以项目自己算出 UV 的屏幕导数，再用 <code>SampleGrad</code> 采样。",
+    flow: [
+      {
+        t: "量脚印",
+        d: "硬件在 2×2 像素方块里比较相邻像素的 UV，估出「这个屏幕像素在贴图上盖住多大一块」，叫足迹（footprint）。各像素走的分支不一致时这套导数不可靠，要自己算。"
+      },
+      {
+        t: "选 mip 级",
+        d: "足迹越大就该用越小的 mip 图。硬件按足迹长边选级，并可以在相邻两级之间插值；没有 mip 链时只能硬取原图，结果就是闪烁。"
+      },
+      {
+        t: "放大还是缩小",
+        d: "足迹比一个纹素小是放大，比一个纹素大是缩小，两者各自设置。点采样取最近的纹素，线性采样取 4 个邻居按距离加权。"
+      },
+      {
+        t: "各向异性修正",
+        d: "足迹细长时，普通双线性只取 4 个点会丢掉细条方向的信息。各向异性沿长轴多取几组样本再平均，级数越高越清晰，也越慢。"
+      },
+      {
+        t: "特殊过滤",
+        d: "比较采样不返回颜色，而返回「通过 / 不通过」的比例，用来做硬件 PCF 阴影；此外还可以把结果换成最小值或最大值，叫归约类型。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture-filtering' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='24' y='30' font-size='13' fill='#1b1f24'>屏幕像素与纹素对不上时怎么办</text><rect x='24' y='56' width='340' height='140' rx='6' fill='#eef3ff' stroke='#5b8def'/><polygon points='56,88 88,88 88,120 56,120' fill='#5b8def'/><polygon points='56,176 100,140 114,154 70,190' fill='#c0392b'/><text x='150' y='108' font-size='13' fill='#1b1f24'>正对：一个像素盖住一小块</text><text x='150' y='172' font-size='13' fill='#1b1f24'>斜视：脚印被拉成细条</text><text x='24' y='224' font-size='13' fill='#4a5b73'>脚印 = 像素在贴图上盖住的范围</text><rect x='420' y='56' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='83' font-size='13' fill='#1b1f24'>量脚印：UV 的屏幕导数</text><line x1='590' y1='102' x2='590' y2='113' stroke='#5b8def' marker-end='url(#ar-texture-filtering)'/><rect x='420' y='116' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='143' font-size='13' fill='#1b1f24'>选 mip：脚印大就取小图</text><line x1='590' y1='162' x2='590' y2='173' stroke='#5b8def' marker-end='url(#ar-texture-filtering)'/><rect x='420' y='176' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='203' font-size='13' fill='#1b1f24'>取值：双线性 / 各向异性</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 概念文档把纹理过滤拆成几个基本形态：最近点采样（取离 UV 最近的那个纹素）、双线性过滤（取周围 4 个纹素按距离加权）、各向异性过滤（斜视时沿足迹方向多次取样），以及带 mip 的过滤（先按缩小程度选 mip 级、再在该级上过滤）。出处：Microsoft Learn · Texture filtering / Nearest-point sampling / Bilinear texture filtering / Anisotropic texture filtering / Texture filtering with mipmaps。<br>需要区分一点：Vulkan 术语表里的 Point Sampling 讲的是<b>光栅化</b>阶段「多边形是否盖住样本点」的判定规则（出处：Khronos · Vulkan spec glossary），与纹理过滤不是一回事。<br><br><b>二、原理</b><br>①<b>放大与缩小是两个开关</b>：像素足迹小于一个纹素叫放大，大于一个纹素叫缩小，两者可以分别选点或线性；mip 之间还可以再选一种过滤方式，三项都线性就是三线性。<br>②<b>mip 级由导数决定</b>：硬件在一个 2×2 像素方块内比较相邻像素的 UV 变化率得到足迹，足迹长边换算成 mip 级，所以同一张贴图近处用大图、远处用小图。<br>③<b>各向异性</b>：足迹通常是斜的细长四边形，按最小边选 mip 再双线性会把细条方向的高频抹掉；各向异性沿长边取多组样本再平均，采样器里的级数是上限。<br>④<b>显式导数与显式级</b>：<code>SampleGrad</code> 由调用方提供 UV 导数，<code>SampleLevel</code> 由调用方直接指定 mip 级，两者都绕开硬件导数，在分支不一致的和 compute 着色里必须用。<br>⑤<b>比较采样</b>：采样器设成比较模式后返回的是「参考值与纹素值比较」的结果，配线性过滤就是 2×2 的硬件 PCF。<br><br><b>三、在本项目里</b><br>采样器一律三项全线性、Wrap 寻址（<code>scene.cpp:1396</code>），主场景另设 4 级各向异性（<code>scene.cpp:1401</code>）。注释记录了原因：对齐官方 glTF 查看器的实况（各向异性 4 级、三线性），此前恒为 1，斜视下法线 / MR / 基色贴图偏糊。后处理链的懒建采样器不设各向异性，保持缺省 1；全库没有点采样（nearest）的采样器。<br>过滤所需的导数分两条路：bindless 材质路径上 materialId 逐像素不同，硬件四边形导数不可靠，项目在 GBuffer 阶段用三角形重心坐标解析地算出 UV 的屏幕导数（<code>gbuffer_common.slangh:113</code>），着色时用 <code>SampleGrad</code>（<code>direct_shade.slangh:50</code>）；非 bindless 路径直接 <code>Sample</code>，走硬件隐式导数。需要自己选 mip 的地方用 <code>SampleLevel</code>，例如 IBL 预滤波按粗糙度选级。全库没有 <code>CalculateLevelOfDetail</code> 调用。<br>比较采样：阴影的硬件 PCF 用 <code>SamplerReductionType::Comparison</code>（<code>scene_meshlet.cpp:4232</code>），双线性比较即 2×2 核；只在 DXIL 编译树启用，Vulkan 树回落手工 3×3。<br><br><b>四、三处对照</b><br><b>UE</b>：采样器叫 SamplerState，初始化器一次给出过滤方式、三个方向的寻址、mip 偏移、最大各向异性、mip 级上下限和边框色（<code>RHI.h:221</code>）；过滤方式还可以按纹理组配置（<code>SceneRendering.h:1945</code>）。着色器侧有统一的包装函数，显式级是 <code>Common.ush:348</code>，显式导数是 <code>Common.ush:360</code>。<br><b>bevy</b>：绑定组的兜底资源里预备三种采样器——可过滤、不可过滤（三项全为 Nearest，<code>material_bind_groups.rs:2343</code>）和比较采样。<br><b>Carrot</b>：驱动层预先建好「最近点 + 重复」和「线性 + 重复」两个采样器，各向异性开到 16（<code>VulkanDriver.cpp:229</code>）；着色器里用 GLSL 的组合写法把纹理和采样器配成对。<br><br><b>五、常见误区</b><br>①<b>以为开了线性过滤就不会闪</b>：双线性只管放大时的平滑，缩小走样必须靠 mip 链。<br>②<b>在分支不一致的地方用普通 Sample</b>：硬件导数跨 2×2 像素，各像素走的分支不同时足迹是错的，会花屏或过糊，应改用显式导数或显式级。<br>③<b>把各向异性级数当画质旋钮拧到最大</b>：它有真实成本，而且要三项过滤全线性才生效，本项目按对齐目标取 4 级。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1396,
+        note: "场景采样器：三项全线性 + Wrap",
+        has: "samplerDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Wrap);"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1401,
+        note: "主场景各向异性 4 级（对齐官方 glTF 查看器实况）",
+        has: "samplerDesc.setMaxAnisotropy(4.0f);"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 113,
+        note: "UV 的透视正确屏幕导数（喂 SampleGrad）",
+        has: "const float2 duv_dx = ((db0_dx / w[0]) * uv[0] + (db1_dx / w[1]) * uv[1] + (db2_dx / w[2]) * uv[2]) / invW"
+      },
+      {
+        file: "renderer/shaders/direct_shade.slangh",
+        line: 50,
+        note: "bindless 贴图用 SampleGrad 采样",
+        has: ".SampleGrad(g_sampler, uv, ddx_uv, ddy_uv);"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 4232,
+        note: "阴影比较采样器（硬件 PCF）",
+        has: "cmpDesc.setReductionType(nvrhi::SamplerReductionType::Comparison);"
+      }
+    ],
+    see: ["texture", "texture-sampler", "mip-chain", "screen-derivative", "anisotropy"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHI.h",
+      ueshader: "Private/Common.ush",
+      bevy: "crates/bevy_render/src/material_bind_groups.rs",
+      carrot: "engine/engine/vulkan/VulkanDriver.cpp"
+    }
+  },
+{
+    id: "srv-uav",
+    term: "SRV 与 UAV（Shader Resource View / Unordered Access View）",
+    aliases: ["SRV 与 UAV", "着色器资源视图", "Shader Resource View", "无序访问视图", "Unordered Access View", "存储图像（Storage Image）", "SRV UAV"],
+    category: "arch",
+    brief: "着色器看资源的两种视图：SRV 只读可采样，UAV 可读写可原子操作但不保证顺序。本项目剔除、Hi-Z、GI 都靠 UAV 写结果。",
+    plain: "显卡里的贴图、缓冲只是一块内存。着色器要读它，得有人告诉 GPU「这块内存是什么格式、从哪开始、多宽多高」，这张「说明书 + 取景框」就是视图。SRV 是只读的那种：像看橱窗，只能看，可以隔着玻璃用放大镜（采样器）看。UAV 是能伸手进去改的那种：每个线程都能往里写，还能做「原子加一」这种不会互相覆盖的操作。代价是「无序」——一千个线程同时写，GPU 不保证谁先谁后，要顺序得自己想办法（原子操作、拆 pass）。本项目的 GPU 剔除、Hi-Z 金字塔、时域累积都是着色器往 UAV 里写结果；同一张纹理常常上一刻当 SRV 读、下一刻当 UAV 写。",
+    flow: [
+      {
+        t: "建资源并声明能力",
+        d: "先创建纹理或缓冲，并在描述里打开「允许当 UAV」的开关（NVRHI 的 isUAV / canHaveUAVs）。资源创建时用途就定死了：没开标志却绑成 UAV，校验层会直接报错。"
+      },
+      {
+        t: "着色器里声明",
+        d: "只读用 Texture2D、StructuredBuffer，落 t 槽；读写用 RWTexture2D、RWStructuredBuffer、RWByteAddressBuffer，落 u 槽。槽号就是绑定布局里的 slot，CPU 侧按同一个槽号填资源。"
+      },
+      {
+        t: "CPU 侧绑定",
+        d: "把资源句柄放进 BindingSet（BindingSetItem::Texture_SRV 或 Texture_UAV），并保证布局里声明了同类型、同槽位。布局随管线一起创建，本项目一个管线配一个 BindingSet。"
+      },
+      {
+        t: "状态与同步",
+        d: "同一资源不能同时处于「只读」和「可写」两种状态：UAV 写完要下屏障切回 SRV，下一个 pass 才能读。读写同一张纹理必须分两个 pass，或者保证每个线程只碰自己那一个 texel。"
+      },
+      {
+        t: "无序写入的处理",
+        d: "多个线程写同一地址时，要么用原子操作（InterlockedAdd / InterlockedMin）让结果与顺序无关，要么用光栅化有序视图强制排序。算法本身要求「按先后」的，就得另想办法。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s4-cull",
+        note: "M4.1 compute 剔除：UAV 写可见列表与 indirect 参数，间接绘制消费"
+      },
+      {
+        ver: "s7-visbuf",
+        note: "M7.0 可见性缓冲：像素着色器以 InterlockedMin 往 64 位 UAV 写打包值"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-srv-uav' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>一个资源，两种视图</text><rect x='20' y='52' width='160' height='150' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='100' y='116' font-size='13' text-anchor='middle' fill='#1b1f24'>同一块显存</text><text x='100' y='140' font-size='13' text-anchor='middle' fill='#4a5b73'>纹理或缓冲</text><rect x='250' y='42' width='210' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='355' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>SRV · 只读视图</text><text x='355' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>t 槽 · 可采样</text><rect x='250' y='142' width='210' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='355' y='170' font-size='13' text-anchor='middle' fill='#1b1f24'>UAV · 读写视图</text><text x='355' y='193' font-size='13' text-anchor='middle' fill='#4a5b73'>u 槽 · 可原子操作</text><rect x='540' y='42' width='220' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='650' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>采样或 Load</text><text x='650' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>不写、可过滤</text><rect x='540' y='142' width='220' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='650' y='170' font-size='13' text-anchor='middle' fill='#1b1f24'>Store 或原子操作</text><text x='650' y='193' font-size='13' text-anchor='middle' fill='#4a5b73'>线程之间无序</text><line x1='180' y1='104' x2='250' y2='77' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='180' y1='150' x2='250' y2='177' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='460' y1='77' x2='540' y2='77' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='460' y1='177' x2='540' y2='177' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><text x='20' y='236' font-size='13' fill='#4a5b73'>写完过屏障，再切回 SRV 读</text></svg><b>一、官方口径</b><br>Microsoft Learn 的图形概念文档把两者放在一起讲：着色器资源视图（SRV）通常就是把一张纹理包成着色器能访问的格式，最简单的是包一张纹理，复杂些的可以是一组子资源（数组里的某几层、某个平面、某几级 mip），用途是<b>只读</b>；无序访问视图（UAV）功能相似，但允许对纹理或其他资源<b>按任意次序读写</b>，代价是性能上略贵。Direct3D 12 术语表补了范围：UAV 可以指向缓冲、纹理、纹理数组（不含多重采样纹理），多个线程可以同时读写而不产生内存访问冲突。Khronos 的 Vulkan 规范术语表里，可写的那一侧叫 storage image（存储图像）：一种代表图像视图的描述符类型，支持着色器里不经过滤的 load、store 与原子操作。注意「无序」说的是<b>访问次序没有保证</b>，不是数据会丢。出处：Microsoft Learn · Shader resource view (SRV) and Unordered Access view (UAV)；Direct3D 12 glossary；Khronos · Vulkan API Specification glossary。<br><br><b>二、原理</b><br>①<b>视图 = 资源 + 格式 + 子资源范围</b>。同一块显存可以开多个视图：换一种格式解释、只看某几级 mip、某个数组切片或某个平面。UE 的 <code>FD3D12ViewRange</code> 就把视图覆盖的 array / plane / mip 三段范围存在一起（<code>D3D12View.h:66</code>）。<br>②<b>读的方式不同</b>。SRV 可以配采样器，有过滤、寻址模式、自动选 mip；也可以用 <code>Load</code> 按整数坐标直取。UAV 没有采样器这一说，只能按整数坐标 load / store，没有过滤也没有隐式 LOD。<br>③<b>写与原子</b>。UAV 能 store，还能做 <code>InterlockedAdd</code> / <code>Min</code> / <code>Max</code> / <code>CompareExchange</code> 这类原子操作，这是 GPU 剔除「并发追加可见列表」的基础。纹理要支持原子操作，格式与资源都得在创建时声明（UE 给 Nanite 的深度与 vis buffer 加了原子兼容标志，<code>NaniteCullRaster.cpp:6607</code>）。<br>④<b>「无序」的两层含义</b>。一是同一个 dispatch 里线程之间谁先谁后不确定；二是 UAV 写入对别的线程、后续 draw 什么时候可见，要靠屏障保证。想要确定的顺序有三条路：把算法改成与顺序无关（原子操作）、拆成先后两个 pass、或者用光栅化有序视图强制按图元顺序执行（见 rov 词条）。<br>⑤<b>状态互斥</b>。同一资源在同一时刻不能既是只读又是可写。想「读自己写自己」，要么分 pass 中间下屏障，要么保证每个线程只碰自己那一个 texel。<br><br><b>三、在本项目里</b><br>本项目不直接建 SRV / UAV，而是把资源句柄交给 NVRHI：布局里用 <code>BindingLayoutItem::StructuredBuffer_SRV</code> / <code>StructuredBuffer_UAV</code> 声明「哪个槽是什么类型」（<code>scene_meshlet.cpp:641</code>），绑定集里用 <code>BindingSetItem::StructuredBuffer_UAV(0, visibleList_)</code> 填实际资源（<code>scene_meshlet.cpp:648</code>）。全库 <code>BindingSetItem::</code> 的用法统计是 Texture_SRV 155、ConstantBuffer 114、StructuredBuffer_SRV 91、Texture_UAV 50、StructuredBuffer_UAV 35、Sampler 30（grep 实测），只读远多于可写。<br>着色器侧以类型区分：cull.slang 里 <code>StructuredBuffer&lt;uint&gt; g_clusterMeta</code> 落 t1 是只读（<code>cull.slang:33</code>），<code>RWStructuredBuffer&lt;uint&gt; g_visibleList</code> 落 u0 是可写（<code>cull.slang:35</code>）。剔除用 UAV 的原子操作解决无序：<code>InterlockedAdd(g_cullArgs[1], 1u, slot)</code> 先原子领号，再把簇号写进自己那一格（<code>cull.slang:76</code>）。<br>三处典型形态：①<b>一张纹理两个视图</b>：Hi-Z 金字塔降采样时，上一级 mip 以 <code>g_hizPyramid : register(t0)</code> 读（<code>hiz.slang:58</code>），下一级 mip 以 <code>g_hizDst : register(u0)</code> 写（<code>hiz.slang:127</code>）。②<b>一张纹理既是渲染目标又是 UAV</b>：Hi-Z 金字塔创建时同时打开 <code>isRenderTarget</code>（<code>scene_meshlet.cpp:2833</code>）与 <code>isUAV</code>（<code>scene_meshlet.cpp:2834</code>），mip0 由深度预通道当颜色渲染目标写，mip 及以上由 compute 写；离屏场景色 <code>hdrSceneColor_</code> 同理，它挂在帧缓冲里当颜色附件（<code>scene_gi.cpp:677</code>），又在 GI 合成里以 <code>Texture_UAV(3, hdrSceneColor_</code> 绑定去写（<code>scene_gi.cpp:476</code>）。③<b>像素着色器写 UAV</b>：可见性缓冲是 <code>RWStructuredBuffer&lt;uint64_t&gt; g_visUAV : register(u0)</code>（<code>visbuf.slang:55</code>），像素着色器用 <code>InterlockedMin</code> 写入（<code>visbuf.slang:128</code>）。<br>两个踩过的坑。其一，资源创建时必须声明 UAV 能力：缓冲是 <code>canHaveUAVs</code>（<code>scene_meshlet.cpp:610</code>），纹理是 <code>isUAV</code>；NVRHI 校验层对这件事硬查，没开标志就报「cannot be used as a UAV because it does not have the isUAV flag set」（<code>validation-device.cpp:1634</code>）。其二，本项目的 DX12 后端挂了校验层（<code>backend_dx12.cpp:150</code>），Vulkan 后端因为信号量接口用的是裸设备（<code>backend_vulkan.cpp:1106</code>），所以同一个错在 DX12 当场报错，在 Vulkan 上可能带病跑通，「VK 绿不等于真对」。register 槽位到 Vulkan binding 的平移规则见 cb-srv-uav 与 scene-constants，这里不重复。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层有独立的视图类，<code>FRHIShaderResourceView</code>（<code>RHIResources.h:3369</code>）与 <code>FRHIUnorderedAccessView</code>（<code>RHIResources.h:3359</code>）都派生自 <code>FRHIView</code>（<code>RHIResources.h:3304</code>）；资源状态拆成位掩码，<code>SRVCompute</code>（<code>RHIAccess.h:21</code>）与 <code>UAVCompute</code>（<code>RHIAccess.h:29</code>）各占一位。渲染图（RDG）用参数宏声明每个 pass 要什么：Nanite 光栅输出写 <code>SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D&lt;uint&gt;</code>（<code>NaniteCullRaster.h:15</code>），只读数据写 <code>SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer</code>（<code>NaniteShared.h:383</code>）。值得对照的是：Nanite 的深度与 vis buffer 不是固定管线的渲染目标，而是建纹理时带 <code>TexCreate_ShaderResource | TexCreate_UAV | TexCreate_AtomicCompatible</code>（<code>NaniteCullRaster.cpp:6607</code>），由 compute 入口的光栅化器（<code>NaniteRasterizer.usf:2420</code>）调用 <code>InterlockedMax( OutDepthBuffer[ PixelPos ], DepthInt )</code>（<code>NaniteWritePixel.ush:28</code>）以原子方式写 UAV。<br><b>bevy</b>：wgpu 语义里只读是 <code>texture_2d&lt;f32&gt;</code> / <code>texture_depth_2d</code>，可读写是 <code>texture_storage_2d</code>。solari 的绑定声明文件里两者并存：输出 <code>view_output</code> 是 <code>texture_storage_2d&lt;rgba16float, read_write&gt;</code>（<code>bindings.wesl:8</code>），gbuffer 是 <code>texture_2d&lt;u32&gt;</code>（<code>bindings.wesl:11</code>），深度是 <code>texture_depth_2d</code>（<code>bindings.wesl:12</code>）。CPU 侧在布局里逐条声明类型：存储纹理写 <code>texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite)</code>（<code>node.rs:491</code>），采样纹理写 <code>texture_2d(TextureSampleType::Uint)</code>（<code>node.rs:494</code>）；建纹理时用 <code>usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING</code> 同时开两种能力（<code>prepare.rs:258</code>）。<br><b>Carrot</b>：直接写 Vulkan，GLSL 里只读是 <code>uniform readonly image2D</code>（<code>temporal-denoise.compute.glsl:19</code>），只写是 <code>uniform writeonly image2D</code>（<code>temporal-denoise.compute.glsl:22</code>）。用途标志由渲染图按「谁怎么用」自动累加：被读一次加 <code>eSampled</code>（<code>RenderGraph.cpp:58</code>），作为存储目标加 <code>eStorage</code>（<code>RenderGraph.cpp:165</code>）。可见性缓冲走的是 <code>createStorageTarget</code>（<code>VisibilityBuffer.cpp:64</code>），即存储图像而不是颜色附件，与 UE Nanite 同一口径。<br><br><b>五、常见误区</b><br>①把 UAV 当成「更快的 SRV」。UAV 不能采样：没有过滤、没有寻址回绕、没有自动 mip 选择，要采样必须切回 SRV 状态。<br>②以为「多个线程往 UAV 写会丢数据」。各写各的地址不会丢，只有写同一个地址才需要原子操作或排序；「无序」指的是先后次序不确定，不是数据会丢。<br>③同一张纹理同时绑成 SRV 和 UAV 自己读自己。这需要屏障，或者保证线程间写入不重叠；而且资源创建时没开 UAV 标志的话，DX12 校验层会拒绝，Vulkan 却可能静默放行。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 641,
+        note: "cullComputeLayout_：b0 + t1/t2 只读 + u0/u1/u2 可写的布局",
+        has: "cullComputeLayout_ = device->createBindingLayout(cLayoutDesc)"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 35,
+        note: "g_visibleList：RWStructuredBuffer 落 u 槽（UAV 声明）",
+        has: "RWStructuredBuffer<uint> g_visibleList"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 76,
+        note: "InterlockedAdd 原子领号：无序写入的顺序无关解法",
+        has: "InterlockedAdd(g_cullArgs[1], 1u, slot)"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2834,
+        note: "HizPyramid：同一张纹理同时开 isRenderTarget 与 isUAV（mip0 当渲染目标，其余 mip 走 compute）",
+        has: "pDesc.isUAV = true;"
+      },
+      {
+        file: "thirdparty/nvrhi/src/validation/validation-device.cpp",
+        line: 1634,
+        note: "校验层硬查：没开 isUAV 的纹理不许绑成 UAV",
+        has: "cannot be used as a UAV because it does not have the isUAV flag set"
+      }
+    ],
+    see: ["cb-srv-uav", "compute-shader", "rov", "descriptor-set", "descriptor"],
+    ext: {
+      ue: "Runtime/Renderer/Private/Nanite/NaniteCullRaster.h",
+      ueshader: "Private/Nanite/NaniteCulling.ush",
+      bevy: "crates/bevy_solari/src/realtime/bindings.wesl",
+      carrot: "engine/resources/shaders/lighting/temporal-denoise.compute.glsl"
+    }
+  },
+{
+    id: "render-target",
+    term: "渲染目标与 RTV（Render Target View）",
+    aliases: ["渲染目标与 RTV", "渲染目标视图", "Render Target View", "RTV 视图", "颜色附件（Color Attachment）", "离屏渲染目标"],
+    category: "arch",
+    brief: "像素着色器输出的「画布」：纹理建 RTV 后由输出合并阶段写入，之后转成 SRV 给后处理读。本项目场景先渲进离屏 HDR（RT + UAV 双用途）再 tonemap 上屏。",
+    plain: "画图总得有纸。渲染目标就是显卡这一遍绘制要往上面画的「纸」——一张纹理，只是这一刻不当纹理用，而是让像素着色器把算出来的颜色按坐标写进去。要让一张纹理能当画布，建它的时候就得声明「可以当渲染目标」（RTV）；画完之后还要把它的身份切换回「可以被采样」，后面的色调映射才能读。本项目不是直接画到窗口上：场景先画到一张离屏的高精度画布上，整帧画完再统一做后处理输出，所以「画布 ↔ 纹理」的身份切换每帧都在发生。",
+    flow: [
+      {
+        t: "建纹理并声明能力",
+        d: "创建纹理时打开「可当渲染目标」，并给一个清屏值。DX12 的清屏值在建资源时就要与运行期一致，否则调试层每帧报警——本项目把这条写进了 SHADER-CONVENTIONS。"
+      },
+      {
+        t: "挂进帧缓冲",
+        d: "把渲染目标（颜色附件）和深度附件组合成 Framebuffer。NVRHI 下图形管线要按帧缓冲的格式组合创建：同一份着色器换一组附件格式，就是另一条管线。"
+      },
+      {
+        t: "切状态并清屏",
+        d: "画之前先把纹理从「可被采样」切到「渲染目标」状态（一次屏障），再按需清屏。状态没切就画，DX12 调试层会报资源布局不匹配。"
+      },
+      {
+        t: "光栅化写入",
+        d: "像素着色器的每个输出（SV_Target0..N）对应一个颜色附件，结果经过混合后由输出合并阶段按提交顺序写进渲染目标；深度测试不通过的像素不写颜色。"
+      },
+      {
+        t: "转回 SRV 供后处理",
+        d: "画完再下屏障切回可采样状态，后面的 pass 把它当普通纹理读。本项目的 tonemap 就是读离屏 HDR 场景色，再把结果写到窗口。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s10-gather",
+        note: "M10.2 Final Gather 合成：csGatherCompose 以 UAV 把 GI 叠加回离屏场景色 hdrSceneColor_"
+      },
+      {
+        ver: "nl0-bloom",
+        note: "T0 post-chain：tonemap 读离屏 HDR 场景色，复合 bloom 后输出"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-render-target' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>渲染目标：像素着色器的画布</text><rect x='20' y='42' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='110' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>像素着色器</text><text x='110' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>输出 SV_Target</text><rect x='250' y='42' width='280' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>渲染目标（RTV）</text><text x='390' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>离屏场景色 · RGBA32F</text><rect x='580' y='42' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='670' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>tonemap</text><text x='670' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>当作 SRV 读</text><line x1='200' y1='77' x2='250' y2='77' stroke='#5b8def' marker-end='url(#ar-render-target)'/><line x1='530' y1='77' x2='580' y2='77' stroke='#5b8def' marker-end='url(#ar-render-target)'/><rect x='20' y='150' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='110' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>RenderTarget 态</text><text x='110' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>固定管线写入</text><rect x='250' y='150' width='280' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>状态切换 = 资源屏障</text><text x='390' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>同一张纹理轮流用</text><rect x='580' y='150' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='670' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>ShaderResource 态</text><text x='670' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>着色器只读</text><line x1='200' y1='185' x2='250' y2='185' stroke='#5b8def' marker-end='url(#ar-render-target)'/><line x1='530' y1='185' x2='580' y2='185' stroke='#5b8def' marker-end='url(#ar-render-target)'/><text x='20' y='242' font-size='13' fill='#4a5b73'>离屏 HDR 再 tonemap 上屏</text></svg><b>一、官方口径</b><br>Microsoft Learn 的图形概念文档说，渲染目标让一个场景先画进一块临时的中间缓冲，而不是直接画到要上屏的后备缓冲；这样画出来的结果可以再用一次，比如当作反射纹理，或者在场景里叠更多像素着色器效果，然后再上屏。Khronos 的 Vulkan 规范术语表把对应物叫 color attachment（颜色附件）：子通道的一个附件点，或者一个图像视图，是片元颜色输出与混合的目标。两个叫法侧重不同：RTV 强调「视图」，同一张纹理可以按不同 mip、不同数组切片分别建 RTV；颜色附件强调「挂在渲染通道上」。出处：Microsoft Learn · Render target view (RTV)；Khronos · Vulkan API Specification glossary。<br><br><b>二、原理</b><br>①<b>它是视图，不是资源</b>。渲染目标本质上是一张纹理，「当渲染目标」只是它的一种身份。DX12 里 RTV 是一种描述符，放在专门的 RTV 堆里，而这个堆<b>不对着色器可见</b>：NVRHI 建 RTV 堆时着色器可见开关传的是 false（<code>d3d12-device.cpp:243</code>），只有输出合并阶段拿它当写入目标。<br>②<b>能力要在建纹理时声明</b>。DX12 的资源状态里「渲染目标」与「像素着色器资源」是两个互斥状态：NVRHI 把 <code>ResourceStates::RenderTarget</code> 翻成 <code>D3D12_RESOURCE_STATE_RENDER_TARGET</code>（<code>d3d12-constants.cpp:257</code>），Vulkan 侧对应 <code>eColorAttachmentOptimal</code> 布局（<code>vulkan-constants.cpp:246</code>）。一张纹理既要被画又要被采样，就得在两种状态间来回切，每次切换是一次屏障。<br>③<b>挂进帧缓冲才能画</b>。颜色附件和深度附件组合成帧缓冲（Framebuffer），管线按这组附件的格式创建。清不清屏、这一遍画完结果留不留下，也都是附件级的加载 / 存储动作（UE 的 <code>ERenderTargetLoadAction</code>，<code>RHIResources.h:4098</code>）。<br>④<b>写入的是输出合并阶段</b>。像素着色器的每个输出（<code>SV_Target0..N</code>）对应一个颜色附件，结果经混合后写入；同时挂几个颜色附件有上限（UE 用固定长度数组 <code>ColorRenderTargets</code> 存放，<code>RHIResources.h:5356</code>）。<br>⑤<b>渲染目标与 UAV 的分工</b>。渲染目标走固定管线：有混合、写入按图元提交顺序，但只能由像素着色器写；UAV 任何着色器阶段都能写、能原子操作，但没有混合。「像素着色器往一张纹理里写」不一定是渲染目标：UE Nanite 和本项目的可见性缓冲都是写 UAV（见 srv-uav）。<br><br><b>三、在本项目里</b><br>本项目不自己建 RTV 描述符，全部交给 NVRHI：纹理描述里打开 <code>isRenderTarget</code>，挂进 <code>Framebuffer</code>，管线按帧缓冲信息创建，RTV 由 NVRHI 内部生成（它建 RTV 堆时默认开 1024 个槽，<code>d3d12.h:126</code>）。全库 <code>isRenderTarget</code> 与 <code>isUAV</code> 各二十余处（grep 实测）。<br>两个最基础的渲染目标是窗口和深度，都在后端里建：交换链的每个后备缓冲被包成 <code>isRenderTarget = true</code> 的纹理（<code>backend_dx12.cpp:980</code>），再与深度附件一起挂成帧缓冲（<code>backend_dx12.cpp:1097</code>、<code>backend_dx12.cpp:1099</code>）；深度纹理同样带渲染目标标志与清屏值 1.0（<code>backend_dx12.cpp:1003</code>、<code>backend_dx12.cpp:1006</code>）。Vulkan 后端是同构的（<code>backend_vulkan.cpp:1261</code>、<code>backend_vulkan.cpp:1429</code>）。<br>离屏目标走一遍完整流程。①<b>建纹理</b>：GTAO 的法线 RT 建成 RGBA16F 渲染目标（<code>scene_gi.cpp:637</code>）；②<b>挂帧缓冲</b>：<code>gtaoFb_</code> 同时挂场景色与法线两张颜色附件（<code>scene_gi.cpp:677</code>、<code>scene_gi.cpp:678</code>、<code>scene_gi.cpp:679</code>），是多渲染目标的实例；速度预通道的帧缓冲则是「速度 + 深度」（<code>scene_probe.cpp:594</code>、<code>scene_probe.cpp:595</code>）；③<b>画</b>：blit 把画面画进只含场景色的 <code>hdrColorFb_</code>（<code>scene_postfx.cpp:121</code>），管线按这个帧缓冲的格式信息建（<code>scene_postfx.cpp:104</code>、<code>scene_postfx.cpp:117</code>）；tonemap 则画到窗口帧缓冲（<code>scene_postfx.cpp:191</code>）；④<b>切状态</b>：blit 前先登记上一帧末态是 SRV（<code>scene_postfx.cpp:101</code>），再切到渲染目标状态（<code>scene_postfx.cpp:102</code>）。<br>两条踩过的坑。其一，真正当附件写的目标贴图创建时必须带 <code>setClearValue</code>，且与每帧清屏色一致，否则 D3D12 调试层每帧报信息级消息、被计进设备错误（<code>SHADER-CONVENTIONS.md:146</code>）；反过来，只走拷贝和采样、从不当附件的纹理不许设清屏值（<code>scene_gi.cpp:645</code>）。其二，深度格式即使只当拷贝目标与着色器资源，也必须带渲染目标标志，否则创建报 E_INVALIDARG（<code>scene_probe.cpp:1437</code>）。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层的 <code>FRHIRenderTargetView</code>（<code>RHIResources.h:4089</code>）除了纹理与 mip，还带这个附件自己的加载动作（<code>RHIResources.h:4098</code>）。纹理创建标志 <code>RenderTargetable</code>（<code>RHIDefinitions.h:1092</code>）与访问状态 <code>RTV</code>（<code>RHIAccess.h:31</code>）分开管：前者是「能不能当」，后者是「现在是不是」。场景纹理的创建标志在一处统一算出，带 <code>TexCreate_RenderTargetable | TexCreate_ShaderResource</code>（<code>SceneTextures.cpp:100</code>），与本项目的双用途同一思路。渲染图里有现成的清屏 pass <code>AddClearRenderTargetPass</code>（<code>RenderGraphUtils.h:789</code>）；深度预通道按加载动作决定清不清（<code>DeferredShadingRenderer.cpp:2459</code>）。Nanite 的材质 pass 直接接 BasePass 的渲染目标（<code>NaniteShading.cpp:1768</code>）；着色器侧就是普通的像素着色器输出，例如 tonemap 的 <code>out float4 OutColor : SV_Target0</code>（<code>PostProcessTonemap.usf:622</code>）。<br><b>bevy</b>：wgpu 把「能不能当渲染目标」做成纹理用途位 <code>TextureUsages::RENDER_ATTACHMENT</code>，没有单独的 RTV 对象。相机主纹理组件默认同时开渲染附件、纹理绑定和拷贝源三种用途（<code>camera.rs:1052</code>、<code>camera.rs:1057</code>）；速度缓冲在需要被存储着色器写时额外加 STORAGE_BINDING（<code>core_3d/mod.rs:908</code>、<code>core_3d/mod.rs:913</code>）。tonemapping 的片元着色器读 HDR 纹理（<code>tonemapping_frag.wesl:16</code>），输出声明成 <code>@location(0) vec4&lt;f32&gt;</code>（<code>tonemapping_frag.wesl:22</code>），输出位置号与颜色附件一一对应。<br><b>Carrot</b>：Vulkan 原生做法，图像用途位决定「能不能当颜色附件」。渲染图按目标类型自动加标志：<code>createTarget</code> 先按是否存储图像分流（<code>RenderGraph.cpp:143</code>），普通渲染目标加 <code>eColorAttachment</code>（<code>RenderGraph.cpp:170</code>）。G-buffer 以 <code>eColorAttachmentOptimal</code> 布局写进 pass（<code>VisibilityBuffer.cpp:162</code>），图像布局切换函数里专门处理这个布局（<code>Image.cpp:436</code>）。Carrot 用动态渲染（<code>RenderPass.cpp:183</code> 的 <code>beginRendering</code>）而不是预建渲染通道对象，附件存储动作写死为 eStore（<code>RenderPass.cpp:158</code>）。<br><br><b>五、常见误区</b><br>①以为「建了纹理就能往上画」。必须创建时声明可当渲染目标（本项目的 <code>isRenderTarget</code>、UE 的 <code>RenderTargetable</code>、Vulkan 与 Carrot 的 <code>eColorAttachment</code>、bevy 的 <code>RENDER_ATTACHMENT</code>），事后补不了。<br>②画完直接当纹理采样。资源此时还处于渲染目标状态，必须先下屏障切回可采样状态，否则读到的是未定义内容：DX12 调试层会报布局不匹配，Vulkan 没开校验层时可能静默出错。<br>③把「像素着色器往一张纹理里写」都叫渲染目标。由输出合并阶段、经帧缓冲附件写的才是渲染目标；着色器直接 store 的是 UAV。UE Nanite 与本项目的可见性缓冲、bevy solari 的 <code>view_output</code> 都是后者，它们不走混合。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 980,
+        note: "交换链后备缓冲：isRenderTarget = true（最基础的渲染目标）",
+        has: "textureDesc.isRenderTarget = true;"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 677,
+        note: "gtaoFb_：场景色 + GTAO 法线两张颜色附件（多渲染目标）",
+        has: "fb.addColorAttachment(hdrSceneColor_);"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 121,
+        note: "blit 画进 hdrColorFb_：setFramebuffer + addBindingSet",
+        has: "pstate.setPipeline(blitPSO_).setFramebuffer(hdrColorFb_).addBindingSet(blitSet_);"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 102,
+        note: "切状态：ShaderResource → RenderTarget（屏障）之后才能当渲染目标画",
+        has: "cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::RenderTarget);"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 146,
+        note: "固化约定：RT 贴图创建必须带 setClearValue",
+        has: "RT 贴图创建必须带 `setClearValue`"
+      }
+    ],
+    see: ["hdr", "srv-uav", "framebuffer", "render-pass", "resource-barrier"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIResources.h",
+      ueshader: "Private/PostProcessTonemap.usf",
+      bevy: "crates/bevy_core_pipeline/src/tonemapping/tonemapping_frag.wesl",
+      carrot: "engine/engine/render/RenderPass.cpp"
+    }
+  },
+{
+    id: "rov",
+    term: "光栅化器有序视图（Rasterizer Ordered View）",
+    aliases: ["光栅化器有序视图", "光栅化有序视图", "Rasterizer Ordered View", "Rasterizer Order View", "光栅化器顺序视图", "ROV 视图"],
+    category: "arch",
+    brief: "带顺序保证的 UAV：像素着色器对它的读写，同一像素及重叠像素按图元提交顺序执行，用来做次序无关透明。本项目未使用，可见性缓冲用原子最小值代替排序。",
+    plain: "普通 UAV 是「大家同时往里写、不排队」。透明物体叠在一起时就出问题：烟在栅栏前、栅栏在玻璃前，三个像素着色器同时改同一格，谁先谁后不确定，结果可能每帧不一样。光栅化器有序视图（ROV）就是给 UAV 加一条排队规则：同一个像素、以及互相重叠的像素上的读写，按三角形提交的先后一次一个地执行。这样透明叠加可以在像素着色器里按顺序算对，不用先在 CPU 或 compute 里排序。代价是硬件要串行化，重叠越多越慢。本项目没有用它；可见性缓冲的写入口换了个思路：把深度放进 64 位键的高位，用原子最小值直接留最近的，根本不需要排序。",
+    flow: [
+      {
+        t: "声明成 ROV",
+        d: "在像素着色器里把 UAV 声明成光栅化有序类型：HLSL 与 Slang 都用 RasterizerOrderedTexture2D、RasterizerOrderedBuffer 这类类型名，不是额外加属性。"
+      },
+      {
+        t: "光栅化时排号",
+        d: "硬件给每个片元记下它所属图元的提交顺序。两个片元只要覆盖重叠的像素，访问同一 ROV 时就按这个顺序先后执行，中间不能插队。"
+      },
+      {
+        t: "像素着色器里按序读写",
+        d: "着色器读写 ROV 时得到确定的顺序，于是可以「读出已有样本、按深度插入、写回」，在像素着色器里实现逐像素的有序透明累积，不需要全局排序。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表说：标准图形管线合成多层带透明度的纹理时容易出错，铁丝网、烟、彩色玻璃这类物体前后叠加时顺序没法保证；光栅化有序视图（ROV）让次序无关透明（OIT）算法能借助硬件特性正确解决透明顺序，做法是允许像素着色器用一种声明，改变 UAV 写入的顺序要求。图形概念文档补充：深度缓冲只有「画或不画」，没有「透过透明物」的概念，ROV 用来补这个局限。出处：Microsoft Learn · Direct3D 12 glossary；Rasterizer ordered view (ROV)。<br><br><b>二、原理</b><br>普通 UAV 的写入在线程之间无序。ROV 是在像素着色器里声明成有序类型的 UAV：访问同一 ROV 的片元按图元提交顺序逐个执行，覆盖重叠像素的片元也排队。于是可以「读出已有样本、按深度插入、写回」，在像素着色器里完成有序透明累积，不需要全局排序。声明靠类型名而不是属性：HLSL 与 Slang 都用 <code>RasterizerOrderedTexture2D</code> 这类类型名（Slang 口径见其用户指南，本项目未实测）。代价是重叠越多越慢。<br><br><b>三、在本项目里</b><br><b>本项目未使用</b>：渲染器与着色器里 <code>rov</code>、<code>RasterizerOrdered</code>、<code>globallycoherent</code> 零命中。同类问题（像素着色器并发写同一格）走的是顺序无关路线：可见性缓冲把深度放在 64 位键的高位，用 <code>InterlockedMin</code>（<code>visbuf.slang:128</code>）直接留下最近的，不需要排序。<br><br><b>四、三处对照</b><br><b>UE</b>：真用了。OIT 的参数结构把样本计数纹理声明成 <code>SHADER_PARAMETER_RDG_TEXTURE_UAV(RasterizerOrderedTexture2D&lt;uint&gt;</code>（<code>OITParameters.h:17</code>）；参数解析把以 RasterizerOrdered 开头的类型当作可写资源（<code>ShaderParameterMetadata.cpp:317</code>）；只有 D3D 着色器格式打开 PLATFORM_SUPPORTS_ROV（<code>ShaderFormatD3D.cpp:213</code>），其余平台把它退化成普通 RWTexture2D（<code>Platform.ush:163</code>）。OIT 着色器在插入样本前后各放一个锁宏作标记（<code>OITCommon.ush:266</code>、<code>OITCommon.ush:334</code>），宏默认为空。<br><b>bevy</b>：未找到对应实现。<br><b>Carrot</b>：未找到对应实现。<br><br><b>五、常见误区</b><br>①以为 ROV 能给所有 UAV 排序：顺序保证只覆盖 ROV 本身，普通 UAV 的访问依旧无序。②以为有了 ROV 透明就免费正确：重叠像素要串行执行，层数多时明显变慢。③把它与混合（blending）混为一谈：混合由输出合并阶段完成，ROV 是让像素着色器自己按序算。",
+    refs: [
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 128,
+        note: "本项目的替代做法：可见性缓冲用 InterlockedMin 留最近值，不需要 ROV 排序",
+        has: "InterlockedMin(g_visUAV[visIndex(pixel, width)], v)"
+      }
+    ],
+    see: ["srv-uav", "pixel-shader", "output-merger", "blending", "visibility-buffer"],
+    ext: {
+      ue: "Runtime/Renderer/Private/OIT/OITParameters.h",
+      ueshader: "Private/OITCommon.ush"
+    }
+  },
+{
+    id: "transform-mvp",
+    term: "变换：世界 / 观察 / 投影（World · View · Projection Transform）",
+    aliases: ["变换（世界 / 观察 / 投影）", "World transform", "View transform", "Projection transform", "Transform overview", "Model-View-Projection", "模型视图投影矩阵"],
+    category: "fund",
+    brief: "把顶点从自身坐标依次带到世界、相机、裁剪空间的三个矩阵。本项目在 CPU 侧先乘成 viewProj×model，着色器一次 mul 就得到裁剪坐标。",
+    plain: "模型里的顶点一开始只知道自己「相对于自身」的位置。要把它画到屏幕上，得依次回答三个问题：它被摆在世界的哪里（世界变换）？相机站在哪儿、朝哪看（观察变换）？近大远小怎么算（投影变换）？这三步各写成一个 4×4 的数字表格（矩阵），顶点依次乘过去就换了三次「说话的坐标系」。打个比方：同一件行李，先按航班放到机场的传送带上（世界），再从安检员的视角描述它在左前方两米（观察），最后换算成监控画面里的第几行第几列（投影）。本项目的特殊之处是相机和物体的矩阵都由 CPU 算好，进着色器时通常只剩一个乘好的矩阵，顶点着色器一行就把它送到裁剪空间。",
+    flow: [
+      {
+        t: "模型（世界）变换",
+        d: "把顶点从自身坐标搬到世界坐标：摆放位置、旋转、缩放。本项目带实例变换的模型批次用 <code>g_model</code>；簇路径更省事——节点变换在构建期已经烘进顶点，顶点本来就是世界坐标。"
+      },
+      {
+        t: "观察变换",
+        d: "把世界「搬到相机脚下」：相机放到原点、视线转成正前方。本项目的 <code>lookAt</code> 由 eye / center / up 三个量构造，右手系、看向 −Z。"
+      },
+      {
+        t: "投影变换",
+        d: "把三维压成带透视的裁剪坐标：近大远小靠把 x、y 除以深度实现，只是这里先不除，而是把深度存进第四个分量 w，留给后面统一除。<code>perspectiveZO</code> 同时把深度映射到 0..1。"
+      },
+      {
+        t: "连乘与上传",
+        d: "三个矩阵按「先模型、再观察、后投影」连乘。本项目相机侧用 <code>multiply(perspectiveZO, lookAt)</code> 得到 viewProj，列主序、按 mul(M, v) 使用，两个后端共用同一套数。"
+      },
+      {
+        t: "顶点着色器一行搞定",
+        d: "<code>mul(g_mvp, float4(pos, 1))</code> 输出裁剪空间坐标，后面的除以 w、裁剪、视口映射都由 GPU 固定功能完成；世界坐标另乘一次 <code>g_model</code>，留给着色阶段使用。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s5-proj",
+        note: "三机位下把簇的世界误差经投影换算成像素误差，验证 LOD 阈值"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-transform-mvp' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,0 L10,5 L0,10 z' fill='#5b8def'/></marker></defs><text x='10' y='30' font-size='13' fill='#1b1f24'>顶点要连乘三个矩阵才到屏幕</text><rect x='10' y='70' width='160' height='66' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='90' y='97' text-anchor='middle' font-size='13' fill='#1b1f24'>g_model</text><text x='90' y='117' text-anchor='middle' font-size='13' fill='#4a5b73'>局部→世界</text><line x1='176' y1='103' x2='203' y2='103' stroke='#5b8def' marker-end='url(#ar-transform-mvp)'/><rect x='210' y='70' width='160' height='66' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='290' y='97' text-anchor='middle' font-size='13' fill='#1b1f24'>lookAt</text><text x='290' y='117' text-anchor='middle' font-size='13' fill='#4a5b73'>世界→观察</text><line x1='376' y1='103' x2='403' y2='103' stroke='#5b8def' marker-end='url(#ar-transform-mvp)'/><rect x='410' y='70' width='160' height='66' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='490' y='97' text-anchor='middle' font-size='13' fill='#1b1f24'>perspectiveZO</text><text x='490' y='117' text-anchor='middle' font-size='13' fill='#4a5b73'>观察→裁剪</text><line x1='576' y1='103' x2='603' y2='103' stroke='#5b8def' marker-end='url(#ar-transform-mvp)'/><rect x='610' y='70' width='160' height='66' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='690' y='97' text-anchor='middle' font-size='13' fill='#1b1f24'>÷ w + 视口映射</text><text x='690' y='117' text-anchor='middle' font-size='13' fill='#4a5b73'>裁剪→像素</text><text x='90' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>物体的摆放</text><text x='290' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>相机放到原点</text><text x='490' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>近大远小+深度</text><text x='690' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>GPU 固定功能</text><text x='10' y='200' font-size='13' fill='#1b1f24'>本工程 CPU 侧先乘好 g_mvp</text><text x='410' y='200' font-size='13' fill='#1b1f24'>矩阵统一列主序，两个后端共用</text><text x='10' y='224' font-size='13' fill='#4a5b73'>着色器一行：mul(g_mvp, float4(pos, 1))</text><text x='410' y='224' font-size='13' fill='#4a5b73'>近 / 远平面随取景距离自适应</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念文档「Transform overview」「World transform」「View transform」「Projection transform」。转述：D3D 把「顶点从模型走到屏幕」拆成三级。世界变换把模型从自身的局部坐标搬到世界坐标，一个物体一份，决定它的摆放、旋转和缩放；观察变换把世界改用相机做原点、视线做轴向的坐标系来描述，同一帧里所有物体共用一份；投影变换把观察坐标系里的三维场景压成带透视效果的二维投影，同时保留深度，其结果就是裁剪空间坐标。三级可以预先连乘，顶点只需乘一次。<br><br><b>二、原理</b><br>① 列向量约定下 p_clip = P · V · M · p_local，从右往左读：先模型、再观察、后投影。存储分「行主序 / 列主序」，同一串 16 个数在两种约定下含义相反，是移植矩阵时最常见的 bug 来源。<br>② 观察矩阵就是相机自身位姿的逆：相机在世界里先平移 t 再旋转 R，观察矩阵就做「先转 R 的逆、再平移 −t」。知道 eye、center、up 三个量即可构造出相机的右 / 上 / 后三根轴。<br>③ 投影矩阵把「除以深度」藏进第四个分量：透视投影后 w 等于视空间深度的负值，GPU 在下一步统一做 x/w、y/w，于是近处的物体显得大。正交投影的 w 恒为 1，没有近大远小。<br>④ 深度范围由图形 API 决定：D3D / Vulkan / Metal 的 NDC 深度是 0..1，OpenGL 是 −1..1，跨后端要么各造一套矩阵，要么选一套约定。另有「反向 Z」（近 = 1、远 = 0）把映射方向调换，用来改善远处的深度精度。<br>⑤ 法线不能照搬模型矩阵：带非均匀缩放时要乘逆转置矩阵（见 normal-transform）。<br><br><b>三、在本项目里</b><br>投影：<code>core/src/camera.cpp:29</code> 的 <code>perspectiveZO</code>，上方注释写明右手系、看向 −Z、深度范围 [0,1]，D3D12 与 Vulkan 共用一套矩阵，不用反向 Z。缺省竖直视场角 45°（可调 20°..120°）；近 / 远平面随取景距离自适应——远平面不小于取景距离的 3 倍，取景很远时近裁面也会抬高；加载 glTF 自带相机时直接采用它的视场角与近 / 远平面。<br>观察与连乘：同一文件里的 <code>lookAt</code> 由 eye / center / up 构造；<code>core/src/camera.cpp:162</code> 的 <code>OrbitCamera::viewProjection()</code> 做 <code>multiply(perspectiveZO(…), lookAt(…))</code>，矩阵乘法按列主序 <code>mul(M, v)</code> 定义。<br>上传：<code>renderer/src/scene.hpp:222</code> 的 <code>SceneConstants.viewProj[4][16]</code> 是 4 个视口槽的「观察 × 投影」；同一结构体里还有给阴影用的 <code>lightMvp</code> 与给探针反投用的 <code>invViewProj</code>，均为列主序。渲染器的帧参数 <code>FrameParams</code> 则直接提供 <code>mvp[16]</code> 与 <code>model[16]</code> 两个字段，由调用方算好传入。<br>着色器：常量缓冲里没有独立的 V、P，只有 <code>g_mvp</code>（注释写明是 view-projection × model）和 <code>g_model</code>。<code>renderer/shaders/model.slang:273</code> 一行 <code>mul(g_mvp, float4(input.position, 1.0f))</code> 得到裁剪坐标；<code>renderer/shaders/model.slang:276</code> 再乘 <code>g_model</code> 得到世界坐标供着色使用。带实例变换的模型批次走这条路；Nanite 簇路径的节点变换在构建期已烘进顶点（顶点本来就是世界空间），法线在 CPU 侧由 <code>transformNormal</code> 做逆转置。<br>消费端：剔除着色器直接从 <code>g_mvp</code> 的行抽视锥平面（见 viewport-clipping）；屏幕误差与 Hi-Z 球投影只取投影矩阵的 [1][1]，即 <code>projYScale</code> = 1/tan(fovY/2)。<br><br><b>四、三处对照</b><br>UE：矩阵按「从哪到哪」命名，<code>NaniteCullingCommon.ush:530</code> 的一次调用里能看到 <code>LocalToTranslatedWorld</code>、<code>TranslatedWorldToClip</code> 与 <code>ViewToClip</code>——最后一个就是投影矩阵；名字里的 TranslatedWorld 表示在世界与裁剪空间之间多了一层「平移后的世界」坐标（本次只核对了命名与调用参数，未追其实现）。投影用反向 Z 版本构造（<code>SceneCaptureRendering.cpp:605</code>）。<br>bevy：<code>ViewUniform</code> 里是 <code>clip_from_world</code>、<code>world_from_clip</code> 等（<code>mod.rs:709</code>、<code>mod.rs:711</code>），命名统一成「A_from_B」；相机提供 <code>world_to_ndc</code>（<code>camera.rs:740</code>）与 <code>ndc_to_world</code>（<code>camera.rs:767</code>）。<code>PerspectiveProjection</code> 缺省视场角 45°、near 0.1、far 1000（<code>projection.rs:417</code>）。<code>ndc_to_world</code> 特意分两步相乘，注释说明是为了避免把仿射变换与投影变换预先合成所带来的精度损失。<br>Carrot：<code>glm::perspective</code> 造出投影后把 [1][1] 取负以换到 Vulkan 坐标（<code>Camera.cpp:14</code>、<code>Camera.cpp:15</code>）；观察矩阵用 <code>glm::lookAt</code>（<code>Camera.cpp:38</code>）；模型矩阵 = 实例变换 × 节点变换（<code>ModelRenderer.cpp:446</code>）。<br><br><b>五、常见误区</b><br>① 乘法顺序写反（先投影后模型），画面整个消失或镜像。记法：离顶点近的先乘。<br>② 行主序 / 列主序混用：把别家的 16 个数原样搬过来等于转置了一次。本项目统一列主序 <code>mul(M, v)</code>。<br>③ 以为深度范围各家一样：0..1 与 −1..1、常规 Z 与反向 Z 各不相同，读深度缓冲做位置重建前先确认约定。<br>④ 模型矩阵直接乘法线：非均匀缩放时法线会歪，应使用逆转置。",
+    refs: [
+      {
+        file: "core/src/camera.cpp",
+        line: 29,
+        note: "perspectiveZO：右手系、看向 -Z、深度 0..1 的透视投影（D3D12 / Vulkan 共用）"
+      },
+      {
+        file: "core/src/camera.cpp",
+        line: 162,
+        note: "OrbitCamera::viewProjection() = 投影 × 观察（列主序连乘，近 / 远平面随距离自适应）"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 222,
+        note: "SceneConstants.viewProj[4][16]：4 个视口槽的观察 × 投影矩阵"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 273,
+        note: "顶点着色器一次 mul(g_mvp, pos) 得到裁剪空间坐标"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 276,
+        note: "同一顶点再乘 g_model 得到世界坐标 worldPos"
+      }
+    ],
+    see: ["transform-pipeline", "camera-system", "coordinate-systems", "normal-transform", "screen-error"],
+    ext: {
+      ue: "Runtime/Renderer/Private/SceneCaptureRendering.cpp",
+      ueshader: "Private/Nanite/NaniteCullingCommon.ush",
+      bevy: "crates/bevy_camera/src/camera.rs",
+      carrot: "engine/engine/render/Camera.cpp"
+    }
+  },
+{
+    id: "ndc",
+    term: "归一化设备坐标（Normalized Device Coordinates · NDC）",
+    aliases: ["归一化设备坐标", "Normalized Device Coordinates", "NDC 坐标", "NDC 空间", "NDC 坐标系", "设备归一化坐标"],
+    category: "fund",
+    brief: "透视除法之后、视口变换之前的坐标：x、y 落在 −1..1，z 落在深度范围内。本项目用常规 Z（0 近 1 远），Hi-Z 剔除里手写了一次 NDC 到纹素的换算。",
+    plain: "显卡不知道你的窗口有多大，所以它规定了一个「标准小方块」当中间站：不管屏幕是 640 宽还是 4K，顶点到达这里时 x、y 都被换算到 −1 到 1 之间，左下是 (−1,−1)，右上是 (1,1)。这就是归一化设备坐标，简称 NDC。打个比方：它像地图上的经纬度——不管印成多大开本，同一个地点的经纬度不变，印刷时再按纸张大小放大。顶点着色器输出的其实还不是 NDC，而是多带一个分母 w 的「预支版」；GPU 先按 w 把超出方块的三角形切整齐，再统一除以 w 得到 NDC，最后一步才按窗口尺寸放大成像素。本项目没有现成的换算函数，Hi-Z 剔除里手写了一次，而且要记得把上下方向翻过来。",
+    flow: [
+      {
+        t: "输出裁剪坐标",
+        d: "顶点着色器交出 (x, y, z, w)，此时还没除以 w。x、y 的单位是「w 的多少倍」，所以 |x| ≤ w、|y| ≤ w、0 ≤ z ≤ w 就是「在画面里」的判断式。"
+      },
+      {
+        t: "图元裁剪",
+        d: "GPU 先在除以 w 之前动手：有顶点落到 w ≤ 0（相机背后或跨过近裁面）的三角形会被切开或丢弃。先裁剪再除法，是为了避免除以负数或零把坐标翻过来。"
+      },
+      {
+        t: "透视除法得到 NDC",
+        d: "三个分量统一除以 w，得到 x、y 在 [−1, 1] 内的规范坐标；z 落到深度范围里——D3D / Vulkan 是 0..1，本项目即如此，近处 0、远处 1。"
+      },
+      {
+        t: "视口变换到像素",
+        d: "按视口矩形把 NDC 放大成像素坐标，y 方向通常要翻转（NDC 的 +1 在上方，像素的第 0 行在最上面），z 落在视口的 minDepth..maxDepth 之间，供深度测试。"
+      },
+      {
+        t: "本项目的手写版",
+        d: "Hi-Z 剔除在着色器里自己算：包围球先投成每根轴的 NDC 区间，再乘 0.5 加 0.5 换算到纹素，y 用 0.5 减去实现翻转（<code>dag.slang:139</code>）。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s6-hiz",
+        note: "簇包围球投成 NDC 矩形、再换算到深度金字塔纹素的遮挡剔除"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-ndc' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,0 L10,5 L0,10 z' fill='#5b8def'/></marker></defs><text x='10' y='30' font-size='13' fill='#1b1f24'>NDC 是与分辨率无关的规范方块</text><rect x='30' y='56' width='150' height='150' rx='6' fill='#eef3ff' stroke='#5b8def'/><line x1='105' y1='62' x2='105' y2='200' stroke='#c3d3f5'/><line x1='36' y1='131' x2='174' y2='131' stroke='#c3d3f5'/><text x='38' y='74' font-size='13' fill='#1b1f24'>(-1, +1)</text><text x='112' y='74' font-size='13' fill='#1b1f24'>(+1, +1)</text><text x='38' y='200' font-size='13' fill='#1b1f24'>(-1, -1)</text><text x='112' y='200' font-size='13' fill='#1b1f24'>(+1, -1)</text><text x='110' y='126' font-size='13' fill='#4a5b73'>(0, 0)</text><text x='30' y='234' font-size='13' fill='#4a5b73'>NDC：x、y 都是 -1..1</text><line x1='186' y1='131' x2='313' y2='131' stroke='#5b8def' marker-end='url(#ar-ndc)'/><text x='250' y='118' text-anchor='middle' font-size='13' fill='#1b1f24'>视口变换</text><rect x='320' y='56' width='220' height='150' rx='6' fill='#eef3ff' stroke='#5b8def'/><line x1='375' y1='62' x2='375' y2='200' stroke='#c3d3f5'/><line x1='430' y1='62' x2='430' y2='200' stroke='#c3d3f5'/><line x1='485' y1='62' x2='485' y2='200' stroke='#c3d3f5'/><line x1='326' y1='93' x2='534' y2='93' stroke='#c3d3f5'/><line x1='326' y1='168' x2='534' y2='168' stroke='#c3d3f5'/><text x='328' y='74' font-size='13' fill='#1b1f24'>左上 (0, 0)</text><text x='532' y='74' text-anchor='end' font-size='13' fill='#1b1f24'>右上 (W, 0)</text><text x='328' y='200' font-size='13' fill='#1b1f24'>左下 (0, H)</text><text x='532' y='200' text-anchor='end' font-size='13' fill='#1b1f24'>右下 (W, H)</text><text x='430' y='135' text-anchor='middle' font-size='13' fill='#4a5b73'>y 向下增大</text><text x='320' y='234' font-size='13' fill='#4a5b73'>视口：像素坐标</text><text x='560' y='74' font-size='13' fill='#1b1f24'>px = (x·0.5 + 0.5)·W</text><text x='560' y='98' font-size='13' fill='#1b1f24'>py = (0.5 − y·0.5)·H</text><text x='560' y='122' font-size='13' fill='#4a5b73'>（y 翻转：NDC 的 +1 在上）</text><text x='560' y='146' font-size='13' fill='#4a5b73'>z：本工程 0 = 近，1 = 远</text><text x='560' y='170' font-size='13' fill='#4a5b73'>UE / bevy 用反向 Z</text><text x='560' y='194' font-size='13' fill='#4a5b73'>本工程在 dag.slang 手写</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Normalized Device Coordinates」。转述：NDC 是对裁剪坐标做过透视除法之后、尚未经视口变换换成帧缓冲坐标时的坐标空间。规范同时定义了相邻两个环节——裁剪坐标是预光栅化着色阶段写出顶点位置所用的齐次坐标空间；视口变换则依据一个视口矩形和一个深度范围，把 NDC 换算成帧缓冲坐标。也就是说，NDC 是「除以 w 之后、贴到屏幕之前」的那个中间站。<br><br><b>二、原理</b><br>① 范围：x、y 归一化到 [−1, 1]。Vulkan / D3D / Metal 的 z 在 [0, 1]，OpenGL 的 z 在 [−1, 1]——这是跨图形 API 移植时深度相关 bug 的头号来源。<br>② y 的方向：NDC 约定 +1 在上方，而帧缓冲的第 0 行在最上面。所以视口变换在 y 上要翻转（等价做法：在投影矩阵里先把 y 取负，或使用负高度的视口）。<br>③ w 的意义：透视投影后 w 等于视空间深度的负值，它就是「除以深度」这个动作本身。w ≤ 0 的点在相机背后，直接除会让坐标翻转，所以裁剪必须发生在除法之前。<br>④ z 非线性：透视投影下 NDC 深度与 1 / 深度 成正比，近处密、远处疏——这是 z-fighting 集中在远处的原因，也是反向 Z、浮点深度缓冲等技术的出发点。<br>⑤ NDC 矩形是「粗判定」的通用语言：把一个包围体投成 NDC 上的矩形，就能和屏幕上的任何区域（视口、深度金字塔、裁剪矩形）比较。<br><br><b>三、在本项目里</b><br>深度约定：常规 Z，不反向。投影矩阵把 z 映射到 0..1（<code>core/src/camera.cpp:29</code> 的 <code>perspectiveZO</code>，注释写明两个后端共用一套矩阵）；深度缓冲每帧清到 1.0（<code>renderer/src/backend_dx12.cpp:706</code>），即 1 表示远、表示空。<br>视口：<code>renderer/src/scene_demo.cpp:820</code> 的角落小视口把 minDepth / maxDepth 显式写成 0.0f / 1.0f，说明 NDC 的 z 不经缩放直接落进深度范围。<br>手写视口变换：着色器里没有通用的 NDC 换算函数，用到的地方内联完成。Hi-Z 遮挡剔除先把视空间包围球用切线投影算成每根轴的 NDC 区间（<code>renderer/shaders/dag.slang:102</code> 的 <code>hizProjectSphereAxis</code>），再在 <code>renderer/shaders/dag.slang:139</code> 换算到深度金字塔的纹素：x 用「乘 0.5 加 0.5」，y 用「0.5 减去乘 0.5 的结果」实现上下翻转，行 0 对应画面顶部。<br>视锥剔除不走 NDC：<code>sphereInFrustum</code> 直接从 <code>g_mvp</code> 的行抽平面做带符号距离测试（见 viewport-clipping），等价于在齐次形式下判断 |x| ≤ w、|y| ≤ w、0 ≤ z ≤ w。<br>投影系数：<code>projYScale</code>（投影矩阵的 [1][1]）被单独上传给 DAG 与屏幕误差使用，它就是把视空间 y 换算成 NDC y 的系数。<br><br><b>四、三处对照</b><br>UE：反向 Z——<code>NaniteHZBCull.ush:508</code> 的注释写明近平面对应 z=1。盒子剔除在 <code>NaniteHZBCull.ush:444</code> 里把八个角点变到裁剪空间后求 NDC 矩形，并在 <code>NaniteHZBCull.ush:520</code> 判断：只要 w 跨过零，矩形就保守放大成全屏（因为除以非正的 w 会让坐标翻转，算出的矩形不可信）。着色器另有视口 UV 与屏幕位置互换的函数（<code>Common.ush:1647</code>）。<br>bevy：<code>project_aabb</code>（<code>cull_shared.wesl:84</code>）对包围盒八个角点先除以 w（<code>cull_shared.wesl:105</code>）；最小 w 小于 near 时直接放弃遮挡剔除（<code>cull_shared.wesl:101</code>）；随后把 NDC 重缩放并翻转 y 成纹理坐标（<code>cull_shared.wesl:116</code>）。CPU 侧有 <code>world_to_ndc</code>（<code>camera.rs:740</code>）、<code>ndc_to_world</code>（<code>camera.rs:767</code>）与把 NDC 深度换回视空间 z 的函数（<code>camera.rs:788</code>，注释说明视空间朝前为 −z）。<br>Carrot：投影矩阵造完后把 [1][1] 取负（<code>Camera.cpp:15</code>），注释写明是为了从 OpenGL 坐标换到 Vulkan 坐标；提交绘制时的视口深度范围是 0..1（<code>RenderPacket.cpp:188</code>）。<br><br><b>五、常见误区</b><br>① 以为顶点着色器输出的就是 NDC：其实还带着 w，要除过才算；跨过近裁面的三角形必须在除法之前裁剪。<br>② 把 y 方向想当然：NDC 的 +1 在上、像素第 0 行在上，手写换算忘了翻转就会得到上下镜像的矩形——本项目的 y 用「0.5 减」而不是「乘 0.5 加 0.5」就是这个原因。<br>③ 深度范围当成各 API 通用：0..1 与 −1..1、常规 Z 与反向 Z 组合各不相同，采样深度缓冲前先确认对方是哪一种。",
+    refs: [
+      {
+        file: "renderer/shaders/dag.slang",
+        line: 139,
+        note: "手写「NDC → 纹素」：x 乘 0.5 加 0.5，y 用 0.5 减去实现 Y 翻转"
+      },
+      {
+        file: "renderer/shaders/dag.slang",
+        line: 102,
+        note: "hizProjectSphereAxis：视空间球的切线投影，直接输出该轴的 NDC [min, max]"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 706,
+        note: "深度缓冲每帧清到 1.0：本项目是常规 Z（0 近 1 远），不是反向 Z"
+      },
+      {
+        file: "renderer/src/scene_demo.cpp",
+        line: 820,
+        note: "角落小视口显式写 minDepth=0 / maxDepth=1：NDC 的 z 直接落进深度范围"
+      },
+      {
+        file: "core/src/camera.cpp",
+        line: 29,
+        note: "perspectiveZO 把 z 映射到 0..1（不是 OpenGL 的 -1..1）"
+      }
+    ],
+    see: ["viewport-clipping", "transform-mvp", "transform-pipeline", "perspective-interpolation", "depth-buffer"],
+    ext: {
+      ue: "Runtime/Renderer/Private/SceneCaptureRendering.cpp",
+      ueshader: "Private/Nanite/NaniteHZBCull.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/cull_shared.wesl",
+      carrot: "engine/engine/render/Camera.cpp"
+    }
+  },
+{
+    id: "thread-group",
+    term: "线程组与分派（Thread Group / Dispatch）",
+    aliases: ["线程组与分派", "Thread Group", "线程组分派", "Thread Group Size", "Workgroup", "线程组尺寸", "Local Workgroup", "groupshared"],
+    category: "arch",
+    brief: "计算着色器的派工单：一次分派铺出几组、每组多少线程，每个线程凭编号领一份活。本项目 2D 图像类用 8×8 组，列表类用 64~1024。",
+    plain: "要让几千个小核心同时干活，得先把活切成小块、再给每块编上号。计算着色器用两级编号：整个任务被铺成一张「组」的网格，每组里面又是固定数量的线程，像一栋楼——几单元几层是组的编号，门牌号是组内线程的编号。CPU 只说一句「给我铺 X 组 × Y 组」，每个线程启动后自己算「我在整张图的哪个位置」，然后只处理那个位置的数据。分得太细，管理开销大；分得太粗，尾巴上很多线程闲着。组内线程还有一个特权：能共用一小块高速的片上内存，配合「全组到齐」的栏杆做归约、前缀和这类需要互相看结果的算法。",
+    flow: [
+      {
+        t: "声明组大小",
+        d: "着色器入口上写 [numthreads(x, y, z)]，三者相乘就是一个组的线程数，上限 1024。本项目 2D 图像类大多 8×8×1，列表与扫描类用 64、128 或 1024。"
+      },
+      {
+        t: "算组数",
+        d: "CPU 侧按数据总量向上取整：宽、高各加 7 再除以 8。比如 1920×1080 的图铺 240×135 个组，边缘不够一组的部分由空余线程占着。"
+      },
+      {
+        t: "分派",
+        d: "一条 dispatch(组数X, 组数Y, 组数Z) 记进命令列表。GPU 的调度器把组一个个发给空闲的计算单元，组与组之间不保证先后，也不保证同时在跑。"
+      },
+      {
+        t: "线程各领一份",
+        d: "每个线程拿到全局编号与组内编号，按全局编号找到自己该处理的那份数据；数据总量不是组大小整数倍时，越界的线程直接退出。"
+      },
+      {
+        t: "组内协作",
+        d: "需要共享中间结果时写组内共享内存，再调组屏障让全组线程到齐、写入互相可见，然后继续。屏障必须出现在所有线程都会执行的位置。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-thread-group' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>分派：铺一张「组」的网格</text><rect x='20' y='40' width='70' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='55' y='64' font-size='13' text-anchor='middle' fill='#1b1f24'>组 0,0</text><rect x='100' y='40' width='70' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='135' y='64' font-size='13' text-anchor='middle' fill='#1b1f24'>组 1,0</text><rect x='180' y='40' width='70' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='215' y='64' font-size='13' text-anchor='middle' fill='#1b1f24'>组 2,0</text><rect x='20' y='90' width='70' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='55' y='114' font-size='13' text-anchor='middle' fill='#1b1f24'>组 0,1</text><rect x='100' y='90' width='70' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='135' y='114' font-size='13' text-anchor='middle' fill='#1b1f24'>组 1,1</text><rect x='180' y='90' width='70' height='40' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='215' y='114' font-size='13' text-anchor='middle' fill='#1b1f24'>组 2,1</text><line x1='250' y1='85' x2='284' y2='85' stroke='#5b8def' marker-end='url(#ar-thread-group)'/><rect x='290' y='40' width='180' height='94' rx='6' fill='#fff7e0' stroke='#d9a400'/><text x='380' y='62' font-size='13' text-anchor='middle' fill='#1b1f24'>一组 8×8 = 64 线程</text><text x='380' y='84' font-size='13' text-anchor='middle' fill='#4a5b73'>组内编号 0..63</text><text x='380' y='106' font-size='13' text-anchor='middle' fill='#4a5b73'>组内共享内存</text><text x='380' y='126' font-size='13' text-anchor='middle' fill='#4a5b73'>组屏障：全组到齐</text><line x1='470' y1='87' x2='504' y2='87' stroke='#5b8def' marker-end='url(#ar-thread-group)'/><rect x='510' y='40' width='250' height='94' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='635' y='62' font-size='13' text-anchor='middle' fill='#1b1f24'>全局编号 =</text><text x='635' y='84' font-size='13' text-anchor='middle' fill='#1b1f24'>组编号 × 组大小 + 组内编号</text><text x='635' y='106' font-size='13' text-anchor='middle' fill='#4a5b73'>dispatch(组数X, 组数Y, 1)</text><text x='635' y='126' font-size='13' text-anchor='middle' fill='#c0392b'>参数是组数，不是线程数</text><text x='20' y='166' font-size='13' fill='#4a5b73'>越界线程直接退出</text><text x='20' y='190' font-size='13' fill='#4a5b73'>组与组之间不保证先后</text><text x='20' y='212' font-size='13' fill='#4a5b73'>跨组通信：原子操作 + 多次分派</text><text x='510' y='166' font-size='13' fill='#1b1f24'>本项目的组尺寸</text><text x='510' y='188' font-size='13' fill='#4a5b73'>2D 图像类 8×8×1，3D 体积 4×4×4</text><text x='510' y='210' font-size='13' fill='#4a5b73'>列表与扫描类：64 / 128 / 1024</text></svg><b>一、官方口径</b><br>Khronos 的 Vulkan 术语表：<b>本地工作组</b>（Local Workgroup）是「一次分派调用所调用的计算着色器调用集合，它们通过工作组局部变量共享数据并可互相同步」；<b>全局工作组</b>（Global Workgroup）是「单次分派或单次网格任务绘制命令派出的全部本地工作组」；<b>调用</b>（Invocation）是「入口点的一次执行，比如一个顶点的顶点着色器执行」；<b>分派命令</b>（Dispatching Commands）是「用计算管线激发工作的命令，例如 vkCmdDispatch」。Vulkan 里叫 workgroup，HLSL 里叫 thread group，是同一个东西。出处：Khronos · Vulkan Glossary。<br><br><b>二、原理</b><br>①<b>两级编号</b>。全局编号 = 组编号 × 组大小 + 组内编号。每个线程启动后自己算出「我在整份数据的哪个位置」，只处理那一份。<br>②<b>组是调度单位</b>。调度器把组整个扔给一个计算单元；组与组之间不保证执行顺序，也不保证同时驻留。<br>③<b>线程不等于硬件线程</b>。组内的线程在硬件上还要再按束（warp / wavefront）锁步执行，见 gpu-warp 词条。<br>④<b>组内共享与同步</b>。组内线程可以写一块几十 KB 量级的片上共享内存；读完别人的写入之前要过「组屏障」，它要求全组线程都到达。共享内存与寄存器用得越多，同时能驻留的组越少。<br>⑤<b>组大小怎么选</b>。和数据形状匹配：二维图像用 8×8，一维列表用 64、128 或 1024；取束大小的整数倍，避免每组都浪费一段算力；一组的线程总数上限通常是 1024。<br><br><b>三、在本项目里</b><br>几十处 <code>[numthreads]</code> 声明的形态与数据形状对应：2D 图像类（直光、滤波、SSR、GTAO、环境与探针）多为 8×8×1，froxel 体积雾的填充与积分是 4×4，列表与扫描类用 64、128 或 1024×1×1，还有几个 1×1×1 的单线程入口。以视锥剔除为例：<code>cull.slang:63</code> 声明一组 128 线程，每个线程处理一个簇；<code>cull.slang:67</code> 让编号越过簇总数的线程直接退出——这是逐线程的非一致早退，但因为后面不再有组同步，所以安全。CPU 侧按数据量向上取整铺组，<code>scene_shadow.cpp:227</code> 是典型写法：宽、高各加 7 再除以 8，就是组数。需要组内协作的例子是 VSM 剔除扫描：<code>vsm.slang:208</code> 声明一个 1024 元素的共享数组，单组 1024 线程做前缀和，<code>vsm.slang:221</code> 的组屏障保证每一轮扫描的写入对全组可见。着色器语言只提供组内共享内存，没有跨组的共享与屏障；跨组通信靠原子操作加多次分派。<br><br><b>四、三处对照</b><br><b>UE</b>：着色器侧写法相同，如 <code>ComputeGenerateMips.usf:23</code> 的 8×8 组；C++ 侧经 <code>RHICommandList.h:2699</code> 的分派函数传入三个方向的组数；共享库 <code>ThreadGroupPrefixSum.ush:35</code> 用宏封装组屏障做前缀和。<br><b>bevy</b>：WGSL 写法是入口属性 <code>restir.wesl:19</code> 的 8×8 工作组，大列表用 <code>world_cache_compact.wesl:19</code> 的 1024×1×1；分派在 <code>node.rs:380</code>，组数按缓存大小除以 1024 算出（<code>node.rs:393</code>）。<br><b>Carrot</b>：GLSL 写法是 <code>skeleton-skinning.compute.glsl:6</code> 的局部大小声明；分派封装在 <code>ComputePipeline.cpp:247</code> 的成员函数里，三个参数同样都是组数。<br><br><b>五、常见误区</b><br>①<b>把分派的参数当线程数</b>。它是组数，忘了乘回组大小会漏掉大半数据。<br>②<b>依赖组与组的先后</b>。组之间没有顺序保证；需要「上一组的结果」时必须拆成两次分派。<br>③<b>在部分线程已退出的分支后调组屏障</b>。屏障要求全组到齐，少了一部分线程就是未定义行为；本项目把早退放在任何同步之前。<br>④<b>以为线程组就是硬件执行单位</b>。硬件按束调度，组是软件层的分组，见 gpu-warp 词条。",
+    refs: [
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 63,
+        note: "剔除入口：一组 128 线程，每线程一簇"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 67,
+        note: "越界线程直接退出；之后不再有组同步，所以安全"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 208,
+        note: "组内共享内存：单组 1024 元素的前缀和"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 221,
+        note: "Hillis-Steele 扫描每轮两次组同步"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 227,
+        note: "CPU 侧按数据量向上取整铺组（宽高各加 7 除以 8）"
+      }
+    ],
+    see: ["compute-shader", "gpu-warp", "indirect-draw", "cluster-culling", "ssbo"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHICommandList.h",
+      ueshader: "Private/ComputeGenerateMips.usf",
+      bevy: "crates/bevy_solari/src/realtime/restir.wesl",
+      carrot: "engine/resources/shaders/compute/skeleton-skinning.compute.glsl"
+    }
+  },
+{
+    id: "uniform-branch",
+    term: "一致控制流（Uniform Control Flow）",
+    aliases: ["一致控制流", "Uniform Control Flow", "Dynamically Uniform", "一致分支", "uniform 分支", "Uniform Branch", "组内一致"],
+    category: "arch",
+    brief: "同一个判断对一组线程结果都相同就叫一致：整组齐步走同一条路，不浪费算力，也是组屏障与导数类操作的前提。本项目按「批次级常量」写一致分支，未用束内建函数。",
+    plain: "GPU 把一小批线程绑在一起、同一步执行同一条指令。如果这批线程遇到一个判断，有的该走左边、有的该走右边，硬件只能两边都走一遍，让不该走的线程把结果丢掉——这叫分支发散，速度直接减半。反过来，如果判断条件对整批线程都一样（比如「这个开关开了吗」），大家齐步走一边，另一边完全不执行，这就叫一致控制流。所以着色器里「按材质开关整批启用某效果」通常很便宜，「每个像素各自随机决定」就很贵。还有一层硬性要求：组同步、屏幕导数这类操作，规定只能在一致的控制流里调用。",
+    flow: [
+      {
+        t: "求条件",
+        d: "判断依据尽量来自常量缓冲、批次旗标这类整批相同的量，而不是每个线程各自的数据；这样同一个判断对一整束线程的结果都一样。"
+      },
+      {
+        t: "整组同路",
+        d: "条件一致时硬件只执行命中的那一侧，另一侧完全不跑；编译器也可以据此把整段裁掉，或把分支改成一次跳转，着色器既快又稳。"
+      },
+      {
+        t: "受限制的操作",
+        d: "组屏障、屏幕导数、束内建函数这类操作要求调用点对全组线程一致；放进部分线程不会走的分支里调用它们，就是未定义行为，两个后端的表现还可能不同。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>Khronos 的 Vulkan 术语表里这两条都指向 SPIR-V 规范的「术语」一节：<b>动态一致</b>（Dynamically Uniform）指一个值对一组调用内的所有调用都相同；<b>一致控制流</b>（Uniform Control Flow）指该组内所有调用执行同一条控制流路径。同页的<b>调用组</b>（Invocation Group）说得更直白：它是「并行执行、且必须走相同控制流路径才算动态一致的一组着色器调用」——一个工作组、或片元着色器里相邻的一小组像素，都算调用组。出处：Khronos · Vulkan Glossary（转引 SPIR-V Specification）。<br><br><b>二、原理</b><br>①硬件把线程按束锁步执行（见 gpu-warp 词条）。判断条件对整束相同时，只有命中的那一侧被执行；不同时，两侧都要执行一遍，让不该走的线程把结果丢掉，耗时取两条路之和。<br>②「一致」是相对某一组而言的：来自常量缓冲、批次旗标的值对整个绘制都一致；来自线程编号或顶点属性的值只对这个线程自己一致。<br>③有些操作只能在一致控制流里调用：组屏障要求全组到齐；屏幕导数要读相邻像素，相邻像素必须都还活着。在发散的分支里调用它们是未定义行为。<br>④编译器对一致分支可以整体裁剪或改成跳转；对「逐像素不同」的分支则只能保留两条路。<br><br><b>三、在本项目里</b><br><b>束内建函数</b>（Wave 系列、子组系列）在全库 0 命中——本项目未使用。一致分支靠「批次级常量」实现：<code>scene_shade.slangh:230</code> 的场景卡通分支注释写明是 uniform 分支，缺省不进时逐字节保形；<code>scene_shade.slangh:242</code> 的材质旗标按「批次级常量、一次绘制内全实例同值」处理；<code>particles.slang:109</code> 的贴图采样分支同样是全像素一致的分支，注释说明了保留原表达式的理由——编译器把插值展开成乘加会造成正负 1 个最低位的漂移。硬性要求的例子在网格着色器入口：<code>visbuf_ms.slang:141</code> 的注释注明「全线程同值调用」，这类调用不能放进部分线程不走的分支。<br><br><b>四、三处对照</b><br><b>UE</b>：<code>ComputeShaderOutputCommon.ush:275</code> 用束内首线程读到的索引去取材质常量；<code>bend_sss_gpu.ush:370</code> 用「束内是否有任意线程满足条件」决定整束是否提前退出。<br><b>bevy</b>：<code>visibility_buffer_software_raster.wesl:111</code> 用子组投票判断束内是否有线程命中大三角形，让整束走同一条光栅路径；<code>lightmap.wesl:63</code> 的注释提到控制流一致性问题。<br><b>Carrot</b>：未找到对应实现（着色器里没有子组或束内建函数）。<br><br><b>五、常见误区</b><br>①以为写了 if 就一定慢。条件对整束一致的分支几乎免费。<br>②把「uniform」当「均匀」。本项目探针注释里的「uniform 探针」指均匀分布的天空探针，与一致控制流无关。<br>③在发散的分支里调屏障、导数或束内建函数。",
+    refs: [
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 230,
+        note: "注释：mode 6 场景卡通是 uniform 分支，缺省不进 → 逐字节保形"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 242,
+        note: "注释：matFlags 是 batch 级常量，draw 内全实例同值 → uniform 分支"
+      },
+      {
+        file: "renderer/shaders/particles.slang",
+        line: 109,
+        note: "贴图采样分支：全像素一致的 uniform 分支，为保住逐字节基线"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 141,
+        note: "注释：SetMeshOutputCounts 全线程同值调用（group-uniform）"
+      }
+    ],
+    see: ["gpu-warp", "compute-shader", "thread-group", "screen-derivative", "mesh-shader"],
+    ext: {
+      ueshader: "Private/ComputeShaderOutputCommon.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_software_raster.wesl"
+    }
+  },
+{
+    id: "viewport-clipping",
+    term: "视口与裁剪（Viewports and Clipping）",
+    aliases: ["视口与裁剪", "Viewports and clipping", "Viewport Transformation", "Clip Coordinates", "Clip Volume", "视口变换", "剪裁体积"],
+    category: "fund",
+    brief: "图元先按剪裁体积切开、除以 w，再按视口矩形映射成像素；裁剪矩形逐像素丢弃。本项目视口与裁剪矩形经 NVRHI 一次设好，裁剪交给 GPU 固定功能。",
+    plain: "想象你站在房间里透过一扇窗看外面：窗框以内的东西才画得出来，被窗框切到一半的墙要沿着窗边「剪开」、只留里面那截。显卡做的是同一件事——相机能看到的那个锥形区域叫剪裁体积，三角形跑出界就得切开或丢弃，这一步叫裁剪。裁完之后，还要决定「这扇窗」贴在画布的哪一块：可以铺满整个窗口，也可以只占右下角一小块（小地图就是这样做出来的），这块矩形叫视口。另外还有一个更干脆的开关叫裁剪矩形：像素只要落在它外面就直接扔掉，不管几何体怎么摆。本项目平时只用一个铺满窗口的视口，小地图之类的副视图会另开一块小视口；裁剪本身完全不写代码，由显卡固定完成。",
+    flow: [
+      {
+        t: "定剪裁体积",
+        d: "投影之后每个顶点带着 (x, y, z, w)。「在画面里」等价于 -w ≤ x ≤ w、-w ≤ y ≤ w、0 ≤ z ≤ w（D3D / Vulkan），这些不等式围出的形状就是剪裁体积。"
+      },
+      {
+        t: "整簇先做粗筛",
+        d: "轮到单个三角形之前，本项目先用簇包围球对 5 个视锥平面做带符号距离测试，整个球都在某个平面外侧的簇直接不画（<code>cull.slang:45</code>），省下后面全部工作。"
+      },
+      {
+        t: "图元裁剪",
+        d: "剩下可能越界的三角形由 GPU 固定功能处理：完全在体积内的保留，完全在外侧的丢弃，骑墙的沿着平面切开成新的多边形再补上边。这一切发生在除以 w 之前。"
+      },
+      {
+        t: "视口变换",
+        d: "除以 w 得到 NDC 后，按视口矩形（起点、宽高、深度范围）线性映射成帧缓冲坐标；y 方向翻转，让 NDC 的上方对应画面顶部。"
+      },
+      {
+        t: "裁剪矩形",
+        d: "最后还有一道逐像素开关 scissor：像素中心落在矩形外就丢弃。它不看几何，只看像素位置，适合把绘制限制在画面的一小块里。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s4-cull",
+        note: "视锥剔除：剪裁体积外的簇不生成绘制实例"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 280' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-viewport-clipping' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,0 L10,5 L0,10 z' fill='#5b8def'/></marker></defs><text x='10' y='30' font-size='13' fill='#1b1f24'>先裁剪，再映射到视口，最后 scissor</text><rect x='10' y='50' width='160' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='90' y='82' text-anchor='middle' font-size='13' fill='#1b1f24'>剪裁体积</text><line x1='176' y1='77' x2='203' y2='77' stroke='#5b8def' marker-end='url(#ar-viewport-clipping)'/><rect x='210' y='50' width='160' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='290' y='82' text-anchor='middle' font-size='13' fill='#1b1f24'>图元裁剪</text><line x1='376' y1='77' x2='403' y2='77' stroke='#5b8def' marker-end='url(#ar-viewport-clipping)'/><rect x='410' y='50' width='160' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='490' y='82' text-anchor='middle' font-size='13' fill='#1b1f24'>÷ w + 视口变换</text><line x1='576' y1='77' x2='603' y2='77' stroke='#5b8def' marker-end='url(#ar-viewport-clipping)'/><rect x='610' y='50' width='160' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='690' y='82' text-anchor='middle' font-size='13' fill='#1b1f24'>裁剪矩形 scissor</text><text x='90' y='126' text-anchor='middle' font-size='13' fill='#4a5b73'>-w ≤ x,y,z ≤ w</text><text x='290' y='126' text-anchor='middle' font-size='13' fill='#4a5b73'>越界三角形被切开</text><text x='490' y='126' text-anchor='middle' font-size='13' fill='#4a5b73'>NDC 映射到像素</text><text x='690' y='126' text-anchor='middle' font-size='13' fill='#4a5b73'>矩形外的像素丢弃</text><line x1='70' y1='196' x2='380' y2='160' stroke='#5b8def' stroke-width='1.5'/><line x1='70' y1='222' x2='380' y2='258' stroke='#5b8def' stroke-width='1.5'/><line x1='70' y1='196' x2='70' y2='222' stroke='#5b8def' stroke-width='1.5'/><line x1='380' y1='160' x2='380' y2='258' stroke='#5b8def' stroke-width='1.5'/><circle cx='44' cy='209' r='3' fill='#1b1f24'/><text x='12' y='196' font-size='13' fill='#1b1f24'>相机</text><polygon points='170,215 260,215 225,150' fill='#f6d9d4' stroke='#c0392b'/><text x='245' y='148' font-size='13' fill='#c0392b'>越界部分被切掉</text><text x='276' y='206' font-size='13' fill='#4a5b73'>视锥</text><text x='366' y='274' font-size='13' fill='#4a5b73'>远平面</text><text x='38' y='244' font-size='13' fill='#4a5b73'>近平面</text><text x='420' y='160' font-size='13' fill='#1b1f24'>本项目：没有 SV_ClipDistance</text><text x='420' y='184' font-size='13' fill='#4a5b73'>裁剪全部交给 GPU 固定功能</text><text x='420' y='208' font-size='13' fill='#4a5b73'>视口：addViewportAndScissorRect</text><text x='420' y='232' font-size='13' fill='#4a5b73'>离线对拍：tools/frustum_check.py</text><text x='420' y='256' font-size='13' fill='#4a5b73'>平面来自 g_mvp（共 5 个）</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Clip Coordinates」「Clip Volume」「Clip Distance」「Cull Distance」「Viewport Transformation」，以及 Microsoft Learn · Direct3D 概念「Viewports and clipping」。转述：顶点着色器写出的是裁剪坐标（齐次）；视体积与各裁剪半空间相交得到剪裁体积，图元只保留落在这个体积内的部分；着色器还可以额外输出裁剪距离与剔除距离——前者把图元沿半空间切开，后者在所有顶点同侧时整体丢弃。随后视口变换依据一个视口矩形和一个深度范围，把 NDC 换算到帧缓冲坐标。D3D 文档把两件事合在一页讲：裁剪决定「哪些部分可见」，视口决定「可见的部分贴在画布哪里」。<br><br><b>二、原理</b><br>① 剪裁体积的六个面：对 D3D / Vulkan 是 −w ≤ x ≤ w、−w ≤ y ≤ w、0 ≤ z ≤ w；OpenGL 的 z 是 −w..w。它们分别对应左右上下四个「屏幕边」以及近、远两个平面。<br>② 为什么在除以 w 之前裁剪：w ≤ 0 表示点在相机背后或恰好压在该平面上，除法会把坐标翻过来或变成无穷大；在齐次形式下比较，不需要除法，也没有奇点。<br>③ 裁剪的粒度是图元：完全在内保留、完全在外丢弃、跨面的沿交线切开，必要时在切边上生成新顶点并插值属性（见 perspective-interpolation）。<br>④ 视口是一个矩形加深度范围：x、y 做线性缩放与平移，z 从 NDC 范围压到 minDepth..maxDepth。同一帧可以用多个视口把同一批几何画到画布的不同区域（如分屏、小地图）。<br>⑤ 裁剪矩形（scissor）是光栅化之后的逐像素测试：只看像素中心是否在矩形内，与几何无关。视口管「画在哪」，scissor 管「哪些像素准许写」。<br>⑥ 剔除距离（cull distance）比裁剪距离更省：所有顶点在某个 cull 半空间的负侧时整个图元直接丢弃，不产生新几何；两者常用于沿任意平面切开几何的场合。<br><br><b>三、在本项目里</b><br>视口设置：本项目不直接调用图形 API 的视口接口，而是写进 NVRHI 的图形状态——<code>renderer/src/scene.cpp:2223</code> 的 <code>rstate.viewport.addViewportAndScissorRect(viewport)</code> 一次把视口矩形和同范围的裁剪矩形都设好。主视口取交换链尺寸（<code>renderer/src/backend_dx12.cpp:696</code>）；<code>renderer/src/scene_demo.cpp:813</code> 的注释写明 NVRHI 视口的 y 向下增大、minY 是屏幕顶，因此角落副视图定位时底边按 maxY 一侧计算。除主视口外，画中画、后视镜、阴影图集的分块等处会另开小视口（如每盏灯 128×128 的一块）。<br>裁剪：图元裁剪完全交给 GPU 固定功能，在 <code>renderer/src</code> 与 <code>renderer/shaders</code> 内检索 <code>SV_ClipDistance</code>、<code>SV_CullDistance</code> 无命中，即没有用到自定义裁剪平面。<br>粗筛：逐图元裁剪之前先有簇级视锥剔除。<code>renderer/shaders/cull.slang:45</code> 从 <code>g_mvp</code> 的行取出 5 个平面（左右上下加近平面；远平面不测，远景交给深度测试），包围球整个落在某平面外侧的簇直接不生成绘制实例。<br>工具：<code>tools/frustum_check.py:100</code> 的 <code>frustum_planes</code> 在 CPU 上用同一套投影与平面提取复算剔除结果，用来和 GPU 输出对拍。<br><br><b>四、三处对照</b><br>UE：RHI 命令列表提供带深度范围的视口设置（<code>RHICommandList.h:3798</code>）与裁剪矩形设置（<code>RHICommandList.h:3820</code>）；着色器侧有视口 UV 与屏幕位置互换的函数（<code>Common.ush:1647</code>）。Nanite 的盒子剔除自己做了「相对视锥面」的这一半：把八个角点变到裁剪空间，用齐次形式比较各面，并额外判断 w 跨零与近平面的关系（<code>NaniteHZBCull.ush:444</code>、<code>NaniteHZBCull.ush:520</code>）。<br>bevy：绘制状态封装了带 min_depth / max_depth 的 <code>set_viewport</code>（<code>draw_state.rs:660</code>）；meshlet 剔除对「包围盒跨过近裁面」的处理是保守放弃——最小 w 小于 near 就不参与遮挡剔除（<code>cull_shared.wesl:101</code>）。<br>Carrot：录制绘制包时按需设置视口（<code>RenderPacket.cpp:181</code>）与裁剪矩形（<code>RenderPacket.cpp:199</code>），相邻两个绘制包的矩形相同就不重设；光栅化状态里关闭了深度钳制（<code>Pipeline.cpp:222</code>）。<br><br><b>五、常见误区</b><br>① 把「视锥剔除」与「裁剪」混为一谈：前者是整块丢弃包围体的粗筛，可能保守放行；后者是精确切开图元，保证结果不多不少。<br>② 以为视口决定「能看见什么」：视口只决定画布上的位置与大小；把视口缩小并不会少画任何几何（除非同时缩了 scissor）。<br>③ 手写投影时先除以 w 再比较：跨近裁面的包围体会得到翻转的矩形，必须先判断 w，或像 UE / bevy 那样遇到跨面就保守处理。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2223,
+        note: "rstate.viewport.addViewportAndScissorRect(viewport)：视口与同范围裁剪矩形一次设好"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 696,
+        note: "主视口 = 交换链尺寸"
+      },
+      {
+        file: "renderer/src/scene_demo.cpp",
+        line: 813,
+        note: "注释：NVRHI 视口 y 向下增大（minY = 屏幕顶）"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 45,
+        note: "从 g_mvp 抽 5 个视锥平面（近平面测、远平面不测）做整簇剔除"
+      },
+      {
+        file: "tools/frustum_check.py",
+        line: 100,
+        note: "frustum_planes：离线对拍，CPU 侧同一套投影与平面提取"
+      }
+    ],
+    see: ["view-frustum", "ndc", "transform-mvp", "transform-pipeline", "cluster-culling"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHICommandList.h",
+      ueshader: "Private/Nanite/NaniteHZBCull.ush",
+      bevy: "crates/bevy_render/src/render_phase/draw_state.rs",
+      carrot: "engine/engine/render/RenderPacket.cpp"
+    }
+  },
+{
+    id: "aabb",
+    term: "轴对齐包围盒（Axis-aligned Bounding Box · AABB）",
+    aliases: ["轴对齐包围盒", "Axis-aligned Bounding Box", "AABB", "AABB 包围盒", "包围盒 AABB"],
+    category: "fund",
+    brief: "棱与坐标轴平行、把物体完全框住的长方体，用最小 / 最大两个角点表示。本项目簇级存的是包围球而非 AABB；AABB 用作 Ritter 球的起点和场景级阴影灯视锥。",
+    plain: "想知道一团东西占了多大地方，最简单的办法是找一个方方正正的纸箱把它装进去：箱子的每条棱都与地面平行或垂直，不许斜着放。这就是轴对齐包围盒——只记两个角（最小的那个角、最大的那个角），总共 6 个数，判断「在不在某个范围里」只要比大小，非常便宜。代价是不贴合：一根斜放的长木条会被一个巨大的箱子包住，箱子里大半是空的。它常用来做第一步粗筛：箱子都在视野外，里面的东西肯定也看不见，直接跳过。本项目有点特别——每个几何簇存的是包围球加法线锥，而不是 AABB；AABB 只在造包围球时当起点，以及给整座场景算一个总范围来定阴影视锥的覆盖范围。",
+    flow: [
+      {
+        t: "求最小 / 最大角",
+        d: "遍历所有顶点，每一根坐标轴分别取最小值和最大值，得到两个角点 min 和 max。物体移动时平移这两个角点即可；一旦旋转，就得对新顶点重新求一遍。"
+      },
+      {
+        t: "变换时的注意点",
+        d: "AABB 旋转之后往往不再是原来的盒子：通常把变换后的 8 个角点重新框一遍。世界矩阵带缩放时，「先变换再框」与「先框再变换」结果不同，前者才是正确的。"
+      },
+      {
+        t: "平面测试",
+        d: "判断盒子与平面的关系只需看中心到平面的带符号距离和「投影半径」：把平面法线在三个轴上的分量乘以盒子的半边长再相加。距离大于半径即整个盒子在平面正侧。"
+      },
+      {
+        t: "投到屏幕",
+        d: "把 8 个角点乘 MVP 得到裁剪坐标，除以 w 后取各轴的最小 / 最大值就是屏幕 AABB，可与视锥、深度金字塔或裁剪矩形比较。w 跨零时矩形不可信，要保守处理。"
+      },
+      {
+        t: "本项目把 AABB 用在哪",
+        d: "簇级存的是包围球（<code>meshlet.hpp:31</code>），AABB 只在求 Ritter 球时取中心；场景级用各实例包围球累积出全场 AABB（<code>scene_meshlet.cpp:4035</code>），用来定阴影灯的正交视锥。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s6-hiz",
+        note: "簇包围球投成屏幕矩形后与 Hi-Z 深度金字塔做遮挡测试"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><text x='10' y='30' font-size='13' fill='#1b1f24'>用最贴的「正」盒子把物体框起来</text><rect x='60' y='60' width='110' height='110' rx='6' fill='#eef3ff' stroke='#5b8def'/><polygon points='72,158 72,72 112,72 112,118 158,118 158,158' fill='#dfe9f5' stroke='#2f6fd0'/><text x='14' y='180' font-size='13' fill='#1b1f24'>min</text><text x='174' y='70' font-size='13' fill='#1b1f24'>max</text><text x='44' y='214' font-size='13' fill='#4a5b73'>轴对齐：棱平行于坐标轴</text><text x='50' y='244' font-size='13' fill='#4a5b73'>L 形物体，盒内有空隙</text><rect x='250' y='60' width='150' height='110' rx='6' fill='#eef3ff' stroke='#5b8def'/><line x1='262' y1='160' x2='388' y2='70' stroke='#c0392b' stroke-width='8' stroke-linecap='round'/><text x='266' y='214' font-size='13' fill='#4a5b73'>斜放长条：盒子很松</text><text x='273' y='244' font-size='13' fill='#4a5b73'>换个角度就框不准</text><text x='440' y='120' font-size='13' fill='#1b1f24'>本工程把 AABB 用在哪</text><text x='440' y='150' font-size='13' fill='#4a5b73'>簇包围体 = 球 + 法线锥（非 AABB）</text><text x='440' y='176' font-size='13' fill='#4a5b73'>AABB 中心 → Ritter 球的起点</text><text x='440' y='202' font-size='13' fill='#4a5b73'>场景联合 AABB → 阴影灯正交视锥</text><text x='440' y='228' font-size='13' fill='#4a5b73'>VSM：簇球 → 光源 MVP → uv01 AABB</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Axis-aligned Bounding Box」。转述：AABB 是用每根坐标轴上的延展范围来描述的、把空间中一块区域完全包住的盒子，它的每条棱都对齐到一根主坐标轴。与之相对的是「有向包围盒」（OBB，可随物体旋转）和包围球；三者的取舍都是同一组矛盾——贴合程度与存储、测试成本。<br><br><b>二、原理</b><br>① 表示：两个角点 min、max 共 6 个数。并集 = 逐轴取 min / max；相交 = 每轴区间有重叠；点包含测试 = 三次比较。<br>② 测试便宜的原因：盒子对称于中心，沿任意方向 n 的「支撑半径」= Σ|n_i|·halfExtent_i。于是平面测试只剩一次点乘加一次加法，视锥六个面只需六次。<br>③ 旋转的代价：AABB 一旦随物体旋转就不再是轴对齐的，只能对变换后的 8 个角点重新求框；一根细长物体斜着放，盒子里大部分是空的，包围体变松、剔除率下降——细长或旋转多的物体更适合包围球或 OBB。<br>④ 屏幕空间 AABB：把 8 个角点乘 MVP 到裁剪空间、除以 w、取各轴极值，就得到屏幕上的矩形。陷阱在 w：包围体跨到相机背后时 w 有正有负，除法结果没有意义，必须先判断并保守处理。<br>⑤ 层级结构：给场景树逐级并集，父节点在视野外即可整棵子树跳过，这是最经典的粗筛手段。<br><br><b>三、在本项目里</b><br>簇级不用 AABB：<code>core/include/nl/core/meshlet.hpp:31</code> 的 <code>MeshletBounds</code> 只有 <code>sphere[4]</code>（球心 + 半径）、<code>coneAxis[3]</code> 与 <code>coneCutoff</code>（法线锥），没有逐簇的 min / max。<br>AABB 作为中间量：<code>core/src/meshlet.cpp:189</code> 的注释写明 Ritter 包围球分两趟，第一趟就是求簇顶点的 AABB 并取其中心作为球的起点。<br>场景级 AABB：<code>renderer/src/scene_meshlet.cpp:4035</code> 起的一段把每个实例的局部包围球经世界矩阵变换（球心变换、半径按最大列长放大），逐轴累积成全场 AABB；灯视锥由它外扩得到——<code>renderer/src/scene_shadow.cpp:280</code> 的注释写明是 AABB 放大 10% 再加 0.25 的余量。<br>屏幕上的矩形：<code>renderer/shaders/vsm.slang:107</code> 的注释说明 VSM 把簇球经光源 MVP（正交投影，w 恒为 1）投成 0..1 范围的 AABB，用来求级联页矩形；Hi-Z 路径则是用球的切线投影求每轴的 NDC 区间（见 ndc），作用等同于屏幕 AABB。<br>资产包围盒：加载 glTF 后会求顶点烘过节点变换的 AABB，供官方的取景距离算法（按最长边算）使用。<br>在本工程未找到可复用的 AABB 类型：检索到的都是就地计算的局部数组或成对的成员（如 <code>vsmAabbMin_</code> / <code>vsmAabbMax_</code>）。<br><br><b>四、三处对照</b><br>UE：Nanite 的剔除数据里给每个簇存了一个局部盒子（中心加半边长，<code>NaniteCullingCommon.ush:236</code>），有两种用法——便宜的平面测试（把半边长按非均匀缩放放大后求中心到平面的距离，<code>NaniteCullingCommon.ush:375</code>）和精确的视锥判定 <code>BoxCullFrustum</code>（<code>NaniteCullingCommon.ush:530</code> 调用，实现在 <code>NaniteHZBCull.ush:444</code>）。后者正是上面第 ④ 点的做法：八角点进裁剪空间、求 NDC 矩形，并判断 w 跨零（<code>NaniteHZBCull.ush:520</code>）与反向 Z 下的近 / 远平面关系（<code>NaniteHZBCull.ush:505</code>）。遮挡阶段改用包围球的屏幕矩形（<code>NaniteHZBCull.ush:589</code>），并按矩形大小选深度金字塔层级（<code>NaniteHZBCull.ush:40</code>）。<br>bevy：meshlet 的剔除数据里是 <code>MeshletAabb</code>（中心 + 半边长，<code>bindings.wesl:37</code>）；<code>project_aabb</code>（<code>cull_shared.wesl:84</code>）把 8 个角点乘「裁剪 ← 局部」矩阵后除以 w（<code>cull_shared.wesl:105</code>）得到屏幕 AABB，最小 w 小于 near 时保守跳过（<code>cull_shared.wesl:101</code>），再翻转 y 换成纹理坐标（<code>cull_shared.wesl:117</code>）；随后 <code>occlusion_cull_screen_aabb</code>（<code>cull_shared.wesl:144</code>）拿盒子的最近深度与深度金字塔采到的最远表面比较（<code>cull_shared.wesl:167</code>）。<br>Carrot：3D 渲染侧按「网格 + 变换」存的是包围球（<code>ModelRenderer.cpp:438</code>），实例矩阵由实例变换 × 节点变换得到（<code>ModelRenderer.cpp:446</code>）。在 <code>engine/engine/render</code> 内未找到 3D 的 AABB 剔除；仓库里的 <code>Math::AABB</code> 用在寻路模块的导航网格构建中（<code>NavMeshBuilder.cpp:221</code>），与渲染无关。<br><br><b>五、常见误区</b><br>① 旋转物体后只旋转 min / max 两个角点：得到的不再是包围盒。必须对 8 个角点变换后重新求框。<br>② 带缩放时只缩放中心：半径与半边长要按矩阵各列的长度放大，否则包围体偏小、会误剔除。<br>③ 直接对裁剪坐标除以 w 再取极值：跨到相机背后的盒子会算出翻转或无穷大的矩形；先看 w 的符号，跨零就当作不可剔除。<br>④ 以为包围体非 AABB 不可：球变换更便宜（球心变一次、半径按比例放大），且天生支持「球最近点对深度」这类保守测试——本项目簇级选球、场景级选 AABB，各取所长。",
+    refs: [
+      {
+        file: "core/include/nl/core/meshlet.hpp",
+        line: 31,
+        note: "MeshletBounds.sphere[4]：簇包围体是包围球（另有法线锥），没有逐簇 AABB"
+      },
+      {
+        file: "core/src/meshlet.cpp",
+        line: 189,
+        note: "Ritter 包围球第一趟：求簇顶点 AABB，取中心作球的起点"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 4035,
+        note: "各实例包围球经世界矩阵变换后累积成全场 AABB，用于每盏阴影灯的正交 lightViewProj"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 280,
+        note: "灯视锥 = 场景 AABB 放大 10% 再加 0.25 的余量"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 107,
+        note: "VSM：簇球经光源 MVP（正交，w 恒 1）投成 uv01 范围的 AABB"
+      }
+    ],
+    see: ["cluster-culling", "hiz-occlusion", "view-frustum", "screen-error", "ndc"],
+    ext: {
+      ueshader: "Private/Nanite/NaniteHZBCull.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/cull_shared.wesl",
+      carrot: "engine/engine/pathfinding/NavMeshBuilder.cpp"
+    }
+  },
+{
+    id: "texture-addressing",
+    term: "纹理寻址模式（Texture addressing modes）",
+    aliases: ["纹理寻址模式", "texture addressing mode", "texture addressing", "纹理寻址", "寻址模式", "addressing mode", "UV 寻址", "纹理环绕模式", "镜像重复寻址", "采样器寻址"],
+    category: "material",
+    brief: "UV 出界时怎么取值的规则：Wrap 取模平铺、Clamp 钳到边缘、Mirror 镜像翻折。本项目只用 Wrap 与 Clamp，不读 glTF 的 sampler 设置。",
+    plain: "一块地板的 UV 可以从 0 铺到 8，等于同一张贴图重复 8 次；可纹理本身只有 0~1 这么大，UV=3.4 该去哪取值？<b>寻址模式</b>就是这条规则。<b>Wrap（重复）</b>：把 UV 按 1 取模，3.4 当成 0.4，贴图无缝铺开，地板、砖墙都用它。<b>Clamp（钳制）</b>：超出去就贴着最边上的像素，外面全是边缘色拉出来的「抹布」，适合不该重复的渐变图、界面图。<b>Mirror（镜像）</b>：出去一次翻折一次，接缝比 Wrap 更不显眼。U、V、W 三个方向各自独立设置。本项目场景贴图走 Wrap，界面、后处理和粒子走 Clamp，并且不读取 glTF 资产自带的寻址设置。",
+    flow: [
+      {
+        t: "算出 UV",
+        d: "UV 来自顶点属性的插值，也可以由程序在着色器里算出来。它的单位是归一化比例，并不限定在 0~1 以内；平铺和滚动的贴图动画，靠的都是让它超出这个范围。"
+      },
+      {
+        t: "先套寻址模式",
+        d: "采样器先把原始 UV 变换成纹理内部的坐标：Wrap 取模、Clamp 截断、Mirror 翻折。这一步发生在过滤之前，所以贴图边界处的双线性也会按变换后的坐标去找邻居纹素。"
+      },
+      {
+        t: "再过滤取值",
+        d: "变换后的坐标进入过滤流程：选 mip 级，再取邻域加权。寻址和过滤是互相独立的两个设置，一个管「去哪里取」，一个管「取到之后怎么算」，换过滤方式不会改变出界时的行为。"
+      },
+      {
+        t: "图集的边界渗色",
+        d: "Wrap 下贴图边缘的双线性会绕到对侧去取邻居，这对可平铺的贴图是对的；但把多张小图拼进一张大图时，这种回绕会采到隔壁的小图，需要留边，或者改用 Clamp。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><text x='24' y='30' font-size='13' fill='#1b1f24'>UV 出界时怎么办：三种寻址模式</text><rect x='24' y='56' width='230' height='110' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='139' y='80' text-anchor='middle' font-size='13' fill='#1b1f24'>Wrap 重复</text><text x='139' y='104' text-anchor='middle' font-size='13' fill='#4a5b73'>-0.3 → 0.7</text><text x='139' y='126' text-anchor='middle' font-size='13' fill='#4a5b73'>1.2 → 0.2</text><text x='139' y='148' text-anchor='middle' font-size='13' fill='#4a5b73'>取模，无缝平铺</text><rect x='275' y='56' width='230' height='110' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='80' text-anchor='middle' font-size='13' fill='#1b1f24'>Clamp 钳制</text><text x='390' y='104' text-anchor='middle' font-size='13' fill='#4a5b73'>-0.3 → 0.0</text><text x='390' y='126' text-anchor='middle' font-size='13' fill='#4a5b73'>1.2 → 1.0</text><text x='390' y='148' text-anchor='middle' font-size='13' fill='#4a5b73'>钳到边缘色</text><rect x='526' y='56' width='230' height='110' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='641' y='80' text-anchor='middle' font-size='13' fill='#1b1f24'>Mirror 镜像</text><text x='641' y='104' text-anchor='middle' font-size='13' fill='#4a5b73'>-0.3 → 0.3</text><text x='641' y='126' text-anchor='middle' font-size='13' fill='#4a5b73'>1.2 → 0.8</text><text x='641' y='148' text-anchor='middle' font-size='13' fill='#4a5b73'>翻折，左右对称</text><text x='24' y='200' font-size='13' fill='#4a5b73'>出界的 UV → 实际取值的位置</text><text x='24' y='224' font-size='13' fill='#4a5b73'>U / V / W 三个方向各自独立设置</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 概念文档把纹理寻址模式定义为「UV 落在 0~1 之外时如何取值」的几条规则，并在 Texture wrapping 一文里讲取模平铺的用法。Khronos Vulkan 术语表补充了坐标口径：<b>归一化</b>坐标是被隐式除以纹理尺寸后落在 0~1 的值，<b>非归一化</b>坐标按纹素个数直接计，再加整数坐标，合称三种纹素坐标系。出处：Microsoft Learn · Texture addressing modes / Texture wrapping；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>①<b>Wrap（重复）</b>：对 UV 取模，周期为 1。要求贴图自身的左右、上下边缘能接上，否则会露缝；平铺贴图的 mip 链每一级也要保持无缝。<br>②<b>Mirror（镜像重复）</b>：周期为 2，第二个周期是翻转的副本；不要求左右边缘相接，接缝比 Wrap 更不显眼。还有「只镜像一次、之后钳制」的变体，适合贴图只需向外延伸一小段的场合。<br>③<b>Clamp（钳制）</b>：超出范围的 UV 一律夹到最近的边缘纹素，外面全是边缘色的延伸。屏幕纹理、查找表、渐变这类内容的边界就是数据本身，重复没有意义，所以都用钳制。<br>④<b>Border（边框色）</b>：界外返回采样器里指定的边框色，常配合 alpha 遮罩使用。<br>⑤<b>三个轴各管各的</b>：U、V、W 可以分别设置，W 只对立方图和 3D 纹理有意义。寻址决定「去哪里取」，过滤决定「取到之后怎么算」，两者互相独立；而且寻址发生在过滤之前，边界处的双线性也是按变换后的坐标找邻居。<br><br><b>三、在本项目里</b><br>只用到两种模式。场景贴图一律 Wrap（<code>scene.cpp:1396</code>）；界面、UI、粒子和二维精灵用 Clamp，例如 HUD 的采样器（<code>hud.cpp:125</code>）。NVRHI 的缺省值是 Clamp（<code>nvrhi.h:1336</code>），所以 Wrap 必须显式写；全库没有出现 Mirror 或 Border，也没有分轴设置——所有采样器都用一次调用把三个轴设成同一个值。<br>三个值得记下的细节：<br>①<b>不读取 glTF 的采样器字段</b>。glTF 规范允许资产在 sampler 里声明寻址（wrapS / wrapT：重复、钳到边缘、镜像重复）和过滤方式，但在本工程 core / renderer / viewer 的源码里没有找到读取它们的代码，统一用引擎自建采样器——资产声明为镜像或钳制的贴图，在这里也会按 Wrap 处理。<br>②<b>用真立方图取代图集</b>。环境贴图早期把立方体六个面拼成 3×2 的图集来模拟采样，线性过滤在面与面的交界处会渗到邻面；后来改用 <code>TextureCube</code>（<code>scene.cpp:84</code>），由硬件负责跨面寻址。<br>③<b>图集自己留边框</b>。探针用的八面体图集在核心纹素外多存一圈边框纹素（<code>octahedral.slangh:4</code>），让边框回绕到对侧，双线性采样跨接缝时取到对侧的值。这是编码层自己做的回绕，不是采样器寻址模式——图集不满足 Wrap 的周期条件时，就得这样手工补边。<br><br><b>四、三处对照</b><br><b>UE</b>：采样器初始化器里三个方向各给一个寻址枚举，缺省都是 Wrap（<code>RHI.h:226</code>）；着色器侧的采样包装函数只接收一个 SamplerState 参数，寻址完全由绑定的采样器状态决定（<code>Common.ush:348</code>）。<br><b>bevy</b>：用资产侧的枚举表达，<code>ImageAddressMode</code> 提供钳到边缘、重复、镜像重复三种（<code>image.rs:758</code>），三个方向分别填在采样器描述符里（<code>image.rs:869</code>），每张图都可以覆盖全局默认。<br><b>Carrot</b>：驱动层预建的两个采样器三个方向都设为 Repeat（<code>VulkanDriver.cpp:225</code>），要别的模式得另外建采样器。<br><br><b>五、常见误区</b><br>①<b>以为贴图默认就会平铺</b>：不少接口的缺省是钳制，必须显式设 Wrap，本项目的 NVRHI 缺省就是 Clamp。<br>②<b>图集、大图拼小图时用 Wrap</b>：边界的双线性会绕到对侧，小图边缘出现别的小图的颜色；要么留边，要么钳制。<br>③<b>忽略资产里的 sampler 声明</b>：寻址模式是资产外观的一部分，装载代码不读它，展示效果就和作者意图不一致。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1396,
+        note: "场景采样器：Wrap",
+        has: "samplerDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Wrap);"
+      },
+      {
+        file: "renderer/src/hud.cpp",
+        line: 125,
+        note: "HUD 采样器：Clamp",
+        has: "samplerDesc.setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 1336,
+        note: "NVRHI 采样器寻址的缺省值是 Clamp",
+        has: "SamplerAddressMode addressU = SamplerAddressMode::Clamp;"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 84,
+        note: "环境立方图改用 TextureCube，由硬件跨面寻址",
+        has: "c.dimension = nvrhi::TextureDimension::TextureCube;"
+      },
+      {
+        file: "renderer/shaders/octahedral.slangh",
+        line: 4,
+        note: "八面体图集：核心纹素外一圈边框纹素（编码层回绕）",
+        has: "texel border ring"
+      }
+    ],
+    see: ["texture", "texture-sampler", "texture-filtering", "khr-extensions", "gltf-format"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHI.h",
+      ueshader: "Private/Common.ush",
+      bevy: "crates/bevy_image/src/image.rs",
+      carrot: "engine/engine/vulkan/VulkanDriver.cpp"
+    }
+  },
+{
+    id: "back-face-culling",
+    term: "背面剔除与绕序（Back-Facing · Front-Facing · Facingness）",
+    aliases: ["背面剔除与绕序", "Back-Facing", "Front-Facing", "Facingness", "背面剔除", "三角形绕序", "正面朝向"],
+    category: "fund",
+    brief: "按三角形三个顶点在屏幕上的排列方向判断它朝着还是背对相机，背对的不画。本项目约定逆时针为正面，实心管线剔背面，--cull none 可关。",
+    plain: "一张纸有正反两面。你从正面看它，它是纸；绕到背后，它还是那张纸，只是你看到的是背面。三角形的三个顶点按书写顺序连起来，在屏幕上要么是顺时针、要么是逆时针——这就是「绕序」，它相当于给每个三角形标了正反面。所谓背面剔除，就是显卡在画三角形之前先看一眼绕序：背对着相机的（绕序反过来的）直接不画。因为闭合的物体（球、车壳、墙）背对相机的那一面永远被正面挡住，画了也是白画，剔掉能省下大约一半的工作量。代价是薄片类物体必须双面绘制，否则从背后看就「消失」了；而且一旦正反面的约定搞反，整个物体会只剩内壁。本项目就用一段注释记下了这个反直觉的约定。",
+    flow: [
+      {
+        t: "顶点顺序即绕序",
+        d: "每个三角形按索引缓冲里的三个顶点顺序（A→B→C）连成环。投到屏幕上后，这个环是顺时针还是逆时针只取决于顶点顺序和观看方向，与三角形本身画得怎样无关。"
+      },
+      {
+        t: "指定谁是正面",
+        d: "图形管线有一个「逆时针算正面」的开关。D3D / Vulkan 默认把屏幕上的顺时针当正面；本项目所有几何管线统一打开该开关，把逆时针指定为正面。"
+      },
+      {
+        t: "逐三角形判断",
+        d: "光栅化之前，GPU 用投影后两条边的叉积（带符号面积的符号）判断朝向，再按剔除模式决定画不画。被剔除的三角形不产生任何像素，也就不耗费片元着色。"
+      },
+      {
+        t: "选择剔除模式",
+        d: "管线可设为不剔、剔背面或剔正面。本项目按（实心 / 线框）×（剔 / 不剔）准备四套管线：<code>--cull</code> 开关和 C 键在运行时切换，实心默认剔背面，线框不剔。"
+      },
+      {
+        t: "双面与描边的特例",
+        d: "glTF 标了 doubleSided 的材质强制走不剔除管线，否则薄片从背后看会消失；卡通描边反其道而行——专门剔正面，只画沿法线外扩的背面壳。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-back-face-culling' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,0 L10,5 L0,10 z' fill='#5b8def'/></marker></defs><text x='10' y='30' font-size='13' fill='#1b1f24'>背面剔除：只画朝着相机的一面</text><polygon points='60,200 170,200 115,110' fill='#eef3ff' stroke='#5b8def'/><circle cx='60' cy='200' r='3.5' fill='#1b1f24'/><circle cx='170' cy='200' r='3.5' fill='#1b1f24'/><circle cx='115' cy='110' r='3.5' fill='#1b1f24'/><text x='46' y='220' font-size='13' fill='#1b1f24'>A</text><text x='174' y='220' font-size='13' fill='#1b1f24'>B</text><text x='108' y='100' font-size='13' fill='#1b1f24'>C</text><line x1='82' y1='208' x2='148' y2='208' stroke='#5b8def' marker-end='url(#ar-back-face-culling)'/><line x1='162' y1='168' x2='137' y2='127' stroke='#5b8def' marker-end='url(#ar-back-face-culling)'/><line x1='93' y1='127' x2='68' y2='168' stroke='#5b8def' marker-end='url(#ar-back-face-culling)'/><text x='30' y='246' font-size='13' fill='#4a5b73'>A→B→C：屏幕上逆时针 = CCW</text><rect x='238' y='70' width='146' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='311' y='102' text-anchor='middle' font-size='13' fill='#1b1f24'>绕序</text><line x1='388' y1='97' x2='425' y2='97' stroke='#5b8def' marker-end='url(#ar-back-face-culling)'/><rect x='430' y='70' width='146' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='503' y='102' text-anchor='middle' font-size='13' fill='#1b1f24'>判朝向</text><line x1='580' y1='97' x2='617' y2='97' stroke='#5b8def' marker-end='url(#ar-back-face-culling)'/><rect x='622' y='70' width='146' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='695' y='102' text-anchor='middle' font-size='13' fill='#1b1f24'>剔除模式</text><text x='311' y='146' text-anchor='middle' font-size='13' fill='#4a5b73'>三角形的顶点顺序</text><text x='503' y='146' text-anchor='middle' font-size='13' fill='#4a5b73'>屏幕上顺 / 逆时针</text><text x='695' y='146' text-anchor='middle' font-size='13' fill='#4a5b73'>Back / Front / None</text><text x='238' y='190' font-size='13' fill='#1b1f24'>本工程约定：CCW = 正面</text><text x='238' y='216' font-size='13' fill='#4a5b73'>setFrontCounterClockwise(true)</text><text x='238' y='242' font-size='13' fill='#4a5b73'>实心管线剔 Back，线框不剔</text><text x='500' y='190' font-size='13' fill='#1b1f24'>doubleSided 批强制不剔除</text><text x='500' y='216' font-size='13' fill='#4a5b73'>描边壳反过来剔 Front</text></svg><b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Facingness (Polygon)」「Back-Facing」「Front-Facing」「Facingness (Fragment)」。转述：多边形会按其顶点的排列方向（绕序）被归类为正面朝向或背面朝向；片元同样带有朝向属性，若它来自多边形，就继承该多边形的朝向（无论多边形以何种模式绘制）。朝向在光栅化阶段决定两件事：该图元是否被丢弃，以及片元着色器里读到的「是否正面」标志。<br><br><b>二、原理</b><br>① 绕序：把三角形的三个顶点按索引顺序连起来，在屏幕上看是顺时针还是逆时针。同一个三角形从正面看和从背面看，绕序正好相反——所以绕序天然就是「朝向」的判据。<br>② 哪个方向算正面是可配置的：D3D / Vulkan 的默认是「屏幕上顺时针 = 正面」，可以翻转。判断只取决于投影后的顶点顺序，与法线无关（法线是着色用的，朝向是光栅化用的）。<br>③ 剔除模式三选一：不剔、剔背面、剔正面。闭合物体剔背面能省下约一半的图元与片元；薄片（树叶、旗帜、布料）两面都可能被看到，必须不剔，并通常把背面的法线翻过来着色。<br>④ 变换会改变绕序：带负缩放（镜像）的模型矩阵、或带反射的观察矩阵会把所有三角形的绕序翻转，引擎需要按矩阵行列式的符号补一次翻转，否则剔除方向整个反掉。<br>⑤ 「正面」的定义还受视口 y 方向的影响：同一个三角形，在 y 向上的坐标系里是逆时针，映射到 y 向下的帧缓冲后就变成顺时针——这是各引擎约定不一致、移植时「只剩内壁」的根源。<br><br><b>三、在本项目里</b><br>开关：<code>viewer/viewer_options.cpp:601</code> 解析 <code>--cull</code>，取值为 none / off / 0 时关闭背面剔除，其余情况开启；缺省开启（<code>viewer_internal.hpp</code> 里 <code>cullBack</code> 初值为 true），运行时还可以用 C 键和 HUD 复选框切换。<br>管线：按（实心 / 线框）×（剔背面 / 不剔）准备四套管线，画的时候按开关选一套（<code>params.cullBack ? pipelineBack_ : pipelineNone_</code>）。Nanite 簇管线的实心版本剔背面、线框版本不剔（<code>renderer/src/scene_meshlet.cpp:2350</code>），二者都把逆时针指定为正面。<br>双面材质：glTF 的 <code>doubleSided</code> 在加载时读入（<code>core/src/mesh_io.cpp:787</code>），这类批次强制走不剔除的管线，不受全局开关影响。<br>绕序约定（反直觉）：<code>renderer/src/scene_meshlet.cpp:2343</code> 的注释记下了来龙去脉——glTF 的外表面在 NDC 里是逆时针，视口 y 向下后到帧缓冲里成了顺时针；但 Slang 生成的 DXIL / SPIR-V 与 NVRHI 的 Vulkan 视口换算叠加之后，实测外表面被判成了背面（开背面剔除会把正脸剔掉、只剩内壁），于是统一把逆时针指定为正面，两个后端一致。<br>描边壳：卡通描边反过来利用剔除——管线取「剔正面」，只画沿法线外扩的背面壳，从而只露出轮廓（<code>renderer/shaders/model.slang:605</code> 的注释记下了这个约定）。<br>总体分布：后处理、全屏三角形、调试绘制等管线大多设为不剔，只有场景几何管线剔背面，另有描边壳管线剔正面。<br><br><b>四、三处对照</b><br>UE：把自家光栅化状态翻译成 D3D12 时，把「逆时针为正面」写死为 true，剔除模式另行映射（<code>D3D12State.cpp:353</code>、<code>D3D12State.cpp:350</code>）；翻译成 Vulkan 时写的是顺时针为正面（<code>VulkanPipeline.cpp:936</code>）。两个后端的字面约定相反，推测由各自的视口约定抵消，但本次没有追到 UE 的 Vulkan 视口实现，不下结论。双面材质不靠剔除解决：材质着色器里维护一个双面符号，乘上观察矩阵行列式的符号与图元行列式的符号（<code>MaterialTemplate.ush:4718</code>），再乘上片元是否正面的符号（<code>MaterialTemplate.ush:4728</code>），用它把背面法线翻过来。<br>bevy：网格管线缺省 <code>cull_mode: Some(Face::Back)</code>（<code>mesh.rs:3776</code>），正面方向未显式写出、取图元状态的默认值。<br>Carrot：光栅化模板里用一个布尔量控制剔除——开启时剔的是正面（<code>Pipeline.cpp:228</code>），并把顺时针指定为正面（<code>Pipeline.cpp:229</code>）；深度钳制关闭（<code>Pipeline.cpp:222</code>）。<br><br><b>五、常见误区</b><br>① 以为背面剔除是「优化选项、关了也一样」：对闭合物体，关掉后背面三角形也要走完光栅化与深度测试，片元数量翻倍。<br>② 把绕序与法线混为一谈：朝向只看屏幕上的顶点顺序；导出模型时如果索引顺序被翻转，或者模型矩阵带负缩放，法线再对也会被整个剔掉。<br>③ 手写屏幕空间几何时忘了 y 翻转：在 y 向上坐标系里「逆时针」的三角形，到帧缓冲里就是顺时针——本项目的约定正是为这件事统一过的。<br>④ 薄片物体开了背面剔除：从背后看会整块消失，要么关剔除，要么在资产里把材质标成双面。",
+    refs: [
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 601,
+        note: "--cull <v>：取值为 none / off / 0 时关闭背面剔除，其余开启"
+      },
+      {
+        file: "core/src/mesh_io.cpp",
+        line: 787,
+        note: "glTF 的 doubleSided 在加载时读入（渲染侧据此强制不剔除）"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2343,
+        note: "绕序约定出处：实测外表面被判成背面，故统一把 CCW 指定为正面"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2350,
+        note: "实心管线剔 Back、线框管线不剔（二者都 setFrontCounterClockwise(true)）"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 605,
+        note: "描边壳约定：CCW 外表面被判 back，管线取 RasterCullMode::Front 画背面壳"
+      }
+    ],
+    see: ["primitives", "rasterization", "vertex-normal", "normal-transform", "cluster-culling"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12State.cpp",
+      ueshader: "Private/MaterialTemplate.ush",
+      bevy: "crates/bevy_pbr/src/render/mesh.rs",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "pixel-format",
+    term: "像素格式（Pixel format · VkFormat / DXGI_FORMAT）",
+    aliases: ["像素格式", "pixel format", "纹理格式", "DXGI 格式", "VkFormat", "texel block format"],
+    category: "arch",
+    brief: "每个纹素的位怎么分给 R/G/B/A/D/S 各分量、数值按什么规则解释、能做哪些事。本项目统一写 nvrhi::Format，颜色贴图用 UNORM 加着色器手工解码。",
+    plain: "同样是 32 位，可以是一个像素的 R、G、B、A 各 8 位，也可以是一个 32 位的浮点数——<b>像素格式</b>就是这份「说明书」：一个纹素占几个字节、分给哪几个分量、数值怎么解释。解释方式很关键：同样是 0~255 的 8 位数，<b>UNORM</b> 表示按直线刻度换算到 0~1，<b>SRGB</b> 表示先按伽马曲线解码，<b>FLOAT</b> 能存比 1 还大的亮度。颜色贴图是按 sRGB 编码的，当成 UNORM 直接拿去算光照，中灰就会偏亮。格式还决定能力：有的能当渲染目标，有的能被线性过滤，块压缩格式要按 4×4 的块来算大小。本项目颜色贴图用 UNORM 上传，sRGB 解码放在着色器里手工做。",
+    flow: [
+      {
+        t: "数位数和通道",
+        d: "先看格式名：RGBA8 是 4 个分量各 8 位，RG16F 是 2 个半浮点分量，R32 是单个 32 位数。分量可以是颜色 R、G、B、A，也可以是深度 D 和模板 S，一个格式里同一分量还可以出现多次。"
+      },
+      {
+        t: "看数值语义",
+        d: "同样的位宽还分 UNORM、SNORM、FLOAT、UINT、SRGB 几种读法。着色器读出来统一是 0~1 或浮点数，换算由硬件完成；读法选错，颜色就会整体偏亮或偏暗。"
+      },
+      {
+        t: "算内存占用",
+        d: "纹素总数乘每纹素字节数，再把各级 mip 累加起来。块压缩格式按块计：BC7 每 4×4 纹素占 16 字节，折合每纹素 1 字节，是未压缩 RGBA8 的四分之一。"
+      },
+      {
+        t: "查格式能力",
+        d: "一个格式不是什么都能做：能否当渲染目标、能否线性过滤、能否用 compute 写，取决于硬件和后端。深度比较采样就要求相应的视图是深度格式。"
+      },
+      {
+        t: "核对合法性",
+        d: "尺寸、mip 级数和格式要互相匹配：1×1 的纹理不能带 12 级 mip。复制别的纹理的描述时如果把 mip 级数一起继承过来，会被驱动直接判为非法。"
+      }
+    ],
+    cases: [
+      {
+        ver: "pbr-direct",
+        note: "pbr 卡走正确 sRGB 路径；naive 卡对照 UNORM 直读的差异"
+      },
+      {
+        ver: "bake-bc7-m0",
+        note: "BC7 块压缩格式：真实贴图烘焙成 KTX2 容器并回读闭环"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><text x='24' y='30' font-size='13' fill='#1b1f24'>像素格式 = 分量布局 + 数值语义</text><rect x='24' y='56' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='83' font-size='13' fill='#1b1f24'>RGBA8_UNORM：4 字节，R G B A 各 8 位</text><rect x='24' y='116' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='143' font-size='13' fill='#1b1f24'>RGBA16_FLOAT：8 字节，每分量半浮点</text><rect x='24' y='176' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='203' font-size='13' fill='#1b1f24'>BC7：每 4×4 纹素 16 字节（压缩）</text><rect x='420' y='56' width='356' height='164' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='84' font-size='13' fill='#1b1f24'>同样的位模式，两种读法</text><text x='436' y='108' font-size='13' fill='#4a5b73'>_UNORM：当线性数值读</text><text x='436' y='132' font-size='13' fill='#4a5b73'>_SRGB：先解码伽马曲线</text><text x='436' y='156' font-size='13' fill='#4a5b73'>_FLOAT：能存大于 1 的亮度</text><text x='436' y='180' font-size='13' fill='#4a5b73'>本项目颜色贴图走 UNORM +</text><text x='436' y='204' font-size='13' fill='#4a5b73'>着色器里手工做 sRGB 解码</text></svg><b>一、官方口径</b><br>Khronos Vulkan 术语表围绕格式给了一组定义：<b>分量</b>是格式的组成部分，颜色用 R、G、B、A 表示，深度和模板用 D、S 表示；<b>打包格式</b>把各分量装在一个纹素块里并规定各自的相对位置；<b>aspect</b> 指图像里用途不同、可能分开存储的那几类数据（颜色、深度、模板）；<b>格式特性</b> 是一个格式在各种操作下可用的能力集合，受平铺模式影响；此外还有「可作颜色渲染目标的格式」「深度 / 模板格式」「多平面格式」等条目。Direct3D 侧的对应词是 DXGI 格式。出处：Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>①<b>布局 + 语义</b>。格式名先说有几个分量、各占几位（布局），后缀说数值怎么解释（语义）。UNORM 把整数线性映射到 0~1，SNORM 映射到 −1~1，FLOAT 是浮点，UINT / SINT 是不做换算的整数（常用来存 ID 和计数），SRGB 在 UNORM 之上再套一条伽马解码曲线。<br>②<b>sRGB 是「带解释的颜色」</b>。图片文件为了在暗部多留精度而按伽马编码；用带 sRGB 的格式采样时硬件自动解码成线性值，拿来算光照才是对的。也可以用 UNORM 存、在着色器里手工解码，结果等价。<br>③<b>位宽、精度与范围</b>。8 位只有 256 级，16 位浮点能表示很大的动态范围但精度有限，32 位浮点最准也最占显存。<br>④<b>块压缩</b>。BC 系列把 4×4 纹素压成 8 或 16 字节，显存省四到八倍，但只能整块解码，一般不能当渲染目标，见 texture-compression。<br>⑤<b>格式特性</b>。同一个格式在不同后端上的能力可能不同，项目必须挑两边都支持的格式组合，双后端才能一致。<br>⑥<b>同一块位，不同读法</b>。资源可以按一种不带语义的类型创建，再用不同但块字节数相同的格式建视图去解释——深度缓冲既当深度附件、又能当普通浮点纹理读，靠的就是这个；块字节数对不上就是非法的。<br><br><b>三、在本项目里</b><br>格式统一写 <code>nvrhi::Format</code>，由 NVRHI 映射成 DXGI 格式与 VkFormat。按 C++ 源码里的出现次数：<code>RGBA8_UNORM</code> 33 处、R32 族（<code>R32_UINT</code> 19 + <code>R32_FLOAT</code> 14）33 处、<code>RGBA32_FLOAT</code> 25 处、<code>RGB32_FLOAT</code> 16 处、<code>D32</code> 13 处、<code>RG32_FLOAT</code> 11 处、<code>RGBA16_FLOAT</code> 10 处，另有少量 BGRA8、R8、RG16F 和 BC7。<br>有一个项目特有的做法：<b>颜色贴图按 <code>RGBA8_UNORM</code> 上传，sRGB 解码放在着色器里手工完成</b>（贴图创建见 <code>scene_meshlet.cpp:1782</code>，解码见 <code>pbr_shade.slangh:526</code>）；CPU 预烤 mip 链时同样是先解码到线性、平均、再编码回去。代价是每处采样都要记得解码——pbr-direct 版本里的对照卡专门演示把 UNORM 直读当颜色用时的差异（结果偏亮）。<br>其它几类：compute 可写的调试输出目标用 <code>RGBA32_FLOAT</code>（<code>scene.cpp:1507</code>），VSM 页池这类存深度的数据用 <code>R32_FLOAT</code>（<code>scene_shadow.cpp:320</code>），BC7 按 4×4 纹素一块、每块 16 字节计（<code>ktx2.cpp:53</code>），深度缓冲用 <code>D32</code>。<br><br><b>四、三处对照</b><br><b>UE</b>：用 <code>EPixelFormat</code> 加一张全局格式表 <code>GPixelFormats</code>，创建视图时拿表里的块尺寸校验视图格式与资源格式是否一致（<code>RHI.cpp:1648</code>）。<b>bevy</b>：直接用 wgpu 的 <code>TextureFormat</code>，兜底贴图用 <code>Rgba8UnormSrgb</code>（<code>fallback_image.rs:154</code>）；上传时按格式的块尺寸计算数据布局（<code>gpu_image.rs:184</code>）。<b>Carrot</b>：在图像的创建信息里直接填 <code>vk::Format</code>（<code>Image.cpp:33</code>）。<br><br><b>五、常见误区</b><br>①<b>把 UNORM 当 sRGB 用</b>：不解码直接算光照，暗部偏亮、对比度不对；反过来解码两次则会偏暗。<br>②<b>以为位宽相同就能互换</b>：R8G8B8A8 与 R32 都占 32 位，但分量数、语义和能力完全不同。<br>③<b>复制纹理描述时忘了 mip 级数</b>：给 1×1 的占位纹理继承了别的纹理的 12 级 mip，D3D12 直接判为非法描述，见 docs/DEV-PITFALLS.md 第 9 节。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1782,
+        note: "材质贴图：RGBA8_UNORM",
+        has: "texDesc.format = nvrhi::Format::RGBA8_UNORM;"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1507,
+        note: "compute 可写的调试输出目标：RGBA32_FLOAT",
+        has: "tDesc.format = nvrhi::Format::RGBA32_FLOAT;"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 526,
+        note: "UNORM 贴图由着色器手工做 sRGB 解码",
+        has: "csSrgbToLinear(baseTex.rgb)"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 320,
+        note: "VSM 页池：R32_FLOAT",
+        has: "poolDesc.format = nvrhi::Format::R32_FLOAT;"
+      },
+      {
+        file: "core/src/ktx2.cpp",
+        line: 53,
+        note: "BC7 每 4×4 纹素一块、每块 16 字节",
+        has: "return blocks * 16u * faces;"
+      }
+    ],
+    see: ["texture", "gamma-srgb", "hdr", "texture-compression", "srv-uav"],
+    ext: {
+      ue: "Runtime/RHI/Private/RHI.cpp",
+      bevy: "crates/bevy_render/src/texture/gpu_image.rs",
+      carrot: "engine/engine/render/resources/Image.cpp"
+    }
+  },
+{
+    id: "texture-views",
+    term: "资源视图（Texture views · Image / Buffer View）",
+    aliases: ["资源视图", "texture view", "纹理视图", "image view", "VkImageView", "buffer view", "缓冲视图"],
+    category: "arch",
+    brief: "同一块纹理显存换一种看法：指定子资源范围、格式、维度后用于读、写或渲染。NVRHI 没有独立视图对象，视图参数写在绑定项里。",
+    plain: "一张纹理建好以后，不同的使用场合看到的样子可以不一样：降采样时上一级 mip 当输入、下一级 mip 当输出；同一块显存既当深度附件、又当着色器里的只读纹理。这种「看哪几级 mip、按什么格式解释、当什么维度」的描述就是<b>视图</b>。它不复制数据，只是一扇窗。Vulkan 把它做成独立对象，Direct3D 12 里叫 SRV / UAV / RTV / DSV；本项目用的 NVRHI 更省事——没有单独的视图对象，把格式和子资源范围当作参数写在绑定项里。",
+    flow: [
+      {
+        t: "选子资源",
+        d: "指明从哪一级 mip 开始、一共几级，以及从哪一层开始、一共几层。什么都不填时，默认就是整张纹理的全部 mip 级和全部数组层，这样一个视图也可以只盯住金字塔的某一级。"
+      },
+      {
+        t: "选格式",
+        d: "一般沿用纹理自己的格式；重解释时可以换一个大小兼容的格式，条件是每个纹素块的字节数与原格式完全相同，否则驱动会拒绝创建。"
+      },
+      {
+        t: "选用途",
+        d: "视图参数配合绑定类型决定用途：只读采样、可写、当渲染目标或深度附件。读写同一张纹理的不同 mip 级时，各开一个只指向单级的视图。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture-views' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#d9a400'/></marker><marker id='ar2-texture-views' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#3a9d5d'/></marker></defs><text x='24' y='28' font-size='13' fill='#1b1f24'>同一张纹理，可开多个视图</text><rect x='24' y='52' width='300' height='164' rx='6' fill='#f7f9fc' stroke='#8a96a8'/><text x='36' y='72' font-size='13' fill='#1b1f24'>同一张纹理（一块显存）</text><rect x='40' y='82' width='268' height='20' rx='3' fill='#e3ecff' stroke='#5b8def'/><text x='48' y='97' font-size='13' fill='#1b1f24'>mip 0</text><rect x='40' y='106' width='200' height='20' rx='3' fill='#e3ecff' stroke='#5b8def'/><text x='48' y='121' font-size='13' fill='#1b1f24'>mip 1</text><rect x='40' y='130' width='134' height='20' rx='3' fill='#e3ecff' stroke='#5b8def'/><text x='48' y='145' font-size='13' fill='#1b1f24'>mip 2</text><rect x='40' y='154' width='100' height='20' rx='3' fill='#fff1c9' stroke='#d9a400'/><text x='48' y='169' font-size='13' fill='#1b1f24'>mip L-1</text><rect x='40' y='178' width='68' height='20' rx='3' fill='#d9f3df' stroke='#3a9d5d'/><text x='48' y='193' font-size='13' fill='#1b1f24'>mip L</text><line x1='144' y1='164' x2='416' y2='92' stroke='#d9a400' stroke-width='1.5' marker-end='url(#ar-texture-views)'/><line x1='108' y1='188' x2='416' y2='178' stroke='#3a9d5d' stroke-width='1.5' marker-end='url(#ar2-texture-views)'/><rect x='420' y='64' width='336' height='56' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='436' y='86' font-size='13' fill='#1b1f24'>视图 A：只读（SRV）</text><text x='436' y='106' font-size='13' fill='#1b1f24'>只覆盖 mip L-1 这一层</text><rect x='420' y='150' width='336' height='56' rx='6' fill='#eafbef' stroke='#3a9d5d'/><text x='436' y='172' font-size='13' fill='#1b1f24'>视图 B：可写（UAV）</text><text x='436' y='192' font-size='13' fill='#1b1f24'>只覆盖 mip L 这一层</text><text x='24' y='244' font-size='13' fill='#1b1f24'>视图 = 子资源范围 + 格式，只是标签、不占显存</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Texture views 一文说明：操作纹理时要带上视图信息，同一张纹理可以按不同方式查看；Khronos Vulkan 术语表把 Image View 定义为代表一张图像某段子资源范围、并带有控制内容如何解释的状态的对象。出处：Microsoft Learn · Texture views；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>视图 = 子资源范围 + 格式 + 维度。它不占显存，只是贴在同一块数据上的标签；换一张标签，同一段位就能被当成别的东西读，前提是新旧格式每个块的字节数相同。<br><br><b>三、在本项目里</b><br>NVRHI 没有独立的视图对象，绑定项的参数就是视图（<code>nvrhi.h:2260</code>）。典型用法是金字塔降采样：同一张 HIZ 纹理，只读视图绑 mip L-1（<code>scene_meshlet.cpp:2873</code>），可写视图绑 mip L（<code>scene_meshlet.cpp:2878</code>）。当渲染目标则靠描述里的 <code>isRenderTarget</code>（<code>scene.cpp:1524</code>）。<br><br><b>四、三处对照</b><br>UE：创建视图前校验视图格式与资源格式的块字节数一致（<code>RHI.cpp:1647</code>）。bevy：每个 GpuImage 建一张视图（<code>gpu_image.rs:152</code>）。Carrot：按格式和 aspect 自建 vk::ImageView（<code>Image.cpp:527</code>）。<br><br><b>五、常见误区</b><br>①以为视图会复制数据——它只是标签；②重解释时换成块大小不同的格式——非法；③降采样时不把读写拆成两个单 mip 视图——读写落在同一份数据上。本项目未用 typeless 重解释。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2873,
+        note: "HIZ 金字塔：只读视图绑 mip L-1",
+        has: "sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, hizPyramid_,"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2878,
+        note: "同一张纹理：可写视图绑 mip L",
+        has: "nvrhi::Format::R32_FLOAT,"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2260,
+        note: "绑定项带格式 / 子资源范围 / 维度 / 分量映射",
+        has: "static BindingSetItem Texture_SRV(uint32_t slot, ITexture* texture, Format format = Format::UNKNOWN,"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1524,
+        note: "渲染目标身份靠描述里的 isRenderTarget",
+        has: "d.isRenderTarget = true;"
+      }
+    ],
+    see: ["srv-uav", "render-target", "resource-barrier", "nvrhi", "descriptor"],
+    ext: {
+      ue: "Runtime/RHI/Private/RHI.cpp",
+      bevy: "crates/bevy_render/src/texture/gpu_image.rs",
+      carrot: "engine/engine/render/resources/Image.cpp"
+    }
+  },
+{
+    id: "texture-tiling",
+    term: "纹理平铺布局与 swizzle（Texture tiling）",
+    aliases: ["纹理平铺布局", "texture tiling", "swizzle", "线性布局", "linear tiling", "optimal tiling"],
+    category: "arch",
+    brief: "纹素在显存里的物理排布：线性（一行接一行）还是平铺加 swizzle（相邻纹素地址相近）。本项目不选布局，全交给驱动。",
+    plain: "一张图在硬盘里是从左到右、从上到下一行一行存的，这叫<b>线性布局</b>。但 GPU 采样时相邻像素往往读相邻纹素，按行存的话换一行就跳到很远的地址，缓存命中率低。于是显卡驱动把纹理切成小块、再把相邻小块的地址排到一起，甚至把地址位打乱（<b>swizzle</b>），让二维上相邻的纹素在内存里也相邻。代价是只有驱动知道具体排法，CPU 不能直接按行读写这种纹理。所以截图回读要先拷到一块线性布局的中转区，再按驱动给的「每行字节数」去读。本项目从不指定布局，只在回读和上传时和行距打交道。",
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><text x='24' y='28' font-size='13' fill='#1b1f24'>同一块 8×4 纹素，两种显存排法</text><text x='24' y='56' font-size='13' fill='#1b1f24'>线性布局：一行接一行</text><text x='420' y='56' font-size='13' fill='#1b1f24'>平铺布局：按 2×2 小块排</text><rect x='24' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='40' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>0</text><rect x='56' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='72' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>1</text><rect x='88' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='104' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>2</text><rect x='120' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='136' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>3</text><rect x='152' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='168' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>4</text><rect x='184' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='200' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>5</text><rect x='216' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='232' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>6</text><rect x='248' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='264' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>7</text><rect x='24' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='40' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>8</text><rect x='56' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='72' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>9</text><rect x='88' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='104' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>10</text><rect x='120' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='136' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>11</text><rect x='152' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='168' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>12</text><rect x='184' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='200' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>13</text><rect x='216' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='232' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>14</text><rect x='248' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='264' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>15</text><rect x='24' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='40' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>16</text><rect x='56' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='72' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>17</text><rect x='88' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='104' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>18</text><rect x='120' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='136' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>19</text><rect x='152' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='168' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>20</text><rect x='184' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='200' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>21</text><rect x='216' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='232' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>22</text><rect x='248' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='264' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>23</text><rect x='24' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='40' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>24</text><rect x='56' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='72' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>25</text><rect x='88' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='104' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>26</text><rect x='120' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='136' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>27</text><rect x='152' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='168' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>28</text><rect x='184' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='200' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>29</text><rect x='216' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='232' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>30</text><rect x='248' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='264' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>31</text><rect x='420' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='436' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>0</text><rect x='452' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='468' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>1</text><rect x='484' y='68' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='500' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>4</text><rect x='516' y='68' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='532' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>5</text><rect x='548' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='564' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>8</text><rect x='580' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='596' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>9</text><rect x='612' y='68' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='628' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>12</text><rect x='644' y='68' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='660' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>13</text><rect x='420' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='436' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>2</text><rect x='452' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='468' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>3</text><rect x='484' y='92' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='500' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>6</text><rect x='516' y='92' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='532' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>7</text><rect x='548' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='564' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>10</text><rect x='580' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='596' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>11</text><rect x='612' y='92' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='628' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>14</text><rect x='644' y='92' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='660' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>15</text><rect x='420' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='436' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>16</text><rect x='452' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='468' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>17</text><rect x='484' y='116' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='500' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>20</text><rect x='516' y='116' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='532' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>21</text><rect x='548' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='564' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>24</text><rect x='580' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='596' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>25</text><rect x='612' y='116' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='628' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>28</text><rect x='644' y='116' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='660' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>29</text><rect x='420' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='436' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>18</text><rect x='452' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='468' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>19</text><rect x='484' y='140' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='500' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>22</text><rect x='516' y='140' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='532' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>23</text><rect x='548' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='564' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>26</text><rect x='580' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='596' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>27</text><rect x='612' y='140' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='628' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>30</text><rect x='644' y='140' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='660' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>31</text><rect x='420' y='68' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='484' y='68' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='548' y='68' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='612' y='68' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='420' y='116' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='484' y='116' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='548' y='116' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='612' y='116' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><text x='24' y='190' font-size='13' fill='#1b1f24'>线性：一行末尾到下一行开头，地址差一整行</text><text x='420' y='190' font-size='13' fill='#1b1f24'>平铺：同一个小块的 4 个纹素排在一起</text><text x='24' y='226' font-size='13' fill='#1b1f24'>二维上挨着的纹素地址也挨着，GPU 取一个缓存行就能带出一片</text><text x='24' y='250' font-size='13' fill='#1b1f24'>（真实硬件的小块形状与地址交错方式因厂商而异）</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表这样解释 swizzle：把多维数据安排到内存里，使维度上相邻的数据地址也相邻，一行的数据并不整段连续排在下一行之前。Khronos Vulkan 术语表把缓冲和以线性平铺创建的图像称为线性资源。出处：Microsoft Learn · Direct3D 12 glossary；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>线性布局按行连续，CPU 读写方便、GPU 缓存不友好；平铺布局把纹理切成固定大小的块并在块内交错地址位，GPU 访存局部性好，但排法与硬件相关，CPU 不能直接按行读。<br><br><b>三、在本项目里</b><br>本工程代码不设置布局，NVRHI 的纹理描述里也没有布局选项，只有平铺资源才显式写 64KB 的 swizzle 布局（<code>d3d12-texture.cpp:330</code>）。能见到线性布局的地方是缓冲和回读：缓冲按行主序布局创建（<code>d3d12-buffer.cpp:87</code>），截图回读先把画面拷到 staging 纹理再映射，拿到的行距可能大于「宽 × 4」（<code>backend_dx12.cpp:826</code>）。<br><br><b>四、三处对照</b><br>UE：交换链后缓冲的布局留空交给驱动（<code>D3D12Viewport.cpp:94</code>），保留资源用 64KB 的未定义 swizzle 布局（<code>D3D12Texture.cpp:346</code>）。Carrot：图像创建信息里不写平铺模式（<code>Image.cpp:30</code>）。bevy：未找到对应实现。<br><br><b>五、常见误区</b><br>①以为纹理在显存里是按行存的；②回读时把「宽 × 4」当行距——必须用驱动返回的行距；③以为布局能随意切换——同一块显存通常只能有一种布局。",
+    refs: [
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-texture.cpp",
+        line: 330,
+        note: "只有平铺资源才显式写 64KB swizzle 布局"
+      },
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-buffer.cpp",
+        line: 87,
+        note: "缓冲按行主序（线性）布局创建"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 826,
+        note: "回读时由 staging 映射拿到真实行距"
+      }
+    ],
+    see: ["nvrhi", "pixel-format", "upload-readback", "gpu-resource", "tiled-resources"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12Texture.cpp",
+      carrot: "engine/engine/render/resources/Image.cpp"
+    }
+  },
+{
+    id: "gpu-resource",
+    term: "GPU 资源（GPU Resource · 纹理与缓冲）",
+    aliases: ["GPU 资源", "GPU resource", "Resource types", "TextureDesc", "BufferDesc"],
+    category: "arch",
+    brief: "纹理与缓冲这类显存对象的统称：一块数据加用途声明。本项目全经 NVRHI 的 TextureDesc / BufferDesc 创建，业务层零 D3D12 / Vulkan 类型。",
+    plain: "显存里的「货」：模型的顶点、贴图、深度图、计算着色器的输出，全是资源。它不只是一块内存——创建时就要交代清楚「多大、什么格式、打算怎么用」，之后不能反悔。打个比方：资源像仓库里的一件货，描述符是入库单（尺寸、规格、允许的操作），视图是不同角度贴的标签（有人当贴图读、有人当写入目标）。入库单写错一件，后面全乱。本项目所有资源都经 NVRHI 这层创建，用 TextureDesc / BufferDesc 两张「入库单」。",
+    flow: [
+      {
+        t: "填描述符",
+        d: "决定尺寸、格式、mip 链长、初始状态、用途（能否被 UAV 写、能否当渲染目标）与调试名。复制现成描述符时务必重算依赖尺寸的字段——本项目踩过 mip 链长继承超限的坑。"
+      },
+      {
+        t: "创建资源",
+        d: "把描述符交给 NVRHI 的 createTexture / createBuffer，由它翻译成 D3D12 或 Vulkan 的创建调用。失败返回空句柄，本项目各处都检查并带回错误文本，不静默继续。"
+      },
+      {
+        t: "送入初始数据",
+        d: "新建的资源是空的，要由命令列表里的 writeBuffer / writeTexture 或一次拷贝把 CPU 侧数据送进去；大块资产与回读的细节见 upload-readback 词条。"
+      },
+      {
+        t: "建视图并绑定",
+        d: "按用途把资源放进绑定集（SRV / UAV / CBV）或帧缓冲（RTV / DSV）。同一资源可以有多个视图，两后端的槽位规则差异由 NVRHI 统一吸收。"
+      },
+      {
+        t: "用完释放",
+        d: "谁建谁放，并登记进 shutdown 清单——本项目铁律：Scene 新增 GPU 对象必进清单，漏了 Vulkan 退出时段错误。仍在飞行帧里被引用的资源要等 GPU 用完才能复用或释放，见 resource-lifetime。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-resource' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='26' font-size='13' fill='#1b1f24'>填描述符 → 创建 → 得到资源</text><rect x='20' y='44' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='70' font-size='13' fill='#1b1f24'>TextureDesc</text><text x='32' y='92' font-size='13' fill='#4a5b73'>尺寸 / 格式 / mip 链</text><rect x='20' y='136' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='162' font-size='13' fill='#1b1f24'>BufferDesc</text><text x='32' y='184' font-size='13' fill='#4a5b73'>字节数 / 用途 / 初始状态</text><rect x='250' y='90' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='262' y='116' font-size='13' fill='#1b1f24'>createTexture</text><text x='262' y='138' font-size='13' fill='#4a5b73'>createBuffer</text><rect x='490' y='44' width='270' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='502' y='70' font-size='13' fill='#1b1f24'>纹理 Texture（NVRHI TextureHandle）</text><text x='502' y='92' font-size='13' fill='#4a5b73'>显存里的一块数据 + 用途声明</text><rect x='490' y='136' width='270' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='502' y='162' font-size='13' fill='#1b1f24'>缓冲 Buffer（NVRHI BufferHandle）</text><text x='502' y='184' font-size='13' fill='#4a5b73'>用途：顶点 / 索引 / 常量 / UAV</text><line x1='190' y1='76' x2='244' y2='110' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='190' y1='168' x2='244' y2='134' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='420' y1='110' x2='484' y2='76' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='420' y1='134' x2='484' y2='168' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><text x='20' y='228' font-size='13' fill='#4a5b73'>资源是存储；视图决定它怎样被读</text></svg><b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary 对「资源（resource）」的定义是：给管线提供数据、决定场景里渲染什么的实体，可以来自制作好的美术资源，也可以在运行时动态创建，典型的有纹理数据、顶点数据与给着色器读的数据。DirectX 图形概念文档把资源分成两大类——<b>缓冲</b>（一维排布的原始字节）与<b>纹理</b>（按 1D / 2D / 3D / 数组组织的像素格），选哪一类取决于数据怎么被访问。Khronos · Vulkan Specification glossary 的「Aliased Range」条目补充了另一点：资源与内存可以解耦——同一段设备内存允许同时绑定给多个资源。<br><br><b>二、原理</b><br>①<b>资源 = 存储数据 + 用途声明</b>。创建时就要说清尺寸、格式、mip 层级数，以及打算怎么用它（能不能当渲染目标、能不能被计算着色器写、能不能做拷贝源）。D3D12 里缓冲和纹理是同一种资源接口；Vulkan 里分成 buffer 与 image 两个对象，再各自绑定设备内存。<br>②<b>存储与视图分离</b>。资源本身只是数据；着色器看到的是「视图」（SRV / UAV / RTV），同一块存储可以建多个不同格式、不同子资源范围的视图。视图与描述符见 <code>srv-uav</code>、<code>descriptor</code>。<br>③<b>用途创建后不可追加</b>。创建时没声明的用法，后面不能补——这是现代 API 去掉驱动猜测、换取可预测性能的代价。<br>④<b>描述符复用要重算字段</b>。拿一份现成描述符复制后只改一两个字段去建另一个资源，是常见写法，也是常见事故源：继承下来的 mip 链长、数组层数、格式可能与新尺寸不匹配。<br><br><b>三、在本项目里</b><br>所有 GPU 资源都经 NVRHI 创建，业务代码不出现任何 D3D12 / Vulkan 资源类型：填 <code>nvrhi::TextureDesc</code>（<code>scene.cpp:59</code>）或 <code>nvrhi::BufferDesc</code>（<code>scene_probe.cpp:2614</code>，回读证据缓冲），再交给 <code>device-&gt;createTexture</code>（<code>scene.cpp:66</code>）或 <code>device-&gt;createBuffer</code>（声明见 <code>nvrhi.h:3868</code>）。常用字段：纹理的 <code>width / height / format / mipLevels</code>，两者都有的 <code>initialState</code>（创建后的资源状态，见 <code>resource-barrier</code>）与 <code>debugName</code>（RenderDoc 与校验层里认人用）；缓冲的 <code>byteSize</code>、<code>isVertexBuffer / isIndexBuffer / isConstantBuffer</code>，常量缓冲还有 <code>isVolatile + maxVersions</code>（见 <code>volatile-cb</code>）。<br>描述符复用陷阱在本项目真发生过：<code>ensureEnvResources</code> 里用 atlas 的描述符复制出立方体环境图，注释写明 mip 链必须重算成 9——继承 atlas 的 10 会超限导致创建失败（<code>scene.cpp:86</code>）；项目纪律里另记了一次「描述符整体复制后只改宽高、忘了重算 mipLevels」被调试层点名的 TDR 事故。<br>用途声明同样踩过坑：要被计算着色器写的纹理必须在描述符里打开 <code>isUAV</code>——DX12 校验强制、VK 宽松，漏了会「VK 绿 ≠ 真对」（见 <code>nvrhi</code> 词条）。资源谁建谁放、登记 shutdown 清单的规则见 <code>resource-lifetime</code>。<br><br><b>四、三处对照</b><br>UE：RHI 层的资源基类是 <code>FRHIResource</code>（<code>RHIResources.h:53</code>），缓冲 <code>FRHIBuffer</code>（<code>RHIResources.h:1627</code>）与纹理 <code>FRHITexture</code>（<code>RHIResources.h:2167</code>）都挂在「可建视图的资源」这一中间类下，D3D12RHI / VulkanRHI 各有平台实现。<br>bevy：对 wgpu 类型的薄封装——<code>Buffer</code>（<code>buffer.rs:13</code>）与 <code>Texture</code>（<code>texture.rs:32</code>）把 wgpu 资源和它的描述符包在一起；带初始数据的创建走 <code>RenderDevice</code> 的 <code>create_buffer_with_data</code>（<code>render_device.rs:224</code>）与 <code>create_texture_with_data</code>（<code>render_device.rs:233</code>）。<br>Carrot：Vulkan 原生，<code>Buffer</code> / <code>Image</code> 在构造函数里直接 <code>createBufferUnique</code>（<code>Buffer.cpp:42</code>）/ <code>createImageUnique</code>（<code>Image.cpp:56</code>），显存统一交给 <code>ResourceAllocator</code>。<br><br><b>五、常见误区</b><br>①把「资源」与「视图 / 描述符」当成一回事：资源是存储，视图才是着色器的入口，一张纹理可以有多个视图。<br>②复制描述符建新资源时不重算 mipLevels / arraySize / 格式：轻则创建失败，重则调试层报非法描述符——本项目两种都出过。<br>③以为用途可以事后追加：创建时没声明 UAV 能力，后面绑成 UAV 会被校验层拒绝；而且 DX12 会拦、VK 可能静默放行，带病跑通更危险。<br>④以为资源只住在显存里：上传 / 回读用的资源放在 CPU 可访问的内存中，见 <code>heap-types</code>。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 59,
+        note: "ensureEnvResources：定义 nvrhi::TextureDesc 并逐字段填写",
+        has: "nvrhi::TextureDesc d;"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 66,
+        note: "device->createTexture(d)：描述符交给 NVRHI 创建环境图",
+        has: "envEquirect_ = device->createTexture(d);"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 86,
+        note: "描述符复制陷阱实例：c.mipLevels 必须重算，继承 atlas 的层级数会创建失败",
+        has: "c.mipLevels = 9;"
+      },
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 2614,
+        note: "M-GIV2a 验收证据回读缓冲：nvrhi::BufferDesc 逐字段填写",
+        has: "nvrhi::BufferDesc r;"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3868,
+        note: "NVRHI 设备接口 createBuffer(const BufferDesc&) 声明",
+        has: "createBuffer(const BufferDesc& d)"
+      }
+    ],
+    see: ["nvrhi", "resource-lifetime", "srv-uav", "upload-readback", "heap-types"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIResources.h",
+      bevy: "crates/bevy_render/src/render_resource/texture.rs",
+      carrot: "engine/engine/render/resources/Image.cpp"
+    }
+  },
+{
+    id: "upload-readback",
+    term: "上传与回读（Upload / Readback · Staging）",
+    aliases: ["上传与回读", "upload / readback", "upload heap", "readback heap", "Staging Texture", "mapStagingTexture", "回读缓冲", "中转纹理"],
+    category: "arch",
+    brief: "显存与 CPU 之间搬数据的两条路：上传（CPU 写、GPU 读）与回读（GPU 写、CPU 读），都要经 CPU 可访问的中转资源并等 GPU 完成。本项目截图与剔除统计靠它。",
+    plain: "CPU 和 GPU 各有自己的内存，互相不能直接读对方的「工作区」。想给显卡送数据（上传），或把显卡算出来的结果拿回来看（回读），都得经过一块双方都能碰的「中转站」。回读像取快递：显卡先把货放进中转站（一条拷贝命令），你得等它真放好了（GPU 是异步的，可能要等一两帧）才能去取；取的时候还要按货架的实际行距一排排搬，不能假设货物紧密码放。本项目截图基线、剔除统计数字、探针对拍数据，全是回读出来的；因为每帧回读会卡住 CPU，正常渲染路径只在诊断时用它。",
+    flow: [
+      {
+        t: "建中转资源",
+        d: "回读纹理用 createStagingTexture（CPU 可读），回读缓冲用 BufferDesc 里 cpuAccess = Read 的普通缓冲。它们都在 CPU 可访问的内存里；本项目从不自己建上传暂存缓冲，上传走 writeBuffer / writeTexture。"
+      },
+      {
+        t: "录拷贝命令",
+        d: "命令列表里先把源资源切到 CopySource 状态，再 copyTexture / copyBuffer 到中转资源。源 mip 大于 0 的纹理回读在本项目触发过设备移除，诊断代码因此只回读 mip0。"
+      },
+      {
+        t: "提交并等待",
+        d: "关列表、提交到队列。GPU 异步执行，提交返回不等于拷完——要么阻塞等围栏，要么像本项目主循环那样把读取推迟两帧，没就绪就下帧再试，绝不卡住渲染。"
+      },
+      {
+        t: "映射读取",
+        d: "mapStagingTexture / mapBuffer 拿到 CPU 指针，同时返回行距 rowPitch——每行实际字节数常大于宽度乘每像素字节，必须逐行按行距搬，读完 unmap 释放。"
+      },
+      {
+        t: "控制成本",
+        d: "每次回读都是一次 GPU 到 CPU 的同步，是卡顿的常见来源。本项目只在截图、诊断旗标和少量统计上用；每帧都回读再驱动渲染逻辑是反模式。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s13-merge",
+        note: "clustertlas-dag-hud：可见簇列表拷入 2 槽回读环形、延迟两帧消费后驱动 TLAS 重建"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-upload-readback' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>上传：CPU → GPU　回读：GPU → CPU</text><rect x='20' y='44' width='170' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='80' font-size='13' fill='#1b1f24'>CPU 内存</text><rect x='290' y='44' width='200' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='302' y='80' font-size='13' fill='#1b1f24'>上传暂存（UPLOAD 堆）</text><rect x='590' y='44' width='170' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='602' y='80' font-size='13' fill='#1b1f24'>GPU 资源</text><line x1='190' y1='74' x2='284' y2='74' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-upload-readback)'/><text x='237' y='66' font-size='13' fill='#4a5b73' text-anchor='middle'>写</text><line x1='490' y1='74' x2='584' y2='74' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-upload-readback)'/><text x='537' y='66' font-size='13' fill='#4a5b73' text-anchor='middle'>拷贝命令</text><rect x='20' y='150' width='170' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='186' font-size='13' fill='#1b1f24'>CPU 读结果</text><rect x='290' y='150' width='200' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='302' y='186' font-size='13' fill='#1b1f24'>回读暂存（READBACK 堆）</text><rect x='590' y='150' width='170' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='602' y='186' font-size='13' fill='#1b1f24'>GPU 写好的数据</text><line x1='584' y1='180' x2='496' y2='180' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-upload-readback)'/><text x='540' y='172' font-size='13' fill='#4a5b73' text-anchor='middle'>拷贝</text><line x1='284' y1='180' x2='196' y2='180' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-upload-readback)'/><text x='240' y='172' font-size='13' fill='#4a5b73' text-anchor='middle'>map + 逐行读</text><text x='20' y='238' font-size='13' fill='#4a5b73'>回读是异步的：帧 N 拷贝，帧 N+2 再读</text></svg><b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary 把两种中转堆定义为按传输方向分工的内存：「上传堆」面向把数据从 CPU 送到 GPU，「回读堆」面向把数据从 GPU 取回 CPU；并说明资源堆泛指为资源在 GPU 与 CPU 之间转运而预留的内存。DirectX 图形概念文档「复制与访问资源数据」讲的是两条路：用拷贝命令在资源间搬运，或按堆类型直接映射访问。Khronos · Vulkan Specification glossary 的对应说法是：「主机映射的设备内存」即用映射接口开放给主机访问的设备内存；「主机可访问的子资源」只包括缓冲，或处于预初始化 / 通用布局的线性图像——换句话说，普通纹理不能直接由 CPU 读。<br><br><b>二、原理</b><br>①<b>为什么需要中转</b>。GPU 日常读写的资源放在显卡本地内存里，CPU 通常无法直接映射；能被 CPU 访问的是另一类内存（见 <code>heap-types</code>）。于是两个方向都走「先拷到中转资源，再由另一侧访问」。<br>②<b>回读四步</b>：建 CPU 可读的中转资源 → GPU 用拷贝命令写进去 → 等 GPU 做完 → CPU 映射后读。Vulkan 的口径更严：图像得先拷进缓冲（或线性图像）才谈得上主机可访问。<br>③<b>异步是关键</b>。提交命令立即返回，拷贝什么时候做完只有 GPU 知道。要么阻塞等围栏，要么把读取推迟到之后的帧并轮询。<br>④<b>行距</b>。GPU 出于对齐考虑，每行实际字节数（rowPitch）可能大于「宽度 × 每像素字节」，映射后的内存不是紧密排布。<br>⑤<b>代价</b>。独显上数据要过 PCIe，再加一次同步；所以回读只用于截图、诊断与少量统计。<br><br><b>三、在本项目里</b><br><b>上传</b>：本项目不自己建上传暂存缓冲（业务代码 <code>StagingBuffer</code> 零命中，vendored 的 NVRHI 快照也没有对应创建接口），统一用命令列表的 <code>writeBuffer</code> / <code>writeTexture</code>，中转细节由 NVRHI 内部处理。<br><b>回读有两条路</b>：①<b>纹理回读</b>——截图路径建 CPU 可读的暂存纹理（<code>backend_dx12.cpp:787</code>），作为一个 pass 把当前颜色目标拷进去（<code>backend_dx12.cpp:789</code>），提交后在 <code>endFrame</code> 里映射（<code>backend_dx12.cpp:827</code>）并写成 PNG；<code>example/</code> 下的基线图都是这条路的产物。②<b>缓冲回读</b>——建 <code>cpuAccess = Read</code> 的缓冲让 GPU 拷入，CPU 用 <code>mapBuffer</code> 读：剔除统计（可见簇数 / 三角数）在 <code>scene_meshlet.cpp:2509</code>，探针取证用的 atlas 数据走暂存纹理回读（<code>scene_probe.cpp:73</code>），供离线对拍脚本消费。<br><b>等待策略</b>：主循环不阻塞——拷贝在第 N 帧提交，第 N+2 帧才读，没就绪就下帧再试；只有一次性的诊断代码（<code>dumpEnvDebug</code>）用 <code>waitForIdle</code> 暴力等。<b>踩过的坑</b>：回读源纹理的 mip 大于 0 时直接拷贝会触发设备移除（该函数注释有两次实锤记录），现在只回读 mip0；映射拿到的行距要逐行使用，不按紧密排布读。<br><br><b>四、三处对照</b><br>UE：RHI 层提供两种回读封装——<code>FRHIGPUBufferReadback</code>（<code>RHIGPUReadback.h:132</code>）与 <code>FRHIGPUTextureReadback</code>（<code>RHIGPUReadback.h:151</code>）；同步式的整块锁定走 <code>RHILockTexture2D</code>（<code>RHICommandList.h:5359</code>）；渲染图里用拷贝 pass 搬运：<code>AddCopyTexturePass</code>（<code>RenderGraphUtils.h:699</code>）与 <code>AddCopyBufferPass</code>（<code>RenderGraphUtils.h:839</code>）。<br>bevy：<code>gpu_readback.rs</code> 是异步回读模块——回读缓冲声明「拷贝目标 + 可映射读」两种用途（<code>gpu_readback.rs:206</code>），数据到 CPU 后以 <code>ReadbackComplete</code> 事件通知（<code>gpu_readback.rs:157</code>）；带数据创建的上传入口是 <code>create_buffer_with_data</code>（<code>render_device.rs:224</code>）与 <code>create_texture_with_data</code>（<code>render_device.rs:233</code>）。<br>Carrot：<code>ResourceAllocator::allocateStagingBuffer</code>（<code>ResourceAllocator.cpp:73</code>）分配主机可见的暂存缓冲，<code>Buffer::internalStagingBuffer</code>（<code>Buffer.cpp:195</code>）是调用入口；图像数据回主机侧时建一块主机可见的临时缓冲接收（<code>Image.cpp:556</code>）。<br><br><b>五、常见误区</b><br>①以为能直接映射普通纹理或默认堆缓冲——必须先拷到 CPU 可访问的中转资源。<br>②提交完立刻读：GPU 还没写完，读到的是上一轮或未初始化数据；本项目用「延迟两帧 + 未就绪下帧再试」规避。<br>③忽略行距、按紧密排布读：图像会斜着错位。<br>④每帧同步回读再驱动渲染逻辑：一次 GPU 到 CPU 的同步就可能吃掉几毫秒；回读留给诊断与统计。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 787,
+        note: "screenshot.copy pass：createStagingTexture 建 CPU 可读暂存纹理",
+        has: "createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read)"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 789,
+        note: "cmd->copyTexture 把颜色目标拷进暂存纹理",
+        has: "cmd->copyTexture(staging, nvrhi::TextureSlice()"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 827,
+        note: "endFrame：mapStagingTexture 映射暂存纹理交给 PNG 写入",
+        has: "mapStagingTexture("
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2509,
+        note: "pollCullStats：mapBuffer 读剔除统计（缓冲回读）",
+        has: "mapBuffer(cullReadback_[slot], nvrhi::CpuAccessMode::Read)"
+      },
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 73,
+        note: "pollPlaceReadback：mapStagingTexture 读探针 atlas（延迟两帧窗口）",
+        has: "mapStagingTexture(placeReadbackStaging_[slot][level]"
+      }
+    ],
+    see: ["gpu-resource", "resource-barrier", "frame-in-flight", "device-lost", "resource-lifetime"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIGPUReadback.h",
+      bevy: "crates/bevy_render/src/gpu_readback.rs",
+      carrot: "engine/engine/render/resources/ResourceAllocator.cpp"
+    }
+  },
+{
+    id: "resource-barrier",
+    term: "资源屏障与资源状态（Resource Barrier · Hazard Tracking）",
+    aliases: ["资源屏障、状态与依赖", "resource barrier", "hazard tracking", "ResourceStates", "setTextureState", "资源状态", "pipeline barrier"],
+    category: "arch",
+    brief: "告诉驱动「这个资源换用法了」的同步点，管执行顺序与内存可见性。本项目业务层不写底层屏障，全由 NVRHI 状态跟踪代插；薄图只管排序。",
+    plain: "GPU 不是老实排队干活的：几千个线程各自跑，前后两个 pass 可能同时执行。前一个 pass 刚往一张纹理里写完，后一个 pass 就去读——中间没人打招呼，读到的可能是没写完的半成品。资源屏障就是这声「打招呼」：先申报这张纹理现在是「写入态」、要变成「可读态」，驱动在两个 pass 之间插一道闸，等写落地、缓存处理完再放行。现代引擎不让程序员手写屏障：只要如实申报「每个资源在每个 pass 里是读还是写」，剩下的由渲染图或抽象层代插。本项目走的就是这条路——申报归 NVRHI 管，薄图只负责排 pass 的先后。",
+    flow: [
+      {
+        t: "申报初始状态",
+        d: "资源创建时在描述符里写 initialState（如 ShaderResource、CopyDest、UnorderedAccess）。这是资源一生状态的起点，之后每次切换都相对当前状态做差。"
+      },
+      {
+        t: "声明目标状态",
+        d: "要用之前调 setTextureState / setBufferState 说出「接下来我要它当什么用」。NVRHI 只是把这条声明放进待提交列表，并不立刻惊动驱动。"
+      },
+      {
+        t: "批量提交",
+        d: "到 commitBarriers 或下一次设置图形 / 计算状态时，NVRHI 才把攒下的声明一次性翻译成底层屏障——多个声明可以合并，屏障数量因此减少。"
+      },
+      {
+        t: "驱动执行同步",
+        d: "底层屏障同时管三件事：执行顺序（后面的等前面的）、内存可见性（写入的值对接下来的读真正可见）、纹理布局与压缩元数据的转换。三者缺一不可。"
+      },
+      {
+        t: "回到常驻状态",
+        d: "用完再声明回常用状态（如 ShaderResource）。跨帧使用的资源靠版本化（ping-pong、volatile 常量缓冲）避免与飞行中的帧打架——屏障管帧内，版本化管帧间。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-resource-barrier' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='26' font-size='13' fill='#1b1f24'>同一张纹理：写 → 屏障 → 读</text><rect x='20' y='48' width='190' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='74' font-size='13' fill='#1b1f24'>① 写入</text><text x='32' y='96' font-size='13' fill='#4a5b73'>compute 写 UAV</text><rect x='280' y='48' width='220' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='292' y='74' font-size='13' fill='#1b1f24'>② 屏障</text><text x='292' y='96' font-size='13' fill='#4a5b73'>顺序 + 可见性 + 布局</text><rect x='570' y='48' width='190' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='582' y='74' font-size='13' fill='#1b1f24'>③ 读取</text><text x='582' y='96' font-size='13' fill='#4a5b73'>下一 pass 采样</text><line x1='210' y1='80' x2='274' y2='80' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-resource-barrier)'/><line x1='500' y1='80' x2='564' y2='80' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-resource-barrier)'/><rect x='20' y='170' width='220' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='196' font-size='13' fill='#1b1f24'>setTextureState</text><text x='32' y='218' font-size='13' fill='#4a5b73'>只进待提交列表</text><rect x='540' y='170' width='220' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='552' y='196' font-size='13' fill='#1b1f24'>commitBarriers</text><text x='552' y='218' font-size='13' fill='#4a5b73'>一次提交给驱动</text><line x1='240' y1='200' x2='534' y2='200' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-resource-barrier)'/><text x='387' y='192' font-size='13' fill='#4a5b73' text-anchor='middle'>多个声明合并提交</text><text x='20' y='252' font-size='13' fill='#4a5b73'>薄图只排 pass 先后；屏障归 NVRHI</text></svg><b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary 对「资源屏障」的解释是：通知驱动同一个资源的多次访问可能需要同步，比如对同一张纹理先写后读。同表把「危险（hazard）」定义为：资源刚被用于一种用途，应用又要把它改作另一种用途——这时中间缓存需要刷新或失效，压缩元数据也可能需要处理。Khronos · Vulkan Specification glossary 拆得更细：「管线屏障」是录在命令缓冲里、把前后命令连成依赖的显式命令；「执行依赖」只保证前一批命令的某些管线阶段先于后一批执行；「内存依赖」在执行依赖之上再加「可用」与「可见」两个动作，让写入的值真正对后面的读生效；「内存域」则是写入落点的抽象，域操作负责让一次写入跨域可见。<br><br><b>二、原理</b><br>①<b>三类危险</b>：写后读、写后写、读后写。只要两个 pass 以不同方式碰同一资源且至少一个是写，中间就需要同步。<br>②<b>屏障管的不只是顺序</b>。GPU 的写先落在各级缓存里，不保证别的单元立刻看得到；一个完整的屏障同时表达「谁先谁后」与「写已落地、读能看到」。Vulkan 用源 / 目标管线阶段掩码加访问掩码精确描述，图像还要额外转布局；D3D12 把顺序、可见性、布局（及压缩元数据）打包成一次「状态转换」，另有专门给同一 UAV 连续读写的 UAV 屏障。<br>③<b>状态跟踪</b>。两个 API 都要求调用方知道「资源现在是什么状态」。于是抽象层的通常做法是：记录每个资源的当前状态，应用声明目标状态，抽象层只对「状态真的变了」的资源生成屏障。<br>④<b>帧内与帧间</b>。屏障只管同一命令流里的先后；资源还被上一帧的 GPU 工作读着、这一帧 CPU 又想写，是另一类问题，要靠围栏与版本化解决（<code>frame-in-flight</code>、<code>ping-pong</code>）。<br><br><b>三、在本项目里</b><br>业务层（<code>renderer/src</code>）从不手写底层屏障，也不调用任何显式 UAV / 全局屏障接口——<code>uavBarrier</code>、<code>globalBarrier</code>、<code>beginTrackingResourceState</code> 全库零命中，vendored 的 NVRHI 快照本身也没有这三个接口（它们是上游新版 API）。实际机制是 NVRHI 状态跟踪：<br>· 资源创建时在描述符里写 <code>initialState</code>；要换用法时调 <code>setTextureState</code> / <code>setBufferState</code> 声明目标状态（全库数百处）。最清楚的一段是探针链开头把场景深度拷给探针深度（注释称之为「显式转换口径」）：先把源深度切到拷贝源（<code>scene_probe.cpp:1773</code>），把目标切到拷贝目的地，然后拷贝（<code>scene_probe.cpp:1775</code>），最后再把两者分别切回深度写入与着色资源。<br>· NVRHI 的接口约定（<code>setTextureState</code> 处的注释）：这类声明并不立刻提交，而是进待提交列表，到 <code>commitBarriers</code>（<code>nvrhi.h:3808</code>）或下一次设置图形 / 计算状态时才一并提交。DX12 后端把状态差翻译成 D3D12 资源屏障（<code>d3d12-state-tracking.cpp:232</code>），状态没变就不生成；Vulkan 后端翻译成图像 / 缓冲内存屏障。<br>· 自研薄图（M-RG0）只负责 pass 排序：头文件开头就写明它只拥有 pass 的先后，屏障与状态转换留给 NVRHI（<code>render_graph.hpp:6</code>）。它按各 pass 申报的读写建写后读 / 读后写 / 写后写三种边，再做稳定拓扑排序；所以申报读写只影响执行顺序，不会多插一道屏障。<br><br><b>四、三处对照</b><br>UE：RHI 层用 <code>FRHITransitionInfo</code>（<code>RHITransition.h:118</code>）描述一段资源要过渡到什么状态，汇总成 <code>FRHITransition</code>（<code>RHITransition.h:445</code>）一次提交；D3D12RHI 备有两套实现——传统屏障与增强屏障（<code>D3D12LegacyBarriers.h:117</code>、<code>D3D12EnhancedBarriers.h:122</code>），VulkanRHI 有专门的屏障模块调用管线屏障（<code>VulkanBarriers.cpp:1798</code>）。Renderer 侧经渲染图的 pass 参数申报资源；本次在渲染图公开头里没有检索到手动过渡 pass 的入口。着色器层只有单个线程组内部的同步原语（例如 FFT 核心里的 <code>FFTMemoryBarrier</code>，<code>GPUFastFourierTransformCore.ush:25</code>），跨 pass 的先后由 RHI 屏障负责。<br>bevy：经 wgpu，业务侧只申报用途标志——例如主视图纹理声明「可作渲染附件 + 可被采样」（<code>mod.rs:913</code>），检索范围内没有显式屏障调用。<br>Carrot：渲染图在编译 pass 时记下资源需要的布局，执行前由 <code>CompiledPass::performTransitions</code>（<code>RenderPass.cpp:83</code>）统一做过渡，内部生成缓冲 / 图像内存屏障（<code>RenderPass.cpp:99</code>）；资源类自己也持有图像屏障用于即时过渡（<code>Image.cpp:385</code>）。<br><br><b>五、常见误区</b><br>①以为命令按录入顺序写进去，GPU 就会按顺序执行：各管线阶段与线程并行推进，跨 pass 的写后读没有屏障就是时隐时现的花屏。<br>②把「执行顺序」与「内存可见性」当一回事：只保证先后、不保证写入落地并对后续读可见，照样可能读到旧值。<br>③屏障越多越安全或越少越快：两种极端都错，正确做法是如实申报每个 pass 的读写，让抽象层去合并与裁剪。<br>④把本项目的薄图当成会插屏障的渲染图：它只排序，屏障仍然由 NVRHI 状态跟踪负责。",
+    refs: [
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 1773,
+        note: "探针链深度拷贝：源深度切到 CopySource（注释称显式转换口径）",
+        has: "cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::CopySource);"
+      },
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 1775,
+        note: "两张纹理状态就位后才 copyTexture",
+        has: "cmd->copyTexture(probeDepth_, nvrhi::TextureSlice(), t0Depth_, nvrhi::TextureSlice());"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3808,
+        note: "ICommandList::commitBarriers：把待提交屏障真正交给底层 API",
+        has: "virtual void commitBarriers()"
+      },
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-state-tracking.cpp",
+        line: 232,
+        note: "状态跟踪：状态有差才生成 D3D12_RESOURCE_BARRIER",
+        has: "D3D12_RESOURCE_BARRIER d3dbarrier{};"
+      },
+      {
+        file: "renderer/include/nl/renderer/render_graph.hpp",
+        line: 6,
+        note: "薄图头注释：只管 pass 排序，屏障与状态转换留给 NVRHI",
+        has: "pass *ordering* only"
+      }
+    ],
+    see: ["rendergraph", "nvrhi", "ping-pong", "frame-in-flight", "compute-shader"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHITransition.h",
+      ueshader: "Private/GPUFastFourierTransformCore.ush",
+      bevy: "crates/bevy_core_pipeline/src/core_3d/mod.rs",
+      carrot: "engine/engine/render/RenderPass.cpp"
+    }
+  },
+{
+    id: "command-allocator",
+    term: "命令分配器与命令池（Command Allocator / Command Pool）",
+    aliases: ["命令分配器与命令池", "command allocator", "Command Pool", "命令分配器", "命令池", "ID3D12CommandAllocator", "VkCommandPool"],
+    category: "arch",
+    brief: "命令列表背后的内存：录进去的每条命令都落在分配器 / 命令池里。多线程录制必须每线程一个，GPU 执行期间不能重置。本项目全交给 NVRHI，业务层不直接碰。",
+    plain: "命令列表像一盘磁带，可你只负责按录制键——磁带本身是谁的？这就是命令分配器：它在背后提供存放命令的内存。为什么要单独拎出来讲？因为它的规矩很硬：一盘磁带同一时间只能给一台录音机用（多线程各要各的分配器）；还在播放的磁带不能拿去洗掉重录（GPU 没执行完就不能重置）。违反任何一条，录进去的命令就会被改得乱七八糟，画面错乱甚至崩溃。本项目把这些全交给 NVRHI 管——业务代码里连「分配器」三个字都搜不到，只在每帧末尾叫一次垃圾回收。",
+    flow: [
+      {
+        t: "建列表时配内存",
+        d: "NVRHI 创建命令列表时，DX12 侧成对创建命令分配器与命令列表，类型跟随队列（图形 / 计算 / 拷贝）；Vulkan 侧每个命令缓冲各配一个命令池，再从池里分配。"
+      },
+      {
+        t: "录制期间独占",
+        d: "录制中这条命令列表独占它的分配器。多个线程并行录制时，必须各用各的分配器或命令池——它们内部不做任何同步，两个线程共用就会互相踩踏。"
+      },
+      {
+        t: "提交后等执行完",
+        d: "命令列表提交到队列后，分配器里的内存仍然被 GPU 读着。此时绝不能重置——必须等围栏或信号量确认这一批命令已经全部执行完，才能动这块内存。"
+      },
+      {
+        t: "回收复用",
+        d: "执行完之后可以重置分配器 / 命令池，把内存拿回来录下一帧。引擎通常按飞行帧数准备若干分配器轮流使用，天然等到 GPU 用完再轮回来。"
+      },
+      {
+        t: "本项目的做法",
+        d: "本项目不自己管分配器：DX12 后端的帧命令列表常驻复用，Vulkan 后端每帧新建；两后端都在呈现后调用 NVRHI 的 runGarbageCollection，由它等 GPU 用完再回收。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-command-allocator' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='26' font-size='13' fill='#1b1f24'>录制线程各用一个分配器</text><rect x='20' y='44' width='220' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='78' font-size='13' fill='#1b1f24'>线程 1 录制命令</text><rect x='280' y='44' width='220' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='292' y='78' font-size='13' fill='#1b1f24'>线程 2 录制命令</text><rect x='540' y='44' width='220' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='552' y='78' font-size='13' fill='#1b1f24'>线程 3 录制命令</text><rect x='20' y='136' width='220' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='170' font-size='13' fill='#1b1f24'>分配器 1</text><rect x='280' y='136' width='220' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='292' y='170' font-size='13' fill='#1b1f24'>分配器 2</text><rect x='540' y='136' width='220' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='552' y='170' font-size='13' fill='#1b1f24'>分配器 3</text><line x1='130' y1='100' x2='130' y2='130' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-allocator)'/><line x1='390' y1='100' x2='390' y2='130' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-allocator)'/><line x1='650' y1='100' x2='650' y2='130' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-allocator)'/><text x='20' y='224' font-size='13' fill='#4a5b73'>GPU 还在执行时不能重置</text></svg><b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary 对「命令分配器」的定义是：存放 GPU 命令的底层内存分配，直接命令列表与 bundle 都要用它。Khronos · Vulkan Specification glossary 的「命令池」对应物是：命令缓冲的内存从这里分配并由它持有；命令池有助于多线程性能——让不同线程使用不同的池，每次使用就无需内部同步。<br><br><b>二、原理</b><br>①<b>列表是接口，分配器是内存</b>。应用程序往命令列表里录 draw / dispatch / 拷贝，这些命令最终序列化成驱动格式，写进分配器管理的内存。一个列表对象很轻，重的是背后的分配器。<br>②<b>独占录制</b>。同一时刻一个分配器只能被一个正在录制的列表使用；多线程并行录制的前提就是每线程一个分配器（Vulkan 的命令池默认不做外部同步，道理相同）。<br>③<b>执行期间不可重置</b>。列表提交后，GPU 仍在读分配器里的命令内存；提前重置等于在播放途中洗带。D3D12 要求关联列表的分配器在 GPU 执行完毕前不能重置，Vulkan 则靠围栏确认命令缓冲执行完。<br>④<b>回收节奏</b>。常见做法是按飞行帧数准备若干分配器轮流使用，或把回收推迟到这一帧的围栏发出信号之后。<br>⑤<b>别和资源分配器混</b>。命令分配器管的是「命令的内存」；给纹理 / 缓冲分配显存的叫内存分配器或资源分配器（<code>heap-types</code>）。<br><br><b>三、在本项目里</b><br>业务层（<code>renderer/src</code>）不直接创建或管理命令分配器——<code>CommandAllocator</code> 全库零命中，全部交给 vendored 的 NVRHI：<br>· DX12 后端：NVRHI 创建命令列表时成对创建分配器与列表，类型跟随队列类型（图形 / 计算 / 拷贝，<code>d3d12-commandlist.cpp:103</code>）。本项目的帧命令列表是常驻成员，创建一次、每帧重新录制（<code>backend_dx12.cpp:153</code>），背后的分配器也随之常驻复用。<br>· Vulkan 后端：NVRHI 的队列在申请命令缓冲时为它建一个命令池（<code>vulkan-queue.cpp:63</code>），池标志允许单独重置命令缓冲，再从池里分配一条主命令缓冲。<br>· 回收入口：两后端在呈现之后调用 <code>runGarbageCollection</code>（<code>backend_dx12.cpp:848</code>）；代码注释写明不再每帧整体空等，等待交给槽位围栏，回收不阻塞。<br>与命令列表生命周期的关系见 <code>command-list</code>。<br><br><b>四、三处对照</b><br>UE：D3D12RHI 有专门的分配器类 <code>FD3D12CommandAllocator</code>（<code>D3D12CommandList.h:35</code>）；VulkanRHI 用命令缓冲池 <code>FVulkanCommandBufferPool</code>（<code>VulkanCommandBuffer.h:206</code>）管理，底层调用 <code>vkCreateCommandPool</code>（<code>VulkanCommandBuffer.cpp:674</code>）。注意 RHI 层另有名字里带分配器的 <code>IRHITransientResourceAllocator</code>（<code>RHITransientResourceAllocator.h:535</code>），那是给临时资源分显存的，不是命令内存。<br>bevy：未找到对应实现——bevy 只向 wgpu 申请命令编码器（<code>mod.rs:101</code>），命令内存由 wgpu 内部管理；在 <code>bevy_render</code> 源码里检索命令分配器 / 命令池零命中。<br>Carrot：驱动层按队列族分池，图形 / 传输 / 计算各一个（<code>VulkanDriver.cpp:788</code>、<code>VulkanDriver.cpp:797</code>、<code>VulkanDriver.cpp:806</code>）；<code>ComputePipeline</code> 构造时直接从逻辑设备分配命令缓冲（<code>ComputePipeline.cpp:50</code>）。<br><br><b>五、常见误区</b><br>①以为命令列表自己就是一块内存：它是录制接口，内存属于分配器。<br>②多线程录制共用一个分配器或命令池：没有内部同步，必须每线程一个。<br>③GPU 还在执行就重置分配器：正在被读的命令被改写，表现为随机错乱或崩溃。<br>④把命令分配器与资源 / 内存分配器混为一谈：前者装命令，后者装数据。",
+    refs: [
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-commandlist.cpp",
+        line: 103,
+        note: "NVRHI 建命令列表时成对创建分配器（类型跟随队列）",
+        has: "CreateCommandAllocator(d3dCommandListType"
+      },
+      {
+        file: "thirdparty/nvrhi/src/vulkan/vulkan-queue.cpp",
+        line: 63,
+        note: "NVRHI Vulkan 队列为每条命令缓冲建命令池",
+        has: "vk::CommandPoolCreateInfo()"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 153,
+        note: "帧命令列表常驻（M8.1）：背后的分配器随之复用",
+        has: "frameCmd_ = device_->createCommandList();"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 848,
+        note: "endFrame：呈现后回收，等 GPU 用完再释放内部对象",
+        has: "device_->runGarbageCollection();"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 601,
+        note: "Vulkan 后端每帧新建局部命令列表",
+        has: "nvrhi::CommandListHandle cmd = nvrhiDevice_->createCommandList();"
+      }
+    ],
+    see: ["frame-in-flight", "resource-lifetime", "command-queue", "command-list"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12CommandList.h",
+      carrot: "engine/engine/vulkan/VulkanDriver.cpp"
+    }
+  },
+{
+    id: "tiled-resources",
+    term: "平铺资源 / 稀疏资源（Tiled resources · Sparse resources）",
+    aliases: ["平铺资源", "tiled resources", "稀疏资源", "sparse resources", "保留资源", "reserved resources", "流式资源", "streaming resources"],
+    category: "arch",
+    brief: "把大纹理切成固定大小的 tile（显存页），按需映射到物理显存，没映射的区域读作零。本项目未启用，虚拟纹理也已决定跳过。",
+    plain: "想一张 8192×8192 的巨大地面贴图，但画面里每次只看得到其中一小块，为整张图把显存占满很不划算。<b>平铺资源</b>的思路和操作系统的虚拟内存一样：逻辑上纹理还是那么大，但被切成固定大小的小块（tile），只有真正用到的小块才在物理显存里占位置，其余小块指向空。硬件采样到空块时读到零，不会出错。程序还可以放一个「反馈」通道，让 GPU 报告哪些位置被采到了，据此再决定加载哪些块——这就是<b>虚拟纹理</b>。Vulkan 里对应的功能叫稀疏绑定。本项目没有用这套硬件机制：文档明确写了跳过虚拟纹理；阴影那边的虚拟阴影贴图是用页表加页池在软件层做的。",
+    cases: [
+      {
+        ver: "s15-vsm",
+        note: "VSM 页池 + 页表：软件分页实现虚拟分辨率阴影（不是硬件平铺资源）"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-tiled-resources' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='24' y='28' font-size='13' fill='#1b1f24'>大纹理按 tile 切开，按需映射到物理页</text><text x='24' y='56' font-size='13' fill='#1b1f24'>逻辑纹理：切成 tile</text><rect x='24' y='68' width='52' height='40' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='50' y='93' font-size='13' fill='#1b1f24' text-anchor='middle'>P0</text><rect x='80' y='68' width='52' height='40' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='106' y='93' font-size='13' fill='#1b1f24' text-anchor='middle'>P1</text><rect x='136' y='68' width='52' height='40' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='162' y='93' font-size='13' fill='#1b1f24' text-anchor='middle'>P2</text><rect x='192' y='68' width='52' height='40' rx='4' fill='#f4f5f7' stroke='#b8c0cc' stroke-dasharray='4 3'/><text x='218' y='93' font-size='13' fill='#1b1f24' text-anchor='middle' fill='#8a96a8'>未映射</text><rect x='24' y='114' width='52' height='40' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='50' y='139' font-size='13' fill='#1b1f24' text-anchor='middle'>P3</text><rect x='80' y='114' width='52' height='40' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='106' y='139' font-size='13' fill='#1b1f24' text-anchor='middle'>P4</text><rect x='136' y='114' width='52' height='40' rx='4' fill='#f4f5f7' stroke='#b8c0cc' stroke-dasharray='4 3'/><text x='162' y='139' font-size='13' fill='#1b1f24' text-anchor='middle' fill='#8a96a8'>未映射</text><rect x='192' y='114' width='52' height='40' rx='4' fill='#f4f5f7' stroke='#b8c0cc' stroke-dasharray='4 3'/><text x='218' y='139' font-size='13' fill='#1b1f24' text-anchor='middle' fill='#8a96a8'>未映射</text><rect x='24' y='160' width='52' height='40' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='50' y='185' font-size='13' fill='#1b1f24' text-anchor='middle'>P5</text><rect x='80' y='160' width='52' height='40' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='106' y='185' font-size='13' fill='#1b1f24' text-anchor='middle'>P6</text><rect x='136' y='160' width='52' height='40' rx='4' fill='#f4f5f7' stroke='#b8c0cc' stroke-dasharray='4 3'/><text x='162' y='185' font-size='13' fill='#1b1f24' text-anchor='middle' fill='#8a96a8'>未映射</text><rect x='192' y='160' width='52' height='40' rx='4' fill='#f4f5f7' stroke='#b8c0cc' stroke-dasharray='4 3'/><text x='218' y='185' font-size='13' fill='#1b1f24' text-anchor='middle' fill='#8a96a8'>未映射</text><line x1='248' y1='146' x2='282' y2='146' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tiled-resources)'/><rect x='286' y='96' width='150' height='100' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='300' y='116' font-size='13' fill='#1b1f24'>映射表</text><text x='300' y='138' font-size='13' fill='#1b1f24'>tile(0,0) → P0</text><text x='300' y='158' font-size='13' fill='#1b1f24'>tile(1,1) → P4</text><text x='300' y='178' font-size='13' fill='#1b1f24'>……</text><line x1='440' y1='146' x2='496' y2='146' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tiled-resources)'/><text x='500' y='56' font-size='13' fill='#1b1f24'>物理页池（真实占显存的页）</text><rect x='500' y='68' width='220' height='22' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='512' y='84' font-size='13' fill='#1b1f24'>物理页 P0</text><rect x='500' y='96' width='220' height='22' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='512' y='112' font-size='13' fill='#1b1f24'>物理页 P1</text><rect x='500' y='124' width='220' height='22' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='512' y='140' font-size='13' fill='#1b1f24'>物理页 P2</text><rect x='500' y='152' width='220' height='22' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='512' y='168' font-size='13' fill='#1b1f24'>物理页 P3</text><text x='512' y='196' font-size='13' fill='#1b1f24'>……（按需加入更多页）</text><text x='24' y='232' font-size='13' fill='#1b1f24'>没映射的 tile 不占显存，读到的是零</text><text x='24' y='256' font-size='13' fill='#1b1f24'>需要时再从页池取一页映射上去，就是虚拟纹理</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表把 tile 定义为一页显存，平铺资源是为了不把显存浪费在应用知道不会被访问的区域上，同一机制在 Direct3D 概念文档里叫流式资源。Khronos Vulkan 术语表的对应词是稀疏资源：未绑定内存的区域读出的纹素叫「未绑定的稀疏纹素」。出处：Microsoft Learn · Direct3D 12 glossary；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>逻辑纹理按固定大小切成 tile，用一张「tile 到物理页」的映射表决定每块落在哪。没映射的 tile 读作零；上层再配一个反馈通道（GPU 记录哪些 tile 被采到）和一个页池，按需换入换出，就成了虚拟纹理。<br><br><b>三、在本项目里</b><br>本项目未使用：渲染、核心与 viewer 的源码里没有平铺或稀疏资源调用。NVRHI 带有这项能力（<code>isTiled</code> 开关，<code>nvrhi.h:520</code>；保留资源创建，<code>d3d12-texture.cpp:361</code>），但未被调用。范围决策见 <code>PARALLEL-TRACKS.md:33</code>：虚拟纹理跳过，不引入反馈缓冲。相近思想见阴影：虚拟阴影贴图用页表缓冲（<code>scene_shadow.cpp:362</code>）加页池做「虚拟分辨率」，是软件分页，不是硬件 tile。<br><br><b>四、三处对照</b><br>UE：上层是虚拟纹理子系统，着色器侧有反馈写入函数（<code>VirtualTextureCommon.ush:66</code>），CPU 侧有反馈资源（<code>VirtualTextureFeedback.h:15</code>）。bevy：未找到对应实现（命中的都是「稀疏更新」缓冲工具，与稀疏绑定无关）。Carrot：未找到对应实现。<br><br><b>五、常见误区</b><br>①以为平铺资源省带宽——它省的是显存驻留量；②以为读到没映射的区域会出错——规范定义为读零；③把软件图集分页和硬件平铺资源混为一谈。",
+    refs: [
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 520,
+        note: "NVRHI 纹理描述的平铺资源开关（本工程未置位）",
+        has: "bool isTiled = false;"
+      },
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-texture.cpp",
+        line: 361,
+        note: "NVRHI 的保留资源创建（未被本工程调用）",
+        has: "hr = m_Context.device->CreateReservedResource("
+      },
+      {
+        file: "docs/PARALLEL-TRACKS.md",
+        line: 33,
+        note: "范围决策：虚拟纹理跳过",
+        has: "P9 V4"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 362,
+        note: "VSM 页表缓冲（软件分页的相近思想）",
+        has: "vsmPageTable_ = device->createBuffer(ptDesc);"
+      }
+    ],
+    see: ["vsm", "nanite", "gpu-resource", "texture", "heap-types"],
+    ext: {
+      ue: "Runtime/Renderer/Private/VT/VirtualTextureFeedback.h",
+      ueshader: "Private/VirtualTextureCommon.ush"
+    }
+  },
+{
+    id: "command-list",
+    term: "命令列表与命令缓冲（Command List / Command Buffer）",
+    aliases: ["命令列表与命令缓冲", "command list", "command buffer", "命令列表", "命令缓冲", "createCommandList"],
+    category: "arch",
+    brief: "录 GPU 命令的容器：先在 CPU 上录，再提交给队列执行。本项目 DX12 后端常驻复用一条帧命令列表，Vulkan 后端每帧新建——两后端语义不对称，各自落档。",
+    plain: "你给显卡下的每一条指令——清屏、画这批三角形、跑一次计算——不是当场执行的。它们先被「录」进一份叫命令列表的清单，录完整份交给命令队列，显卡才按清单干活。好处是 CPU 可以提前录、多个线程各录各的，最后拼起来。要注意两点：一是 DirectX 12 的命令列表不带记忆，每次开始录都要把所有状态重新设一遍；二是这份清单用完怎么处理有讲究——本项目两个后端做法就不一样：DX12 那边一条清单反复用，Vulkan 那边每帧重开一份，硬改成一样反而会崩。",
+    flow: [
+      {
+        t: "开列表",
+        d: "open 之后进入录制状态。Direct3D 12 的直接命令列表不继承任何 GPU 状态，所以管线状态对象、视口、绑定都要从头再设一遍，不能指望上一帧留下的设置。"
+      },
+      {
+        t: "逐 pass 录制",
+        d: "本项目把每个 pass 登记进自研薄图，由它按拓扑序调用各 pass 的回调；回调里的绘制、计算、拷贝全部录到同一条帧命令列表上，资源状态声明也在此时录进去。"
+      },
+      {
+        t: "关列表",
+        d: "close 把命令缓冲封成「可执行」状态，此后不能再往里录。回读结果的消费只允许发生在开列表之前，这是本项目把一帧拆成三段的结构防线。"
+      },
+      {
+        t: "提交执行",
+        d: "把列表交给设备执行，相当于推进命令队列。提交立刻返回，GPU 什么时候真做完要靠围栏或信号量才能得知——见 command-queue 与 fence。"
+      },
+      {
+        t: "复用或新建",
+        d: "DX12 后端的帧命令列表是常驻成员，每帧重复开与关；Vulkan 后端每帧新建一个局部句柄。两种做法各自对应 NVRHI 在两后端上的复用语义，不要强行统一。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-command-list' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='26' font-size='13' fill='#1b1f24'>命令列表：录完再提交，提交才执行</text><rect x='20' y='44' width='150' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='76' font-size='13' fill='#1b1f24'>创建一次</text><rect x='210' y='44' width='150' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='222' y='76' font-size='13' fill='#1b1f24'>open() 开始录制</text><rect x='400' y='44' width='150' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='412' y='76' font-size='13' fill='#1b1f24'>close() 录完</text><rect x='590' y='44' width='150' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='602' y='76' font-size='13' fill='#1b1f24'>execute 提交</text><line x1='170' y1='70' x2='204' y2='70' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-list)'/><line x1='360' y1='70' x2='394' y2='70' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-list)'/><line x1='550' y1='70' x2='584' y2='70' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-list)'/><rect x='20' y='140' width='350' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='166' font-size='13' fill='#1b1f24'>DX12：常驻列表每帧复用</text><text x='32' y='190' font-size='13' fill='#4a5b73'>一条 frameCmd_ 反复 open / close</text><rect x='410' y='140' width='350' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='422' y='166' font-size='13' fill='#1b1f24'>Vulkan：每帧新建命令列表</text><text x='422' y='190' font-size='13' fill='#4a5b73'>局部句柄，提交后即释放</text><text x='20' y='240' font-size='13' fill='#4a5b73'>命令列表不继承上一帧的 GPU 状态</text></svg><b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary：「命令列表」对应一组由 GPU 执行的命令，包括设置状态、绘制、清除与拷贝；「直接命令列表」是 GPU 可执行的命令缓冲，不继承任何 GPU 状态；「bundle」则是只能经直接命令列表间接执行的小命令缓冲，会继承除管线状态对象与图元拓扑之外的全部状态。该条目还点明它与 D3D11 的命令列表接口差别很大。Khronos · Vulkan Specification glossary：「命令缓冲」是录制待提交命令的对象；「主命令缓冲」既能执行次级命令缓冲，也能直接提交给队列，「次级命令缓冲」只能被主命令缓冲执行、不能直接提交；状态上分「录制中」与「可执行」，重置后回到初始状态。<br><br><b>二、原理</b><br>①<b>录制与执行分离</b>。录制只是 CPU 往内存里写命令，很快；写完一整批再提交，GPU 才开始执行。正因如此，CPU 可以提前录下一帧，多个线程可以各录一段。<br>②<b>不继承状态</b>。D3D12 的直接命令列表不带状态，每次开始录制都要重设管线、视口与绑定；Vulkan 的命令缓冲同样不保留上次内容。<br>③<b>生命周期</b>：创建 → 开始录制 → 录制 → 结束录制（变为可执行）→ 提交 → GPU 执行完 → 重置或销毁、再录下一轮。<br>④<b>复用策略</b>。可以每帧新建一份（简单，但创建有成本，还可能牵连分配它的内存），也可以建一份常驻、每帧重新录制（省，但要求抽象层与驱动允许重复打开）。<br><br><b>三、在本项目里</b><br>帧命令列表的开与关只发生在一个地方——两后端的 <code>recordFrame</code>，这是 M8.2 定下的「帧列表生命周期唯一落点」：开列表之前是 <code>beginFrame</code>（等槽位围栏、消费回读结果、搭 HUD），提交之后是 <code>endFrame</code>（发围栏信号、回读截图、呈现）。<br>· <b>DX12 后端</b>：帧命令列表是常驻成员，初始化时创建一次（<code>backend_dx12.cpp:153</code>），每帧打开（<code>backend_dx12.cpp:682</code>）→ 录制 → 关闭（<code>backend_dx12.cpp:805</code>）。注释记录了原因：每帧新建并析构列表句柄，会连带释放光追加速结构构建用的临时块，被调试层判为损坏。<br>· <b>Vulkan 后端</b>：每帧新建一个局部命令列表（<code>backend_vulkan.cpp:601</code>）；注释写明「改成常驻反而段错误」，所以两后端复用语义不对称、各自落档。<br>· 录进去的内容：自研薄图把每个 pass 登记成回调，执行时按拓扑序依次调用，所有绘制 / 计算 / 拷贝都落在同一条帧命令列表上。创建与提交走 NVRHI 的 <code>createCommandList</code>（声明见 <code>nvrhi.h:3933</code>）与 <code>executeCommandList</code>。诊断路径另有一次性命令列表（建 → 开 → 录 → 关 → 执行 → 空等），不参与帧循环。<br><br><b>四、三处对照</b><br>UE：RHI 层的录制容器是 <code>FRHICommandListBase</code>（<code>RHICommandList.h:453</code>），立即模式的那条叫 <code>FRHICommandListImmediate</code>（<code>RHICommandList.h:4388</code>），可排队的异步列表以 <code>FRHICommandList</code> 的形式交给并行 pass（<code>BasePassRendering.cpp:1133</code> 的空 pass 回调签名）。Renderer 侧不直接录命令，而是向渲染图登记 pass，例如 <code>GraphBuilder.AddPass(RDG_EVENT_NAME(...))</code>（<code>DeferredShadingRenderer.cpp:669</code>），由渲染图编排到各条命令列表上。<br>bevy：渲染上下文 <code>RenderContext</code>（<code>render_context.rs:234</code>）里握着一个命令编码器，节点通过 <code>command_encoder()</code>（<code>render_context.rs:259</code>）录制；简单路径直接创建编码器（<code>mod.rs:101</code>）。<br>Carrot：pass 回调直接拿到 Vulkan 命令缓冲（<code>RenderPass.h:87</code>）；一次性命令缓冲从池里分配（<code>ComputePipeline.cpp:50</code>）。<br><br><b>五、常见误区</b><br>①以为调了绘制调用 GPU 就在画：那只是录制，提交到队列之后才执行。<br>②以为上一帧设置的管线与绑定还在：命令列表不继承状态，每次开始录制都要重设。<br>③把两后端的复用方式强行统一：本项目 DX12 常驻、Vulkan 每帧新建，是各自的约束决定的。<br>④一条命令列表同时被两个线程录制：列表与背后的分配器都不做同步（见 <code>command-allocator</code>）。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 153,
+        note: "M8.1：帧命令列表常驻（frameCmd_），创建一次每帧复用",
+        has: "frameCmd_ = device_->createCommandList();"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 682,
+        note: "recordFrame：cmd->open() 开始录制（唯一落点）",
+        has: "cmd->open();"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 805,
+        note: "recordFrame：cmd->close() 结束录制",
+        has: "cmd->close();"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 601,
+        note: "Vulkan 后端：每帧新建局部命令列表（改常驻反而段错误）",
+        has: "nvrhi::CommandListHandle cmd = nvrhiDevice_->createCommandList();"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3933,
+        note: "NVRHI 设备接口 createCommandList 声明",
+        has: "createCommandList(const CommandListParameters& params"
+      }
+    ],
+    see: ["command-allocator", "rendergraph", "pso", "resource-barrier", "command-queue"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHICommandList.h",
+      bevy: "crates/bevy_render/src/renderer/render_context.rs",
+      carrot: "engine/engine/render/RenderPass.h"
+    }
+  },
+{
+    id: "command-queue",
+    term: "命令队列与队列族（Command Queue / Queue Family）",
+    aliases: ["命令队列与队列族", "command queue", "queue family", "命令队列", "队列族", "executeCommandLists", "multiengine"],
+    category: "arch",
+    brief: "GPU 执行命令的入口：命令列表必须提交到队列才会跑，同一队列内按提交先后执行。本项目只开一条图形队列（DIRECT），未用异步计算 / 拷贝队列。",
+    plain: "命令队列就是显卡的「取号机」：CPU 录好一叠命令列表，按顺序塞进队列，显卡按塞进去的先后一件件做。一张显卡其实不止一条队列——画图的、做通用计算的、纯搬数据的各有各的硬件引擎，几条队列可以同时跑，这叫多引擎。但队列一多，新麻烦就来了：两条队列同时碰同一份资源时谁先谁后？所以要用围栏和信号量打招呼。本项目没有开异步队列，只用一条图形队列；帧与帧之间靠「提交后发一个围栏值、下次轮到同一张后台缓冲前先等它」来保证不踩自己上一帧的数据。",
+    flow: [
+      {
+        t: "建队列",
+        d: "设备初始化时创建命令队列并交给 NVRHI。本项目选 DIRECT 类型——能执行图形、计算与拷贝的全部命令，一条队列包办，因此不需要任何跨队列同步。"
+      },
+      {
+        t: "提交列表",
+        d: "命令列表关掉之后提交到队列。同一队列内，后提交的列表排在前提交的之后执行；提交本身立即返回，CPU 可以接着准备下一帧的命令。"
+      },
+      {
+        t: "记一个围栏值",
+        d: "提交后让队列发一个递增的围栏值，并把它记到当前交换链槽位名下。这是飞行帧的安全网：CPU 已经在录下一帧，GPU 可能还在用这个槽位。"
+      },
+      {
+        t: "轮到同槽位先等",
+        d: "下一帧轮到同一个后台缓冲时，先查围栏值到没到；没到就等。这样 CPU 永远不会在 GPU 仍持有该缓冲时往里画——这是 frame-in-flight=2 的同步基础。"
+      },
+      {
+        t: "多队列是可选项",
+        d: "计算队列与拷贝队列可以和图形队列并行，代价是要用信号量与围栏做跨队列同步，资源还要转移所有权。本项目未启用；NVRHI 的提交接口已预留队列枚举参数。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-command-queue' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='26' font-size='13' fill='#1b1f24'>命令列表 → 队列 → GPU 按序执行</text><rect x='20' y='44' width='200' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='76' font-size='13' fill='#1b1f24'>命令列表（帧 N−1）</text><rect x='20' y='104' width='200' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='136' font-size='13' fill='#1b1f24'>命令列表（帧 N）</text><rect x='20' y='164' width='200' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='196' font-size='13' fill='#1b1f24'>命令列表（帧 N+1）</text><rect x='300' y='44' width='180' height='172' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='312' y='130' font-size='13' fill='#1b1f24'>命令队列</text><text x='312' y='152' font-size='13' fill='#4a5b73'>图形 · DIRECT</text><rect x='560' y='94' width='200' height='72' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='572' y='124' font-size='13' fill='#1b1f24'>GPU 执行</text><text x='572' y='146' font-size='13' fill='#4a5b73'>按提交先后</text><rect x='560' y='196' width='200' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='572' y='222' font-size='13' fill='#4a5b73'>fence：发完成信号</text><line x1='220' y1='70' x2='294' y2='100' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-queue)'/><line x1='220' y1='130' x2='294' y2='130' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-queue)'/><line x1='220' y1='190' x2='294' y2='160' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-queue)'/><line x1='480' y1='130' x2='554' y2='130' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-queue)'/><line x1='660' y1='166' x2='660' y2='190' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-command-queue)'/></svg><b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary：「命令队列」是一串由 GPU 依次执行的命令列表，应用必须显式把命令列表提交到队列才会执行；通常有三种队列——3D 图形、计算与拷贝，分别对应 GPU 的三类引擎；「多引擎」指单块 GPU 内引擎的不同实例与类型（图形 / 计算 / 拷贝）。Khronos · Vulkan Specification glossary：「队列」是设备上执行命令缓冲（及稀疏绑定操作）的对象；「队列族」是具有共同属性、支持相同功能的一组队列；一次「队列提交」包含零个或多个批次，外加一个可选的围栏信号。<br><br><b>二、原理</b><br>①<b>队列是 GPU 的工作入口</b>。命令列表只是清单，队列才是把清单交给硬件的通道。同一队列里，后提交的工作排在前提交的之后。<br>②<b>队列类型对应硬件引擎</b>。图形队列什么都能做；计算队列、拷贝队列可以让相应工作与图形并行——这就是异步计算 / 异步拷贝。<br>③<b>队列族</b>（Vulkan）。设备暴露若干队列族，每族里有若干条属性相同的队列；呈现图像必须用支持呈现的族，引擎启动时要挑族、取队列。<br>④<b>多队列的代价</b>。跨队列没有隐含的先后，要用围栏 / 信号量显式同步；资源在两个族之间共用还涉及所有权转移。<br>⑤<b>提交不等于完成</b>。提交立即返回，完成与否要靠围栏值或信号量得知。<br><br><b>三、在本项目里</b><br><b>只用一条图形队列</b>。DX12 后端初始化时创建类型为 DIRECT 的命令队列（<code>backend_dx12.cpp:133</code>），再把它交给 NVRHI（<code>backend_dx12.cpp:141</code>）；全库检索计算 / 拷贝队列（<code>CommandQueue::Compute</code>、<code>CommandQueue::Copy</code> 及对应的 D3D12 列表类型）零命中——本项目未启用异步计算与异步拷贝。Vulkan 后端同样只用图形队列：取图像前让队列等「图像可用」信号量，呈现前发「渲染完成」信号量（<code>backend_vulkan.cpp:745</code>），再用一次空提交把信号真正发出去。<br><b>提交与节拍</b>：帧命令列表关掉后立即提交（<code>backend_dx12.cpp:806</code>）；提交后让队列发一个递增的围栏值，记到当前交换链槽位名下（<code>backend_dx12.cpp:816</code>）。下一帧轮到同一槽位时先等这个围栏值——注释写明这是 frame-in-flight=2 的同步安全网，删掉它 CPU 就会在 GPU 仍持有该后台缓冲时往里画。Vulkan 后端不靠槽位围栏，而由取图像 / 呈现两个信号量门控——注释写明在途帧数上限等于交换链张数。<br><b>接口余量</b>：NVRHI 的批量提交接口 <code>executeCommandLists</code> 带有队列枚举参数，将来要开异步队列不需要改接口。<br><br><b>四、三处对照</b><br>UE：两个平台 RHI 各有队列对象——D3D12RHI 的 <code>FD3D12Queue</code>（<code>D3D12Device.h:85</code>）与 VulkanRHI 的 <code>FVulkanQueue</code>（<code>VulkanQueue.h:52</code>）。本次只取证到队列类的声明，多队列调度的细节没有在限定目录内检索，不展开。<br>bevy：经 wgpu 的单一提交出口——<code>render_queue.submit([encoder.finish()])</code>（<code>mod.rs:106</code>）。多队列（异步计算 / 异步拷贝）的结构本次未取证，不展开。<br>Carrot：驱动层做队列分区，区分图形 / 传输 / 计算三个队列族——图形族的选择在 <code>VulkanDriver.cpp:467</code>，传输族在 <code>VulkanDriver.cpp:471</code>（注释标明是专用拷贝队列），命令池也按族分开；提交与呈现经带同步的队列封装（<code>SynchronizedQueue.cpp:97</code>、<code>SynchronizedQueue.cpp:127</code>）。<br><br><b>五、常见误区</b><br>①以为命令列表录完就会执行：必须提交到队列。<br>②以为提交返回就是做完了：提交是异步的，完成要等围栏 / 信号量。<br>③以为队列越多越快：多队列带来跨队列同步与资源所有权转移的成本；本项目单图形队列加飞行帧同步已够用。<br>④把命令队列与命令列表混为一谈：列表是「做什么」，队列是「交给谁、按什么先后做」。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 133,
+        note: "队列类型 DIRECT：一条队列包办图形 / 计算 / 拷贝",
+        has: "queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 141,
+        note: "原生命令队列交给 NVRHI 设备描述",
+        has: "desc.pGraphicsCommandQueue = queue_.Get();"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 806,
+        note: "提交帧命令列表到队列",
+        has: "device_->executeCommandList(frameCmd_);"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 816,
+        note: "提交后发围栏值并记到当前交换链槽位（frame-in-flight=2 安全网）",
+        has: "queue_->Signal(fence_.Get(), v);"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 745,
+        note: "Vulkan：图形队列发渲染完成信号量",
+        has: "queueSignalSemaphore(nvrhi::CommandQueue::Graphics"
+      }
+    ],
+    see: ["fence", "swap-chain", "frame-in-flight", "backend-dx12-vk", "command-list"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12Device.h",
+      bevy: "crates/bevy_render/src/renderer/mod.rs",
+      carrot: "engine/engine/vulkan/SynchronizedQueue.cpp"
+    }
+  },
+{
+    id: "heap-types",
+    term: "堆与内存类型（Heap Types · Memory Types）",
+    aliases: ["堆与内存类型", "heap type", "default heap", "堆类型", "内存类型", "CpuAccessMode"],
+    category: "arch",
+    brief: "资源所在的那块内存属于哪一类：D3D12 分默认 / 上传 / 回读三种堆，Vulkan 分若干内存类型。本项目业务层不直接选，只经 NVRHI 的 cpuAccess 间接指定。",
+    plain: "同样是「放资源的一块内存」，在显卡世界里分成好几种，区别只有一件事：CPU 能不能碰。默认堆在显存里，GPU 读写最快，但 CPU 看不见；上传堆 CPU 能写，用来给显卡送数据；回读堆 CPU 能读，用来把显卡算的结果取回来。后两种在独立显卡的机器上其实位于系统内存，显卡要过 PCIe 总线来取，慢得多。所以规矩是：日常用的资源放默认堆，CPU 与 GPU 之间搬数据才走另外两种，而且只做中转。Vulkan 的说法不一样——不给堆类型，而是列出一组内存类型，每种带若干属性（设备本地、主机可见、主机一致等），由引擎自己挑。",
+    flow: [
+      {
+        t: "选堆类型",
+        d: "默认堆放 GPU 日常读写的资源；上传堆给 CPU 写、GPU 读；回读堆给 GPU 写、CPU 读。选错的代价是慢几个数量级，而不是直接报错，所以更难发现。"
+      },
+      {
+        t: "中转即弃",
+        d: "上传 / 回读堆只用于中转：数据一到显卡就应搬进默认堆的资源里。长期让 GPU 读上传堆中的数据，带宽会被 PCIe 总线卡住，性能上不去。"
+      },
+      {
+        t: "本项目的映射",
+        d: "本项目业务层不出现任何堆类型，只写 NVRHI 描述符里的 cpuAccess 字段；目前只用了 Read 一档，即回读缓冲与截图用的暂存纹理，由 NVRHI 后端代选真正的堆。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary：「默认堆」面向持久的 GPU 资源（含 GPU 写入的）；「上传堆」「回读堆」分别服务于 CPU 到 GPU、GPU 到 CPU 的传输；「静态堆」面向多个常同时使用、不常变动的 GPU 只读资源。Khronos · Vulkan Specification glossary 分法不同：「内存类型」是为一次分配挑选一组内存属性的索引；按属性分「设备本地」（直连设备，访问通常更快）、「主机可见」（主机可映射读写）、「主机本地」（不在设备侧，访问可能更慢）；「内存堆」是可从中分配设备内存的区域。<br><br><b>二、原理</b><br>两套术语说的是同一件事：默认堆 ≈ 设备本地、主机不可见，GPU 最快而 CPU 不能映射；上传堆 ≈ 主机可见 + 主机一致，CPU 写得快而 GPU 读要跨总线；回读堆 ≈ 主机可见 + 主机一致 + 主机可缓存，专供 GPU 到 CPU。「堆」是大块内存，「资源」是放进堆里的数据。<br><br><b>三、在本项目里</b><br>业务层不出现任何堆类型（D3D12 堆类型与 Vulkan 内存属性在 <code>renderer/src</code> 零命中），唯一入口是 NVRHI 描述符里的 <code>cpuAccess</code>，目前只用了 Read：回读证据缓冲（<code>scene_probe.cpp:2616</code>）与截图用的暂存纹理。真正的堆由 vendored 的 NVRHI 后端代选：DX12 后端按该字段落到默认 / 回读 / 上传堆（<code>d3d12-buffer.cpp:120</code> 起），Vulkan 后端选内存属性——默认设备本地（<code>vulkan-allocator.cpp:35</code>），回读选主机可见加主机可缓存（<code>vulkan-allocator.cpp:38</code>）。上传不建上传型资源，走 <code>writeBuffer</code> / <code>writeTexture</code>。<br><br><b>四、三处对照</b><br>UE：D3D12RHI 按资源是否动态选堆（<code>D3D12Buffer.cpp:493</code>）；VulkanRHI 按内存属性选类型，主机可见决定能否映射（<code>VulkanMemory.cpp:1013</code>），暂存资源用主机可见加主机一致（<code>VulkanMemory.cpp:2170</code>）。<br>bevy：未找到对应实现——wgpu 不暴露堆类型，bevy 侧只有用途标志（<code>gpu_readback.rs:206</code>）与内存提示类开关。<br>Carrot：Vulkan 原生——图像落在设备本地内存（<code>Image.cpp:62</code>），专用设备缓冲亦然（<code>ResourceAllocator.cpp:41</code>），暂存缓冲用主机可见加主机一致。<br><br><b>五、常见误区</b><br>①以为所有资源都在显存：上传 / 回读堆在独显机器上位于系统内存。②让 GPU 长期高频读上传堆：带宽被总线卡住，它只做中转。③以为抽象层都能指定堆类型：NVRHI 用 cpuAccess 间接选，wgpu 不暴露。",
+    refs: [
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-buffer.cpp",
+        line: 120,
+        note: "NVRHI DX12 后端按 cpuAccess 选堆：None → DEFAULT",
+        has: "heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;"
+      },
+      {
+        file: "thirdparty/nvrhi/src/vulkan/vulkan-allocator.cpp",
+        line: 35,
+        note: "NVRHI Vulkan 后端：不用 CPU 访问 → 设备本地内存",
+        has: "vk::MemoryPropertyFlagBits::eDeviceLocal;"
+      },
+      {
+        file: "thirdparty/nvrhi/src/vulkan/vulkan-allocator.cpp",
+        line: 38,
+        note: "回读 → 主机可见 + 主机可缓存",
+        has: "vk::MemoryPropertyFlagBits::eHostCached;"
+      },
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 2616,
+        note: "本项目唯一入口：描述符 cpuAccess（目前只用 Read）",
+        has: "r.cpuAccess = nvrhi::CpuAccessMode::Read;"
+      }
+    ],
+    see: ["gpu-resource", "upload-readback", "nvrhi"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12Buffer.cpp",
+      carrot: "engine/engine/render/resources/Image.cpp"
+    }
+  },
+{
+    id: "graphics-pipeline",
+    term: "图形管线（Graphics pipeline）",
+    aliases: ["图形管线（D3D 十个阶段）", "Graphics pipeline", "D3D 图形管线", "渲染管线", "管线阶段", "D3D 十个阶段"],
+    category: "fund",
+    brief: "把三角形变成屏幕像素的流水线：输入装配 → 顶点 →（曲面细分）→（几何）→ 光栅化 → 像素 → 输出合并。本项目几何 pass 只开 VS + PS 两段，且无顶点输入。",
+    plain: "可以把图形管线想成一条「像素流水线」：一头塞进去一堆三角形，另一头出来一张画好的图。流水线上一共十来道工序，有的工序是「写程序的人说了算」（可编程，写着色器），比如顶点着色、像素着色；有的工序是「机器焊死的」（固定功能），比如判定三角形盖住了哪些像素、最后把颜色和深度合并进画面。最常用的是顶点着色器和像素着色器两道。本项目的 Nanite 几何 pass 只开了这两道：顶点着色器自己按编号去大缓冲里拉顶点，像素着色器只写一个编号，材质留到后面的全屏工序再算；其余效果大多走 compute，不经过这条流水线。",
+    flow: [
+      {
+        t: "建管线：先把状态定死",
+        d: "管线不是每帧现搭的。NVRHI 的 GraphicsPipelineDesc（nvrhi.h:2647-2674）把图元类型、输入布局、五个着色器槽、光栅 / 深度模板 / 混合状态、绑定布局打包成一个描述，createGraphicsPipeline 一次性编译成驱动里的 PSO，之后只能整套换。"
+      },
+      {
+        t: "提交：绑定管线 + 绑资源 + draw",
+        d: "每帧 CPU 侧做「设管线 → 设绑定集 → 设渲染目标 → draw」。draw 一发，GPU 就按阶段把这次调用涉及的顶点、片元推完；换一种状态就换下一条管线再来一遍。"
+      },
+      {
+        t: "可编程段跑着色器",
+        d: "VS 每个顶点跑一次，PS 每个被覆盖像素跑一次；中间的光栅化、最后的输出合并是固定功能，不由你写。本项目几何 pass 的 VS 是 vsVisRaster、PS 是 psVisRaster（scene_meshlet.cpp:2207-2218）。"
+      },
+      {
+        t: "换状态 = 换管线",
+        d: "想换剔除模式、混合方式、深度写入？不是调用函数去改，而是切到另一条预先建好的管线。本项目的 --cull back|none 就是在剔背面 / 不剔除两条预建管线之间二选一（scene_meshlet.cpp:2083-2088）。"
+      },
+      {
+        t: "哪些工序不走图形管线",
+        d: "剔除、Hi-Z、GI、多数后处理走 compute：renderer/src 内 createComputePipeline 60 处，比 createGraphicsPipeline 的 39 处还多；可选的 mesh shader 分支另走 createMeshletPipeline（1 处）（2026-12-11 按调用计）。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s7-visbuf",
+        note: "M7.0 可见性缓冲：无顶点输入的簇光栅管线（VS 顶点拉取 + PS 原子写）与全屏可视化管线"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 276' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-graphics-pipeline' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='12' y='24' font-size='13' fill='#1b1f24'>D3D 图形管线的十个阶段</text><rect x='12' y='44' width='136' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='80' y='62' text-anchor='middle' font-size='13' fill='#1b1f24'>① 输入装配</text><text x='80' y='80' text-anchor='middle' font-size='13' fill='#4a5b73'>固定功能</text><rect x='164' y='44' width='136' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='232' y='62' text-anchor='middle' font-size='13' fill='#1b1f24'>② 顶点着色器</text><text x='232' y='80' text-anchor='middle' font-size='13' fill='#4a5b73'>可编程 VS</text><rect x='316' y='44' width='136' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='384' y='62' text-anchor='middle' font-size='13' fill='#1b1f24'>③ 外壳着色器</text><text x='384' y='80' text-anchor='middle' font-size='13' fill='#4a5b73'>可编程 HS</text><rect x='468' y='44' width='136' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='536' y='62' text-anchor='middle' font-size='13' fill='#1b1f24'>④ 曲面细分器</text><text x='536' y='80' text-anchor='middle' font-size='13' fill='#4a5b73'>固定功能</text><rect x='620' y='44' width='136' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='688' y='62' text-anchor='middle' font-size='13' fill='#1b1f24'>⑤ 域着色器</text><text x='688' y='80' text-anchor='middle' font-size='13' fill='#4a5b73'>可编程 DS</text><line x1='148' y1='66' x2='162' y2='66' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><line x1='300' y1='66' x2='314' y2='66' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><line x1='452' y1='66' x2='466' y2='66' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><line x1='604' y1='66' x2='618' y2='66' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><polyline points='688,90 688,128 80,128' fill='none' stroke='#5b8def'/><line x1='80' y1='128' x2='80' y2='164' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><text x='384' y='118' text-anchor='middle' font-size='13' fill='#4a5b73'>可选分支：流输出 SO</text><rect x='12' y='166' width='136' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='80' y='184' text-anchor='middle' font-size='13' fill='#1b1f24'>⑥ 几何着色器</text><text x='80' y='202' text-anchor='middle' font-size='13' fill='#4a5b73'>可编程 GS</text><rect x='164' y='166' width='136' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='232' y='184' text-anchor='middle' font-size='13' fill='#1b1f24'>⑦ 光栅化</text><text x='232' y='202' text-anchor='middle' font-size='13' fill='#4a5b73'>固定功能</text><rect x='316' y='166' width='136' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='384' y='184' text-anchor='middle' font-size='13' fill='#1b1f24'>⑧ 像素着色器</text><text x='384' y='202' text-anchor='middle' font-size='13' fill='#4a5b73'>可编程 PS</text><rect x='468' y='166' width='136' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='536' y='184' text-anchor='middle' font-size='13' fill='#1b1f24'>⑨ 输出合并</text><text x='536' y='202' text-anchor='middle' font-size='13' fill='#4a5b73'>深度·模板·混合</text><rect x='620' y='166' width='136' height='44' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='688' y='184' text-anchor='middle' font-size='13' fill='#1b1f24'>渲染目标</text><text x='688' y='202' text-anchor='middle' font-size='13' fill='#4a5b73'>颜色 + 深度缓冲</text><line x1='148' y1='188' x2='162' y2='188' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><line x1='300' y1='188' x2='314' y2='188' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><line x1='452' y1='188' x2='466' y2='188' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><line x1='604' y1='188' x2='618' y2='188' stroke='#5b8def' marker-end='url(#ar-graphics-pipeline)'/><text x='12' y='236' font-size='13' fill='#1b1f24'>蓝框 = 可编程（写着色器）</text><text x='400' y='236' font-size='13' fill='#1b1f24'>灰框 = 固定功能（只可配置）</text><text x='12' y='258' font-size='13' fill='#2f6fd0'>本项目只开 ② ⑦ ⑧ ⑨</text><text x='400' y='258' font-size='13' fill='#2f6fd0'>② 顶点拉取　⑧ 只写编号</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（UWP graphics-concepts，页面更新 2022-10-20）。Direct3D 图形管线是为实时游戏生成图形而设计的：数据从输入到输出依次流经每个「可配置或可编程」的阶段；带通用着色器核的阶段用 HLSL 编程，其中最常用的是顶点着色器与像素着色器。标准顺序是 输入装配（IA）→ 顶点着色器（VS）→ 外壳着色器（HS）→ 曲面细分器（TS）→ 域着色器（DS）→ 几何着色器（GS）→〔流输出 SO，可选〕→ 光栅化（RS）→ 像素着色器（PS）→ 输出合并（OM）。Vulkan 的阶段划分同构而叫法不同：阶段是「逻辑上独立的执行单元」，其中执行着色器代码的叫「着色器阶段」（出处：Khronos Vulkan Specification · Glossary「Pipeline Stage」「Shader Stage」）；D3D 的 pixel shader 对应 Vulkan 的 fragment shader，hull / domain shader 对应 tessellation control / evaluation shader——NVRHI 把这两组叫法做成了同一槽位的别名（<code>nvrhi.h:2668-2670</code>）。<br><br><b>二、原理</b><br>①<b>可编程与固定功能</b>：VS / HS / DS / GS / PS 由你写着色器；IA / TS / RS / OM 只能配置、不能编程。②<b>管线状态对象（PSO）</b>：D3D12 / Vulkan 把着色器 + 输入布局 + 光栅 / 深度模板 / 混合状态 + 绑定布局烘焙成一个不可变对象，驱动可提前编译优化；运行时只切换资源、视口这些可变部分。③<b>执行粒度</b>：VS 每顶点一次、PS 每像素一次、HS 的补丁阶段与 GS 每图元一次——调用次数随粒度暴涨，这是小三角形与 overdraw 昂贵的根源。④<b>阶段可省略</b>：HS / TS / DS / GS 不挂就跳过，最简管线只需 VS + PS。⑤<b>管线 ≠ 一帧</b>：一帧由几十上百次「换管线 + draw / dispatch」组成（见 frame-overview）。<br><br><b>三、在本项目里</b><br>管线经 NVRHI 创建。<code>GraphicsPipelineDesc</code>（<code>nvrhi.h:2647-2674</code>）= 图元类型 + 补丁控制点数 + 输入布局 + VS / HS / DS / GS / PS 五个着色器槽 + <code>renderState</code> + 绑定布局；其中 <code>RenderState</code>（<code>nvrhi.h:2589</code>）= 混合 + 深度模板 + 光栅 + 立体，正好对应 D3D 的 OM 与 RS 两段固定功能。典型建法是簇光栅管线（<code>scene_meshlet.cpp:2207-2218</code>）：TriangleList → <code>setVertexShader(vsVisRaster_)</code> → <code>setFragmentShader(psVisRaster_)</code> → 绑定布局 → 光栅状态（逆时针正面 / 实心 / 剔背面）→ 深度测试与写入开 → <code>createGraphicsPipeline</code>；全程没有 <code>setInputLayout</code>，几何 pass 不吃顶点输入。数量上 <code>renderer/src/</code> 内 <code>createComputePipeline(</code> 60 行、<code>createGraphicsPipeline(</code> 39 行、<code>createMeshletPipeline(</code> 1 行（2026-12-11 按调用计行；管线状态对象整体见 pso 词条）——compute 管线居多。两条配套事实：<b>换状态 = 换管线</b>，<code>--cull back|none</code>（用法见 <code>viewer/main.cpp:308</code>）落在预建的两条 PSO 之间二选一（两种剔除模式各建一条，见 <code>scene_meshlet.cpp:2083-2088</code>）；<b>热更后管线重建</b>，shader 重编译后用 <code>hotPsoLink</code> 把引用它的 PSO 成批置空（<code>scene_meshlet.cpp:1623</code>，全库 46 处登记）。可选的 mesh shader 分支走 <code>MeshletPipelineDesc</code>（<code>nvrhi.h:2707</code>）与 <code>createMeshletPipeline</code>（<code>scene_meshlet.cpp:2026</code>），由 <code>--mesh-raster</code> 打开（<code>viewer/viewer_options.cpp:86</code>），缺省关。<br><br><b>四、三处对照</b><br>UE：同类状态收在 <code>FGraphicsPipelineStateInitializer</code>（<code>RHIResources.h:4655</code>），使用入口是 <code>SetGraphicsPipelineState</code>（<code>PipelineStateCache.h:165</code>）；Nanite 光栅的 PSO 初始化器见 <code>NaniteCullRaster.cpp:2897</code>，绘制入口 <code>RHIDrawIndexedPrimitive</code>（<code>RHICommandList.h:3761</code>）。bevy：直接用 wgpu 的管线描述；meshlet 光栅管线只覆写深度模板字段、图元状态取缺省（<code>pipelines.rs:428</code>），深度比较设成「总是通过」（<code>pipelines.rs:392</code>）；绘制走间接绘制 <code>draw_indirect</code>（<code>visibility_buffer_raster_node.rs:592</code>）。Carrot：在 <code>Pipeline.cpp</code> 里写了三套模板——compute（<code>Pipeline.cpp:418</code>）、传统 vertex + fragment（<code>Pipeline.cpp:194</code>）、mesh shader 的 task + mesh + fragment（<code>Pipeline.cpp:170</code>），光栅化 / 深度 / 混合状态在同文件写死（<code>Pipeline.cpp:226-251</code>）。<br><br><b>五、常见误区</b><br>①「一条管线 = 一帧」：一帧是很多条管线轮番上场，每条只是一个工序。②「改个开关随时能改」：剔除、混合、深度写入都烘焙在 PSO 里，改 = 换 PSO，所以要预先把变体建齐（本项目 ECS 场景管线就是实心 / 线框 × 剔背面 / 不剔的 2×2）。③「画图只能走图形管线」：compute 全屏直写、mesh shader 绕开输入装配与顶点阶段都能出图——本工程 compute 管线比图形管线还多。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2207,
+        note: "簇光栅管线：图元类型 / VS / PS / 绑定布局 / 光栅与深度状态，再 createGraphicsPipeline",
+        has: "nvrhi::GraphicsPipelineDesc rDesc;"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2647,
+        note: "GraphicsPipelineDesc：primType / inputLayout / VS·HS·DS·GS·PS / renderState / 绑定布局",
+        has: "struct GraphicsPipelineDesc"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2589,
+        note: "RenderState：混合 + 深度模板 + 光栅 + 立体，四块固定功能状态",
+        has: "struct RenderState"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2083,
+        note: "ECS 场景管线：剔背面 / 不剔除各建一条，绘制时按 cullBack 挑选",
+        has: ".setCullMode(i == 0 ? nvrhi::RasterCullMode::Back"
+      },
+      {
+        file: "viewer/viewer_internal.hpp",
+        line: 85,
+        note: "cullBack 缺省 true：C 键 / --cull / HUD 复选框三处控制",
+        has: "C 键 / --cull / HUD 复选框控制"
+      },
+      {
+        file: "viewer/main.cpp",
+        line: 308,
+        note: "用法说明：--cull back|none，缺省 back",
+        has: "back-face culling (default back"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2668,
+        note: "setHullShader / setDomainShader：与 Vulkan 叫法互为别名的同一槽位",
+        has: "setHullShader(IShader* value)"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2707,
+        note: "MeshletPipelineDesc：mesh shader 分支的管线描述",
+        has: "struct MeshletPipelineDesc"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2026,
+        note: "createMeshletPipeline：mesh shader 分支建管线",
+        has: "createMeshletPipeline(mDesc, framebuffer->getFramebufferInfo())"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1623,
+        note: "hotPsoLink：shader 热更后把引用它的 PSO 登记为待重建",
+        has: "hotPsoLink("
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 86,
+        note: "--mesh-raster 解析：打开硬件 mesh shader 光栅分支，缺省关",
+        has: "--mesh-raster"
+      }
+    ],
+    see: ["frame-overview", "pso", "rasterization", "vertex-pulling", "shader"],
+    ext: {
+      ue: "Runtime/RHI/Public/PipelineStateCache.h",
+      bevy: "crates/bevy_pbr/src/meshlet/pipelines.rs",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "gpu",
+    term: "GPU（图形处理器）",
+    aliases: ["GPU（图形处理器）", "GPU", "Graphics Processing Unit", "图形处理器", "显示适配器", "显卡硬件", "GPU 设备"],
+    category: "arch",
+    brief: "大规模并行数值计算的处理器：成千上万个轻量核用同一套指令处理海量数据。本项目经 NVRHI 驱动 DX12 / Vulkan 双后端，compute 管线比图形管线还多。",
+    plain: "GPU 是「人海战术」芯片。CPU 像几位专家，什么事都能处理得又快又周全；GPU 像几千个只会上算术课的学生，每人只会做同样的简单运算，但让全班同时算一百万个像素，速度反而压倒前者。它不擅长安排复杂的流程，擅长「把同一件事对海量数据重复做」，而画 3D 恰好是这种活：每个顶点做同样的矩阵乘法，每个像素做同样的光照。CPU 的角色是下命令：把要做的事写进命令队列，GPU 排队执行，两边各干各的、互不等待。本项目通过 NVRHI 这层抽象给 GPU 下命令，同一份代码要在 DX12 和 Vulkan 两种接口上都跑对，而且画面要逐字节一致。",
+    flow: [
+      {
+        t: "找显卡、建设备",
+        d: "程序启动先枚举显卡，再在它上面创建设备，之后所有缓冲、纹理、管线都挂在它下面。DX12 后端建设备后包成 NVRHI 设备（backend_dx12.cpp:114-150）；Vulkan 后端对应 nvrhi::vulkan::createDevice（backend_vulkan.cpp:1103）。"
+      },
+      {
+        t: "查特性：这块卡会什么",
+        d: "不同显卡支持的扩展不同，用之前必须查。Vulkan 后端创建设备前查询 64 位缓冲原子，不支持就警告 visbuf 模式会失败（backend_vulkan.cpp:937-940）；mesh shader 分支先查 Feature::Meshlets（scene_meshlet.cpp:3173）。"
+      },
+      {
+        t: "提交命令",
+        d: "CPU 把 draw / dispatch 记进命令列表、交给命令队列，GPU 按序执行；两边各干各的，靠 fence 才知道对方做完了没有。DX12 后端建的是 DIRECT 类型队列（backend_dx12.cpp:133-136）。"
+      },
+      {
+        t: "并行单位：线程组",
+        d: "compute 以线程组为单位发射，每组多少线程由 shader 里的 numthreads 属性声明——剔除 pass 每组 128 线程（cull.slang:63），全库共 60 处。线程怎么分组、为什么分支发散会慢，见 gpu-warp 与 compute-shader 词条。"
+      },
+      {
+        t: "量 GPU 花了多久",
+        d: "GPU 执行是异步的，CPU 的计时器量不到它。做法是时间戳查询：在命令流里打点，GPU 执行到那里写下时刻，隔一两帧再读回（gpu_timer.hpp:41 创建查询）。本项目的封装与 HUD 曲线见 gpu-timer 词条。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='12' y='22' font-size='13' fill='#1b1f24'>CPU 与 GPU 各干各的</text><rect x='12' y='44' width='150' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='87' y='62' text-anchor='middle' font-size='13' fill='#1b1f24'>应用 / 渲染器</text><text x='87' y='80' text-anchor='middle' font-size='13' fill='#4a5b73'>CPU 侧</text><rect x='12' y='108' width='150' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='87' y='126' text-anchor='middle' font-size='13' fill='#1b1f24'>命令队列</text><text x='87' y='144' text-anchor='middle' font-size='13' fill='#4a5b73'>先入先出</text><line x1='164' y1='70' x2='246' y2='70' stroke='#5b8def' marker-end='url(#ar-gpu)'/><text x='205' y='62' text-anchor='middle' font-size='13' fill='#2f6fd0'>命令</text><line x1='164' y1='134' x2='246' y2='134' stroke='#5b8def' marker-end='url(#ar-gpu)'/><text x='205' y='126' text-anchor='middle' font-size='13' fill='#2f6fd0'>执行</text><rect x='250' y='44' width='243' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='371' y='62' text-anchor='middle' font-size='13' fill='#1b1f24'>可编程核心</text><text x='371' y='80' text-anchor='middle' font-size='13' fill='#4a5b73'>跑着色器的小程序</text><rect x='513' y='44' width='243' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='634' y='62' text-anchor='middle' font-size='13' fill='#1b1f24'>固定功能单元</text><text x='634' y='80' text-anchor='middle' font-size='13' fill='#4a5b73'>光栅化·深度·混合</text><rect x='250' y='108' width='243' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='371' y='126' text-anchor='middle' font-size='13' fill='#1b1f24'>显存 VRAM</text><text x='371' y='144' text-anchor='middle' font-size='13' fill='#4a5b73'>缓冲·纹理·附件</text><rect x='513' y='108' width='243' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='634' y='126' text-anchor='middle' font-size='13' fill='#1b1f24'>特性开关</text><text x='634' y='144' text-anchor='middle' font-size='13' fill='#4a5b73'>64 位原子·mesh shader</text><text x='12' y='186' font-size='13' fill='#1b1f24'>提交不等待：进命令队列</text><text x='420' y='186' font-size='13' fill='#1b1f24'>先入先出，按序执行</text><text x='12' y='208' font-size='13' fill='#1b1f24'>读回要等：fence / 时间戳</text><text x='420' y='208' font-size='13' fill='#1b1f24'>结果晚 1~2 帧才到</text><text x='12' y='230' font-size='13' fill='#2f6fd0'>一份 shader，两后端通用</text><text x='420' y='230' font-size='13' fill='#2f6fd0'>DX12 / Vulkan 都经 NVRHI</text></svg><b>一、官方口径</b><br>计划登记的出处是 Khronos OpenGL wiki · Glossary 的 GPU / Shader 条目。如实说明：该页本轮两次抓取失败（超时 / 限流），计划里的定义首句也为空，所以下面是通用定义的中文转述，未能逐字核对原文——GPU（图形处理器）是专为图形与大规模并行计算设计的处理器，把大部分晶体管花在算术逻辑单元上，而不是 CPU 那样的控制逻辑与大缓存。Vulkan 的抽象：一块显卡是一个物理设备，应用在其上创建逻辑设备来使用它；设备支持哪些特性要逐项查询（出处：Khronos Vulkan Specification）。<br><br><b>二、原理</b><br>①<b>异步与并行</b>：CPU 提交、GPU 执行，两者靠 fence / 信号量同步；GPU 内部把线程编成小束（warp / subgroup）锁步执行，一束内分支不同就要串行跑两遍（分支发散）。②<b>存储层级</b>：寄存器 → 组内共享内存（Slang 的 <code>groupshared</code>）→ 显存里的缓冲与纹理；带宽最紧的是最后一级，算法设计的第一目标往往是少读显存。③<b>固定功能与可编程混搭</b>：光栅化、深度 / 模板测试、混合、纹理过滤是专用硬件，比用 compute 模拟快得多也省电——这是图形管线至今没被 compute 完全取代的原因。④<b>特性参差</b>：64 位原子、mesh shader、光追、可变速率着色都不是「有 API 就有」，要逐项查扩展 / 特性开关。⑤<b>三种成本</b>：算力、带宽、延迟；很多「GPU 优化」实际是在砍延迟——少一次读回、少一次同步。<br><br><b>三、在本项目里</b><br>设备创建：DX12 后端在 <code>backend_dx12.cpp:114-150</code> 完成「取 0 号适配器 → <code>D3D12CreateDevice</code>（Feature Level 12_0）→ DIRECT 命令队列 → <code>nvrhi::d3d12::createDevice</code> → validation 层」；Vulkan 后端在 <code>backend_vulkan.cpp:1103</code> 创建 NVRHI 设备，适配器名取自设备属性（<code>backend_vulkan.cpp:895</code>）。约束：构建链不依赖任何厂商图形 SDK——D3D12 走 Windows SDK、Vulkan 头由 NVRHI 拉取（AGENTS.md 铁律），图形 API 与 NVRHI 符号只许出现在 <code>renderer/</code>。特性依赖：可见性缓冲的 64 位原子，Vulkan 侧查 <code>shaderBufferInt64Atomics</code>（<code>backend_vulkan.cpp:937-940</code>），DX12 侧把该 shader 按 SM 6.6 编译（<code>CMakeLists.txt:984</code>）；mesh shader 分支先查 <code>Feature::Meshlets</code>，不支持就回落软件光栅（<code>scene_meshlet.cpp:3173</code>）。双后端：同一份 <code>.slang</code> 编出 SPIR-V 与 DXIL，两后端画面按 bytes / near / FAIL 分档（见 dual-backend）。工作分布：入口属性 compute 41 个、pixel 11 个、vertex 3 个、mesh 1 个（本轮 grep），<code>renderer/src/</code> 内 <code>dispatch</code> 61 处——GPU 上跑的工序大半是 compute。计时：<code>GpuTimer</code> 用 NVRHI timer query（<code>gpu_timer.hpp:41</code>），4 个槽轮转、绝不阻塞（见 gpu-timer）。<br><br><b>四、三处对照</b><br>UE：适配器信息收在 RHI 全局——<code>GRHIAdapterName</code>（<code>RHIGlobals.h:819</code>）、<code>GRHIVendorId</code>（<code>RHIGlobals.h:826</code>）、<code>GRHIDeviceIsIntegrated</code>（<code>RHIGlobals.h:919</code>）；D3D12 后端的适配器描述基于 <code>DXGI_ADAPTER_DESC</code>（<code>D3D12Adapter.h:74</code>），并有专用显存统计量 <code>GDedicatedVideoMemory</code>（<code>D3D12Stats.h:172</code>）。bevy：经 wgpu 两步取设备——<code>request_adapter</code>（<code>renderer/mod.rs:303</code>）与 <code>request_device</code>（<code>renderer/mod.rs:364</code>）；GPU 时间用时间戳写入（<code>tracy_gpu.rs:64</code>）。Carrot：直接用 Vulkan——设备特性里打开 64 位缓冲原子（<code>VulkanDriver.cpp:612</code>），再 <code>createDeviceUnique</code>（<code>VulkanDriver.cpp:710</code>）。<br><br><b>五、常见误区</b><br>①「GPU 一定比 CPU 快」：只对「海量数据 + 同一套简单运算」成立；数据少、分支多、逻辑串行时反而慢，还要扣掉提交与读回延迟。②「CPU 提交完 GPU 就做完了」：提交只是排队；资源若在 GPU 还在用时释放就会崩或花屏（见 resource-lifetime）。③「换了张卡也一样」：64 位原子、mesh shader 这类能力要逐项查；本项目 Vulkan 侧就有「不支持则 --mode visbuf 会失败」的警告路径。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 114,
+        note: "取 0 号适配器 → D3D12CreateDevice → DIRECT 队列 → nvrhi::d3d12::createDevice → validation 层",
+        has: "ComPtr<IDXGIAdapter1> adapter;"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1103,
+        note: "Vulkan 后端创建 NVRHI 设备",
+        has: "nvrhi::vulkan::createDevice(desc)"
+      },
+      {
+        file: "renderer/src/gpu_timer.hpp",
+        line: 41,
+        note: "GpuTimer：创建 NVRHI timer query（时间戳查询）",
+        has: "device->createTimerQuery()"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 937,
+        note: "创建设备前查询 64 位缓冲原子特性，不支持则警告",
+        has: "atom64Query.shaderBufferInt64Atomics"
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 63,
+        note: "剔除 compute 入口的线程组尺寸：每组 128 线程",
+        has: "[numthreads(128, 1, 1)]"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 133,
+        note: "DIRECT 类型命令队列",
+        has: "D3D12_COMMAND_LIST_TYPE_DIRECT"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 895,
+        note: "适配器名取自 Vulkan 设备属性",
+        has: "info_.adapterName = props.deviceName"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 3173,
+        note: "mesh shader 分支：Feature::Meshlets 不支持则锁存失败并回落软件光栅",
+        has: "Feature::Meshlets 不支持"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 984,
+        note: "需要 64 位原子的产物按 SM 6.6 编译",
+        has: "set(_DXIL_PROFILE -profile sm_6_6)"
+      }
+    ],
+    see: ["gpu-timer", "gpu-warp", "compute-shader", "nvrhi", "dual-backend"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIGlobals.h",
+      bevy: "crates/bevy_render/src/renderer/mod.rs",
+      carrot: "engine/engine/vulkan/VulkanDriver.cpp"
+    }
+  },
+{
+    id: "shader",
+    term: "着色器与着色器阶段（Shader）",
+    aliases: ["着色器与着色器阶段", "Shader", "着色器", "着色器阶段", "Shader stage", "可编程着色阶段", "着色器入口", "Slang 入口属性"],
+    category: "arch",
+    brief: "在 GPU 上跑的小程序；挂在管线不同阶段就叫不同着色器：顶点 / 像素 / compute。本项目一份 .slang 多入口，按入口 × 双目标各编一份，运行时登记阶段与产物。",
+    plain: "着色器就是「你写给 GPU 的小程序」。整条图形流水线里只有几道工序允许你自己写代码，写出来的程序就叫着色器——给顶点用的叫顶点着色器，给像素用的叫像素着色器，不画图只算数的叫 compute 着色器。同一个程序文件里可以写好几个入口函数，编译时指定「编哪个入口、当哪个阶段用」，一个文件就能编出好几份产物。本项目所有着色器用 Slang 语言写，一次源码编出 Vulkan 用的 SPIR-V 和 DX12 用的 DXIL 两份；名字里带「着色」只是历史原因——它们其实什么都算，不只是上色。",
+    flow: [
+      {
+        t: "写源码：一个文件多个入口",
+        d: "visbuf.slang 里写了四个入口函数：vsVisRaster / psVisRaster 负责画簇，vsVisViz / psVisViz 负责全屏可视化（visbuf.slang:71 / 120 / 142 / 152）。一个文件就是一个「着色器模块」，里面有多个入口。"
+      },
+      {
+        t: "标阶段：两种写法",
+        d: "Slang 允许两种写法：用属性标阶段（方括号 shader 加阶段名字符串，写在入口函数上方）；或者不标，由编译命令的 -stage 指定。本工程全库属性计数 compute ×41、pixel ×11、vertex ×3、mesh ×1；visbuf.slang 的四个入口都没带属性。"
+      },
+      {
+        t: "编译：入口 × 目标",
+        d: "CMake 对每个「源文件 + 入口 + 阶段」组合跑两次 slangc：-target spirv 产 .spv，-target dxil 产 .dxil（CMakeLists.txt:1048-1056）；产物名是 源名.后缀.spv / .dxil，两后端各加载各的。"
+      },
+      {
+        t: "加载：登记阶段 + 入口名",
+        d: "运行时读产物字节，用 ShaderDesc 声明「这是哪个阶段、入口叫什么」再建 shader 对象（scene_meshlet.cpp:1613-1616）。入口名统一传 main：SPIR-V 入口恒为 main；DX12 完全忽略入口名、直接用 blob（SHADER-CONVENTIONS.md:96）。"
+      },
+      {
+        t: "挂进管线 + 热更",
+        d: "shader 对象放进管线描述的对应槽位：setVertexShader / setFragmentShader / setComputeShader。源码重新编译后，热更账本上的 shader 会重建，并用 hotPsoLink 把引用它的 PSO 成批置空重建（scene_meshlet.cpp:1623）。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-shader' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='12' y='22' font-size='13' fill='#1b1f24'>一份源码，编出多份产物</text><rect x='12' y='60' width='150' height='110' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='87' y='84' text-anchor='middle' font-size='13' fill='#1b1f24'>visbuf.slang</text><text x='87' y='108' text-anchor='middle' font-size='13' fill='#4a5b73'>vsVisRaster</text><text x='87' y='130' text-anchor='middle' font-size='13' fill='#4a5b73'>psVisRaster</text><text x='87' y='152' text-anchor='middle' font-size='13' fill='#4a5b73'>（另有 2 个入口）</text><text x='216' y='44' font-size='13' fill='#1b1f24'>入口 + 阶段</text><rect x='216' y='52' width='156' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>vsVisRaster · vertex</text><rect x='216' y='102' width='156' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='125' text-anchor='middle' font-size='13' fill='#1b1f24'>psVisRaster · pixel</text><rect x='216' y='150' width='156' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='172' text-anchor='middle' font-size='13' fill='#1b1f24'>csCull · compute</text><text x='440' y='64' font-size='13' fill='#1b1f24'>编译目标</text><rect x='440' y='77' width='150' height='36' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='515' y='100' text-anchor='middle' font-size='13' fill='#1b1f24'>.spv（Vulkan）</text><rect x='440' y='127' width='150' height='36' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='515' y='150' text-anchor='middle' font-size='13' fill='#1b1f24'>.dxil（DX12）</text><rect x='630' y='77' width='138' height='86' rx='6' fill='#fff6e0' stroke='#d9a400'/><text x='699' y='110' text-anchor='middle' font-size='13' fill='#1b1f24'>管线槽位</text><text x='699' y='134' text-anchor='middle' font-size='13' fill='#4a5b73'>VS / PS / CS</text><line x1='164' y1='110' x2='214' y2='120' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='70' x2='438' y2='93' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='120' x2='438' y2='120' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='167' x2='438' y2='147' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='592' y1='95' x2='628' y2='108' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='592' y1='145' x2='628' y2='150' stroke='#5b8def' marker-end='url(#ar-shader)'/><text x='12' y='204' font-size='13' fill='#1b1f24'>编译：-entry 选入口</text><text x='420' y='204' font-size='13' fill='#1b1f24'>-stage 阶段 -target 目标</text><text x='12' y='224' font-size='13' fill='#1b1f24'>加载：ShaderType 登记阶段</text><text x='420' y='224' font-size='13' fill='#1b1f24'>入口名统一传 main</text><text x='12' y='244' font-size='13' fill='#2f6fd0'>热更后引用它的 PSO 重建</text><text x='420' y='244' font-size='13' fill='#2f6fd0'>NVRHI 槽位：VS / PS / CS</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan Specification · Glossary（术语 Shader / Shader Stage / Shader Module / Shader Code / Shader Call / Built-In Variable / User-Defined Variable Interface）。逐条转述：<b>着色器（Shader）</b>是从着色器模块里经入口点选出的一组指令，在某个着色器阶段执行；<b>着色器阶段（Shader Stage）</b>是图形或计算管线中执行着色器代码的阶段；<b>着色器模块（Shader Module）</b>是着色器代码的集合，可以包含多个函数与多个入口点，用来在管线里创建着色器；<b>着色器代码（Shader Code）</b>是描述着色器操作的指令流；<b>着色器调用（Shader Call）</b>指可能让执行转到另一个着色器阶段继续的指令，也就是相邻阶段之间的衔接；<b>内建变量（Built-In Variable）</b>是带修饰的变量，取值由执行环境提供或由固定功能阶段生成；与之相对的是<b>用户自定义变量接口</b>——入口点上不带内建修饰的输入 / 输出变量。D3D 侧同样按「着色器阶段」组织，每个阶段一份 HLSL 源码按对应的着色器目标编译（出处：Microsoft Learn · Direct3D graphics pipeline）。<br><br><b>二、原理</b><br>①<b>着色器 = 入口函数 + 阶段标签</b>：源码本身不决定阶段。同一个函数按不同阶段编译就是不同的着色器；本工程的 CMake 就是用「入口名」和「阶段」两个参数分别编译。②<b>输入输出靠「语义」对接</b>：上一阶段的输出变量经插值成为下一阶段的输入；<code>SV_</code> 前缀是系统值（<code>SV_Position</code> / <code>SV_VertexID</code> / <code>SV_InstanceID</code> / <code>SV_Target</code>），自定义语义名（本工程的 <code>CLUSTERID</code> / <code>TRIID</code>）是用户变量。③<b>插值方式由输出端声明</b>：缺省是线性 + 透视校正；<code>nointerpolation</code>（即 flat）不插值、整图元同值。④<b>阶段决定能做什么</b>：VS 一次只看一个顶点，PS 一次只看一个像素，compute 没有光栅化、要自己算「我负责哪个像素」。⑤<b>一份源码两份产物</b>：SPIR-V 给 Vulkan、DXIL 给 DX12，是双后端纪律在编译层的落点（见 spirv-dxil）。<br><br><b>三、在本项目里</b><br><b>入口属性的真实写法</b>：全库是 <code>[shader(…)]</code> 后跟阶段名字符串的形式，计数 compute ×41、pixel ×11、vertex ×3、mesh ×1；常被简写成 <code>[vertexshader]</code> / <code>[fragmentshader]</code> / <code>[compute]</code> 的那三种写法在本仓 0 命中（本轮 grep）。mesh 入口另带输出拓扑与线程组声明（<code>visbuf_ms.slang:104-107</code>）。<b>多数图形入口不带属性</b>：<code>visbuf.slang</code> 的四个入口都是普通函数（<code>visbuf.slang:71</code>、<code>visbuf.slang:120</code>、<code>visbuf.slang:142</code>、<code>visbuf.slang:152</code>），阶段由编译命令的 <code>-stage</code> 指定。<b>编译</b>：每个「源文件 + 入口 + 阶段」跑两次 slangc（<code>CMakeLists.txt:1048-1056</code>），登记表 <code>NL_SLANG_TABLE</code>（<code>CMakeLists.txt:1003</code>）记录源名 / 产物名 / 入口 / 阶段 / profile；普通产物按 SM 6.6（<code>CMakeLists.txt:984</code>），mesh shader 用 lib 6.6 的库 profile（<code>CMakeLists.txt:992</code>）。<b>加载</b>：运行时读产物字节，<code>ShaderDesc</code> 登记「阶段 + 入口名」后建对象（<code>scene_meshlet.cpp:1613-1616</code>），入口名统一传 <code>main</code>（<code>scene_meshlet.cpp:1591</code>）——因为 SPIR-V 入口恒为 main、Vulkan 把入口名写进 <code>pName</code>，而 DX12 忽略入口名直接用 blob；这条「两阶段规则」见 <code>SHADER-CONVENTIONS.md:90-96</code>。<b>挂进管线</b>：<code>GraphicsPipelineDesc</code> 有 VS / HS / DS / GS / PS 五个槽（<code>nvrhi.h:2653-2657</code>），<code>ComputePipelineDesc</code> 只有 CS（<code>nvrhi.h:2689</code>）；<code>setPixelShader</code> 与 <code>setFragmentShader</code> 是同一个 PS 槽的两个别名（<code>nvrhi.h:2673-2674</code>），本工程统一用后者（37 处，前者仅 1 处）。<b>热更</b>：<code>hotShaderRegister</code> 登记 + <code>hotPsoLink</code>（46 处）在 shader 重建后把相关 PSO 成批置空（<code>scene_meshlet.cpp:1623</code>），详见 shader-hot-reload。<b>系统值使用面</b>（本轮 grep）：<code>SV_Position</code> 55、<code>SV_Target</code> 45、<code>SV_DispatchThreadID</code> 56、<code>SV_VertexID</code> 24、<code>SV_InstanceID</code> 18、<code>nointerpolation</code> 14；<code>noperspective</code> 与 <code>centroid</code> 0。<br><br><b>四、三处对照</b><br>UE：阶段由 <code>EShaderFrequency</code> 枚举表达（<code>RHIDefinitions.h:188</code>）；一份 <code>.usf</code> 源码在 C++ 侧用宏按阶段分别登记——BasePass 的顶点源文件登记为 <code>SF_Vertex</code>（<code>BasePassRendering.cpp:184</code>）、像素源文件登记为 <code>SF_Pixel</code>（<code>BasePassRendering.cpp:188</code>），同一份像素源文件还登记了 compute 变体（<code>BasePassRendering.cpp:192</code>）。bevy：WGSL / WESL 把阶段写进源码——入口函数上方标 <code>@vertex</code> / <code>@fragment</code> / <code>@compute</code>（如 <code>visibility_buffer_hardware_raster.wesl:28-29</code>）。Carrot：同样用 Slang，入口属性计数 compute ×27、pixel ×18、vertex ×7、mesh ×1、amplification ×1（如 <code>draw_virtual_geometry.slang:143</code>）；C++ 侧按 Vulkan 阶段标志登记（<code>Pipeline.cpp:418</code> 为 compute，<code>Pipeline.cpp:194</code> 为 vertex + fragment）。<br><br><b>五、常见误区</b><br>①「一个文件 = 一个着色器」：一个文件可以有多个入口、编出多份产物；阶段由编译参数或属性决定，与文件名无关。②「着色器只用来上色」：compute 着色器做剔除、GI、后处理；本工程 compute 入口 41 个，是顶点入口的十几倍。③「<code>[vertexshader]</code> 这类写法是 Slang 的标准属性」：本仓与 Carrot 的真实写法都是 <code>[shader(…)]</code> 加阶段名字符串；本工程多数图形入口干脆不带属性。④「Vulkan 侧可以传真实入口名」：本工程 SPIR-V 入口恒为 main，加载时必须传 main，传 vsMain 之类会找不到入口。",
+    refs: [
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 71,
+        note: "vsVisRaster：顶点阶段入口（无属性标注的普通函数）",
+        has: "VSVisOutput vsVisRaster(uint instanceIndex : SV_InstanceID,"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 120,
+        note: "psVisRaster：像素阶段入口，与上者同在一个源文件",
+        has: "void psVisRaster(PSVisInput input, out float4 color : SV_Target)"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 1048,
+        note: "slangc 编译命令：-entry 选入口、-stage 定阶段，SPIR-V 与 DXIL 各编一次",
+        has: "-target spirv -entry"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1613,
+        note: "loadVisShader：同一源文件的 4 个产物各按 ShaderType 登记",
+        has: "loadVisShader("
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 96,
+        note: "两阶段规则：SPIR-V 入口恒为 main，Vulkan 加载期必须传 main",
+        has: "SPIR-V 入口恒为"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 142,
+        note: "vsVisViz：同文件第 3 个入口（全屏三角形顶点阶段）",
+        has: "vsVisViz(uint vertexId : SV_VertexID)"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 152,
+        note: "psVisViz：同文件第 4 个入口（全屏可视化像素阶段）",
+        has: "psVisViz(float4 position : SV_Position)"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 104,
+        note: "带属性的 mesh 入口：另带输出拓扑与线程组声明",
+        has: "[shader("
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 1003,
+        note: "NL_SLANG_TABLE：源名 / 产物名 / 入口 / 阶段 / profile 登记表",
+        has: "string(APPEND NL_SLANG_TABLE"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 984,
+        note: "普通产物的着色器模型档位 SM 6.6",
+        has: "set(_DXIL_PROFILE -profile sm_6_6)"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 992,
+        note: "mesh shader 用 lib 6.6 库 profile",
+        has: "set(_DXIL_PROFILE -profile lib_6_6)"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1591,
+        note: "加载期入口名统一传 main",
+        has: "desc.setShaderType(type).setEntryName("
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1623,
+        note: "hotPsoLink：shader 重建后相关 PSO 成批置空",
+        has: "hotPsoLink("
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 90,
+        note: "两阶段规则总述：编译期与加载期看入口名的规则正好相反",
+        has: "两阶段规则正好相反"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2653,
+        note: "GraphicsPipelineDesc 的 VS / HS / DS / GS / PS 五个着色器槽",
+        has: "ShaderHandle VS;"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2689,
+        note: "ComputePipelineDesc：只有 CS 一个槽",
+        has: "struct ComputePipelineDesc"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2673,
+        note: "setPixelShader 与 setFragmentShader 是同一个 PS 槽的别名",
+        has: "setPixelShader"
+      }
+    ],
+    see: ["slang", "spirv-dxil", "compute-shader", "kartifacts", "shader-hot-reload"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIDefinitions.h",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
+      carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
+    }
+  },
+{
+    id: "input-assembler",
+    term: "输入装配阶段（Input Assembler）",
+    aliases: ["输入装配阶段", "Input Assembler", "输入装配", "IA 阶段", "顶点属性布局", "Input Assembler stage", "输入装配器"],
+    category: "fund",
+    brief: "管线第一站：从顶点缓冲 + 索引缓冲读出顶点、按拓扑拼成图元，并盖上顶点号 / 实例号。本项目 Nanite 几何 pass 不用它（顶点拉取），仅 ECS 场景管线保留输入布局。",
+    plain: "画一个三角形要知道三个顶点在哪。传统做法是把所有顶点整齐排在一个大数组（顶点缓冲）里，再用另一个数组（索引缓冲）说「第 1 个三角形用第 5、6、7 号顶点」。输入装配就是这个「读数组 + 拼三角形」的工序，它是硬件焊死的，不用你写代码，只要告诉它每个顶点长什么样（位置 / 法线 / UV 各占几字节）。本项目画 Nanite 簇时绕开了它：顶点着色器直接拿到「第几号顶点、第几个实例」，自己去大缓冲里找数据。好处是少一层中间缓冲、也不用为每种模型维护顶点格式；代价是所有寻址逻辑要自己写对。",
+    flow: [
+      {
+        t: "声明顶点格式",
+        d: "告诉输入装配每个顶点有哪些属性、各是什么格式、偏移多少字节——D3D12 叫 input layout，Vulkan 叫 vertex input state，NVRHI 叫 InputLayout；读表规则见 vertex-input。"
+      },
+      {
+        t: "绑定缓冲并指定拓扑",
+        d: "draw 之前绑定顶点缓冲 / 索引缓冲，管线描述里写明拓扑（三角形列表 / 条带 / 点 / 线），输入装配据此把索引解释成一个个图元。"
+      },
+      {
+        t: "装配并生成系统值",
+        d: "按索引取出顶点、拼成图元，给顶点着色器附上 SV_VertexID（顶点号）与 SV_InstanceID（实例号）。即使不绑顶点缓冲，这两个系统值照样有效。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（Input Assembler stage）。输入装配向管线供给图元与邻接数据（三角形、线、点），并附上语义 ID 以跳过已处理图元；输入是用户填好的缓冲里的图元数据，输出是带系统生成值（图元 ID、实例 ID、顶点 ID）的图元。<br><br><b>二、原理</b><br>输入装配是固定功能，做三件事：取顶点、按拓扑拼图元、发系统值。拓扑决定索引怎样被解释成图元。其中「发系统值」这一半不依赖顶点缓冲——VS 只靠这两个系统值照样能跑，这正是顶点拉取的基础。<br><br><b>三、在本项目里</b><br>① Nanite 几何 pass 不用顶点输入：簇光栅管线描述没有 <code>setInputLayout</code>（<code>scene_meshlet.cpp:2205-2211</code>），VS 入参只有两个系统值，再从 <code>g_visibleList</code> / <code>g_clusterMeta</code> / <code>g_localIndices</code> / <code>g_vertexPool</code> 四个缓冲拉数据（<code>visbuf.slang:71-92</code>）；全屏三角形 pass 同理（<code>visbuf.slang:142</code>）。② ECS 场景管线走传统路线：<code>sceneInputLayout_</code> 声明 POSITION / NORMAL / TEXCOORD 三个属性（<code>scene_meshlet.cpp:3787-3798</code>），管线用它建输入布局（<code>scene_meshlet.cpp:2074</code>；读表规则见 vertex-input）。③ mesh shader 分支连「拼图元」也自己包：mesh 入口直接输出顶点与索引（<code>visbuf_ms.slang:104-112</code>）。<br><br><b>四、三处对照</b><br>UE：Nanite 光栅的管线初始化器见 <code>NaniteCullRaster.cpp:2897</code>；传统顶点流结构的定义行本轮未定位到。bevy：meshlet 硬件光栅的顶点入口只收 <code>@builtin(instance_index)</code> 与 <code>@builtin(vertex_index)</code>（<code>visibility_buffer_hardware_raster.wesl:29</code>）。Carrot：mesh 路线由 mesh 阶段产出图元，阶段列表只有 mesh + fragment（<code>Pipeline.cpp:170</code>）。<br><br><b>五、常见误区</b><br>①「不绑顶点缓冲就画不了」：VS 拿系统值自己取数即可。②「输入装配会帮忙剔除」：它只取数拼图元，不管图元在不在屏幕内。③「实例号就是图元号」：实例号按实例递增，图元号是 <code>SV_PrimitiveID</code>（本工程 <code>model.slang:316</code> 在用）。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2205,
+        note: "簇光栅管线：无顶点输入，VS 只读 SV_InstanceID / SV_VertexID + 结构化缓冲",
+        has: "无顶点输入"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 3787,
+        note: "ECS 场景的输入布局：POSITION / NORMAL / TEXCOORD 三个顶点属性",
+        has: "nvrhi::VertexAttributeDesc attrs[3]"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2074,
+        note: "ECS 场景管线显式 setInputLayout（传统顶点输入路线）",
+        has: ".setInputLayout(sceneInputLayout_)"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 142,
+        note: "vsVisViz：全屏三角形，无顶点缓冲，靠 SV_VertexID 生成顶点",
+        has: "vsVisViz(uint vertexId : SV_VertexID)"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 71,
+        note: "vsVisRaster：入参只有 SV_InstanceID / SV_VertexID 两个系统值",
+        has: "VSVisOutput vsVisRaster(uint instanceIndex : SV_InstanceID,"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 92,
+        note: "按索引从 g_vertexPool 拉取顶点位置",
+        has: "g_vertexPool[b + 0u]"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 104,
+        note: "mesh 入口：自己输出顶点与索引，不经过输入装配",
+        has: "[shader("
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 316,
+        note: "SV_PrimitiveID：标识图元的系统值",
+        has: "SV_PrimitiveID"
+      }
+    ],
+    see: ["vertex-input", "vertex-buffer", "vertex-pulling", "mesh-shader", "vertex-shader"],
+    ext: {
+      ue: "Runtime/Renderer/Private/Nanite/NaniteCullRaster.cpp",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "vertex-shader",
+    term: "顶点着色器阶段（Vertex Shader）",
+    aliases: ["顶点着色器阶段", "Vertex Shader", "顶点着色器", "VS 阶段", "顶点着色", "VS 入口"],
+    category: "fund",
+    brief: "对每个顶点跑一次的小程序：把位置变换到裁剪空间，顺手算好要传给像素的属性。本项目几何 pass 的 VS 是顶点拉取式：入参只有顶点号 / 实例号，位置从大缓冲里自己取。",
+    plain: "顶点着色器是「每个顶点跑一遍」的工序。给它一个顶点，它算完还你一个顶点。最要紧的一件事是把顶点从模型自己的坐标搬到屏幕能用的坐标（乘上变换矩阵）；其他事——法线转方向、算个颜色、决定要传什么给像素阶段——都是顺带。它有个硬规矩：一次只看一个顶点，看不见邻居，也看不见最后的画面。本项目的顶点着色器有点特别：输入里没有现成的顶点数据，只有两个编号（第几个实例、第几个顶点），它要自己拿着编号去大缓冲里把位置找出来，再变换。",
+    flow: [
+      {
+        t: "拿两个编号",
+        d: "入口签名只有两个系统值：instanceIndex : SV_InstanceID（本次 draw 的第几个实例，对应可见列表里的第几项）与 vertexIndex : SV_VertexID（第几个顶点，每 3 个凑成一个三角形）（visbuf.slang:71-72）。"
+      },
+      {
+        t: "按编号拉数据",
+        d: "clusterId = g_visibleList[instanceIndex]；再查 g_clusterMeta 拿到顶点基址、三角数与局部索引基址；用 g_localIndices 取局部索引，最后到 g_vertexPool 取 3 个浮点的位置（visbuf.slang:80-92）。"
+      },
+      {
+        t: "越界就丢",
+        d: "三角形号超出簇内三角数（为对齐补的 padding）时，把位置写成 NaN，光栅化会把整个三角形丢掉——越早丢越省，像素着色器一次都不用跑（visbuf.slang:76）。"
+      },
+      {
+        t: "顶点动画",
+        d: "水体伪簇先做 Gerstner 波位移，再做变换，让深度缓冲里是真实位移后的水面（visbuf.slang:97-102）。其他簇不走这一步。"
+      },
+      {
+        t: "变换并输出",
+        d: "output.position = mul(g_mvp, float4(pos, 1.0f)) 得到裁剪空间坐标；另带两个 nointerpolation 的整数（簇号、簇内三角号）给像素阶段打包用（visbuf.slang:104-106）。透视除法不在这里做。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s7-visbuf",
+        note: "M7.0 可见性缓冲：vsVisRaster 顶点拉取画簇，越界 padding 三角靠 NaN 位置丢弃"
+      },
+      {
+        ver: "ms-m0",
+        note: "M-MS0：mesh shader 硬件分支替代顶点阶段，与软件基线逐字节对拍"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-vertex-shader' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='12' y='22' font-size='13' fill='#1b1f24'>顶点着色器：一次一个顶点</text><text x='12' y='50' font-size='13' fill='#2f6fd0'>越界三角 → NaN → 整个丢弃</text><rect x='12' y='70' width='140' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='82' y='94' text-anchor='middle' font-size='13' fill='#1b1f24'>① 拿编号</text><text x='82' y='112' text-anchor='middle' font-size='13' fill='#4a5b73'>两个系统值</text><rect x='164' y='70' width='140' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='234' y='94' text-anchor='middle' font-size='13' fill='#1b1f24'>② 查簇元数据</text><text x='234' y='112' text-anchor='middle' font-size='13' fill='#4a5b73'>g_clusterMeta</text><rect x='316' y='70' width='140' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='386' y='94' text-anchor='middle' font-size='13' fill='#1b1f24'>③ 取顶点位置</text><text x='386' y='112' text-anchor='middle' font-size='13' fill='#4a5b73'>g_vertexPool</text><rect x='468' y='70' width='140' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='538' y='94' text-anchor='middle' font-size='13' fill='#1b1f24'>④ 位移并变换</text><text x='538' y='112' text-anchor='middle' font-size='13' fill='#4a5b73'>水体波 · g_mvp</text><rect x='620' y='70' width='140' height='56' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='690' y='94' text-anchor='middle' font-size='13' fill='#1b1f24'>⑤ 输出到光栅化</text><text x='690' y='112' text-anchor='middle' font-size='13' fill='#4a5b73'>SV_Position + 编号</text><line x1='154' y1='98' x2='162' y2='98' stroke='#5b8def' marker-end='url(#ar-vertex-shader)'/><line x1='306' y1='98' x2='314' y2='98' stroke='#5b8def' marker-end='url(#ar-vertex-shader)'/><line x1='458' y1='98' x2='466' y2='98' stroke='#5b8def' marker-end='url(#ar-vertex-shader)'/><line x1='610' y1='98' x2='618' y2='98' stroke='#5b8def' marker-end='url(#ar-vertex-shader)'/><text x='12' y='152' font-size='13' fill='#1b1f24'>输出：裁剪空间位置</text><text x='420' y='152' font-size='13' fill='#1b1f24'>另带簇号 + 簇内三角号</text><text x='12' y='174' font-size='13' fill='#1b1f24'>两个编号 nointerpolation</text><text x='420' y='174' font-size='13' fill='#1b1f24'>不插值，整图元同值</text><text x='12' y='196' font-size='13' fill='#1b1f24'>不传法线 / UV</text><text x='420' y='196' font-size='13' fill='#1b1f24'>材质 pass 按编号回拉</text><text x='12' y='218' font-size='13' fill='#2f6fd0'>--mesh-raster 下 VS 被替换</text><text x='420' y='218' font-size='13' fill='#2f6fd0'>缺省关，走上面的 VS 路线</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（Vertex Shader stage）。顶点着色器处理顶点，典型操作是变换、蒙皮、光照这类逐顶点计算，「一个输入顶点 → 一个输出顶点」。输入：单个顶点，外加 VertexID 与 InstanceID 两个系统生成值，每个输入顶点最多由 16 个 32 位向量组成（每个最多 4 分量）；输出：单个顶点，最多 16 个 32 位 4 分量向量。Vulkan 同样把它列为图形管线里执行着色器代码的阶段之一（出处：Khronos Vulkan Specification · Glossary「Shader Stage」）。注意：裁剪空间之后的透视除法与视口变换不是顶点着色器做的，而是光栅化阶段做的。<br><br><b>二、原理</b><br>①<b>位置链</b>：模型空间 → 世界空间 → 观察空间 → 裁剪空间，通常一个矩阵连乘到位（本工程的 <code>g_mvp</code>）；输出 <code>SV_Position</code> 的 w 分量留给后面的透视除法。②<b>粒度</b>：每顶点一次调用，看不到同一图元的其他顶点——要看邻居就得按图元号回读（顶点拉取的附带能力），或者改用 mesh shader。③<b>输出决定插值</b>：VS 的输出变量同时声明了 PS 输入的插值方式——<code>nointerpolation</code> 不插值；缺省线性加透视校正（见 perspective-interpolation）。④<b>丢弃手段</b>：把位置输出成 NaN，图元在光栅化前就被裁掉，是「逐图元剔除」的惯用法，比在 PS 里丢弃更早。⑤<b>顶点数就是成本</b>：一个三角形再小也要跑 3 次 VS——小三角形问题的根源，也是 Nanite 软光栅的动机（见 swr）。<br><br><b>三、在本项目里</b><br>几何 pass 的 VS = <code>vsVisRaster</code>（<code>visbuf.slang:71-108</code>）：无顶点输入、纯顶点拉取；输出结构只有 <code>SV_Position</code> 加两个 flat 整数（<code>visbuf.slang:64-69</code>），不传法线 / UV——插值数据一律留到材质 pass 按需拉取（S7 计划的底线）。模型预览 pass 的 VS = <code>vsCull</code>（<code>model.slang:401</code>）；其像素阶段的输入另收光栅化提供的 <code>SV_PrimitiveID</code> 与 <code>SV_IsFrontFace</code>（<code>model.slang:316-317</code>）——这两个系统值不是 VS 输出的。全屏三角形 VS = <code>vsVisViz</code>（<code>visbuf.slang:142-150</code>）：靠 <code>SV_VertexID</code> 生成 (-1,-1) / (3,-1) / (-1,3) 三个顶点，不需要任何顶点缓冲（见 fullscreen-triangle）。使用面（本轮 grep）：<code>SV_VertexID</code> 24 处、<code>SV_InstanceID</code> 18 处；带属性的顶点入口 3 个，多数顶点入口不带属性。mesh shader 分支：<code>--mesh-raster</code> 下 VS 被整个替换——mesh 入口一个线程组处理一个簇，自己输出顶点与索引（<code>visbuf_ms.slang:104-112</code>，开关见 <code>viewer/viewer_options.cpp:86</code>），缺省关（见 mesh-shader）。<br><br><b>四、三处对照</b><br>UE：BasePass 的顶点源文件在 C++ 侧登记为 <code>SF_Vertex</code>（<code>BasePassRendering.cpp:184</code>）；<code>EShaderFrequency</code> 里除顶点频率外还有 <code>SF_Mesh</code> 等频率（<code>RHIDefinitions.h:188</code>），同一源文件另有 mesh 变体登记（<code>BasePassRendering.cpp:180</code>）。bevy：meshlet 硬件光栅的顶点入口只收 <code>@builtin(instance_index)</code> 与 <code>@builtin(vertex_index)</code>（<code>visibility_buffer_hardware_raster.wesl:29</code>），输出带 flat 插值的打包 id（<code>visibility_buffer_hardware_raster.wesl:25</code>）——与本工程「只传编号、不插值」同构；材质 pass 的全屏顶点入口只收 <code>@builtin(vertex_index)</code>（<code>meshlet_mesh_material.wesl:12</code>）。Carrot：传统光栅模板是 vertex + fragment 两个阶段（<code>Pipeline.cpp:194</code>）；虚拟几何走 mesh shader 模板（<code>Pipeline.cpp:170</code>），mesh 入口输出带 <code>nointerpolation uint instanceID</code>（<code>draw_virtual_geometry.slang:74</code>）。<br><br><b>五、常见误区</b><br>①「VS 输出的就是屏幕坐标」：是裁剪空间坐标 (x, y, z, w)，透视除法与视口变换在光栅化里做。②「VS 能看到整个三角形」：一次一个顶点；要三角形级信息就得按图元号回读，或改用 mesh shader。③「VS 里做剔除没意义」：越早丢越省——NaN 位置让图元在光栅化前就没了，PS 一次都不跑；但逐顶点判断必须三个顶点一致，否则只裁掉一部分（本工程按「三角形号越界」判断，天然三顶点一致）。④「SV_PrimitiveID / SV_IsFrontFace 是 VS 输出的」：它们由光栅化提供给像素阶段。",
+    refs: [
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 71,
+        note: "vsVisRaster 入口：入参只有 SV_InstanceID 与 SV_VertexID",
+        has: "VSVisOutput vsVisRaster(uint instanceIndex : SV_InstanceID,"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 76,
+        note: "越界 / padding 三角输出 NaN 位置，由光栅化整三角丢弃",
+        has: "asfloat(0x7fc00000u).xxxx"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 104,
+        note: "mul(g_mvp, …)：输出裁剪空间坐标",
+        has: "output.position     = mul(g_mvp, float4(pos, 1.0f));"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 64,
+        note: "VSVisOutput：SV_Position + 两个 nointerpolation 整数",
+        has: "struct VSVisOutput"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 80,
+        note: "按实例号从 g_visibleList 取簇号",
+        has: "g_visibleList[instanceIndex]"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 92,
+        note: "按索引从 g_vertexPool 取顶点位置",
+        has: "g_vertexPool[b + 0u]"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 97,
+        note: "水体伪簇：先做 Gerstner 位移再变换",
+        has: "NL_WATER_MATERIAL_ID"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 142,
+        note: "vsVisViz：全屏三角形顶点入口，靠 SV_VertexID 生成顶点",
+        has: "vsVisViz(uint vertexId : SV_VertexID)"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 401,
+        note: "模型预览 pass 的顶点入口 vsCull（同为顶点拉取）",
+        has: "VSCullOutput vsCull(uint instanceIndex : SV_InstanceID,"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 316,
+        note: "像素阶段输入的 SV_PrimitiveID（由光栅化提供）",
+        has: "SV_PrimitiveID"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 317,
+        note: "像素阶段输入的 SV_IsFrontFace（由光栅化提供）",
+        has: "SV_IsFrontFace"
+      },
+      {
+        file: "renderer/shaders/visbuf_ms.slang",
+        line: 104,
+        note: "mesh 入口：--mesh-raster 下替代 VS + 输入装配",
+        has: "[shader("
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 86,
+        note: "--mesh-raster 解析：缺省关",
+        has: "--mesh-raster"
+      }
+    ],
+    see: ["vertex-pulling", "transform-pipeline", "fullscreen-triangle", "rasterization", "mesh-shader"],
+    ext: {
+      ue: "Runtime/Renderer/Private/BasePassRendering.cpp",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
+      carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
+    }
+  },
+{
+    id: "pixel-shader",
+    term: "像素着色器阶段（Pixel Shader）",
+    aliases: ["像素着色器阶段（片元）", "Pixel Shader", "像素着色器", "Fragment Shader", "片元着色器", "PS 阶段", "像素着色", "像素阶段"],
+    category: "fund",
+    brief: "对每个被三角形盖住的像素跑一次：用插值属性算颜色，可丢弃像素或改深度。本项目几何 pass 的 PS 不算颜色，只做一次原子写把编号压进可见性缓冲。",
+    plain: "三角形盖住一片像素，像素着色器就对其中每一个各跑一遍，算出「这个点该是什么颜色」。它拿到的不是顶点的原始数据，而是按位置插值好的版本——所以三角形内部任意一点都有平滑过渡的法线、纹理坐标。它能做两件「耍赖」的事：把某个像素扔掉（透明镂空），或者改写深度。本项目的像素着色器分工很特别：画簇的那个不算颜色，只往一张「编号表」里抢着写「这个像素被我盖住了，我是第几号三角形」；颜色要等后面一遍全屏 pass 按编号回头取材质再算。",
+    flow: [
+      {
+        t: "定位像素",
+        d: "PS 输入的 SV_Position 到了这里已经是像素坐标：x、y 是像素位置，z 是深度。先转成整数下标 uint2 才能拿来访问缓冲（visbuf.slang:122-125）。"
+      },
+      {
+        t: "取不插值的数据",
+        d: "clusterId 与 triInCluster 声明为 nointerpolation，整个三角形共享同一个值，不需要插值（visbuf.slang:110-115）。"
+      },
+      {
+        t: "打包",
+        d: "visPack 把簇号、簇内三角号、深度压成一个 64 位整数（visbuf.slang:127）；打包格式以 visbuf_common.slangh 为准。"
+      },
+      {
+        t: "原子写",
+        d: "InterlockedMin 对可见性缓冲做原子最小值写入：多个三角形抢同一个像素时，打包值最小的自动胜出。间接绘制下实例顺序不确定，这一步不能省（visbuf.slang:128）。"
+      },
+      {
+        t: "占位输出",
+        d: "SV_Target 照常写一个底色，但真正产物是 UAV（visbuf.slang:120-131）。材质 pass 的 psMatResolve 正相反：全屏三角形的 PS 只拿像素坐标，读编号、拉顶点、解析属性再算 PBR（material.slang:299）。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s7-visbuf",
+        note: "M7.0 可见性缓冲：psVisRaster 以 InterlockedMin 往 64 位 UAV 写打包值"
+      },
+      {
+        ver: "s7-pulling",
+        note: "M7.1 材质反解：全屏三角形的 psMatResolve 按编号回解材质"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-pixel-shader' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='40' y='34' font-size='13' fill='#1b1f24'>盖住的格子各跑一次 PS</text><text x='300' y='34' font-size='13' fill='#1b1f24'>psVisRaster 不算颜色</text><rect x='40' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='74' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='108' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='142' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='176' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='210' y='50' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='40' y='84' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='74' y='84' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='108' y='84' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='142' y='84' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='176' y='84' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='210' y='84' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><text x='123' y='172' text-anchor='middle' font-size='13' fill='#1b1f24'>PS</text><rect x='40' y='118' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='74' y='118' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='108' y='118' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='142' y='118' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='176' y='118' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><text x='191' y='138' text-anchor='middle' font-size='13' fill='#1b1f24'>PS</text><rect x='210' y='118' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='40' y='152' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='74' y='152' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='108' y='152' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='142' y='152' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><text x='157' y='172' text-anchor='middle' font-size='13' fill='#1b1f24'>PS</text><rect x='176' y='152' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='210' y='152' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><polygon points='57,184 226,66 226,184' fill='none' stroke='#1b1f24' stroke-width='1.5'/><rect x='300' y='50' width='468' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='534' y='70' text-anchor='middle' font-size='13' fill='#1b1f24'>输入 SV_Position</text><text x='534' y='90' text-anchor='middle' font-size='13' fill='#4a5b73'>= 像素坐标 + 深度</text><rect x='300' y='122' width='468' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='534' y='142' text-anchor='middle' font-size='13' fill='#1b1f24'>visPack 打包成 64 位</text><text x='534' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>簇号 + 三角号 + 深度</text><rect x='300' y='194' width='468' height='52' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='534' y='214' text-anchor='middle' font-size='13' fill='#1b1f24'>InterlockedMin 原子写</text><text x='534' y='234' text-anchor='middle' font-size='13' fill='#4a5b73'>多个三角形抢：最浅者胜</text><line x1='534' y1='104' x2='534' y2='120' stroke='#5b8def' marker-end='url(#ar-pixel-shader)'/><line x1='534' y1='176' x2='534' y2='192' stroke='#5b8def' marker-end='url(#ar-pixel-shader)'/><text x='40' y='210' font-size='13' fill='#1b1f24'>蓝格 = 被三角形覆盖</text><text x='40' y='232' font-size='13' fill='#1b1f24'>轮廓 = 屏幕上的三角形</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（Pixel Shader stage）。像素着色器接收图元的插值数据，生成逐像素数据（比如颜色）。输入：没有几何着色器时最多 16 个 32 位 4 分量输入（有几何着色器时 32 个）；顶点属性可以带或不带透视校正插值，也可以当作逐图元常量；图元在光栅化之前被裁剪时，同样遵守声明的插值模式。输出：最多 8 个 32 位 4 分量颜色；像素被丢弃时可以不输出颜色。Vulkan 把这一阶段叫片元着色器（fragment shader），处理单位叫「片元」——由光栅化产生、带相关数据的一个矩形帧缓冲区域（出处：Khronos Vulkan Specification · Glossary「Fragment」「Color Fragment」）。D3D 的「像素着色器」和 Vulkan 的「片元着色器」是同一阶段。<br><br><b>二、原理</b><br>①<b>片元不等于像素</b>：一个图元在一个像素上产生一个片元；多个图元叠在同一像素上就调用多次（overdraw 的来源，见 overdraw）。②<b>插值与导数</b>：输入按 VS 输出端声明的方式插值；相邻像素的差值可用导数函数取得，纹理 LOD 就靠它（见 mip-chain）。③<b>early-z</b>：像素着色器不写深度、不丢弃像素时，硬件可以提前做深度测试，被挡住的像素不跑 PS；一旦写深度或丢弃，只能退回 PS 之后再测（见 depth-buffer）。④<b>输出去向</b>：颜色交给输出合并（混合后写渲染目标）；<code>SV_Depth</code> 改深度；UAV 无序写——多线程抢同一地址必须用原子操作才有确定结果。⑤<b>屏幕覆盖</b>：「让每个像素恰好跑一次 PS」的标准做法是画一个盖住全屏的大三角形（见 fullscreen-triangle）。<br><br><b>三、在本项目里</b><br>几何 pass 的 PS = <code>psVisRaster</code>（<code>visbuf.slang:120-131</code>）：只写 UAV，<code>SV_Target</code> 是占位；深度测试照旧——管线开着深度测试与写入（<code>scene_meshlet.cpp:2216</code>）。UAV 写用 <code>InterlockedMin</code>，配合把缓冲清成全 1（<code>VIS_EMPTY</code> 定义见 <code>visbuf_common.slangh:24</code>），任何真实写入值都更小。本项目正向 Z（清 1.0、Less），所以「最小者 = 最近」。材质 pass 的 PS = <code>psMatResolve</code>（<code>material.slang:299</code>）：输入只有 <code>SV_Position</code>；管线不剔除、无深度态（<code>scene_meshlet.cpp:2238-2251</code>）；<code>SV_Depth</code> 写法试过并整体回退（<code>scene_meshlet.cpp:2247</code>）。使用面（本轮 grep）：<code>SV_Target</code> 45 处、<code>SV_Position</code> 55 处、<code>discard</code> 15 处、<code>SV_Depth</code> 0 处；带属性的像素入口 11 个。多重采样：全库 sampleCount 恒 1，PS 每像素一次（见 msaa）。输出合并在这个 pass 只负责深度测试与写深度，颜色占位随后被全屏 pass 覆盖（见 output-merger）。<br><br><b>四、三处对照</b><br>UE：Nanite 的写像素逻辑在 <code>NaniteWritePixel.ush</code>——把像素值与整型深度打包成 64 位，用 <code>ImageInterlockedMaxUInt64</code> 写可见性缓冲（<code>NaniteWritePixel.ush:31</code>）；BasePass 注明 Nanite 从不用 <code>clip()</code> 或 <code>SV_Depth</code>（<code>BasePassPixelShader.usf:2724</code>）。bevy：meshlet 硬件光栅的片元入口把深度位模式左移 32 位再或上打包 id（<code>visibility_buffer_hardware_raster.wesl:62</code>），对可见性纹理做 <code>textureAtomicMax</code>（<code>visibility_buffer_hardware_raster.wesl:65</code>，入口在 <code>visibility_buffer_hardware_raster.wesl:58</code>）；材质 pass 的片元入口只收 <code>@builtin(position)</code>（<code>meshlet_mesh_material.wesl:21</code>），在 <code>resolve_vertex_output</code> 里读回编号（<code>visibility_buffer_resolve.wesl:102-103</code>）。Carrot：虚拟几何的像素入口同样用 <code>InterlockedMax</code> 写输出图（<code>draw_virtual_geometry.slang:242</code>，入口在 <code>draw_virtual_geometry.slang:222</code>），可见性缓冲格式是 64 位无符号整型（<code>VisibilityBuffer.cpp:64</code>）；材质 pass 是独立的像素入口（<code>material-pass.slang:73</code>）。对照提示：UE / bevy / Carrot 的原子操作都是「取最大」，本工程是「取最小 + 清成最大」，比较方向不要互换。本工程把介质从 64 位图像改成 64 位缓冲（vendored 的 NVRHI 没有对应的 64 位图像格式），这条偏离登记在 <code>docs/s5/UE-DIFFS.md</code>。<br><br><b>五、常见误区</b><br>①「一个像素只跑一次 PS」：重叠图元各跑一次，PS 调用次数超过像素数的部分就是 overdraw。②「PS 一定在深度测试之后跑」：有 early-z 时被挡像素根本不跑 PS；PS 写深度或丢弃会让 early-z 失效。③「PS 只能输出颜色」：还能写 UAV、改深度；本项目几何 pass 的 PS 主产物是 UAV，颜色只是占位。④「D3D 的 pixel shader 和 Vulkan 的 fragment shader 是两个东西」：同一阶段的两种叫法，NVRHI 里 <code>setPixelShader</code> 与 <code>setFragmentShader</code> 指向同一个槽（<code>nvrhi.h:2673-2674</code>）。",
+    refs: [
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 120,
+        note: "psVisRaster 入口：SV_Target 只是占位，真正产物是 u0 的原子写",
+        has: "void psVisRaster(PSVisInput input, out float4 color : SV_Target)"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 128,
+        note: "InterlockedMin 写 64 位可见性缓冲",
+        has: "InterlockedMin(g_visUAV[visIndex(pixel, width)], v);"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 122,
+        note: "像素坐标转整数下标",
+        has: "uint2 pixel  = uint2(input.position.xy)"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 110,
+        note: "PSVisInput：SV_Position + 两个 nointerpolation 整数",
+        has: "struct PSVisInput"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 127,
+        note: "visPack：簇号 + 三角号 + 深度打包成 64 位",
+        has: "visPack(input.clusterId"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 299,
+        note: "psMatResolve：材质解析 pass 的像素入口，输入只有 SV_Position",
+        has: "float4 psMatResolve(float4 fragPos : SV_Position) : SV_Target"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2238,
+        note: "材质解析全屏管线：不剔除、无深度态",
+        has: "nvrhi::GraphicsPipelineDesc mDesc;"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2247,
+        note: "SV_Depth / 深度写法试过后整体回退",
+        has: "SV_Depth/深度写已整体回退"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2216,
+        note: "簇光栅管线：深度测试与深度写入都开",
+        has: "rDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();"
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 24,
+        note: "VIS_EMPTY：清屏值 = 全 1，任意真实写入值都小于它，配合 atomicMin",
+        has: "VIS_EMPTY"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2673,
+        note: "setPixelShader 与 setFragmentShader 是同一个 PS 槽的别名",
+        has: "setPixelShader"
+      }
+    ],
+    see: ["visibility-buffer", "material-resolve", "overdraw", "depth-buffer", "output-merger"],
+    ext: {
+      ueshader: "Private/Nanite/NaniteWritePixel.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/meshlet_mesh_material.wesl",
+      carrot: "engine/resources/shaders/material-pass.slang"
+    }
+  },
+{
+    id: "output-merger",
+    term: "输出合并阶段（Output Merger）",
+    aliases: ["输出合并阶段", "Output Merger", "输出合并", "OM 阶段", "Output Merger stage"],
+    category: "fund",
+    brief: "管线的最后一站：逐像素做深度测试、模板测试，再把像素着色器的颜色与渲染目标里的旧颜色混合。本项目正向 Z：清 1.0、Less、D32；模板未启用，混合只在少数管线打开。",
+    plain: "像素着色器算出一个颜色，这个颜色能不能「落到画布上」由输出合并说了算。它做三道检查：第一道深度测试——「我离相机比画布上原来那个近吗？」不近就被扔掉；第二道模板测试——按一张模板缓冲里的标记决定留不留；第三道混合——留下来的颜色和画布上的旧颜色怎么掺，比如半透明就是「新色 × 透明度 + 旧色 ×（1 − 透明度）」。这三道全是硬件焊死的开关，不用写代码，但顺序固定：先深度、再模板、最后混合。本项目几乎总是「谁近谁留」，只有球网这类半透明物体才打开混合，模板测试则一次都没用过。",
+    flow: [
+      {
+        t: "拿到片元",
+        d: "像素着色器输出的颜色（SV_Target）与可选的深度（SV_Depth）进入输出合并。没写 SV_Depth 时，深度用的是光栅化插值出来的那个；本工程 shader 里 SV_Depth 是 0 处。"
+      },
+      {
+        t: "深度测试",
+        d: "把片元深度与深度缓冲里该像素的旧值比较（Less / LessEqual / Always 等）。通过且深度写入开着，就把新深度写回。本项目几何 pass 是「测试开 + 写入开」（scene_meshlet.cpp:2216），天穹背景是「测试关 + 写入关」（scene_meshlet.cpp:2133）。"
+      },
+      {
+        t: "模板测试",
+        d: "模板缓冲给每个像素存一个整数标记，按「参考值与掩码」比较决定留弃，并按结果更新标记。NVRHI 缺省 stencilEnable = false（nvrhi.h:1253），本工程 renderer/src 内没有任何打开模板的调用。"
+      },
+      {
+        t: "混合",
+        d: "blendState.targets[i] 描述每个渲染目标的源因子、目标因子与运算。经典 alpha 混合是 SrcAlpha / InvSrcAlpha / Add。本项目 ECS 场景的球网管线配了这一组（scene_meshlet.cpp:2107-2115），同时关掉深度写入，让半透明面互相不遮挡。"
+      },
+      {
+        t: "写附件",
+        d: "颜色写进渲染目标（可按写掩码屏蔽分量），深度与模板写进深度模板附件。D3D 一条管线最多同时写 8 个渲染目标；本项目场景主管线是 1 个颜色附件加 D32 深度（scene_meshlet.cpp:2051-2053）。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-output-merger' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='12' y='22' font-size='13' fill='#1b1f24'>输出合并：颜色能否落到画布</text><rect x='12' y='60' width='140' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='82' y='84' text-anchor='middle' font-size='13' fill='#1b1f24'>① PS 的输出</text><text x='82' y='104' text-anchor='middle' font-size='13' fill='#4a5b73'>颜色 + 深度</text><rect x='164' y='60' width='140' height='60' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='234' y='84' text-anchor='middle' font-size='13' fill='#1b1f24'>② 深度测试</text><text x='234' y='104' text-anchor='middle' font-size='13' fill='#4a5b73'>更近才通过</text><rect x='316' y='60' width='140' height='60' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='386' y='84' text-anchor='middle' font-size='13' fill='#1b1f24'>③ 模板测试</text><text x='386' y='104' text-anchor='middle' font-size='13' fill='#4a5b73'>按标记留或弃</text><rect x='468' y='60' width='140' height='60' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='538' y='84' text-anchor='middle' font-size='13' fill='#1b1f24'>④ 混合</text><text x='538' y='104' text-anchor='middle' font-size='13' fill='#4a5b73'>新色与旧色掺</text><rect x='620' y='60' width='140' height='60' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='690' y='84' text-anchor='middle' font-size='13' fill='#1b1f24'>⑤ 写入附件</text><text x='690' y='104' text-anchor='middle' font-size='13' fill='#4a5b73'>颜色 + 深度缓冲</text><line x1='154' y1='90' x2='162' y2='90' stroke='#5b8def' marker-end='url(#ar-output-merger)'/><line x1='306' y1='90' x2='314' y2='90' stroke='#5b8def' marker-end='url(#ar-output-merger)'/><line x1='458' y1='90' x2='466' y2='90' stroke='#5b8def' marker-end='url(#ar-output-merger)'/><line x1='610' y1='90' x2='618' y2='90' stroke='#5b8def' marker-end='url(#ar-output-merger)'/><text x='12' y='150' font-size='13' fill='#1b1f24'>本项目四种组合</text><text x='400' y='150' font-size='13' fill='#1b1f24'>开关 = 测试 / 写入 / 混合</text><text x='12' y='172' font-size='13' fill='#1b1f24'>几何 pass：开 / 开</text><text x='400' y='172' font-size='13' fill='#1b1f24'>谁近谁留，不混合</text><text x='12' y='194' font-size='13' fill='#1b1f24'>半透明球网：开 / 关</text><text x='400' y='194' font-size='13' fill='#1b1f24'>SrcAlpha / InvSrcAlpha</text><text x='12' y='216' font-size='13' fill='#1b1f24'>天穹背景：关 / 关</text><text x='400' y='216' font-size='13' fill='#1b1f24'>材质解析：无深度附件</text><text x='12' y='238' font-size='13' fill='#2f6fd0'>NVRHI 缺省测试开</text><text x='400' y='238' font-size='13' fill='#2f6fd0'>全屏 pass 忘关会踩坑</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（Output Merger stage）。输出合并把多种输出数据——像素着色器的值、深度与模板信息——与渲染目标、深度 / 模板缓冲中已有的内容合并，生成管线的最终结果。输入：管线状态、像素着色器生成的像素数据、渲染目标的内容、深度 / 模板缓冲的内容；输出：最终渲染的像素颜色。它是固定功能阶段，不运行着色器。<br><br><b>二、原理</b><br>①<b>深度测试比的是「片元深度」</b>：缺省取光栅化插值的 z，只有 PS 写了 <code>SV_Depth</code> 才被覆盖——而那会让 early-z 失效。②<b>深度测试与深度写入是两个独立开关</b>：「测试开 + 写入关」= 会被更近的物体挡住、但自己不占深度（半透明常用）；「测试关 + 写入开」= 无条件覆盖深度（确定要全覆盖的 pass 用来提速）。③<b>模板测试</b>：模板值与参考值各按读掩码屏蔽后比较；「模板失败 / 深度失败 / 都通过」三种结果各配一个操作（保留、清零、替换、增减）。④<b>混合公式</b>：最终色 = 源色 × 源因子 与 目标色 × 目标因子 按运算合成；alpha 通道可以另配一组。常用组合有不透明（One / Zero）、标准 alpha（SrcAlpha / InvSrcAlpha）、预乘 alpha（One / InvSrcAlpha）、加法（SrcAlpha / One）——详见 blending。⑤<b>顺序敏感</b>：输出合并是唯一「按提交顺序」看到上一次 draw 结果的阶段，透明物体靠它并按从后到前排序绘制。<br><br><b>三、在本项目里</b><br>状态都在 NVRHI 的 <code>RenderState</code> 里（<code>nvrhi.h:2589-2593</code>）。<b>缺省值坑</b>：<code>DepthStencilState</code>（<code>nvrhi.h:1235</code>）缺省是「测试开 + 写入开 + Less」（<code>nvrhi.h:1250-1252</code>）；本工程有个全屏叠加管线没显式关深度，实际靠 VS 输出 z=0 才过测试，代码注释把这条记为勘误（<code>scene_meshlet.cpp:2191-2193</code>）。<b>深度约定</b>：全链 D32、正向 Z（清 1.0、Less）；场景主管线 1 个颜色附件加 D32（<code>scene_meshlet.cpp:2051-2053</code>）。<b>四种组合</b>：几何 pass「测试开 + 写入开」（<code>scene_meshlet.cpp:2216</code>）；半透明球网「测试开 + 写入关 + SrcAlpha / InvSrcAlpha」（<code>scene_meshlet.cpp:2093-2117</code>）；天穹背景「测试关 + 写入关」（<code>scene_meshlet.cpp:2133</code>）；材质解析 pass 无深度态（<code>scene_meshlet.cpp:2238-2251</code>）。混合状态结构是 <code>BlendState</code>（<code>nvrhi.h:1054</code>）。<b>模板</b>：没启用——<code>renderer/src/</code> 内 <code>enableStencil</code> / <code>stencilEnable</code> / <code>setStencilFunc</code> 全部 0 命中（本轮 grep），全程走缺省的 <code>stencilEnable = false</code>（<code>nvrhi.h:1253</code>）；需要逐像素取舍时用 shader 里的 <code>discard</code>（15 处）。<b>可见性缓冲不经过输出合并</b>：<code>psVisRaster</code> 的主产物是 UAV 原子写（见 pixel-shader），输出合并在这个 pass 只做深度测试与写深度。<br><br><b>四、三处对照</b><br>UE：三种状态各有初始化器——<code>FRasterizerStateInitializerRHI</code>（<code>RHI.h:267</code>）、<code>FDepthStencilStateInitializerRHI</code>（<code>RHI.h:315</code>）、<code>FBlendStateInitializerRHI</code>（<code>RHI.h:392</code>，内含逐渲染目标的 <code>FRenderTarget</code>，<code>RHI.h:396</code>），统一打包进 <code>FGraphicsPipelineStateInitializer</code>（<code>RHIResources.h:4655</code>）。bevy：meshlet 光栅管线把深度比较设成「总是通过」并写深度（<code>pipelines.rs:389-392</code>）——硬件深度测试不参与遮挡判断，遮挡由 64 位原子写保证，深度附件只留给后续 pass 用；混合字段为空（<code>pipelines.rs:324</code>）。Carrot：深度测试与深度写入是管线的两个布尔开关，比较方式固定为小于等于（<code>Pipeline.cpp:249-251</code>）；有一处管线分支打开 alpha 混合，源因子为 SrcAlpha（<code>Pipeline.cpp:259-260</code>）。<br><br><b>五、常见误区</b><br>①「开了深度测试就会写深度」：测试与写入是两个开关，要分开想。②「透明物体也要写深度」：写深度会把后面的透明物体挡掉，所以半透明通常关写入并从后往前画。③「不写 SV_Depth 就不用管深度状态」：NVRHI 缺省深度测试是开的，全屏 pass 忘了关就会出现「只有 z=0 过得了测试」这类隐蔽问题（本工程实锤）。④「混合能解决一切半透明」：混合只保证与「已画好的背景」按公式掺，两个透明物体之间的先后仍要靠绘制顺序。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2093,
+        note: "ECS 场景的 alpha 混合管线（球网）：cull none + 深度写关 + SrcAlpha/InvSrcAlpha",
+        has: "alpha BLEND 管线"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2107,
+        note: "半透明管线：深度测试开、深度写入关",
+        has: "enableDepthTest().disableDepthWrite()"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2191,
+        note: "勘误注释：NVRHI 深度测试缺省为开，全屏叠加管线靠 VS z=0 才过测试",
+        has: "深度测试/写入实际未关"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2133,
+        note: "天穹背景管线：深度测试关、深度写入关",
+        has: "disableDepthTest().disableDepthWrite()"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2216,
+        note: "簇光栅管线：深度测试开、深度写入开",
+        has: "rDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2238,
+        note: "材质解析全屏管线：无深度态",
+        has: "nvrhi::GraphicsPipelineDesc mDesc;"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2051,
+        note: "场景主管线的帧缓冲格式：颜色附件 + D32 深度",
+        has: "nvrhi::FramebufferInfo hdrInfo;"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2589,
+        note: "RenderState：混合 + 深度模板 + 光栅 + 立体",
+        has: "struct RenderState"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 1235,
+        note: "DepthStencilState：深度与模板的测试 / 写入开关",
+        has: "struct DepthStencilState"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 1250,
+        note: "缺省值：深度测试开 + 写入开 + Less",
+        has: "depthTestEnable = true"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 1253,
+        note: "缺省值：模板测试关",
+        has: "stencilEnable = false"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 1054,
+        note: "BlendState：逐渲染目标的混合状态",
+        has: "struct BlendState"
+      }
+    ],
+    see: ["depth-buffer", "blending", "stencil-buffer", "msaa", "render-target"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHI.h",
+      bevy: "crates/bevy_pbr/src/meshlet/pipelines.rs",
+      carrot: "engine/engine/render/resources/Pipeline.cpp"
+    }
+  },
+{
+    id: "tessellation",
+    term: "曲面细分阶段（Tessellation）",
+    aliases: ["曲面细分阶段", "Tessellation", "曲面细分", "Hull Shader", "Domain Shader", "外壳着色器", "域着色器", "Tessellator"],
+    category: "fund",
+    brief: "用低面数「补丁」在 GPU 上实时拆出更多三角形的三段工序：外壳 → 细分器 → 域。本项目未使用：按距离调密度的需求由 Nanite 式 LOD（簇 DAG + 屏幕误差）承担。",
+    plain: "想让一个模型近看圆滑、远看省面，传统办法叫曲面细分：美术只给一张很粗的「补丁」（几个控制点），GPU 按需要把它拆成许多小三角形——离得近拆密一点，离得远拆疏一点。它分三步：外壳着色器决定「拆多密」，细分器（硬件焊死）算出拆分点的位置参数，域着色器把每个参数算回真正的顶点位置。这套办法在 Direct3D 11 时代很流行，但不好伺候：外壳和域两个着色器要配对写，细分密度跳变时还会闪。本项目走的是另一条路：不做细分，而是离线准备好多级细节的簇，运行时按它在屏幕上占多大来选级别。",
+    flow: [
+      {
+        t: "外壳着色器",
+        d: "每个补丁跑两类计算：逐控制点把输入控制点变换成补丁控制点；逐补丁算出补丁常量与细分因子——细分因子就是「拆多密」，还顺带声明细分器要用的控制点数、补丁面类型与分区方式。"
+      },
+      {
+        t: "细分器",
+        d: "固定功能，不用你写。它按细分因子在补丁的参数域上铺采样点，输出每个点的参数坐标（uv，可选 w）和把它们连成小三角形的拓扑。"
+      },
+      {
+        t: "域着色器",
+        d: "对细分器的每个输出点跑一次。拿参数坐标在控制点之间按曲面公式插值，算出真正的顶点位置，交给后面的几何 / 光栅化阶段——曲面长什么样由这里决定。"
+      }
+    ],
+    detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（Hull Shader / Tessellator / Domain Shader stage）。三段分工：外壳着色器每个补丁调用一次，把 1~32 个输入控制点变成补丁控制点，并声明细分器要用的状态；细分器是固定功能，按细分因子在补丁的域上铺采样点，输出参数坐标与拓扑；域着色器对每个输出点运行一次，算出细分点的顶点位置。<br><br><b>二、原理</b><br>①补丁不是三角形：图元拓扑要声明成「N 个控制点的补丁」。②细分因子决定每条边与内部拆几段，逐补丁动态。③三角形数随因子平方级增长，过度细分直接撞上小三角形问题。<br><br><b>三、在本项目里</b><br>未使用（本轮 grep）：<code>renderer/src/</code> 与 <code>renderer/shaders/</code> 内 <code>setHullShader</code> / <code>setDomainShader</code> / <code>Tessellation</code> 全部 0 命中。NVRHI 留了槽位——<code>patchControlPoints</code>（<code>nvrhi.h:2650</code>）与 <code>setHullShader</code> / <code>setDomainShader</code>（<code>nvrhi.h:2668-2670</code>）——本项目一次没填。替代做法：离线构建多级簇（见 cluster-dag），运行时按屏幕误差选级（见 screen-error）。<br><br><b>四、三处对照</b><br>UE（5.8.4）：<code>EShaderFrequency</code> 枚举里已没有外壳 / 域频率（<code>RHIDefinitions.h:188</code>），Vulkan RHI 把两个曲面细分阶段标志标注为未使用（<code>VulkanCommandBuffer.cpp:366</code>），只剩「带细分图元是否强制 Nanite 位移回退」的策略函数（<code>PrimitiveSceneInfo.cpp:81</code>）与一行注释残留（<code>LocalVertexFactory.ush:1310</code>）。bevy：底层 wgpu / WebGPU 没有曲面细分阶段——补丁拓扑 <code>PatchList</code> 在 bevy 仓 0 命中（<code>pipelines.rs:428</code> 处图元状态取缺省）。Carrot：未找到对应实现——tessellation / hullshader / domainshader 0 命中，管线模板只有 compute、vertex + fragment、task + mesh + fragment 三套（<code>Pipeline.cpp:170</code>、<code>Pipeline.cpp:194</code>、<code>Pipeline.cpp:418</code>）。<br><br><b>五、常见误区</b><br>①「曲面细分 = 建模软件的细分曲面」：实时细分只把补丁拆成三角形，曲面公式要自己写。②「细分越密越好」：三角形数按因子平方涨，收益很快被小三角形开销吃掉。",
+    refs: [
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2668,
+        note: "NVRHI 留有 setHullShader / setDomainShader 槽位，本项目未填",
+        has: "setHullShader(IShader* value)"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2650,
+        note: "GraphicsPipelineDesc 的补丁控制点数（曲面细分专用）",
+        has: "patchControlPoints = 0"
+      }
+    ],
+    see: ["cluster-dag", "screen-error", "nanite", "geometry-shader", "swr"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHIDefinitions.h",
+      ueshader: "Private/LocalVertexFactory.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/pipelines.rs"
+    }
+  },
+{
+    id: "descriptor",
+    term: "描述符（Descriptor）",
+    aliases: ["描述符", "Descriptor", "资源描述符", "GPU 描述符", "描述符类型"],
+    category: "arch",
+    brief: "GPU 格式的一小条「资源说明」：绑定的最小单位，一条描述符对应一个资源的一种看法。本项目不手写描述符，由 NVRHI 从 BindingSet 逐槽位生成。",
+    plain: "显卡不认识「贴图」这个词，它只认一块块内存。着色器说「给我 0 号纹理」，驱动得告诉它：那是哪块内存、什么格式、从第几级 mip 开始、有几层数组。把这几样打包成 GPU 自己格式的一小条数据，就是描述符。可以把它想成图书馆的一张索引卡：书（显存）很大，索引卡很小，写着「某架某排某本、怎么读」。绑定资源，其实就是把索引卡放进一个着色器能查到的架子上。一个资源可以有多张索引卡（当只读纹理一张、当可写纹理另一张），所以描述符比资源多得多。本项目不直接写索引卡，而是把资源句柄交给 NVRHI，由它按绑定布局逐槽位生成。",
+    flow: [
+      {
+        t: "定布局",
+        d: "先声明有哪些槽位、每个槽位是什么类型（只读纹理、可写缓冲、常量、采样器）。这是契约，着色器声明和 CPU 侧绑定两边必须对得上，类型错了后面全白搭。"
+      },
+      {
+        t: "准备资源",
+        d: "创建纹理或缓冲，并保证它具有对应能力：要当 UAV 得开 UAV 标志，要当渲染目标得开渲染目标标志。能力是建资源时定的，描述符只是引用它。"
+      },
+      {
+        t: "生成描述符",
+        d: "把「资源 + 格式 + 子资源范围」写进描述符堆里的一个槽。DX12 下每个槽位一条；布局里声明了却没填资源的槽位写空描述符，着色器读到的是 0。"
+      },
+      {
+        t: "让着色器找到它",
+        d: "描述符放进着色器可见的堆，再由根签名或描述符集告诉着色器「从堆的哪个位置开始找第几条」。着色器里的 t0、u0 就是相对这个起点的序号。"
+      },
+      {
+        t: "用完回收",
+        d: "描述符本身占用堆空间，绑定集销毁时归还槽位；堆不够用会扩容并整体搬家。描述符数量随「布局槽位数 × 绑定集数」增长，是内存预算的一部分。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-descriptor' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>一个描述符里写什么</text><rect x='20' y='46' width='200' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='120' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>资源句柄（哪块显存）</text><rect x='20' y='106' width='200' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='120' y='137' font-size='13' text-anchor='middle' fill='#1b1f24'>格式与维度（怎么看）</text><rect x='20' y='166' width='200' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='120' y='197' font-size='13' text-anchor='middle' fill='#1b1f24'>mip 与数组范围（看哪段）</text><rect x='300' y='46' width='460' height='170' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='530' y='78' font-size='13' text-anchor='middle' fill='#1b1f24'>描述符（堆里的一个槽）</text><text x='530' y='106' font-size='13' text-anchor='middle' fill='#4a5b73'>类型 + 资源 + 视图参数</text><text x='530' y='134' font-size='13' text-anchor='middle' fill='#4a5b73'>同类堆里步长相同</text><text x='530' y='162' font-size='13' text-anchor='middle' fill='#4a5b73'>没填资源的槽位：空描述符</text><text x='530' y='190' font-size='13' text-anchor='middle' fill='#4a5b73'>着色器只认它，不直接认资源</text><line x1='220' y1='71' x2='300' y2='71' stroke='#5b8def' marker-end='url(#ar-descriptor)'/><line x1='220' y1='131' x2='300' y2='131' stroke='#5b8def' marker-end='url(#ar-descriptor)'/><line x1='220' y1='191' x2='300' y2='191' stroke='#5b8def' marker-end='url(#ar-descriptor)'/><text x='20' y='242' font-size='13' fill='#4a5b73'>本项目：NVRHI 代填这张卡</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表把描述符定义为 D3D12 里<b>绑定单个资源的基本单位</b>：它是一小块数据，以 GPU 专用的格式完整描述一个对象给 GPU；类型很多，着色器资源视图（SRV）、无序访问视图（UAV）、常量缓冲视图（CBV）、采样器都是描述符。Khronos 的 Vulkan 规范术语表说得类似：描述符是<b>写进描述符集里的、关于某个资源或资源视图的信息</b>，着色器靠它访问这个资源或视图。两处定义指向同一件事：描述符是资源在「着色器可见世界」里的替身，着色器不直接碰资源，只碰描述符。出处：Microsoft Learn · Direct3D 12 glossary；Khronos · Vulkan API Specification glossary。<br><br><b>二、原理</b><br>①<b>描述符 = 资源 + 视图参数</b>。一个资源可以有很多描述符：换格式、换 mip 范围、换数组切片，只读与可写各一条。NVRHI 的 <code>BindingSetItem</code> 就是描述符的配料单：资源句柄、槽位、类型、维度、格式、子资源范围各占一个字段（<code>nvrhi.h:2199</code> 起）。UE 对应的结构是各种 CreateInfo，例如纹理 SRV 的创建信息里有格式覆盖、起始 mip、mip 级数、sRGB 覆盖、起始数组切片与切片数（<code>RHIResources.h:5668</code>）。<br>②<b>描述符住在堆里，定长</b>。描述符的内部格式不公开，同一台设备上也未必固定；同一类堆里的描述符步长相同、相邻排列，所以「堆起点 + 序号 × 步长」就能定位。步长不能写死，官方功能规范明确要求向设备查询，NVRHI 建堆时就先查一次（<code>d3d12-descriptor-heap.cpp:64</code>）。官方功能规范给的量级是：已知硬件上一个描述符不超过 64 字节，但没有保证的上界；按一个约 32 字节估算，一百万条的堆约占 32MB。<br>③<b>类型必须对得上</b>。描述符的类型要与着色器声明一致；同一个缓冲既想只读又想可写，就得建两条描述符。UE 用一张枚举列出全部资源绑定类型（<code>RHIDefinitions.h:534</code>），着色器参数宏按类型分流，例如 <code>SHADER_PARAMETER_RDG_TEXTURE_SRV</code>（<code>ShaderParameterMacros.h:1709</code>）与 UAV 版本（<code>ShaderParameterMacros.h:1733</code>）。<br>④<b>空描述符</b>。布局里声明了、实际没填资源的槽位，DX12 的做法是放一条空描述符，着色器读到的是 0 而不是越界访问。NVRHI 建绑定集时逐槽位扫描，没匹配上的缓冲槽写 <code>createNullSRV</code>（<code>d3d12-resource-bindings.cpp:192</code>），采样器槽写默认采样器（<code>d3d12-resource-bindings.cpp:127</code>）。<br>⑤<b>Vulkan 的对应物</b>。Vulkan 没有「创建描述符」这个动作：描述符只是描述符集里的一个条目，由一次写操作填入。写入结构是 <code>vk::WriteDescriptorSet</code>（<code>vulkan-resource-bindings.cpp:379</code>），图像条目带视图与布局（<code>vulkan-resource-bindings.cpp:429</code>），缓冲条目带偏移与长度（<code>vulkan-resource-bindings.cpp:553</code>）。<br><br><b>三、在本项目里</b><br>本项目<b>不手写描述符</b>。CPU 侧只写两样东西：绑定布局里声明槽位与类型（<code>scene_meshlet.cpp:583</code>），绑定集里填实际资源（<code>scene_meshlet.cpp:595</code>）。描述符由 NVRHI 在 <code>BindingSet::createDescriptors</code>（<code>d3d12-resource-bindings.cpp:69</code>）里逐槽位生成：按布局的范围遍历，先算出堆里的 CPU 句柄（<code>d3d12-resource-bindings.cpp:161</code>），再按资源类型调 <code>texture->createSRV</code>（<code>d3d12-resource-bindings.cpp:229</code>）或 <code>texture->createUAV</code>（<code>d3d12-resource-bindings.cpp:248</code>）把描述符写进去。<br>唯一「看得见描述符序号」的地方是 bindless 材质表：每个材质有 13 个贴图字段（<code>scene_material.cpp:233</code>），描述符槽按纹理去重分配，同一张图全局只占一格（<code>scene_material.cpp:230</code>）；材质里存下的句柄是「表首序号 + 槽内序号」（<code>scene_material.cpp:324</code>），着色器拿它到 <code>ResourceDescriptorHeap[handle]</code> 里取回纹理（<code>model.slang:158</code>）。这条路线由 bindless 词条展开。<br>Vulkan 后端上同一份代码走的是另一套机制：每个绑定集配一个描述符池、分配一个描述符集，再把资源写进去（见 descriptor-set 词条）。<br><br><b>四、三处对照</b><br><b>UE</b>：描述符这一层被 RHI 包了两道。第一道是 RHI 层的视图对象（见 srv-uav）；第二道是 D3D12RHI 里的后端视图类 <code>FD3D12ShaderResourceView</code>（<code>D3D12View.h:352</code>）、<code>FD3D12UnorderedAccessView</code>（<code>D3D12View.h:389</code>）、<code>FD3D12RenderTargetView</code>（<code>D3D12View.h:424</code>），每个类对应一种 DX12 视图描述结构。CPU 侧的描述符统称 offline descriptor（离线描述符），本质是一个 CPU 句柄加版本号（<code>D3D12Descriptors.h:264</code>），由按需建小堆的管理器分配（<code>D3D12Descriptors.h:282</code>）。渲染器代码不直接建描述符：用参数宏声明，渲染图把资源生成为 RDG 的 SRV / UAV 引用。<br><b>bevy</b>：wgpu 把描述符抽象成绑定组条目，bevy 侧不暴露「一条描述符」。一个可绑定资源是缓冲、纹理视图或采样器之一（<code>bind_group.rs:782</code>），按顺序排成条目数组（<code>bind_group_entries.rs:101</code>），创建绑定时连同布局一起交给设备（<code>node.rs:270</code>）。wgpu 本体是外部依赖、不在 bevy 仓内，它的描述符实现无法在本地对照。<br><b>Carrot</b>：直接写 Vulkan，描述符就是 <code>vk::WriteDescriptorSet</code> 的一个实例：写到哪个集、哪个绑定号、什么类型、指向哪段缓冲（<code>ComputePipeline.cpp:175</code> 起）。材质系统里贴图的描述符条目带图像视图（<code>MaterialSystem.cpp:38</code>），收集完一次 <code>updateDescriptorSets</code> 提交（<code>MaterialSystem.cpp:49</code>）。<br><br><b>五、常见误区</b><br>①把描述符当成资源的一部分。描述符是独立的小对象，住在描述符堆里；一个资源可以有很多描述符，描述符数量远多于资源。<br>②以为填了资源就生效。还要布局声明、描述符写进着色器可见的堆、根签名或描述符集指向它，三样缺一不可。<br>③以为声明了槽位不填资源没事。DX12 下这里是空描述符，着色器读到 0，表现为贴图全黑或缓冲全零而不是崩溃，这类问题不报错，只能靠画面发现。",
+    refs: [
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-resource-bindings.cpp",
+        line: 69,
+        note: "BindingSet::createDescriptors：NVRHI 替本项目逐槽位生成描述符",
+        has: "void BindingSet::createDescriptors()"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2199,
+        note: "BindingSetItem：描述符的配料单（资源 + 槽位 + 类型 + 格式 + 子资源范围）",
+        has: "ResourceType type"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 158,
+        note: "bindless：着色器拿描述符序号直接索引 ResourceDescriptorHeap",
+        has: "ResourceDescriptorHeap[handle]"
+      },
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-descriptor-heap.cpp",
+        line: 64,
+        note: "描述符步长由设备决定：GetDescriptorHandleIncrementSize",
+        has: "GetDescriptorHandleIncrementSize"
+      }
+    ],
+    see: ["srv-uav", "render-target", "cb-srv-uav", "descriptor-heap", "descriptor-set"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12View.h",
+      bevy: "crates/bevy_render/src/render_resource/bind_group.rs",
+      carrot: "engine/engine/render/ComputePipeline.cpp"
+    }
+  },
+{
+    id: "descriptor-heap",
+    term: "描述符堆与描述符表（Descriptor Heap / Descriptor Table）",
+    aliases: ["描述符堆与描述符表", "描述符堆", "Descriptor Heap", "描述符表", "Descriptor Table", "着色器可见堆"],
+    category: "arch",
+    brief: "描述符堆是描述符的连续数组，DX12 分四类，只有 CBV/SRV/UAV 堆与采样器堆对着色器可见。本项目堆大小取 NVRHI 默认值，只为 bindless 开了堆直索引。",
+    plain: "描述符是一张张索引卡，总得有个卡盒按顺序插起来。描述符堆就是那个卡盒：一大块连续的格子，一格放一条描述符。DX12 有四个卡盒：放渲染目标的、放深度模板的、放着色器资源（常量、只读纹理、可写缓冲）的、放采样器的。只有后两个对着色器开着窗，着色器才能按序号取到卡；前两个只给固定管线用。描述符表不是另一个卡盒，只是其中连续的一段：从第几格起、数几格。本项目的描述符表由 NVRHI 代管，自己只定了一件事：给材质贴图留一张 1024 格的表，让着色器按编号直接取贴图。",
+    flow: [
+      {
+        t: "定堆的类型和大小",
+        d: "DX12 的堆按描述符类型分四种，各自独立：渲染目标、深度模板、CBV/SRV/UAV、采样器。创建时就要给出格数上限；着色器可见的堆同一时刻能绑的数量有限，所以通常整个程序共用几个大堆。"
+      },
+      {
+        t: "放描述符进去",
+        d: "描述符只能建在堆里。常见做法是先写进 CPU 侧的堆（不限量），要用时再整段拷进着色器可见的堆。NVRHI 的堆就是这样成对建的：CPU 一份，着色器可见一份。"
+      },
+      {
+        t: "划出描述符表",
+        d: "一次绘制要用的几条描述符在堆里挨着排，起点加长度就是一张描述符表。绑定集创建时在堆里领一段连续格子，按布局顺序把每个槽位填进去。"
+      },
+      {
+        t: "绑定给管线",
+        d: "把表的起始 GPU 句柄交给根签名里对应的根参数，着色器里的 t0、u0 就从表头开始数。换一组资源只需换一个起始句柄，不用逐条重绑。"
+      },
+      {
+        t: "扩容与 bindless",
+        d: "堆不够用时扩容，并把旧描述符整段拷过去。bindless 则是把一大段堆直接暴露给着色器按索引访问，省掉逐次绑定，代价是堆里必须给这些资源留出固定位置。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 256' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-descriptor-heap' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>描述符堆 = 一排连续的槽</text><rect x='20' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><rect x='90' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><rect x='160' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='193' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>SRV</text><rect x='230' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='263' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>SRV</text><rect x='300' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='333' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>UAV</text><rect x='370' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='403' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>CBV</text><rect x='440' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='473' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>贴图</text><rect x='510' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='543' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>贴图</text><rect x='580' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='613' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>贴图</text><rect x='650' y='44' width='66' height='54' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='683' y='77' font-size='13' text-anchor='middle' fill='#1b1f24'>贴图</text><polyline points='160,104 160,112 436,112 436,104' fill='none' stroke='#5b8def'/><polyline points='440,104 440,112 716,112 716,104' fill='none' stroke='#5b8def'/><text x='298' y='134' font-size='13' text-anchor='middle' fill='#4a5b73'>描述符表 = 起点偏移 + 长度</text><text x='578' y='134' font-size='13' text-anchor='middle' fill='#4a5b73'>bindless 表：按索引访问</text><rect x='20' y='152' width='350' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='195' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>CPU 侧堆：只写不读</text><text x='195' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>建好描述符后整段拷贝</text><rect x='410' y='152' width='350' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='585' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>着色器可见堆：GPU 读</text><text x='585' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>一次只能绑有限几个</text><line x1='370' y1='184' x2='410' y2='184' stroke='#5b8def' marker-end='url(#ar-descriptor-heap)'/><text x='20' y='244' font-size='13' fill='#4a5b73'>堆大小取 NVRHI 默认值</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表说：描述符堆是描述符的连续分配集合，每个描述符占一格；它存在的首要意义是把「着色器要引用的对象」所需的描述符内存尽可能大地打包到一处，理想情况下覆盖尽可能大的一段渲染窗口，最好是一整帧甚至更多。描述符表在逻辑上是一个描述符数组，一张表里可以放 SRV、UAV、CBV、采样器中的一种或多种；最关键的一句是<b>描述符表不是内存分配，它只是描述符堆里的一个偏移加长度</b>。出处：Microsoft Learn · Direct3D 12 glossary。<br><br><b>二、原理</b><br>①<b>四类堆</b>。DX12 的描述符堆按描述符类型分四种：渲染目标视图、深度模板视图、CBV/SRV/UAV、采样器。只有后两种可以是着色器可见的；RTV 与 DSV 堆只供输出合并阶段用。<br>②<b>着色器可见堆是稀缺资源</b>。同一时刻每类只能绑一个着色器可见堆，格数有上限（CBV/SRV/UAV 堆一百万条、采样器堆 2048 个，见 DirectX 头里的 <code>d3d12.h:1142</code>、<code>d3d12.h:1146</code>），所以没有人逐次创建小堆，而是全程序共用几个大堆、往里面分槽。NVRHI 的做法是成对建两个：一个不带着色器可见标志的 CPU 侧堆（<code>d3d12-descriptor-heap.cpp:43</code>），一个带着色器可见标志的（<code>d3d12-descriptor-heap.cpp:50</code>、<code>d3d12-descriptor-heap.cpp:52</code>），写入先落 CPU 侧，再拷到可见侧。<br>③<b>描述符表 = 偏移 + 长度</b>。一次绘制要用的描述符在堆里连续排好，绑定的时候只传一个起始 GPU 句柄。NVRHI 建绑定集时在堆里领一段连续格子（<code>d3d12-resource-bindings.cpp:150</code>），绑定时把这段的起点交给根参数（<code>d3d12-resource-bindings.cpp:1165</code>）。<br>④<b>扩容</b>。堆满了就分配更大的新堆，把旧描述符整段拷过去（<code>d3d12-descriptor-heap.cpp:85</code> 起）；着色器可见堆的大小还有硬件上限封顶。<br>⑤<b>堆直索引（bindless）</b>。着色器模型 6.6 且资源绑定等级到 3 之后，着色器可以拿一个索引直接访问堆本身，不再经过描述符表。代价是根签名要带专门的标志，而且堆里必须给这些资源留出固定位置。<br><br><b>三、在本项目里</b><br>本项目<b>不自己建描述符堆，也不设堆大小</b>。DX12 后端创建 NVRHI 设备时只填了设备、队列和几个开关（<code>backend_dx12.cpp:138</code>），堆大小全部取 NVRHI 的默认值：渲染目标堆 1024、深度模板堆 1024、CBV/SRV/UAV 堆 16384、采样器堆 1024（NVRHI 的 <code>d3d12.h:126</code> 起）；其中只有 CBV/SRV/UAV 堆与采样器堆带着色器可见标志创建（<code>d3d12-device.cpp:244</code>、<code>d3d12-device.cpp:245</code>）。<br>本项目主动做的只有一件事：<b>打开堆直索引</b>。<code>desc.enableHeapDirectlyIndexed = true</code>（<code>backend_dx12.cpp:147</code>）；NVRHI 检测到资源绑定等级不低于 3 才真正打开（<code>d3d12-device.cpp:550</code>），然后在根签名上加 CBV_SRV_UAV 堆直索引标志（<code>d3d12-resource-bindings.cpp:751</code>）。<br>用到它的只有 bindless 材质表：<code>ensureModelBindless</code>（<code>scene_material.cpp:152</code>）建一张 MutableSrvUavCbv 类型的布局，容量 <code>kModelBindlessSlots</code> 为 1024（<code>scene_material.cpp:157</code>、<code>scene.hpp:149</code>）；再建描述符表并显式扩到 1024 槽（<code>scene_material.cpp:166</code>、<code>scene_material.cpp:173</code>），记下表在堆里的起点（<code>scene_material.cpp:174</code>），之后按去重后的纹理逐张写槽（<code>scene_material.cpp:315</code>）。着色器侧就是 <code>ResourceDescriptorHeap[handle]</code>（<code>model.slang:158</code>）。<br>Vulkan 后端没有堆这回事：同一张 bindless 表落成一个带描述符数组的描述符集（<code>vulkan-resource-bindings.cpp:688</code>），需要 descriptor indexing 的三项能力（<code>backend_vulkan.cpp:984</code>、<code>backend_vulkan.cpp:985</code>、<code>backend_vulkan.cpp:986</code>）。详细约定见 bindless 词条。<br><br><b>四、三处对照</b><br><b>UE</b>：D3D12RHI 把堆分成两层。离线层是只含 CPU 描述符的小堆，按需创建（<code>D3D12Descriptors.h:282</code>），里面的东西统称 offline descriptor（<code>D3D12Descriptors.h:264</code>）；堆对象可以整体建，也可以从别的堆里再切一段（<code>D3D12Descriptors.h:99</code>）。在线层是对 GPU 可见的堆（<code>D3D12DescriptorCache.h:177</code>），全局堆不够用时每个上下文还有自己的溢出堆（<code>D3D12DescriptorCache.h:269</code>）。根签名里用固定长度的槽数组与范围数组来描述描述符表（<code>D3D12RootSignature.h:71</code>、<code>D3D12RootSignature.h:72</code>）。bindless 另有一套专门的分配器与管理器（<code>D3D12BindlessDescriptors.h:34</code>、<code>D3D12BindlessDescriptors.h:264</code>）。<br><b>bevy</b>：wgpu 不让上层管理描述符堆，绑定组内部由 wgpu 自己分配。bindless 用的是 slab 模型：每块 slab 能装的资源数有上限，非 Apple 平台默认 2048（<code>bindless.rs:32</code>），Apple 平台默认 64（<code>bindless.rs:25</code>），上限可以在类型上声明（<code>bindless.rs:64</code>）；各类资源的绑定号是一张写死的表（<code>bindless.rs:42</code>）。这对应「堆里留固定位置」这一步，但计数与分配都在 wgpu 内部，bevy 仓内看不到。<br><b>Carrot</b>：Vulkan 没有堆，对应物是描述符池，大小必须在建池时按类型报出来。材质系统的池按「每帧在飞数量乘以最大贴图数」报采样图像的格数（<code>MaterialSystem.cpp:219</code>），并允许建好后更新与释放（<code>MaterialSystem.cpp:235</code>）；compute 管线的池按帧数报集合数与各类缓冲的格数（<code>ComputePipeline.cpp:140</code>）。<br><br><b>五、常见误区</b><br>①把描述符表当成一种内存分配。它只是「堆里的偏移加长度」，本身不占内存；占内存的是堆。<br>②以为堆可以随便建、随便大。着色器可见堆同一时刻每类只能绑一个，格数有上限，扩容要整体搬家；所以引擎都走「全程序几个大堆 + 内部分槽」。<br>③以为 bindless 就不需要堆了。恰恰相反：bindless 更依赖堆。着色器是按索引直接访问堆的，资源必须稳定待在堆的固定位置上，表的容量要预先留好。本项目是 1024 槽，建表后不显式扩容就一个槽都写不进去。",
+    refs: [
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 147,
+        note: "enableHeapDirectlyIndexed = true：本项目唯一主动设置的堆相关开关（堆大小取 NVRHI 默认）",
+        has: "desc.enableHeapDirectlyIndexed = true;"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/d3d12.h",
+        line: 126,
+        note: "NVRHI 默认堆大小：RTV 1024 / DSV 1024 / CBV-SRV-UAV 16384 / 采样器 1024",
+        has: "renderTargetViewHeapSize = 1024;"
+      },
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 173,
+        note: "bindless 描述符表显式扩到 kModelBindlessSlots（1024）槽",
+        has: "device->resizeDescriptorTable(modelBindlessTable_, kModelBindlessSlots);"
+      },
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 174,
+        note: "记下表在堆里的起点：着色器句柄 = 表首序号 + 槽内序号",
+        has: "modelBindlessBase_ = modelBindlessTable_->getFirstDescriptorIndexInHeap();"
+      },
+      {
+        file: "thirdparty/nvrhi/src/d3d12/d3d12-descriptor-heap.cpp",
+        line: 52,
+        note: "成对建堆的第二个：着色器可见堆",
+        has: "m_Context.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&m_ShaderVisibleHeap));"
+      }
+    ],
+    see: ["bindless", "srv-uav", "heap-types", "descriptor-set", "descriptor"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12DescriptorCache.h",
+      bevy: "crates/bevy_render/src/render_resource/bindless.rs",
+      carrot: "engine/engine/render/MaterialSystem.cpp"
+    }
+  },
+{
+    id: "descriptor-set",
+    term: "描述符集与根签名（Descriptor Set / Root Signature）",
+    aliases: ["描述符集与根签名（绑定布局）", "描述符集", "Descriptor Set", "根签名", "Root Signature", "描述符集布局", "描述符池", "Pipeline Layout"],
+    category: "arch",
+    brief: "绑定布局的两种后端形态：Vulkan 是描述符集，DX12 是根签名加描述符表。本项目经 NVRHI 统一写，一个管线只配一个 BindingSet。",
+    plain: "着色器要用十样东西，逐样去绑太慢，于是打包。先写一张装箱单：第 0 格放常量、第 1 格放只读纹理、第 2 格放可写缓冲，这叫布局。再照单把真实资源装进一个箱子，Vulkan 里这个箱子叫描述符集。每次绘制只需要说「用 3 号箱子」，一次绑一整包。DX12 的说法不同：先有一份根签名，规定哪几样直接随身带、哪几样去描述符堆的某一段找。本项目两套后端都要跑，所以不直接写任何一边，而是用 NVRHI 的布局与绑定集：写一次，它在 DX12 上变成根签名，在 Vulkan 上变成描述符集。有一条硬规矩：一个管线只配一个绑定集。",
+    flow: [
+      {
+        t: "写布局",
+        d: "布局只说槽位和类型，不认具体资源：哪个槽是常量、哪个槽是只读纹理、哪个槽可写，对哪些着色器阶段可见。着色器里的 register 号与它一一对应。"
+      },
+      {
+        t: "管线带上布局",
+        d: "创建管线时把布局交进去。后端据此做校验和编译期优化：DX12 生成根签名，Vulkan 把各布局合成管线布局。布局与着色器声明对不上，创建就失败。"
+      },
+      {
+        t: "建绑定集",
+        d: "按布局填实际资源，得到一个绑定集。DX12 下它在描述符堆里占一段连续格子；Vulkan 下它从描述符池里分配一个描述符集，再把资源逐条写进去。"
+      },
+      {
+        t: "绑定时一次一包",
+        d: "绘制或分派前把管线和绑定集一起设置下去。NVRHI 在 Vulkan 上会把连续的几个集并成一次绑定调用，中间有空缺就先绑前面这一段。"
+      },
+      {
+        t: "一管线一集的口径",
+        d: "本项目的硬规矩：一个管线恰好一个 BindingSet，要多用资源就并进同一个布局。历史上出过两个集在 Vulkan 上第二个绑不上的事故，而 DX12 完全正常。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-descriptor-set' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>布局先定槽位，集再填资源</text><rect x='20' y='42' width='200' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='120' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>绑定布局 Layout</text><text x='120' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>声明槽位与类型</text><rect x='290' y='42' width='200' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>描述符集 Set</text><text x='390' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>往槽位里填资源</text><rect x='560' y='42' width='200' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='660' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>管线 + 布局</text><text x='660' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>创建时校验匹配</text><line x1='220' y1='77' x2='290' y2='77' stroke='#5b8def' marker-end='url(#ar-descriptor-set)'/><line x1='490' y1='77' x2='560' y2='77' stroke='#5b8def' marker-end='url(#ar-descriptor-set)'/><rect x='20' y='150' width='350' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='195' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>Vulkan：Descriptor Set</text><text x='195' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>布局先建，集从池里分配</text><rect x='410' y='150' width='350' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='585' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>DX12：根签名 + 描述符表</text><text x='585' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>根签名指向堆里的一段</text><text x='20' y='244' font-size='13' fill='#4a5b73'>本项目经 NVRHI 间接使用</text></svg><b>一、官方口径</b><br>Khronos 的 Vulkan 规范术语表用四个对象把这件事说完整。<b>描述符集布局</b>定义一个集里有哪些资源（类型与数量）以及它们在绑定命名空间里的相对位置，分配描述符集和创建管线布局时都要用它。<b>描述符池</b>是分配描述符集的地方，并拥有这些集的存储；让不同线程用不同的分配器，可以提升多线程性能。<b>描述符集</b>是资源描述符通过 API 写入的对象，可以绑到命令缓冲上，让里面的描述符被着色器访问。<b>管线布局</b>定义管线要用的一组资源（若干描述符集布局）和推送常量，创建管线与绑定描述符集时都要用它。Microsoft Learn 的 Direct3D 12 术语表对应的是<b>根签名</b>：它定义要绑到图形或计算管线的全部资源，由应用配置，把命令列表和着色器需要的资源连起来，通常整个应用一份图形根签名、一份计算根签名。出处：Khronos · Vulkan API Specification glossary；Microsoft Learn · Direct3D 12 glossary。<br><br><b>二、原理</b><br>①<b>布局是契约</b>。布局只描述「第几个绑定是什么类型、几个、哪些阶段可见」，不认具体资源。着色器里的绑定号必须能在布局里找到同类型的条目。<br>②<b>管线在创建时就和布局绑定</b>。后端因此能提前校验，也能做编译期优化。Vulkan 的管线布局是多个描述符集布局的有序列表加推送常量范围；DX12 的根签名则规定哪些资源直接放在根上（根常量、根描述符），哪些通过描述符表去堆里找。<br>③<b>集是布局的一次填充</b>。同一个布局可以建很多个集：每帧一个、每个材质一个。Vulkan 的集必须从池里分配，池的大小要按类型预先报出来。<br>④<b>绑定以组为单位</b>。Vulkan 按组号绑描述符集，DX12 按根参数绑描述符表的起始句柄。组号与根参数都是布局里的位置，所以换资源只换集或起始句柄，不碰管线。<br>⑤<b>两套后端的差异</b>。DX12 没有描述符集这个概念，所有绑定都挂在一根根签名上；Vulkan 的集是强类型的、按组隔离的。同一份「两个布局」的代码，在 DX12 上很自然，在 Vulkan 上却可能因为编译期把所有资源都编进了 set 0 而绑不上第二个集。<br><br><b>三、在本项目里</b><br>本项目<b>不直接写根签名，也不直接写 Vulkan 描述符集</b>，统一用 NVRHI 的三件套。以剔除 compute 管线为例：①<b>布局</b>，<code>cullComputeLayout_</code> 声明 b0 常量、t1 与 t2 只读结构化缓冲、u0 到 u2 可写结构化缓冲（<code>scene_meshlet.cpp:641</code>）；②<b>绑定集</b>，<code>cullComputeSet_</code> 按同一槽位填入实际缓冲（<code>scene_meshlet.cpp:651</code>）；③<b>管线</b>，<code>addBindingLayout(cullComputeLayout_)</code> 随 compute shader 一起建（<code>scene_meshlet.cpp:655</code>、<code>scene_meshlet.cpp:656</code>）。图形侧同理，状态里 <code>setPipeline(...).addBindingSet(...)</code> 成对出现（<code>scene_postfx.cpp:121</code>）。<br>NVRHI 的映射关系：一个 <code>BindingLayout</code> 在 DX12 上对应一个 register space（<code>nvrhi.h:2096</code>），被烤成根签名（<code>d3d12-resource-bindings.cpp:781</code>）；在 Vulkan 上对应一个描述符集布局（<code>vulkan-resource-bindings.cpp:272</code>）。一个 <code>BindingSet</code> 在 Vulkan 上自带一个描述符池并从中分配一个集（<code>vulkan-resource-bindings.cpp:343</code>、<code>vulkan-resource-bindings.cpp:354</code>），在 DX12 上是描述符堆里的一段连续描述符表；各集的布局再合成管线布局（<code>vulkan-resource-bindings.cpp:1152</code>），绑定时连续的集并成一次调用（<code>vulkan-resource-bindings.cpp:975</code>）。布局的可见阶段是 <code>BindingLayoutDesc::visibility</code>（<code>nvrhi.h:2093</code>）；「register space 是否当作描述符集」由 <code>registerSpaceIsDescriptorSet</code> 开关控制，默认关（<code>nvrhi.h:2112</code>），关着的时候集号就是布局在管线里的顺序。<br>本项目固化了一条口径（<code>SHADER-CONVENTIONS.md:142</code>）：<b>一个管线恰好一个 BindingSet</b>，要多用资源就并进同一个布局。事故事实是：slangc 把所有资源编进 vk set 0，而 NVRHI 的 Vulkan 实现会把多个布局拆成多个描述符集，着色器仍在 set 0 找所有资源，第二个集里的资源根本绑不上、读出垃圾（实测读出 NaN）；DX12 没有描述符集概念，同样的代码完全正常（<code>SHADER-CONVENTIONS.md:141</code>），而且校验层不报错。register 槽位到 Vulkan binding 的平移数字见 cb-srv-uav。唯一的例外是 bindless 材质表：它不进 BindingSet，而是作为独立的一组存在，slangc 的产物自动落在 set1（<code>scene_material.cpp:160</code> 的注释记录了这一点），详见 bindless 词条。<br><br><b>四、三处对照</b><br><b>UE</b>：两套后端各有一层。D3D12RHI 的 <code>FD3D12RootSignature</code>（<code>D3D12RootSignature.h:76</code>）按着色器阶段记录各类资源的最大数量，用固定长度的槽数组与范围数组拼出描述符表（<code>D3D12RootSignature.h:71</code>），根参数总量有 64 个 DWORD 的上限（<code>D3D12RootSignature.h:66</code>；DX12 的常量 D3D12_MAX_ROOT_COST 同为 64，<code>d3d12.h:1140</code>）。图形管线走一份静态根签名（<code>D3D12RootSignature.h:104</code>），由标志位决定开不开网格着色器、无绑定资源、根常量（<code>RHIShaderBindingLayout.h:52</code>）。uniform buffer 不进描述符堆，直接以根常量缓冲视图绑定（<code>D3D12DescriptorCache.cpp:745</code>）。VulkanRHI 的对应物是 <code>FVulkanDescriptorSetsLayout</code>（<code>VulkanDescriptorSets.h:242</code>）、<code>FVulkanDescriptorPool</code>（<code>VulkanDescriptorSets.h:279</code>）与池管理器（<code>VulkanDescriptorSets.h:401</code>）。<br><b>bevy</b>：wgpu 的绑定组就是描述符集。布局用 <code>BindGroupLayoutDescriptor</code> 逐条声明类型（<code>node.rs:486</code>）；管线的布局是一张有序表，「场景绑定组」加「视图绑定组」（<code>node.rs:565</code>），需要时再加一组；绑定组在创建时同时给出资源和它对应的布局（<code>node.rs:270</code>）。与本项目「一个管线一个集」不同，bevy 的管线通常是两到三个固定组。<br><b>Carrot</b>：直接写 Vulkan，流程最清楚：按绑定列表建布局（<code>ComputePipeline.cpp:116</code>），按类型报数建池（<code>ComputePipeline.cpp:140</code>），从池里分配集（<code>ComputePipeline.cpp:149</code>），收集写入并一次提交（<code>ComputePipeline.cpp:189</code>），用布局列表建管线布局（<code>ComputePipeline.cpp:199</code>），分派前绑定（<code>ComputePipeline.cpp:221</code>）。材质系统另有一套允许建好后更新的池（<code>MaterialSystem.cpp:235</code>），绑定时按当前帧号取对应的集（<code>MaterialSystem.cpp:466</code>）。<br><br><b>五、常见误区</b><br>①以为绑定集可以跨布局复用。集是照着某个布局填的，布局变了集就作废；同一个集也不能绑到用了不同布局的管线上。<br>②以为「DX12 上能跑，Vulkan 上就能跑」。描述符集是 Vulkan 独有的强约束：本项目的多集事故在 DX12 上完全正常，只在 Vulkan 上读出 NaN，而且校验层不报错。<br>③把描述符集和描述符堆混为一谈。堆是 DX12 存描述符的内存；集是 Vulkan 里「一次绑定的一包描述符」。本项目两边都经 NVRHI，DX12 上的「集」是堆里的一段，Vulkan 上的「集」是从池里分配出来的对象。",
+    refs: [
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 641,
+        note: "cullComputeLayout_：布局（契约）= b0 + t1/t2 只读 + u0/u1/u2 可写",
+        has: "cullComputeLayout_ = device->createBindingLayout(cLayoutDesc);"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 651,
+        note: "cullComputeSet_：按布局填实际资源的绑定集",
+        has: "cullComputeSet_ = device->createBindingSet(cSetDesc, cullComputeLayout_);"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 655,
+        note: "管线创建时带上布局：addBindingLayout(cullComputeLayout_)",
+        has: "cpDesc.setComputeShader(csCull_).addBindingLayout(cullComputeLayout_);"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 142,
+        note: "项目口径：一个管线恰好一个 BindingSet（S6.0 的 Vulkan 第二个 set 绑不上事故）",
+        has: "项目口径：每管线恰好一个 BindingSet"
+      },
+      {
+        file: "thirdparty/nvrhi/src/vulkan/vulkan-resource-bindings.cpp",
+        line: 343,
+        note: "Vulkan 后端：每个 BindingSet 自带一个描述符池并从中分配一个集",
+        has: "vk::Result res = m_Context.device.createDescriptorPool(&poolInfo,"
+      }
+    ],
+    see: ["cb-srv-uav", "bindless", "pso", "descriptor-heap", "descriptor"],
+    ext: {
+      ue: "Runtime/D3D12RHI/Private/D3D12RootSignature.h",
+      bevy: "crates/bevy_solari/src/realtime/node.rs",
+      carrot: "engine/engine/render/ComputePipeline.cpp"
+    }
+  }
   ],
 };

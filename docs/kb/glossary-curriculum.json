@@ -1,0 +1,1106 @@
+{
+ "version": 2,
+ "note": "术语字典候选全集（取代手编课程表）。items 每行 = 一个要落的词条：[id, 中文名, 分类, 深度档(1 精写 / 2 标准), 批次, 官方原名…]；官方原名必须与 tools/_gl_official.js 抽出的词条名逐字一致。into = 并入字典既有词条的官方项（不新开词条，供存量加固时补内容）。exclude = 明确排除的官方项及理由。每个官方项必须恰好落入 items / into / exclude 之一——tools/_gl_gap.js 报 UNCLASSIFIED 即清单没做完。 upgrades = 挂到各批次的既有薄弱词条升级任务（保留 id / cases / img，重写正文）。",
+ "sources": [
+  {
+   "id": "ms-general",
+   "name": "Microsoft Learn · Direct3D graphics glossary",
+   "url": "https://learn.microsoft.com/en-us/windows/uwp/graphics-concepts",
+   "license": "Microsoft Learn 文档许可；本仓库只取词条名（事实），定义一律中文转述，原文不入库"
+  },
+  {
+   "id": "ms-d3d12",
+   "name": "Microsoft Learn · Direct3D 12 glossary",
+   "url": "https://learn.microsoft.com/en-us/windows/win32/direct3d12/directx-12-glossary",
+   "license": "同上"
+  },
+  {
+   "id": "vk-spec",
+   "name": "Khronos Vulkan Specification · Glossary 章",
+   "url": "https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#glossary",
+   "license": "Khronos 规范文本（Apache-2.0）；同上只取词条名"
+  },
+  {
+   "id": "khronos-glwiki",
+   "name": "Khronos OpenGL Wiki · Glossary",
+   "url": "https://www.khronos.org/opengl/wiki/Glossary",
+   "license": "未核对；同上只取词条名"
+  }
+ ],
+ "items": [
+  [
+   "coordinate-systems",
+   "坐标系与手性",
+   "fund",
+   1,
+   "geom-space-a",
+   "Coordinate systems"
+  ],
+  [
+   "view-frustum",
+   "视锥体",
+   "fund",
+   1,
+   "geom-space-a",
+   "View Volume"
+  ],
+  [
+   "primitives",
+   "图元与拓扑",
+   "fund",
+   1,
+   "geom-space-a",
+   "Primitives",
+   "Primitive Topology",
+   "Primitive Shading Pipeline",
+   "Point lists",
+   "Line lists",
+   "Line strips",
+   "Triangle lists",
+   "Triangle strips"
+  ],
+  [
+   "vertex-normal",
+   "法线向量",
+   "fund",
+   1,
+   "geom-space-a",
+   "Face and vertex normal vectors"
+  ],
+  [
+   "vectors-quaternions",
+   "向量、顶点与四元数",
+   "fund",
+   1,
+   "geom-space-a",
+   "Vectors, vertices, and quaternions",
+   "Vector Type"
+  ],
+  [
+   "perspective-interpolation",
+   "三角形插值与透视校正",
+   "fund",
+   1,
+   "geom-space-a",
+   "Triangle interpolation"
+  ],
+  [
+   "viewport-clipping",
+   "视口与裁剪",
+   "fund",
+   1,
+   "geom-space-b",
+   "Viewports and clipping",
+   "Viewport Transformation",
+   "Clip Coordinates",
+   "Clip Distance",
+   "Cull Distance",
+   "Cull Volume",
+   "Clip Volume"
+  ],
+  [
+   "ndc",
+   "归一化设备坐标",
+   "fund",
+   1,
+   "geom-space-b",
+   "Normalized Device Coordinates"
+  ],
+  [
+   "transform-mvp",
+   "变换（世界 / 观察 / 投影）",
+   "fund",
+   1,
+   "geom-space-b",
+   "Transform overview",
+   "World transform",
+   "View transform",
+   "Projection transform"
+  ],
+  [
+   "aabb",
+   "轴对齐包围盒",
+   "fund",
+   1,
+   "geom-space-b",
+   "Axis-aligned Bounding Box"
+  ],
+  [
+   "back-face-culling",
+   "背面剔除与绕序",
+   "fund",
+   1,
+   "geom-space-b",
+   "Back-Facing",
+   "Front-Facing",
+   "Facingness (Polygon)",
+   "Facingness (Fragment)"
+  ],
+  [
+   "graphics-pipeline",
+   "图形管线（D3D 十个阶段）",
+   "fund",
+   1,
+   "raster-pipeline-a",
+   "Graphics pipeline"
+  ],
+  [
+   "gpu",
+   "GPU（图形处理器）",
+   "arch",
+   1,
+   "raster-pipeline-a",
+   "GPU"
+  ],
+  [
+   "shader",
+   "着色器与着色器阶段",
+   "arch",
+   1,
+   "raster-pipeline-a",
+   "Shader",
+   "Shader Call",
+   "Shader Code",
+   "Shader Module",
+   "Shader Stage",
+   "Pipeline Stage",
+   "Built-In Variable",
+   "Built-In Interface Block",
+   "User-Defined Variable Interface",
+   "Static Use"
+  ],
+  [
+   "input-assembler",
+   "输入装配阶段",
+   "fund",
+   2,
+   "raster-pipeline-a",
+   "Input Assembler stage"
+  ],
+  [
+   "vertex-shader",
+   "顶点着色器阶段",
+   "fund",
+   1,
+   "raster-pipeline-a",
+   "Vertex Shader stage"
+  ],
+  [
+   "pixel-shader",
+   "像素着色器阶段（片元）",
+   "fund",
+   1,
+   "raster-pipeline-a",
+   "Pixel Shader stage",
+   "Fragment",
+   "Color Fragment"
+  ],
+  [
+   "output-merger",
+   "输出合并阶段",
+   "fund",
+   1,
+   "raster-pipeline-a",
+   "Output Merger stage"
+  ],
+  [
+   "tessellation",
+   "曲面细分阶段",
+   "fund",
+   2,
+   "raster-pipeline-a",
+   "Hull Shader stage",
+   "Tessellator stage",
+   "Domain Shader stage"
+  ],
+  [
+   "rasterization-rules",
+   "光栅化规则",
+   "fund",
+   2,
+   "raster-pipeline-b",
+   "Rasterization rules",
+   "Introduction to rasterization rules"
+  ],
+  [
+   "geometry-shader",
+   "几何着色器与流输出阶段",
+   "fund",
+   2,
+   "raster-pipeline-b",
+   "Geometry Shader stage",
+   "Stream Output stage",
+   "Stream output view (SOV)",
+   "Pre-rasterization",
+   "Passthrough Geometry Shader"
+  ],
+  [
+   "overdraw",
+   "过度绘制",
+   "fund",
+   2,
+   "raster-pipeline-b",
+   "Overdraw"
+  ],
+  [
+   "flat-shading",
+   "平直着色与起始顶点",
+   "fund",
+   2,
+   "raster-pipeline-b",
+   "Flat Shading",
+   "Provoking Vertex"
+  ],
+  [
+   "conservative-rasterization",
+   "保守光栅化",
+   "fund",
+   2,
+   "raster-pipeline-b",
+   "conservative rasterization"
+  ],
+  [
+   "floating-point-rules",
+   "浮点规则",
+   "fund",
+   2,
+   "raster-pipeline-b",
+   "Floating-point rules",
+   "Data type conversion",
+   "Units in the Last Place (ULP)"
+  ],
+  [
+   "screen-derivative",
+   "屏幕空间导数与辅助调用",
+   "fund",
+   1,
+   "raster-pipeline-b",
+   "Derivative Group",
+   "Helper Invocation"
+  ],
+  [
+   "stencil-buffer",
+   "模板缓冲与 DSV",
+   "vis",
+   1,
+   "depth-blend",
+   "Stencil buffers",
+   "Depth stencil view (DSV)"
+  ],
+  [
+   "blending",
+   "混合",
+   "fund",
+   1,
+   "depth-blend",
+   "Blending",
+   "Blend Constant",
+   "Advanced Blend Operation"
+  ],
+  [
+   "frame-rate",
+   "帧率与刷新率",
+   "arch",
+   2,
+   "depth-blend",
+   "Frame Rate",
+   "Refresh Rate",
+   "Refresh Cycle",
+   "Refresh Cycle Duration",
+   "Image Present Duration",
+   "Image Present Rate"
+  ],
+  [
+   "msaa-resolve",
+   "解析",
+   "vis",
+   2,
+   "depth-blend",
+   "Resolve Attachment",
+   "Depth/Stencil Resolve Attachment"
+  ],
+  [
+   "texture-blending",
+   "纹理混合与多重纹理",
+   "material",
+   2,
+   "depth-blend",
+   "Texture blending",
+   "Blending stages",
+   "Multipass texture blending"
+  ],
+  [
+   "lightmap",
+   "光照贴图",
+   "material",
+   2,
+   "depth-blend",
+   "Light mapping with textures",
+   "Monochrome light maps",
+   "Color light maps",
+   "Specular light maps",
+   "Diffuse light maps"
+  ],
+  [
+   "alpha-texture",
+   "Alpha 通道纹理",
+   "material",
+   2,
+   "depth-blend",
+   "Textures with alpha channels",
+   "Opaque and 1-bit alpha textures"
+  ],
+  [
+   "predication",
+   "谓词化绘制",
+   "vis",
+   2,
+   "depth-blend",
+   "predication"
+  ],
+  [
+   "texture",
+   "纹理",
+   "material",
+   1,
+   "texture-a",
+   "Texture",
+   "Introduction to textures",
+   "Basic texturing concepts",
+   "Texture resources",
+   "texture",
+   "Image",
+   "Image Subresource",
+   "Image Subresource Range",
+   "Texel Coordinate System",
+   "Corner-Sampled Image",
+   "Sampled Image",
+   "Layer, Array"
+  ],
+  [
+   "texture-filtering",
+   "纹理过滤",
+   "material",
+   1,
+   "texture-a",
+   "Texture filtering",
+   "Point Sampling (Rasterization)",
+   "Nearest-point sampling",
+   "Bilinear texture filtering",
+   "Anisotropic texture filtering",
+   "Texture filtering with mipmaps"
+  ],
+  [
+   "texture-addressing",
+   "纹理寻址模式",
+   "material",
+   1,
+   "texture-a",
+   "Texture addressing modes",
+   "Texture wrapping",
+   "Normalized",
+   "Unnormalized"
+  ],
+  [
+   "texture-views",
+   "资源视图（纹理 / 图像 / 缓冲视图）",
+   "arch",
+   2,
+   "texture-a",
+   "Texture views",
+   "Image View",
+   "Buffer View",
+   "Uniform Texel Buffer",
+   "Compatible Image Formats",
+   "Size-Compatible Image Formats"
+  ],
+  [
+   "texture-tiling",
+   "纹理平铺布局与 swizzle",
+   "arch",
+   2,
+   "texture-a",
+   "Linear Resource",
+   "swizzle"
+  ],
+  [
+   "pixel-format",
+   "像素格式",
+   "arch",
+   1,
+   "texture-a",
+   "Component (Format)",
+   "Format Features",
+   "Color Renderable Format",
+   "Depth/Stencil Format",
+   "Packed Format",
+   "Planar",
+   "Multi-planar",
+   "Plane",
+   "Single-plane format",
+   "Aspect (Image)",
+   "Potential Format Features",
+   "Linear Color Attachment"
+  ],
+  [
+   "tiled-resources",
+   "平铺资源 / 稀疏资源",
+   "arch",
+   2,
+   "texture-a",
+   "The need for streaming resources",
+   "Streaming resources",
+   "Creating streaming resources",
+   "Pipeline access to streaming resources",
+   "Streaming resources features tiers",
+   "tile",
+   "tiled resources",
+   "volume tiled resources",
+   "Sparse Block",
+   "Sparse Image Block",
+   "Sparse Unbound Texel",
+   "Residency Code"
+  ],
+  [
+   "gpu-buffer",
+   "缓冲区",
+   "arch",
+   1,
+   "buffer-a",
+   "Introduction to buffers",
+   "buffer",
+   "Buffer",
+   "Buffer Object",
+   "Element"
+  ],
+  [
+   "vertex-buffer",
+   "顶点缓冲",
+   "arch",
+   1,
+   "buffer-a",
+   "Vertex buffer view (VBV) and Index buffer view (IBV)"
+  ],
+  [
+   "index-buffer",
+   "索引缓冲",
+   "arch",
+   1,
+   "buffer-a",
+   "Index buffers",
+   "Index Buffer",
+   "Vertex buffer view (VBV) and Index buffer view (IBV)"
+  ],
+  [
+   "vertex-input",
+   "顶点输入布局",
+   "arch",
+   1,
+   "buffer-a",
+   "Vertex Input Attribute",
+   "Vertex Input Binding",
+   "Vertex Stream",
+   "Vertex Input Interface"
+  ],
+  [
+   "ssbo",
+   "着色器存储缓冲（SSBO）",
+   "arch",
+   1,
+   "buffer-a",
+   "Storage Buffer",
+   "Dynamic Storage Buffer",
+   "§extra: SSBO 这个叫法出自 GL / Vulkan；D3D 侧对应 UAV 形式的 RWStructuredBuffer，微软术语表未单列"
+  ],
+  [
+   "structured-buffer",
+   "结构化缓冲（StructuredBuffer）",
+   "arch",
+   1,
+   "buffer-a",
+   "Storage Texel Buffer",
+   "§extra: D3D 术语表未单列；覆盖 StructuredBuffer / RWStructuredBuffer / ByteAddressBuffer / AppendStructuredBuffer"
+  ],
+  [
+   "constant-buffer",
+   "常量缓冲（Constant Buffer / UBO）",
+   "arch",
+   1,
+   "buffer-a",
+   "Constant buffer view (CBV)",
+   "Constant Buffer View (CBV)",
+   "Uniform Buffer",
+   "Dynamic Uniform Buffer",
+   "Inline Uniform Block",
+   "Interface Block"
+  ],
+  [
+   "push-constants",
+   "推送常量",
+   "arch",
+   2,
+   "buffer-a",
+   "Push Constants",
+   "Push Constant Interface",
+   "Push Descriptors"
+  ],
+  [
+   "buffer-device-address",
+   "缓冲设备地址",
+   "arch",
+   2,
+   "buffer-a",
+   "Buffer Device Address"
+  ],
+  [
+   "srv-uav",
+   "SRV 与 UAV",
+   "arch",
+   1,
+   "binding-a1",
+   "Shader resource view (SRV) and Unordered Access view (UAV)",
+   "Shader Resource View (SRV)",
+   "Unordered Access View (UAV)",
+   "Storage Image"
+  ],
+  [
+   "render-target",
+   "渲染目标与 RTV",
+   "arch",
+   1,
+   "binding-a1",
+   "Render target view (RTV)",
+   "Color Attachment"
+  ],
+  [
+   "rov",
+   "光栅化器有序视图",
+   "arch",
+   2,
+   "binding-a1",
+   "Rasterizer ordered view (ROV)",
+   "Rasterizer Order View (ROV)"
+  ],
+  [
+   "descriptor",
+   "描述符",
+   "arch",
+   1,
+   "binding-a1",
+   "descriptor",
+   "Descriptor",
+   "Descriptor Binding",
+   "Accessible (Descriptor Binding)",
+   "Poison",
+   "Active (Descriptor Type)"
+  ],
+  [
+   "descriptor-heap",
+   "描述符堆与描述符表",
+   "arch",
+   1,
+   "binding-a1",
+   "descriptor heap",
+   "descriptor table"
+  ],
+  [
+   "descriptor-set",
+   "描述符集与根签名（绑定布局）",
+   "arch",
+   1,
+   "binding-a1",
+   "Descriptor Set",
+   "Descriptor Set Layout",
+   "Descriptor Pool",
+   "Variable-Sized Descriptor Binding",
+   "Descriptor Update Template",
+   "root signature",
+   "Pipeline Layout"
+  ],
+  [
+   "bindless",
+   "无绑定（bindless）",
+   "arch",
+   1,
+   "binding-a2",
+   "§extra: 官方术语表未收；对应 Vulkan 的 descriptor indexing、D3D12 的 ResourceDescriptorHeap 直接索引"
+  ],
+  [
+   "pso",
+   "管线状态对象",
+   "arch",
+   1,
+   "binding-a2",
+   "Pipeline State object (PSO)",
+   "Pipeline",
+   "Pipeline Cache"
+  ],
+  [
+   "draw-command",
+   "绘制命令",
+   "arch",
+   1,
+   "binding-a2",
+   "Drawing Commands",
+   "Direct Drawing Commands",
+   "Indexed Drawing Commands",
+   "Indirect Drawing Commands",
+   "Non-Indexed Drawing Commands",
+   "Rendering command",
+   "Drawing Command"
+  ],
+  [
+   "gpu-resource",
+   "GPU 资源",
+   "arch",
+   1,
+   "resource-sync-a",
+   "Resource types",
+   "Choosing a resource",
+   "resource",
+   "Aliased Range (Memory)",
+   "Overlapped Range (Aliased Range)"
+  ],
+  [
+   "upload-readback",
+   "上传与回读",
+   "arch",
+   1,
+   "resource-sync-a",
+   "Copying and accessing resource data",
+   "upload heap",
+   "readback heap",
+   "Host Mapped Device Memory",
+   "Mappable",
+   "Host-Accessible Subresource"
+  ],
+  [
+   "heap-types",
+   "堆与内存类型",
+   "arch",
+   2,
+   "resource-sync-a",
+   "default heap",
+   "static heap",
+   "user-mode heap",
+   "resource heaps",
+   "Device Memory",
+   "Device-Local Memory",
+   "Host-Visible Memory",
+   "Host-Local Memory",
+   "Memory Heap",
+   "Memory Type",
+   "Host Memory",
+   "Host Mapped Foreign Memory"
+  ],
+  [
+   "resource-barrier",
+   "资源屏障、状态与依赖",
+   "arch",
+   1,
+   "resource-sync-a",
+   "resource barrier",
+   "hazard, hazard tracking",
+   "Pipeline Barrier",
+   "Execution Dependency",
+   "Execution Dependency Chain",
+   "Memory Dependency",
+   "Memory Domain",
+   "Memory Domain Operation",
+   "Available",
+   "Availability Operation",
+   "Visibility Operation",
+   "Visible",
+   "Acquire Operation (Resource)",
+   "Release Operation (Resource)",
+   "Ownership (Resource)",
+   "Completed Operation"
+  ],
+  [
+   "command-allocator",
+   "命令分配器与命令池",
+   "arch",
+   1,
+   "resource-sync-a",
+   "command allocator",
+   "Command Pool"
+  ],
+  [
+   "command-list",
+   "命令列表与命令缓冲",
+   "arch",
+   1,
+   "resource-sync-a",
+   "command list",
+   "direct command list",
+   "bundle",
+   "Command Buffer",
+   "Primary Command Buffer",
+   "Secondary Command Buffer",
+   "Nested Command Buffers",
+   "Reset (Command Buffer)",
+   "Recording State (Command Buffer)",
+   "Executable State (Command Buffer)",
+   "Command Buffer Nesting Level"
+  ],
+  [
+   "command-queue",
+   "命令队列与队列族",
+   "arch",
+   1,
+   "resource-sync-a",
+   "command queue",
+   "multiengine",
+   "Queue",
+   "Queue Family",
+   "Compatible Queues",
+   "Queue Operation",
+   "Queue Submission",
+   "Batch"
+  ],
+  [
+   "fence",
+   "围栏与信号量",
+   "arch",
+   1,
+   "resource-sync-b",
+   "fence",
+   "Fence",
+   "Semaphore",
+   "Binary Semaphore",
+   "Timeline Semaphore"
+  ],
+  [
+   "graphics-device",
+   "图形设备",
+   "arch",
+   1,
+   "resource-sync-b",
+   "Device types",
+   "Device",
+   "Logical Device",
+   "Physical Device"
+  ],
+  [
+   "device-lost",
+   "设备丢失",
+   "arch",
+   1,
+   "resource-sync-b",
+   "Lost devices",
+   "Lost Device"
+  ],
+  [
+   "swap-chain",
+   "交换链",
+   "arch",
+   1,
+   "resource-sync-b",
+   "Swap chains",
+   "swap chain",
+   "Presentable image",
+   "Shared presentable image",
+   "Retired Swapchain"
+  ],
+  [
+   "render-pass",
+   "渲染通道与子通道",
+   "arch",
+   2,
+   "resource-sync-b",
+   "Render Pass",
+   "Render Pass Instance",
+   "Subpass",
+   "Subpass Description",
+   "Subpass Dependency",
+   "Self-Dependency",
+   "Attachment (Render Pass)",
+   "Input Attachment",
+   "Preserve Attachment",
+   "Subset (Self-Dependency)"
+  ],
+  [
+   "framebuffer",
+   "帧缓冲",
+   "arch",
+   2,
+   "resource-sync-b",
+   "Framebuffer",
+   "Framebuffer Attachment",
+   "Framebuffer Coordinates",
+   "Framebuffer Region",
+   "Framebuffer-Space",
+   "Framebuffer-Local",
+   "Framebuffer-Global",
+   "Per-View",
+   "View Mask"
+  ],
+  [
+   "thread-group",
+   "线程组与分派",
+   "arch",
+   1,
+   "resource-sync-b",
+   "Invocation (Shader)",
+   "Invocation Group",
+   "Global Workgroup",
+   "Local Workgroup",
+   "Dispatching Commands"
+  ],
+  [
+   "uniform-branch",
+   "一致控制流",
+   "arch",
+   2,
+   "resource-sync-b",
+   "Uniform Control Flow",
+   "Dynamically Uniform"
+  ],
+  [
+   "lighting-model",
+   "经典光照模型",
+   "material",
+   1,
+   "light-material",
+   "Lighting overview",
+   "Mathematics of lighting"
+  ],
+  [
+   "light-types",
+   "光源类型与属性",
+   "material",
+   1,
+   "light-material",
+   "Light types",
+   "Light properties"
+  ],
+  [
+   "light-attenuation",
+   "光衰减与聚光因子",
+   "material",
+   1,
+   "light-material",
+   "Attenuation and spotlight factor"
+  ],
+  [
+   "ambient-light",
+   "环境光",
+   "material",
+   2,
+   "light-material",
+   "Ambient lighting"
+  ],
+  [
+   "diffuse-lighting",
+   "漫反射光照",
+   "material",
+   1,
+   "light-material",
+   "Diffuse lighting"
+  ],
+  [
+   "specular-lighting",
+   "镜面光照",
+   "material",
+   1,
+   "light-material",
+   "Specular lighting"
+  ],
+  [
+   "hlsl",
+   "HLSL",
+   "arch",
+   2,
+   "light-material",
+   "High-Level Shader Language (HLSL)"
+  ],
+  [
+   "mesh-shader",
+   "网格着色器",
+   "arch",
+   2,
+   "light-material",
+   "Mesh Shading Pipeline",
+   "Mesh Tasks Drawing Commands"
+  ],
+  [
+   "variable-rate-shading",
+   "可变速率着色",
+   "arch",
+   2,
+   "light-material",
+   "Shading Rate",
+   "Shading Rate Image",
+   "Fragment Area",
+   "Fragment Density",
+   "Fragment Density Texel Size",
+   "Fragment Mask"
+  ]
+ ],
+ "into": {
+  "depth-buffer": [
+   "Depth buffers",
+   "Depth/Stencil Attachment",
+   "Depth/Stencil Image (or ImageView)"
+  ],
+  "emissive": [
+   "Emissive lighting"
+  ],
+  "texture-compression": [
+   "Compressed texture resources",
+   "Texture block compression",
+   "Texel Block",
+   "Texel Block Size",
+   "Compressed Texel Block",
+   "Block compression",
+   "Compressed texture formats"
+  ],
+  "mip-chain": [
+   "Level, Mipmap",
+   "Complete Mipmap Chain",
+   "Minimum Mip Level Size",
+   "Mip Tail Region"
+  ],
+  "msaa": [
+   "Sample Index",
+   "Sample Shading",
+   "Coverage Index",
+   "Coverage Mask"
+  ],
+  "gpu-warp": [
+   "Subgroup",
+   "Subgroup Mask"
+  ],
+  "gpu-instancing": [
+   "Instance",
+   "Instance (Resource)"
+  ],
+  "indirect-draw": [
+   "Indirect Commands",
+   "Indirect Commands Layout"
+  ],
+  "compute-shader": [
+   "Compute pipeline"
+  ],
+  "cb-srv-uav": [
+   "binding",
+   "resource binding"
+  ],
+  "gpu-timer": [
+   "Query Pool"
+  ],
+  "ray-tracing": [
+   "Payload",
+   "Ray Tracing Command",
+   "Pipeline Trace Ray Instruction",
+   "Active Object (Ray Tracing)",
+   "Inactive Object (Ray Tracing)",
+   "PTLAS",
+   "Shader Group"
+  ],
+  "rasterization": [
+   "Rasterizer stage"
+  ],
+  "khr-extensions": [
+   "Promoted (feature)",
+   "Obsoleted (feature)",
+   "Provisional",
+   "Superseded (feature)",
+   "Legacy (feature)",
+   "Backwards Compatibility",
+   "Extension Scope",
+   "Required Extensions",
+   "Extending Structure"
+  ],
+  "spirv-dxil": [
+   "Decoration (SPIR-V)"
+  ],
+  "texture-sampler": [
+   "Sampler",
+   "sampler",
+   "Immutable Sampler",
+   "Combined Image Sampler"
+  ]
+ },
+ "exclude": [
+  {
+   "src": "ms-general",
+   "re": "^Rectangles$|^Windowing|^Windowed vs\\. full-screen mode$|^Camera space transformations$",
+   "why": "Win32 矩形约定 / 窗口模式 / 固定功能时代的相机空间换算 / 多 GPU：不属于渲染基础，本项目不涉及"
+  },
+  {
+   "src": "khronos-glwiki",
+   "re": "^ARB$|^GL$|^GLU$|^GLUT$|^OpenGL$|^OpenGL Context$|^Context, OpenGL$|^OpenGL ES$|^OpenGL Shading Language$|^Vendor$",
+   "why": "GL 专有名词与过时库 / 组织缩写；本项目后端是 D3D12 + Vulkan，不走 GL"
+  },
+  {
+   "src": "vk-spec",
+   "re": "\\(Video\\)|Picture|Predict|Bitstream|Chroma|Video|Bipred|CABAC|CAVLC|^RC$|Decode|Encode|Reconstructed|Partition|^MB$|^MV$|NALU|OBU|PCM|^IDC$|^IDR$|^PPS$|^QP$|^SPS$|^VBR$|^VCL$|^VPS$|^GOP$|^HRD$|^CBR$|^CTB$|^DPB$|Reference",
+   "why": "Vulkan 视频编码扩展的术语，与光栅化 / 计算渲染无关"
+  },
+  {
+   "src": "vk-spec",
+   "re": "Tensor|Cooperative Matrix|Cooperative Vector",
+   "why": "张量 / AI 推理扩展，与渲染基础无关"
+  },
+  {
+   "src": "vk-spec",
+   "re": "Protected|Unprotected",
+   "why": "受保护内容播放路径，本项目不涉及"
+  },
+  {
+   "src": "vk-spec",
+   "re": "Handle|Dispatchable|-Level|^Alias \\(API|Identically Defined Objects|pNext Chain|Allocation Scope|^ICD$|Device Group|Device Index|Device Mask|Peer Memory|External Handle| synchronization|Deferrable|^Join \\(|Duration \\(Command\\)|Initial State|Global Command|^API command$|Enabled Layer|Validation Cache|Compatible Allocator|^Disjoint$|^Event$|Happens?-|^Side Effect$|Constant Integral Expressions|Linux DRM Format Modifier|Opaque Capture Address|Invocation Repack Instruction|^SRT$|^IPD$|Pipeline Library|^Host$",
+   "why": "API 对象层级 / 句柄 / 规范措辞性条目，不是图形学概念"
+  },
+  {
+   "src": "vk-spec",
+   "re": "Tile Image|Tile Attachment Interface",
+   "why": "移动端 TBDR 的 tile image 接口，本项目不涉及"
+  },
+  {
+   "src": "ms-general",
+   "re": "^Coordinate systems and geometry$|^Vertex and index buffers$|^Devices$|^Lighting$|^Depth and stencil buffers$|^Textures$|^Views$|^Resources$|^Appendices$|^Transforms$",
+   "why": "目录页：内容都在子条目里"
+  },
+  {
+   "src": "ms-general",
+   "re": "tile pool|^Streaming resource |^Operations available on|area is tiled|non-mapped tiles|duplicate mappings|^Tier [123]$|texture sampling features|HLSL streaming",
+   "why": "平铺资源的实现细节子页（本项目未使用）；总条目已进 tiled-resources"
+  },
+  {
+   "src": "ms-d3d12",
+   "re": "^MultiGPU$",
+   "why": "多 GPU：本项目单 GPU，不属于渲染基础"
+  },
+  {
+   "src": "vk-spec",
+   "re": "Active (Transform Feedback)|Adjacent Vertex|Fragment Input Attachment Interface|Fragment Output Interface|Full Compatibility|Logical Operation",
+   "why": "变换反馈 / 邻接图元 / 着色器接口与兼容性的规范措辞 / 帧缓冲逻辑运算：本项目未使用，也不是渲染基础"
+  }
+ ],
+ "upgrades": {
+  "raster-pipeline-a": [
+   "rasterization"
+  ],
+  "depth-blend": [
+   "depth-buffer"
+  ],
+  "texture-a": [
+   "texture-sampler",
+   "mip-chain"
+  ],
+  "resource-sync-a": [
+   "gpu-timer"
+  ],
+  "resource-sync-b": [
+   "compute-shader",
+   "gpu-warp"
+  ],
+  "binding-a2": [
+   "cb-srv-uav",
+   "indirect-draw",
+   "gpu-instancing"
+  ]
+ }
+}
