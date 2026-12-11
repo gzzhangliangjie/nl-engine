@@ -1,28 +1,27 @@
-# assets/ 布局（2026-12-11 归位）
+# assets/ 布局
 
-> 来源：用户要求「第三方内容汇总到一起，然后统一 ignore」。做法 = **入库的第三方素材迁到引擎自有目录**，
-> **下载镜像/缓存单根化并整根忽略**，不再在 `.gitignore` 里按套件打补丁。
+## 两个维度，不要混（2026-12-11 用户定稿）
 
-## 目录职责
+| 维度 | 位置 | 内容 | git |
+|---|---|---|---|
+| **基线资源**（输入 / 对照物） | `assets/baseline_refs/` | 官方参考截图（Khronos 14 套）、bistro / cornell-box 参考图与场景文本、polyhaven 说明、kenney / poly-streetlight / ground kit、ambientCG 立面贴图 | **整目录忽略**（`/assets/baseline_refs/`） |
+| **基线对比结果**（输出 / 我方产出） | `example/<版本>/` + `modules/test-framework/cases.json` | 我方渲染基线 PNG、用例卡、run.bat | 入库 |
+| 运行期数据 | `assets/brdf/`、`assets/env/`、`assets/models/` | LUT（`lut_sheen_E.u8`、`babylon_ms_brdf.f32`）、HDR 环境、模型 | 入库 |
 
-| 目录 | 放什么 | git |
-|---|---|---|
-| `assets/models/` | 引擎/用例直接加载的模型（含第三方 CC0 车/树等 kit 的消费副本见 `baseline_refs/kits/`） | 入库 |
-| `assets/env/` | IBL 环境图（HDR 走 LFS），附 `VENDOR.md` 溯源 | 入库 |
-| `assets/brdf/` | BRDF / sheen 等 LUT 与相关常量表（**运行期**由 `renderer/src/scene.cpp` 加载） | 入库 |
-| `assets/refs/` | 对拍**参考图与权威文本**（Khronos 样例官方截图、bistro/cornell 参考渲染、cornell-box 场景文本、polyhaven 说明） | 入库 |
-| `assets/baseline_refs/baseline_refs/kits/` | city-tools / 游戏侧消费的第三方 kit（kenney 树/车、poly-streetlight、ground） | 入库 |
-| `assets/baseline_refs/textures/` | 测试与工具消费的第三方贴图（ambientCG 立面 tier1~3） | 入库 |
-| `assets/thirdparty/` | **下载镜像单根**：样例 glb 副本、上游 zip、派生诊断资产等可重下内容 | **整根忽略**（`.gitignore: /assets/thirdparty/`） |
-| `tools/align-ref/assets/` | 对齐取证资产（官方 viewer 包 / 官方源码树 / env），由 `tools/align-ref/manifest.json` 钉版本拉取 | 整根忽略（该目录自带 `.gitignore`） |
+**资源是输入与对照物，结果是我们自己的产出**——不同维度，不放在同一目录，也不共用同一版本口径。
 
-## 规则
+## 各目录职责
 
-1. **新增第三方素材**：先判断是否被代码/用例消费。
-   - 消费 → 放上表对应自有目录，**随提交入库**，并在同目录 `VENDOR.md` 记来源/许可/哈希；
-   - 只是下载缓存或一次性原料 → 放 `assets/thirdparty/_dl/<套件>/`，不入库。
-2. **禁止**在 `.gitignore` 里为单个套件添加例外规则——要么整根 `assets/thirdparty/`，要么放进自有目录。
-3. 迁移资产时同步改所有引用点：`modules/test-framework/cases.json` 与对应 `gen_*_case.py`、
-   `scripts/city2engine.py` / `city2nanite.py` / `ground_landcover.py`、`tools/package.py` 的许可汇总根。
-4. 许可汇总：`tools/package.py::collect_thirdparty_notices` 扫描 `thirdparty/` + `assets/{kits,textures,refs}/`，
-   新目录入库时若含 LICENSE 会被自动收进 `THIRD-PARTY-NOTICES.txt`。
+- `assets/models/` — 引擎/用例加载的模型
+- `assets/env/` — IBL 环境图（LFS），`VENDOR.md` 记来源与许可
+- `assets/brdf/` — BRDF / sheen LUT 与常量表，**运行期**由 `renderer/src/scene.cpp` 加载
+- `assets/baseline_refs/` — 第三方**参考资源**，整目录忽略；新素材直接放进去，无需逐项规则
+- `tools/align-ref/assets/` — 对齐取证资产（官方 viewer 包 / 官方源码树），由 `tools/align-ref/manifest.json` 钉版本拉取，整目录忽略
+
+## 新增素材的判定
+
+1. 运行期或测试直接消费的**我方数据**（LUT、模型、环境）→ `assets/{brdf,models,env}/`，入库；
+2. 第三方**参考资源**（官方截图、参考渲染、kit、贴图）→ `assets/baseline_refs/`，不入库；
+3. 只作对齐取证的官方包 → 走 `tools/align-ref/manifest.json`。
+
+> `.gitignore` 只用**正向规则**，不用否定块——否定规则会误伤（新加目录静默不进仓库、漏放行扩展名、同行注释使整条规则失效）。
