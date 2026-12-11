@@ -42,7 +42,7 @@ night-demo/p9v1 卡在用）同口径暂留。
 
 ## 其他
 
-- `assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/*/glTF-Binary/` 是下载缓存，
+- `assets/thirdparty/refs/baselines/gltf-sample-assets/*/glTF-Binary/` 是下载缓存，
   实际模型在 `assets/models/`，不入库。
-- 参考截图（refImage）仍在 `assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/*/`，
+- 参考截图（refImage）仍在 `assets/thirdparty/refs/baselines/gltf-sample-assets/*/`，
   属于 CC0/CC-BY 资产，按 `cases.json` 引用。

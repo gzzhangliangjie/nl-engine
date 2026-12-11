@@ -17199,7 +17199,7 @@
    "name": "外部基线定性对照（Cornell Box，纯数据 ECS 场景）",
    "tag": "ref-c0",
    "date": "2026-11-27",
-   "summary": "M-REF1：Cornell Box 接卡。房间 2x2x2 + 左红右绿墙 + 双块 + 顶面光，几何/颜色取自 assets/thirdparty/baseline_refs/refs/cornell-box/scene（CC0 权威文本 bbox 提取）；实现为纯数据 ECS 场景（Cube.glb 实体 tint 着色，零引擎改动）+ 12 点光网格近似面光（LightComponent JSON 仅 type 0/1，rect 面光旗标参数硬编码不适用该尺度——rect 参数旗标化挂账）。qualitative 卡：validation=qualitative + refImage 指 bitterli CC0 参考渲染，regression qual 档。",
+   "summary": "M-REF1：Cornell Box 接卡。房间 2x2x2 + 左红右绿墙 + 双块 + 顶面光，几何/颜色取自 assets/refs/baselines/cornell-box/scene（CC0 权威文本 bbox 提取）；实现为纯数据 ECS 场景（Cube.glb 实体 tint 着色，零引擎改动）+ 12 点光网格近似面光（LightComponent JSON 仅 type 0/1，rect 面光旗标参数硬编码不适用该尺度——rect 参数旗标化挂账）。qualitative 卡：validation=qualitative + refImage 指 bitterli CC0 参考渲染，regression qual 档。",
    "acceptance": [
     "Cube.glb 就位 assets/models/（生成器幂等可重建）",
     "双后端拍摄成功、deviceErrors=0、PNG 非空（regression qual 档全 PASS）",
@@ -17217,8 +17217,8 @@
      "validation": "qualitative",
      "baselineSource": "bitterli-resources (CC0)",
      "license": "CC0",
-     "refImage": "assets/thirdparty/baseline_refs/refs/cornell-box/cornell-box.png",
-     "note": "外部权威基线定性对照：bitterli CC0 参考渲染（Tungsten 路径追踪收敛图；zip 内另带同场景多渲染器参考）。引擎侧为直射光点阵近似面光（12 点光网格），无 GI 间接弹射时色渗弱于参考属已知差异；构造/颜色/机位取自 assets/thirdparty/baseline_refs/refs/cornell-box/scene 权威文本。不进字节 diff。",
+     "refImage": "assets/refs/baselines/cornell-box/cornell-box.png",
+     "note": "外部权威基线定性对照：bitterli CC0 参考渲染（Tungsten 路径追踪收敛图；zip 内另带同场景多渲染器参考）。引擎侧为直射光点阵近似面光（12 点光网格），无 GI 间接弹射时色渗弱于参考属已知差异；构造/颜色/机位取自 assets/refs/baselines/cornell-box/scene 权威文本。不进字节 diff。",
      "baselines": {},
      "args": [
       "--scene",
@@ -17250,7 +17250,7 @@
    "name": "外部基线定性对照（Khronos glTF 材质套件）",
    "tag": "ref-m0",
    "date": "2026-11-27",
-   "summary": "M-REF0：接入 Khronos glTF-Sample-Assets 材质正确性套件（13 模型，CC0×5/CC-BY×8，NonCommercial 已滤）。每模型一张 qualitative 用例卡：validation=qualitative + refImage 指官方截图，regression 走 qual 档（exit/expectLog/deviceErrors/PNG 非空，不进字节 diff）。glb 本体入 assets/models/（与既有测试模型同惯例），基线来源与许可落 assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/VENDOR.md。",
+   "summary": "M-REF0：接入 Khronos glTF-Sample-Assets 材质正确性套件（13 模型，CC0×5/CC-BY×8，NonCommercial 已滤）。每模型一张 qualitative 用例卡：validation=qualitative + refImage 指官方截图，regression 走 qual 档（exit/expectLog/deviceErrors/PNG 非空，不进字节 diff）。glb 本体入 assets/models/（与既有测试模型同惯例），基线来源与许可落 assets/thirdparty/refs/baselines/gltf-sample-assets/VENDOR.md。",
    "acceptance": [
     "13 模型 glb 就位 assets/models/（与 thirdparty 源 md5 一致）",
     "双后端拍摄成功、deviceErrors=0、PNG 非空（regression qual 档全 PASS）",
@@ -17269,7 +17269,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/AlphaBlendModeTest/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/AlphaBlendModeTest/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17301,7 +17301,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/AnisotropyBarnLamp/screenshot_Large.jpg",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/AnisotropyBarnLamp/screenshot_Large.jpg",
      "note": "官方活基准对拍（跑起来的 Khronos glTF-Sample-Viewer，钉死发布版；工具 tools/align-ref/shot_khronos.py）。env = 官方 App 实际加载的 low_resolution_hdrs/neutral.hdr（assets/env/neutral_lowres.hdr，同一份字节）；相机 = 官方活位姿直给（target / distance / yaw=0 / pitch=0 / 垂直 fov 45）；lighting 照官方活状态：ACES Filmic (Hill)、环境旋转 +Z(90°)、资产无 punctual 灯 → --sun 0、视口 1055x1202。M-EXT1 #8 已落码 KHR_materials_anisotropy（+ volume / emissive_strength）。不进字节 diff（regression qual 档）；效果按 docs/EXT1-ANISOTROPY-DIFFS.md §四 逐项人工核对。",
      "baselines": {},
      "args": [
@@ -17381,7 +17381,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/AttenuationTest/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/AttenuationTest/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：thin-wall transmission 已实现；volume/attenuation（体积吸收）未实现。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17411,7 +17411,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC0",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/ClearCoatCarPaint/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/ClearCoatCarPaint/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：clearcoat 已实现（M-IBL2 ToyCar 同款），本卡待 IBL 对拍升卡。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17441,7 +17441,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/GlamVelvetSofa/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/GlamVelvetSofa/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：sheen 已实现（M-IBL2 Fabric 同款），本卡待 IBL 对拍升卡。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17471,7 +17471,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC0",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/IridescenceSuzanne/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/IridescenceSuzanne/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + 资产灯）。M-EXT1 #9 已实现 iridescence（官方 sample renderer evalIridescence 逐行移植 + ior 注入）+ KHR_lights_punctual 资产方向灯提取。2026-12-11：env 用的不是官方 App 实际加载的那一份（neutral.hdr 8K，来源不明），相机未取官方活实参——**未对齐**，被对齐闸拦，待按docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。",
      "baselines": {
       "dx12": "example/ref-m0/iridescencesuzanne-dx12.png",
@@ -17513,7 +17513,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/MetalRoughSpheres/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/MetalRoughSpheres/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17545,7 +17545,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/MultiUVTest/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/MultiUVTest/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：引擎单 UV 集，第二 UV 被忽略属预期。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17577,7 +17577,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/NormalTangentMirrorTest/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/NormalTangentMirrorTest/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17609,7 +17609,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC0",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/NormalTangentTest/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/NormalTangentTest/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17641,7 +17641,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/SpecularTest/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/SpecularTest/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图。2026-12-04 曾按官方源码静态对过口径（SpecularTest/README.md 指定 Artist Workshop by HDRI Haven；toneMap=LINEAR、environmentRotation=90），但官方 viewer 没有跑起来取活实参。2026-12-11：env 文件未与官方实际加载的那一份逐字节核对，相机未取官方活实参——**未对齐**，被对齐闸拦，待按docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17679,7 +17679,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC0",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/ToyCar/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/ToyCar/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：场景含巨型背景板，自适应取景对全场景取球，车体占画面比例偏小。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17709,7 +17709,7 @@
      "validation": "qualitative",
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
-     "refImage": "assets/thirdparty/thirdparty/baseline_refs/refs/gltf-sample-assets/TransmissionRoughnessTest/screenshot.png",
+     "refImage": "assets/thirdparty/refs/baselines/gltf-sample-assets/TransmissionRoughnessTest/screenshot.png",
      "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：transmission 已实现（thin-wall 场景副本 + gamma 解码，2026-11-30），本卡仍为定性对照。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
@@ -17783,13 +17783,13 @@
      "kind": "tool",
      "note": "真实 CC0 立面贴图（ambientCG Facade 018A 1K，M-W1.1 同源）：sRGB 全链 mip → BC7_SRGB .ktx2。打印 wrote 行 + self-verify OK（读端回读逐级字节比对）。证据 = example/bake-bc7-m0/ 的双后端 GPU 解码截图。",
      "args": [
-      "{root}/assets/thirdparty/baseline_refs/textures/ambientcg-facades/tier1.jpg",
+      "{root}/assets/refs/textures/ambientcg-facades/tier1.jpg",
       "build/showcase/runs/tier1-showcase.ktx2"
      ],
      "cwd": "{root}",
      "expectExit": 0,
      "expectLog": "self-verify OK",
-     "command": "bake-bc7 assets/thirdparty/baseline_refs/textures/ambientcg-facades/tier1.jpg build/showcase/runs/tier1-showcase.ktx2",
+     "command": "bake-bc7 assets/refs/textures/ambientcg-facades/tier1.jpg build/showcase/runs/tier1-showcase.ktx2",
      "preview": "example/bake-bc7-m0/ktx2-tier1-dx12.png"
     },
     {
@@ -17912,11 +17912,11 @@
       "--size",
       "960x540",
       "--ktx2",
-      "{root}/assets/thirdparty/baseline_refs/textures/bc7_test_sc.ktx2"
+      "{root}/assets/refs/textures/bc7_test_sc.ktx2"
      ],
      "expectExit": 0,
      "expectLog": "ktx2: loaded",
-     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/thirdparty/baseline_refs/textures/bc7_test_sc.ktx2"
+     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/refs/textures/bc7_test_sc.ktx2"
     },
     {
      "id": "ktx2-cube",
@@ -17936,11 +17936,11 @@
       "--size",
       "960x540",
       "--ktx2",
-      "{root}/assets/thirdparty/baseline_refs/textures/Ryfjallet_cubemap_bc7.ktx2"
+      "{root}/assets/refs/textures/Ryfjallet_cubemap_bc7.ktx2"
      ],
      "expectExit": 0,
      "expectLog": "cubemap 6 faces",
-     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/thirdparty/baseline_refs/textures/Ryfjallet_cubemap_bc7.ktx2"
+     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/refs/textures/Ryfjallet_cubemap_bc7.ktx2"
     },
     {
      "id": "hot-ledger",
@@ -17992,7 +17992,7 @@
      "validation": "qualitative",
      "baselineSource": "nvidia-orca-bistro",
      "license": "CC-BY 4.0",
-     "refImage": "assets/thirdparty/baseline_refs/refs/bistro/Bistro_Exterior_1.png",
+     "refImage": "assets/refs/baselines/bistro/Bistro_Exterior_1.png",
      "note": "外部权威基线定性对照：NVIDIA ORCA 官方渲染图（Falcor）。本卡为白模口径（casual-effects OBJ 无贴图，单材质白 Kd），对照域 = 几何构图/建筑密度/规模；材质与光照不入对照域。无 --dist：assetSphere 自适应取景（球心 pivot + 球径 dist）。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [

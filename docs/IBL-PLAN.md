@@ -20,7 +20,7 @@
 - 旗标：`--env <hdr路径>`，缺省空 = 全链保形（bytes 基线零漂硬要求）。
   parseArgs 走独立 for 预扫（**else-if 链已顶 MSVC C1061 上限**——M10 教训）。
 - 资源：Poly Haven `wide_street_01` 4K HDR（CC0，作者 Sergej Majboroda）→
-  `assets/env/wide_street_01_4k.hdr` 入库 + `assets/thirdparty/baseline_refs/refs/polyhaven/VENDOR.md`。
+  `assets/env/wide_street_01_4k.hdr` 入库 + `assets/refs/baselines/polyhaven/VENDOR.md`。
 - 透传路径：viewer `--env` → Options → runNormal 建 Scene 后调
   `Scene::initEnvironment(device, path)`（initModel 之后），不进 FrameParams
   （避免 160B SceneConstants / bytes 基线面）；每帧开关走 Scene 成员 bool。

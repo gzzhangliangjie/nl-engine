@@ -189,7 +189,7 @@ bool Scene::ensureEnvResources(nvrhi::IDevice* device, std::string& outError) {
             std::vector<std::uint8_t> sheenE;
             // 与 shaderDir 同款 exeDir 相对探测（../../assets/...）
             const std::string lutPath = nl::core::paths::exeDir() +
-                "/../../assets/thirdparty/baseline_refs/brdf/lut_sheen_E.u8";
+                "/../../assets/refs/lut/lut_sheen_E.u8";
             if (readFileBytes(lutPath.c_str(), sheenE) &&
                 sheenE.size() == static_cast<size_t>(kEnvLutSize) * kEnvLutSize) {
                 for (size_t i = 0; i < sheenE.size(); ++i) {
