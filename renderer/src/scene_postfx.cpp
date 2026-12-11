@@ -8,6 +8,7 @@
 
 #include "nl/core/log.hpp"
 #include "nl/core/paths.hpp"
+#include "nl/math/math.hpp" // M-AA0：inverseMat4（TAA CB curVP 求逆，M8.2/ssr 同款）
 
 #include <cmath>
 #include <cstdint>
@@ -136,6 +137,85 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
     const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
     cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::ShaderResource);
+    // M-AA0：TAA resolve（tonemap 前、bloom/godrays 复合前——bloom 读的
+    // hdrSceneColor_ 已是 TAA 后画面）。--taa 关 = 整块跳过（缺省关先例）。
+    if (taaEnable_ && taaPSO_ && taaOut_ && taaDepth_ && t0Depth_ && t0W_ > 0 && sampler_) {
+        // ---- 深度瞬态拷贝（gtaoDepth_ 同款口径：t0Depth_ 临时 CopySource，copy
+        // 后立即切回 DepthWrite 永驻态——overlay 深度测试不受影响）。
+        cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::CopySource);
+        cmd->setTextureState(taaDepth_, allSub, nvrhi::ResourceStates::CopyDest);
+        cmd->copyTexture(taaDepth_, nvrhi::TextureSlice(), t0Depth_, nvrhi::TextureSlice());
+        cmd->setTextureState(taaDepth_, allSub, nvrhi::ResourceStates::ShaderResource);
+        cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
+
+        // ---- volatile CB（208B）：curVP = 本帧 jittered mvp（taaCurVP_，viewer
+        // --taa 注入后）；invCurVP 用于 deviceZ→world（gbReconstruct 同款）；prevVP
+        // = 上一帧 jittered mvp（重投影对齐上帧渲染像素）；z = reset。
+        {
+            float tc[52] = {};
+            std::memcpy(tc, taaCurVP_, 64);
+            std::memcpy(tc + 16, taaPrevVP_, sizeof(taaPrevVP_));
+            nl::math::Mat4 cur{};
+            std::memcpy(cur.m, taaCurVP_, sizeof(cur.m));
+            const nl::math::Mat4 inv = nl::math::inverseMat4(cur);
+            std::memcpy(tc + 32, inv.m, sizeof(inv.m));
+            tc[48] = static_cast<float>(t0W_);      // g_taaParams.x（3×mat4=192B 后）
+            tc[49] = static_cast<float>(t0H_);      // g_taaParams.y
+            tc[50] = taaReset_ ? 1.0f : 0.0f;       // g_taaParams.z
+            cmd->writeBuffer(taaCB_, tc, sizeof(tc));
+        }
+
+        // ---- binding sets（两相位 ping-pong；句柄稳定懒建）。
+        if (!taaSets_[0] || !taaSets_[1]) {
+            for (int i = 0; i < 2; ++i) {
+                nvrhi::BindingSetDesc bs;
+                bs.bindings = {
+                    nvrhi::BindingSetItem::Texture_SRV(0, hdrSceneColor_),
+                    nvrhi::BindingSetItem::Texture_SRV(1, taaDepth_),
+                    nvrhi::BindingSetItem::Texture_SRV(2, taaHistory_[i]),
+                    nvrhi::BindingSetItem::Texture_UAV(0, taaOut_),
+                    nvrhi::BindingSetItem::Texture_UAV(1, taaHistory_[1 - i]),
+                    nvrhi::BindingSetItem::Sampler(0, sampler_),
+                    nvrhi::BindingSetItem::ConstantBuffer(0, taaCB_),  // volatile CB：工厂按 isVolatile 自动分派（nvrhi.h:2335）
+                };
+                taaSets_[i] = t0Device_->createBindingSet(bs, taaLayout_);
+                if (!taaSets_[i]) { outError = "createBindingSet failed for taa"; return false; }
+            }
+        }
+
+        const int phase = taaFrame_ & 1;                 // read = H[phase]
+        // ping-pong history 不设 keepInitialState（M12.0 实锤）——逐帧如实声明
+        // 上帧末态 SRV；write 切 UAV。
+        cmd->beginTrackingTextureState(taaHistory_[phase], allSub,
+                                       nvrhi::ResourceStates::ShaderResource);
+        cmd->beginTrackingTextureState(taaHistory_[1 - phase], allSub,
+                                       nvrhi::ResourceStates::ShaderResource);
+        cmd->setTextureState(taaHistory_[1 - phase], allSub,
+                             nvrhi::ResourceStates::UnorderedAccess);
+        cmd->setTextureState(taaOut_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+
+        nvrhi::ComputeState tstate;
+        tstate.setPipeline(taaPSO_).addBindingSet(taaSets_[phase]);
+        cmd->setComputeState(tstate);
+        noteDraw();
+        cmd->dispatch((t0W_ + 7u) / 8u, (t0H_ + 7u) / 8u, 1);
+
+        // ---- copy 回 hdrSceneColor_（SRV 永驻态资源临时切 CopyDest，copy 后回
+        // SRV 继续 bloom/tonemap）；taaOut_/history write 回 SRV 帧末态。
+        cmd->setTextureState(taaOut_, allSub, nvrhi::ResourceStates::CopySource);
+        cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::CopyDest);
+        cmd->copyTexture(hdrSceneColor_, nvrhi::TextureSlice(), taaOut_, nvrhi::TextureSlice());
+        cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::ShaderResource);
+        cmd->setTextureState(taaOut_, allSub, nvrhi::ResourceStates::ShaderResource);
+        cmd->setTextureState(taaHistory_[1 - phase], allSub,
+                             nvrhi::ResourceStates::ShaderResource);
+
+        // ---- 帧末推进：保存 jittered mvp 供下帧重投影；相位 +1；RESET 只首帧。
+        std::memcpy(taaPrevVP_, taaCurVP_, sizeof(taaPrevVP_));
+        taaPrevValid_ = true;
+        ++taaFrame_;
+        taaReset_ = false;
+    }
     // M-NL0/M-NL1：tonemap set 无条件绑 BloomConstants（b2）——volatile CB 必须
     // 在绑定前每帧全量写（未写先绑 = NVRHI validation error，M-NL0 教训）。
     // M-TM0：48B = {threshold, bloomWeight, 1/halfW, 1/halfH} + {godraysWeight,0,0,0}

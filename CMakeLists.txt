@@ -891,6 +891,7 @@ set(_ENTRIES_ENV "csPanoramaToCube|cspanoramap|compute" "csCubeDownsample|csboxd
                  "csIblPrefilterCharlie|csiblprefiltercharlie|compute"   # P0-3 Charlie sheen PMREM
                  "csIblCharlieLut|csiblcharlielut|compute"               # P0-3 Charlie LUT (.b)
                  "csTxMip|cstxmip|compute"                                # M-TM1：透射 resolve box mip 2×2
+                 "csTaa|cstaa|compute"                                    # M-AA0：主画面 TAA resolve（tonemap 前）
                  "vsEnvBg|vsenvbg|vertex" "psEnvBg|psenvbg|fragment")
 
 # M-GIV0（gi-vol 轨）：froxel.slang 三 compute 入口——逐格散射注入 / Z 积分 /

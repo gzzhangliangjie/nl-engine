@@ -443,6 +443,8 @@ Options parseArgs(int argc, char** argv) {
             o.bloomWeight = std::atof(argv[++i]);
         // M-NL1：godrays 体积光柱（缺省关；GPU Gems 3 屏幕空间口径）。
         else if (a == "--godrays") o.godraysEnable = true;
+        // M-AA0：主画面 TAA（缺省关；jitter+velocity+history 累积，docs/M-AA0-PLAN.md）。
+        else if (a == "--taa") o.taaEnable = true;
         else if (a == "--godrays-weight" && i + 1 < argc)
             o.godraysWeight = std::atof(argv[++i]);
         // M-RT0：后视镜 render-to-texture（--mirror，缺省关）。

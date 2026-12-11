@@ -173,7 +173,7 @@ int runSelfTest() {
           "M-RG0 render graph: hazards + stable topo + cycle rejection");
     std::string shaderReport;
     check(nl::renderer::shaderArtifactsSelfTest(shaderReport),
-          "Slang single-source -> SPIR-V + DXIL (108 artifacts)");
+          "Slang single-source -> SPIR-V + DXIL (110 artifacts)");   // M-AA0：+env.cstaa 双后端
     std::cout << "  shaders:" << shaderReport << '\n';
 
     // 空窗口句柄必须安全失败，不能崩、不能假装有设备

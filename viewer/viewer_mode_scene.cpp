@@ -1750,6 +1750,18 @@ int runScene(const Options& o) {
         camera.update(static_cast<float>(dtMs) * 0.001f);
         const auto vp = camera.viewProjection();
         std::memcpy(fp.mvp, vp.m, sizeof(fp.mvp));   // model = 单位阵 → mvp = viewProj
+        // M-AA0：--taa jitter 注入（viewer_mode_normal 同款 bevy 8 点 Halton）。
+        if (o.taaEnable) {
+            static const float kTaaHalton[8][2] = {
+                {0.0f, 0.0f},          {0.0f, -0.16666666f},
+                {-0.25f, 0.16666669f}, {0.25f, -0.3888889f},
+                {-0.375f, -0.055555552f}, {0.125f, 0.2777778f},
+                {-0.125f, -0.2777778f}, {0.375f, 0.055555582f}};
+            const float jx = (2.0f * kTaaHalton[frame % 8][0]) / float(o.width);
+            const float jy = (-2.0f * kTaaHalton[frame % 8][1]) / float(o.height);
+            fp.mvp[12] += jx;
+            fp.mvp[13] += jy;
+        }
         // M-RT0：后向相机 mvp（--mirror 开才算；缺省关闭零开销）。
         if (o.mirrorEnable) {
             const auto mir = computeMirrorViewProjection(camera, camera.yawDegrees(),
@@ -1907,6 +1919,8 @@ int runScene(const Options& o) {
         // M-NL1：godrays（--godrays 缺省关；与 ecs 主链填充点同步）
         fp.godraysEnable = o.godraysEnable;
         fp.godraysWeight = static_cast<float>(o.godraysWeight);
+        // M-AA0：TAA（--taa 缺省关；与 ecs 主链填充点同步）
+        fp.taaEnable = o.taaEnable;
         // M-ASG0：--shadow-hw 走 scene 链 b2 写点（psScene 阴影分支消费；
         // Vulkan 后端 renderer 内部自动回落）。
         fp.shadowHw = o.shadowHw;

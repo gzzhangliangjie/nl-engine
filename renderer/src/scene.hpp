@@ -2024,6 +2024,27 @@ private:
     float                        bloomThreshold_ = 0.7f;
     float                        bloomWeight_ = 0.5f;
 
+    // ---- M-AA0：主画面 TAA（--taa，缺省关；docs/M-AA0-PLAN.md）----
+    // tonemap 前 resolve：bevy 可逆 tonemap 域 clip/混合，closest-depth 5-tap +
+    // Catmull-Rom history + 3x3 YCoCg 方差 clip + confidence。jitter（bevy 8 点
+    // Halton(2,3)-0.5）CPU 侧注入渲染 mvp；velocity 用 unjittered 双帧矩阵在
+    // shader 内从深度反投影算出（相机版；逐物体待 M-AA1）。history ping-pong
+    // 专用两张（RGBA32F，S12 GI 的 history0_/1_ 不许混用）。
+    bool                         taaEnable_ = false;      // 帧参数成员（Scene::draw 从 FrameParams 存）
+    int                          taaFrame_ = 0;           // 帧计数（jitter 序列 + ping-pong 相位）
+    bool                         taaReset_ = true;        // 首帧/开关切换 current-only（bevy RESET）
+    float                        taaPrevVP_[16] = {};     // 上一帧 jittered viewProj（列主序同 mvp）
+    float                        taaCurVP_[16] = {};      // 本帧 jittered viewProj（presentTonemap 无 FrameParams，draw 入口存）
+    bool                         taaPrevValid_ = false;
+    nvrhi::TextureHandle         taaHistory_[2];          // history ping-pong（RGBA32F，a=confidence）
+    nvrhi::TextureHandle         taaOut_;                 // resolve 输出（copy 回 hdrSceneColor_）
+    nvrhi::TextureHandle         taaDepth_;               // t0Depth_ 瞬态拷贝（gtaoDepth_ 同款，keepInitialState SRV）
+    nvrhi::ShaderHandle          csTaa_;
+    nvrhi::BindingLayoutHandle   taaLayout_;
+    nvrhi::BindingSetHandle      taaSets_[2];             // 两相位各一套（read/write 交换）
+    nvrhi::BufferHandle          taaCB_;                  // volatile：双帧矩阵 + 参数
+    nvrhi::ComputePipelineHandle taaPSO_;
+
     // ---- M-NL1：屏幕空间 God Rays（--godrays，缺省关；Q-NL3 A 方案）----
     // 三段式：遮挡预渲（occlusionMask_ R8 半分辨率清黑 → 光源 quad 渲白（深度 =
     // 光源 NDC z，Always+写深）→ 场景几何 vsShadow+psGodraysBlack 渲黑（LESS+不

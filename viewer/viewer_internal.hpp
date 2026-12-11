@@ -172,6 +172,8 @@ struct Options {
     // M-NL1：godrays 体积光柱（--godrays，缺省关；单光源 = 场景最强点光源）。
     bool godraysEnable = false;    // --godrays
     double godraysWeight = 0.4;    // --godrays-weight X（复合加法权重）
+    // M-AA0：主画面 TAA（--taa，缺省关 → 渲染路径零改动、历史基线 bytes 保形）。
+    bool taaEnable = false;        // --taa（jitter 注入 mvp + Scene tonemap 前 resolve）
     // M-RT0：后视镜（--mirror，缺省关 → 整条 mirror pass 不建、基线逐字节不变）。
     bool mirrorEnable = false;     // --mirror
     std::string probePlaceReadback;   // M14C1 诊断：--probe-place-readback <path>（place atlas L0 全精度落盘）

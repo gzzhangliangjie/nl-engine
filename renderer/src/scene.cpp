@@ -1646,6 +1646,54 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         history1_ = device->createTexture(d);
         if (!history0_ || !history1_) { outError = "createTexture failed for history"; return false; }
     }
+    // M-AA0：TAA 专用资源（--taa 开才建；缺省关 = 一行不执行零开销）。
+    // taaHistory_[2]：history ping-pong（RGBA32F）。⚠️ 不设 keepInitialState
+    //（history0_ M12.0 实锤：ping-pong 跨帧 barrier 会被 keepInitialState 锁坏）
+    // ——逐帧 beginTrackingTextureState 如实声明上帧末态 SRV。
+    // 与 history0_ 同款随 ensureRtTargets 重建（resize 句柄自动更新）；binding
+    // sets 依赖句柄 → 重建时置空（presentTonemap 懒建走新句柄）。
+    if (taaEnable_) {
+        for (int i = 0; i < 2; ++i) {
+            nvrhi::TextureDesc d;
+            d.width = w; d.height = h;
+            d.format = nvrhi::Format::RGBA32_FLOAT;
+            // history0_ 同款：RT flag 必须与 setClearValue 成对——D3D12 规定
+            // pOptimizedClearValue 仅允许带 ALLOW_RENDER_TARGET/DEPTH_STENCIL
+            // flag 的资源（缺 RT flag = CreateCommittedResource3 E_INVALIDARG
+            // 0x80070057，AA0 首跑实锤；flag 只影响创建，格式/内容不变）。
+            d.isRenderTarget = true;
+            d.isUAV = true;
+            d.initialState = nvrhi::ResourceStates::ShaderResource;
+            d.setClearValue(nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+            d.debugName = (i == 0) ? "TaaHistory0" : "TaaHistory1";
+            taaHistory_[i] = device->createTexture(d);
+            if (!taaHistory_[i]) { outError = "createTexture failed for taa history"; return false; }
+        }
+        // resolve 输出（单资源无 ping-pong：每帧 UAV 写 → CopySource → copy 回
+        // hdrSceneColor_ → 回 SRV 永驻态；gtaoDepth_ keepInitialState 同款）。
+        nvrhi::TextureDesc od;
+        od.width = w; od.height = h;
+        od.format = nvrhi::Format::RGBA32_FLOAT;
+        od.isUAV = true;
+        od.initialState = nvrhi::ResourceStates::ShaderResource;
+        od.keepInitialState = true;
+        od.debugName = "TaaOut";
+        taaOut_ = device->createTexture(od);
+        if (!taaOut_) { outError = "createTexture failed for taa out"; return false; }
+        // 深度瞬态拷贝（gtaoDepth_ 同款：D32 keepInitialState SRV，纯 copy/SRV
+        // 链，非 RT 附件禁 setClearValue）。
+        nvrhi::TextureDesc td;
+        td.width = w; td.height = h;
+        td.format = nvrhi::Format::D32;
+        td.isRenderTarget = true;
+        td.initialState = nvrhi::ResourceStates::ShaderResource;
+        td.keepInitialState = true;
+        td.debugName = "TaaDepth";
+        taaDepth_ = device->createTexture(td);
+        if (!taaDepth_) { outError = "createTexture failed for taa depth"; return false; }
+        taaSets_[0] = nullptr; taaSets_[1] = nullptr;
+        taaReset_ = true;                       // history 换新 → 无效，首帧 current-only
+    }
     // T0 T2：离屏场景深度（D32）+ 含 depth 的 hdrSceneFb_（场景主 pass 渲点）。
     // depth 不设 permanent/keepInitialState，逐帧 beginTracking（§2.15/§2.19）。
     // T0：深度复用 backend depth_（setSharedDepth 注入，keepInitialState=DepthWrite
@@ -1803,6 +1851,44 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
             outError = "createBindingLayout failed for T0 blit/tonemap";
             return false;
         }
+    }
+    // M-AA0：TAA compute（env.cstaa）。加载与布局/PSO/CB 懒建——缺省 --taa 关 =
+    // 除加载外零执行（bloom 缺省关先例；加载失败只在 taaEnable_ 才拦路）。
+    if (!csTaa_) {
+        const std::string taaPath = nl::core::paths::shaderDir() + "/env.cstaa." + shaderSuffix_;
+        std::vector<std::uint8_t> taaBlob;
+        if (readFileBytes(taaPath.c_str(), taaBlob)) {
+            nvrhi::ShaderDesc taasdesc;
+            taasdesc.setShaderType(nvrhi::ShaderType::Compute).setEntryName("main");
+            csTaa_ = device->createShader(taasdesc, taaBlob.data(), taaBlob.size());
+        }
+    }
+    if (csTaa_ && !taaLayout_) {
+        // t0=hdrSceneColor_ t1=taaDepth_ t2=history read | u0=taaOut_ u1=history
+        // write | s0=linear | b0=volatile TaaCB（208B：双帧矩阵+参数）。
+        nvrhi::BindingLayoutDesc tl;
+        tl.setVisibility(nvrhi::ShaderType::All)
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
+            .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1))
+            .addItem(nvrhi::BindingLayoutItem::Sampler(0))
+            .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
+        taaLayout_ = device->createBindingLayout(tl);
+        if (!taaLayout_) { outError = "createBindingLayout failed for taa"; return false; }
+        nvrhi::ComputePipelineDesc tpd;
+        tpd.setComputeShader(csTaa_).addBindingLayout(taaLayout_);
+        taaPSO_ = device->createComputePipeline(tpd);
+        if (!taaPSO_) { outError = "createComputePipeline failed for taa"; return false; }
+        nvrhi::BufferDesc tb;
+        tb.byteSize = 208;                      // 3×mat4 + float4
+        tb.isConstantBuffer = true;
+        tb.isVolatile = true;
+        tb.maxVersions = 16;                    // 每帧 1 写（bloomConstants_ 同款）
+        tb.debugName = "TaaCB";
+        taaCB_ = device->createBuffer(tb);
+        if (!taaCB_) { outError = "createBuffer failed for taa CB"; return false; }
     }
     // M-NL0：bloom 布局 + volatile CB（refConstants_ 同款 16B）。
     // 布局与 shader 静态引用严格对齐（DX12 root sig 全绑定校验，漏槽 = PSO 失败
@@ -2287,6 +2373,12 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     bloomEnable_ = params.bloomEnable;
     bloomThreshold_ = params.bloomThreshold;
     bloomWeight_ = params.bloomWeight;
+    // M-AA0：TAA 帧参数成员化（bloomEnable_ 同款）。taaFrame_ 在 TAA 块推进
+    //（presentTonemap 每主帧一次）——rt/shadow 链不进 TAA。
+    taaEnable_ = params.taaEnable;
+    if (taaEnable_) {
+        std::memcpy(taaCurVP_, params.mvp, sizeof(taaCurVP_));   // jittered（viewer 注入后）
+    }
     // M-NL1：godrays 帧参数成员化；光源可见性每帧重算（rt/shadow 链不进
     // sceneMode_ 分支 → 恒 false → 复合权重 0，呈现路径零扰动）。
     godraysEnable_ = params.godraysEnable;
@@ -4055,6 +4147,20 @@ void Scene::shutdown() {
     history0_ = nullptr;
     history1_ = nullptr;
     t0Depth_ = nullptr;
+    // M-AA0：TAA 资源释放（--taa 资源族）
+    taaHistory_[0] = nullptr;
+    taaHistory_[1] = nullptr;
+    taaOut_ = nullptr;
+    taaDepth_ = nullptr;
+    csTaa_ = nullptr;
+    taaLayout_ = nullptr;
+    taaSets_[0] = nullptr;
+    taaSets_[1] = nullptr;
+    taaCB_ = nullptr;
+    taaPSO_ = nullptr;
+    taaFrame_ = 0;
+    taaReset_ = true;
+    taaPrevValid_ = false;
     hdrSceneFb_ = nullptr;
     t0W_ = 0;
     t0H_ = 0;

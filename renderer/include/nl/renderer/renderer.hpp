@@ -92,6 +92,9 @@ struct FrameParams {
     bool  bloomEnable    = false;
     float bloomThreshold = 0.7f;                       // 亮部软阈值（亮度空间）
     float bloomWeight    = 0.5f;                       // 复合加法权重
+    // M-AA0：主画面 TAA（jitter + 深度反投影重投影 + history 累积；tonemap 前）。
+    // 缺省关 → 渲染路径零改动、历史基线 bytes 保形（bloomEnable 同款缺省关先例）。
+    bool  taaEnable      = false;
     // M-WAT1（water 轨，拍板 A）：水体时间（viewer 固定步进累积 = frameIdx ×
     // GameClock::kStep，禁 wall-clock；缺省 0 = 静止水面，确定性重放逐字节）。
     float waterTime          = 0.0f;

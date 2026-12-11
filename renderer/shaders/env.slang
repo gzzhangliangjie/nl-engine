@@ -675,3 +675,195 @@ void csTxMip(uint3 tid : SV_DispatchThreadID)
     v += g_txMipSrc.Load(int3(hi.x, hi.y, 0));
     g_txMipDst[tid.xy] = v * 0.25f;
 }
+
+// ============================================================================
+// M-AA0: csTaa — 主画面 TAA resolve（tonemap 前，HDR 域 + bevy 可逆 tonemap）。
+// 参考实读（2026-12-12，docs/M-AA0-PLAN.md §1）：bevy taa.wesl（构件主参照：
+// closest-depth 5-tap 十字、5-tap Catmull-Rom 忽略角点、3x3 YCoCg 方差
+// clip-towards-AABB-center、confidence 存 alpha、off-screen 拒绝、RESET 路径、
+// 可逆 tonemap 进出）；Carrot taa.slang（3x3 min/max 反例不取；velocity 由
+// gbuffer 顶点阶段写——我方 vis-buffer 无顶点输出，改深度反投影 inline 算，
+// gbReconstructWorldPos 同款口径）；UE 5.5（Halton 口径列升级路径，只读）。
+// jitter 在 CPU 侧注入渲染 mvp（bevy 8 点 Halton(2,3)-0.5 表 + Carrot 左乘
+// 平移矩阵）；velocity 用 unjittered 双帧矩阵，天然不含 jitter（bevy 口径）。
+// 我方 D32 deviceZ 语义 0=near 1=far（与 bevy depth 1.0=nearest 相反）：
+// closest-depth 取 **最小** deviceZ（Carrot view-z 同向）。
+// ============================================================================
+Texture2D<float4>     g_taaCur     : register(t0);  // hdrSceneColor_（线性 HDR）
+Texture2D<float>      g_taaDepth   : register(t1);  // t0Depth_（D32，deviceZ）
+Texture2D<float4>     g_taaHistory : register(t2);  // 上一帧 history（tonemap 域，a=confidence）
+RWTexture2D<float4>   g_taaOut     : register(u0);  // resolve 输出（copy 回 hdrSceneColor_）
+RWTexture2D<float4>   g_taaHistWr  : register(u1);  // history write（ping-pong 另一张）
+SamplerState          g_taaSampler : register(s0);
+cbuffer TaaCB : register(b0)
+{
+    float4x4 g_taaCurVP;      // 本帧 unjittered viewProj（列主序，mul(M,v)=M*v）
+    float4x4 g_taaPrevVP;     // 上一帧 unjittered viewProj
+    float4x4 g_taaInvCurVP;   // inverseMat4(curVP)（CPU 求逆，M8.2/probe/ssr 同款）
+    float4   g_taaParams;     // x = width, y = height, z = reset(0/1), w = 备用
+};
+
+// bevy taa.wesl 同款常量（经验值）：history 混合率上下限
+static const float kTaaHistoryBlend      = 0.1f;
+static const float kTaaMinHistoryBlend   = 0.015f;
+
+// 可逆 tonemap（bevy taa.wesl / GPUOpen reversible tonemapper）：HDR 域进出、
+// clip/混合在 tonemap 域做 —— TAA 质量口径（bevy 注释：tonemap 域 clip 更稳）。
+float taaMax3(float3 c) { return max(c.r, max(c.g, c.b)); }
+float3 taaTonemap(float3 c)       { return c * rcp(taaMax3(c) + 1.0f); }
+float3 taaReverseTonemap(float3 c){ return c * rcp(1.0f - taaMax3(c)); }
+
+// Playdead（MIT）：YCoCg 与 clip-towards-AABB-center（bevy taa.wesl 逐字口径）
+float3 taaRgbToYCoCg(float3 rgb)
+{
+    return float3(rgb.r / 4.0f + rgb.g / 2.0f + rgb.b / 4.0f,
+                  rgb.r / 2.0f - rgb.b / 2.0f,
+                  -rgb.r / 4.0f + rgb.g / 2.0f - rgb.b / 4.0f);
+}
+float3 taaYCoCgToRgb(float3 ycocg)
+{
+    return saturate(float3(ycocg.x + ycocg.y - ycocg.z,
+                           ycocg.x + ycocg.z,
+                           ycocg.x - ycocg.y - ycocg.z));
+}
+float3 taaClipTowardsAabbCenter(float3 historyColor, float3 aabbMin, float3 aabbMax)
+{
+    const float3 pClip  = 0.5f * (aabbMax + aabbMin);
+    const float3 eClip  = 0.5f * (aabbMax - aabbMin) + 0.00000001f;
+    const float3 vClip  = historyColor - pClip;
+    const float3 vUnit  = vClip / eClip;
+    const float  maUnit = taaMax3(abs(vUnit));
+    return (maUnit > 1.0f) ? (pClip + vClip / maUnit) : historyColor;
+}
+
+// 深度 → 上一帧 uv（deviceZ 反投影 → unjittered prevVP 投影；gbuffer_common
+// gbReconstructWorldPos 的 uv↔ndc 口径：ndc = (uv*2-1, 1-uv*2)）。
+float2 taaPrevUv(float2 uv, float deviceZ)
+{
+    const float2 ndc  = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float4 h    = mul(g_taaInvCurVP, float4(ndc, deviceZ, 1.0f));
+    const float3 wpos = h.xyz / h.w;
+    const float4 hp   = mul(g_taaPrevVP, float4(wpos, 1.0f));
+    const float2 ndcP = hp.xy / hp.w;
+    return float2((ndcP.x + 1.0f) * 0.5f, (1.0f - ndcP.y) * 0.5f);
+}
+
+float3 taaSampleHistory(float2 uv) { return g_taaHistory.SampleLevel(g_taaSampler, uv, 0.0f).rgb; }
+
+// bevy 5-tap Catmull-Rom（忽略角点，CoD DTLAA slide 68）—— history 卷积采样。
+float3 taaCatmullRomHistory(float2 historyUv, float2 texelSize)
+{
+    const float2 samplePos   = historyUv / texelSize;
+    const float2 texelCenter = floor(samplePos - 0.5f) + 0.5f;
+    const float2 f  = samplePos - texelCenter;
+    const float2 w0 = f * (-0.5f + f * (1.0f - 0.5f * f));
+    const float2 w1 = 1.0f + f * f * (-2.5f + 1.5f * f);
+    const float2 w2 = f * (0.5f + f * (2.0f - 1.5f * f));
+    const float2 w3 = f * f * (-0.5f + 0.5f * f);
+    const float2 w12 = w1 + w2;
+    const float2 p0  = (texelCenter - 1.0f) * texelSize;
+    const float2 p3  = (texelCenter + 2.0f) * texelSize;
+    const float2 p12 = (texelCenter + w2 / w12) * texelSize;
+    float3 c = taaSampleHistory(float2(p12.x, p0.y))  * (w12.x * w0.y);
+    c += taaSampleHistory(float2(p0.x,  p12.y)) * (w0.x * w12.y);
+    c += taaSampleHistory(float2(p12.x, p12.y)) * (w12.x * w12.y);
+    c += taaSampleHistory(float2(p3.x,  p12.y)) * (w3.x * w12.y);
+    c += taaSampleHistory(float2(p12.x, p3.y))  * (w12.x * w3.y);
+    return c;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csTaa(uint3 tid : SV_DispatchThreadID)
+{
+    const float2 size = g_taaParams.xy;
+    const uint2 dim = uint2(size);
+    if (tid.x >= dim.x || tid.y >= dim.y) return;
+    const float2 texelSize = 1.0f / size;
+    const float2 uv = (float2(tid.xy) + 0.5f) * texelSize;
+
+    const float4 originalColor = g_taaCur.Load(int3(int(tid.x), int(tid.y), 0));
+    float3 currentColor = taaTonemap(originalColor.rgb);
+
+    float historyConfidence;
+    if (g_taaParams.z > 0.0f) {
+        // RESET（bevy 口径）：current-only，history 预热为「下帧全信」。
+        historyConfidence = 1.0f / kTaaMinHistoryBlend;
+        g_taaOut[tid.xy]    = float4(taaReverseTonemap(currentColor), originalColor.a);
+        g_taaHistWr[tid.xy] = float4(currentColor, historyConfidence);
+        return;
+    }
+
+    // closest-depth 5-tap 十字（中心+4角）：我方 deviceZ 最小 = 最近。
+    const float2 dOff = texelSize * 2.0f;
+    const float2 dUvTl = uv + float2(-dOff.x,  dOff.y);
+    const float2 dUvTr = uv + float2( dOff.x,  dOff.y);
+    const float2 dUvBl = uv + float2(-dOff.x, -dOff.y);
+    const float2 dUvBr = uv + float2( dOff.x, -dOff.y);
+    float2 closestUv = uv;
+    float closestDepth = g_taaDepth.Load(int3(int(tid.x), int(tid.y), 0));
+    float dTl = g_taaDepth.SampleLevel(g_taaSampler, dUvTl, 0.0f);
+    float dTr = g_taaDepth.SampleLevel(g_taaSampler, dUvTr, 0.0f);
+    float dBl = g_taaDepth.SampleLevel(g_taaSampler, dUvBl, 0.0f);
+    float dBr = g_taaDepth.SampleLevel(g_taaSampler, dUvBr, 0.0f);
+    if (dTl < closestDepth) { closestUv = dUvTl; closestDepth = dTl; }
+    if (dTr < closestDepth) { closestUv = dUvTr; closestDepth = dTr; }
+    if (dBl < closestDepth) { closestUv = dUvBl; closestDepth = dBl; }
+    if (dBr < closestDepth) { closestUv = dUvBr; }
+
+    // 重投影（unjittered 双帧矩阵，inline 相机版 velocity —— M-AA1 接逐物体）
+    const float2 motion = closestUv - taaPrevUv(closestUv, closestDepth);
+    const float2 historyUvClean = uv - motion;
+
+    float3 historyColor = taaCatmullRomHistory(historyUvClean, texelSize);
+
+    // 3x3 YCoCg 方差 clip（tonemap 域；bevy 同款 9-tap）。
+    // ⚠️ 矩（moment1/2 → AABB）必须与被 clip 的 history 同在 YCoCg 域：bevy
+    // taa.wesl 逐字口径。首版实锤（AA0 证据板）：AABB 算在 RGB 域、clip 在
+    // YCoCg 域 → RGB 均值被当 YCoCg 反变换，铜色 (0.44,0.33,0.23) →
+    // (0.54,0.67,0) 整幅偏绿。
+    const float2 ts = texelSize;
+    float3 sTl = taaTonemap(g_taaCur.SampleLevel(g_taaSampler, uv + float2(-ts.x,  ts.y), 0.0f).rgb);
+    float3 sTm = taaTonemap(g_taaCur.SampleLevel(g_taaSampler, uv + float2( 0.0f,   ts.y), 0.0f).rgb);
+    float3 sTr = taaTonemap(g_taaCur.SampleLevel(g_taaSampler, uv + float2( ts.x,   ts.y), 0.0f).rgb);
+    float3 sMl = taaTonemap(g_taaCur.SampleLevel(g_taaSampler, uv + float2(-ts.x,   0.0f), 0.0f).rgb);
+    float3 sMm = currentColor;
+    float3 sMr = taaTonemap(g_taaCur.SampleLevel(g_taaSampler, uv + float2( ts.x,   0.0f), 0.0f).rgb);
+    float3 sBl = taaTonemap(g_taaCur.SampleLevel(g_taaSampler, uv + float2(-ts.x,  -ts.y), 0.0f).rgb);
+    float3 sBm = taaTonemap(g_taaCur.SampleLevel(g_taaSampler, uv + float2( 0.0f,  -ts.y), 0.0f).rgb);
+    float3 sBr = taaTonemap(g_taaCur.SampleLevel(g_taaSampler, uv + float2( ts.x,  -ts.y), 0.0f).rgb);
+    const float3 yTl = taaRgbToYCoCg(sTl);
+    const float3 yTm = taaRgbToYCoCg(sTm);
+    const float3 yTr = taaRgbToYCoCg(sTr);
+    const float3 yMl = taaRgbToYCoCg(sMl);
+    const float3 yMm = taaRgbToYCoCg(sMm);
+    const float3 yMr = taaRgbToYCoCg(sMr);
+    const float3 yBl = taaRgbToYCoCg(sBl);
+    const float3 yBm = taaRgbToYCoCg(sBm);
+    const float3 yBr = taaRgbToYCoCg(sBr);
+    const float3 moment1 = yTl + yTm + yTr + yMl + yMm + yMr + yBl + yBm + yBr;
+    const float3 moment2 = yTl*yTl + yTm*yTm + yTr*yTr + yMl*yMl + yMm*yMm + yMr*yMr + yBl*yBl + yBm*yBm + yBr*yBr;
+    const float3 mean = moment1 / 9.0f;
+    const float3 variance = moment2 / 9.0f - mean * mean;
+    const float3 stdDev = sqrt(max(variance, float3(0.0f, 0.0f, 0.0f)));
+    historyColor = taaClipTowardsAabbCenter(taaRgbToYCoCg(historyColor),
+                                            mean - stdDev, mean + stdDev);
+    historyColor = taaYCoCgToRgb(historyColor);
+
+    // confidence（bevy 口径）：静止累积、运动重置；混合率 = clamp(1/conf, min, default)
+    historyConfidence = g_taaHistory.Load(int3(int(tid.x), int(tid.y), 0)).a;
+    const float2 pixelMotion = abs(motion) * size;
+    if (pixelMotion.x < 0.01f && pixelMotion.y < 0.01f) historyConfidence += 10.0f;
+    else                                                historyConfidence = 1.0f;
+    float currentColorFactor = clamp(1.0f / historyConfidence, kTaaMinHistoryBlend, kTaaHistoryBlend);
+
+    // off-screen 拒绝（bevy）
+    if (any(saturate(historyUvClean) != historyUvClean)) {
+        currentColorFactor = 1.0f;
+        historyConfidence = 1.0f;
+    }
+
+    currentColor = lerp(historyColor, currentColor, currentColorFactor);
+    g_taaOut[tid.xy]    = float4(taaReverseTonemap(currentColor), originalColor.a);
+    g_taaHistWr[tid.xy] = float4(currentColor, historyConfidence);
+}
