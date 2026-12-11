@@ -113,4 +113,4 @@ model material: prims=2 fields=26 -> bindless slots=11 (cap 1024)
    若将来同 Scene 需要并存多个模型的材质表，需改为「每模型独立 slot 基址」或全局分配器。
 4. **默认纹理仍按语义各一张**（白 / flat normal / 黑 / aniso 默认 / thickness / irid 等）；
    进一步可把「无贴图」改为 shader 开关位、连 dummy 采样都省掉，但属另一层优化，不在本条。
-5. **收口遗留**：干净树复验 + 回归 + `MILESTONES.md` 台账条目（M-EXT1 收口时补）。
+5. **收口遗留（2026-12-11 已销）**：干净树复验 + 回归 + `MILESTONES.md` 台账条目已在 M-EXT1 收口轮补齐；本条目随 `ext1-m0` annotated tag 收口。剩余 §6.3 / §6.4 属独立待办，不在本条冻结面内。

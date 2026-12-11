@@ -5227,3 +5227,15 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 **完成情况**（四项自查）：①双后端 BUILD OK + selftest **29/29** ×2；②ctest DX12 **195/195** / VULKAN **195/195**（nanite-tools lod 两测试非幂等坑：ALREADY COMPLETE 捷径不打印 log 锚，产物残留必挂——已修复：两条测试命令加工具自带 `--fresh` 强制完整重建，连跑两轮 × 双后端全绿证幂等，零新代码）；③全量回归终态 **1311 bytes PASS + 3 near + 10 qual + 0 FAIL**——M-CS3 gamma 欠账 337 张全量重拍清偿（169 对 ×2 = 338/338 OK，约 14 分钟）+ s10-refgi/compare 按回归顺序重拍（依赖同版本 refgi 先跑，字典序错序基线为另一状态输出，教训入卡 note）+ nav/nl1 三张抖动复验过；④`server.py --check` 退出 0（showcase stage=S8.4 现行口径，M-EXT0 轮已 bump）。基线为 M-IBL0 ACES + M-CS3 出口编码现行口径，LFS 禁滤通道提交（索引 blob 实证真实内容非指针）。
 
 **踩坑**：①bindless 全链四大件缺一即挂/黑，VK「跑通且无报错」完全不可信必须像素对拍；②共享管线加 binding layout 必须 grep 全部创建点确认基建已建（时序闸 DX12 硬 crash 是幸存者）；③LFS 假阳性三件套（status M + diff 空 + cmp SAME）：nmesh/engine/大 PNG 提交必须 `cmp` 实证后走禁滤 add；④批量重拍卡序 = 回归执行序，依赖前序卡产物的卡按字典序拍必出稳定假 FAIL；⑤全量回归收尾清理触发 safe-delete 批量确认拦截可杀链——回归输出直落完整文件、分链分步可续跑。
+
+## M-EXT1 收口 — SLOT-1 材质槽去重 + 官方活基准对齐 + TM0 后基线转绿（主线 master，2026-12-11，annotated tag `ext1-m0`）
+
+**动作**：三笔收口合并打 tag——① SLOT-1（`docs/MATERIAL-SLOT-DEDUP.md`）：纹理按内容 FNV-1a 去重 + bindless 槽按 `ITexture*` 共享（2 prim/26 字段 → 11 槽），上传按句柄幂等跳过（13 字段各自判重），头部条目号 `BP-1`→`SLOT-1` 分账修正；② 虹彩/白鼻头对齐：`ref-m0/iridescencesuzanne` + `speculartest` 按官方 glTF-Sample-Viewer（commit `4d538748`，app `ff8138a7`/renderer `89790a0f`）立靶重对，env 官方 `neutral_lowres.hdr` 同字节、相机取官方 fitView 实参、tonemap=None、`--sun 0`、`--env-rot 90`，bbox satMin=0.35 双卡 dx/dy ≤1；修资产灯强度误乘 `weatherSunIntensity`（M-EXT0 默认太阳项被 M-EXT1 `74f81d2c` 搬到 punctual 覆写，切 `--sun 0` 后把 glb 自带灯灭掉）——资产灯改用 glb 自身 intensity，`--sun 0` 仅关引擎全局太阳；③ TM0 后基线清偿：`cs-calib`/`ibl-done` 与 `ft-m2` 14 张旧基线全为 12-04 18:39（早于 TM0 `95995f2b` 12-11 17:46），重拍后转绿。
+
+**提交版本**：`f2befe72`（SLOT-1 去重）→ `1825e701`（A/B 实证）→ `fe92af84`（立靶重对 + 资产灯修复 + 工具修复）→ `d83ff338`（ft-m2 基线重拍）。收口配套台账/本四栏 + **annotated tag `ext1-m0`**（2026-12-11，重打自 `d83ff338`；此前 `ext1-iridescence` 是 lightweight，无台账）。
+
+**完成情况**：四项自查全绿——①双后端编译 `BUILD OK` + selftest **29/29** ×2；②ctest DX12 / VULKAN 各 **195/195 rc=0**；③对齐闸 `--strict` **effect=3 ok=749 violation=0**，回归 `ref-m0` **26/26**、`cs-calib` **6/6**、`ibl-done` **6/6**、`s8.4` **2/2**、`ft-m2` **16/16**（15 bytes + 1 near ±1）**ALL GREEN**；④`gen_card_baselines.py` 修占位符全解析 + rc==0 才落基线，官方 dump/活基准归档齐。A/B 坐实上传去重零像素：父版 `57dd3651` vs `f2befe72` 两版 DX12 exe md5 不同，`cs-calib/k3-white-const-env` PNG 各 34073B **逐字节 identical**。白鼻头 A/B：旧带 `--sun 0` 142.2 → 修后 150.3 ≈ 官方 150.9，bbox 双卡一致。
+
+**踩坑**：①底层改动不能只靠「逻辑幂等」推理就 push——用户当场追责「FAIL 不处理就推了」，必须 A/B 逐字节实证 + 逐类归因后才收口；②回归 `--only` 出图目录禁用相对 `NL_REGRESSION_RUNS_DIR`（run.bat cwd 在用例目录 → PNG 未生成假 FAIL），用默认 `build/regression/runs` 跑完立刻拷；③`gen_card_baselines.py` 原先只替换 `{out}` 漏 `{root}`，脏 PNG 仍落盘且 rc 非 0——判基线性不能只看文件存在；④`git diff --stat` 对 LFS PNG 显示 `Bin xxx -> 131 bytes` 是指针 diff 误读，`stat -c %s` 看真实尺寸；⑤`--sun` 语义必须解耦：引擎全局太阳与资产 `KHR_lights_punctual` 不共用乘数，否则官方口径 `--sun 0` 会灭掉 glb 自带灯。
+
+**未做（登记不追）**：BP-1 三条（near 判据 / atlas dump / `regression.py:678` 措辞）、SLOT-1 §6.3 多模型重入与 §6.4 shader 开关省 dummy，均需拍板另立；D6/D7/D8 有意偏离见 `EXT1-ANISOTROPY-DIFFS.md §7.4`，M-TM1 已立项未开工。
