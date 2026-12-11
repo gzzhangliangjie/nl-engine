@@ -53,6 +53,7 @@ def main():
     bad = 0
     for name, info in manifest["files"].items():
         dst = os.path.join(ASSETS, name)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)  # khronos-viewer/… 带子目录
         if args.force or not os.path.exists(dst):
             local = info.get("local")
             if local:
@@ -80,8 +81,44 @@ def main():
             if got != info["sha256"]:
                 print("HASH MISMATCH %s\n  got %s\n  exp %s" % (name, got, info["sha256"]))
                 bad += 1
+                continue
+            # 可选：钉死 commit 的上游 git 对象（sha1("blob <len>\0" + 内容)），核对「与官方仓库逐字节相同」
+            if info.get("gitBlob"):
+                with open(dst, "rb") as f:
+                    data = f.read()
+                blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+                if blob != info["gitBlob"]:
+                    print("GIT BLOB MISMATCH %s\n  got %s\n  exp %s" % (name, blob, info["gitBlob"]))
+                    bad += 1
+                    continue
+            print("OK %s %s" % (name, got[:12]))
+
+    # 源码树（manifest 的 trees）：钉死 commit 的官方源码快照，逐文件只认上游 git blob。
+    # 不逐行打印，只报小计与不符项。
+    for name, tree in manifest.get("trees", {}).items():
+        ok = 0
+        for rel, blob in tree["files"].items():
+            dst = os.path.join(ASSETS, tree["dir"], rel.replace("/", os.sep))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if args.force or not os.path.exists(dst):
+                try:
+                    download(tree["urlBase"] + rel, dst)
+                except Exception as exc:  # noqa: BLE001 - 网络失败统一报错退出
+                    print("DOWNLOAD FAILED %s/%s: %s" % (name, rel, exc))
+                    bad += 1
+                    continue
+            if args.no_verify:
+                continue
+            with open(dst, "rb") as f:
+                data = f.read()
+            got = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+            if got != blob:
+                print("GIT BLOB MISMATCH %s/%s\n  got %s\n  exp %s" % (name, rel, got, blob))
+                bad += 1
             else:
-                print("OK %s %s" % (name, got[:12]))
+                ok += 1
+        print("tree %s @ %s : %d/%d files match git blob" % (
+            name, tree["commit"][:10], ok, len(tree["files"])))
 
     return 1 if bad else 0
 

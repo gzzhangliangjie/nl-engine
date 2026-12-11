@@ -134,6 +134,14 @@ struct PrimitiveMesh : MaterialParams {
     std::uint32_t normalWidth = 0;
     std::uint32_t normalHeight = 0;
     std::vector<std::uint8_t> normalRGBA;
+    // KHR_materials_clearcoat.clearcoatNormalTexture（切线空间，scale 同 glTF
+    // normalTexture.scale 语义）。无贴图 hasCcNormalTex=false（clearcoat 法线
+    // 退几何法线）。
+    bool hasCcNormalTex = false;
+    std::uint32_t ccNormalWidth = 0;
+    std::uint32_t ccNormalHeight = 0;
+    float ccNormalScale = 1.0f;
+    std::vector<std::uint8_t> ccNormalRGBA;
     bool hasOcclTex = false;
     std::uint32_t occlWidth = 0;
     std::uint32_t occlHeight = 0;

@@ -79,6 +79,12 @@ if _wt_rc != 0:
 
 import server as show  # noqa: E402  (module-level side effects: loads cases.json)
 
+# 对齐闸本体（文件名带连字符，不能直接 import）。
+import importlib.util as _ilu  # noqa: E402
+_align_spec = _ilu.spec_from_file_location("check_alignment", HERE / "check-alignment.py")
+_align = _ilu.module_from_spec(_align_spec)
+_align_spec.loader.exec_module(_align)
+
 # 产物目录可用环境变量覆盖（CI/沙箱场景：指向全新目录则全程零删除——
 # 每个用例跑前只清理「目标文件已存在」的陈旧产物，新目录里没有可删的东西）。
 RUNS_DIR = Path(os.environ.get(
@@ -346,6 +352,17 @@ def regression_case(version: dict, case: dict, backend: str, out_png: Path) -> d
             rec["verdict"], rec["detail"] = "FAIL", f"expectPixel: {detail_px}"
             return rec
 
+    # 对齐闸出图后复算（AGENTS 对齐纪律第 11 条）：带 alignment 的卡每次出图都重验
+    # 「官方活基准 vs 本次产物」的掩膜 bbox（≤1px）——镜头 / 几何漂了当场 FAIL。
+    if case.get("alignment") and out is not None and out.is_file():
+        rec_al = case["alignment"]
+        ok_al, detail_al = _align.bbox_parity(
+            ROOT / rec_al["baseline"], out, (rec_al.get("parity") or {}).get("satMin", 0.25))
+        rec["alignment"] = detail_al
+        if not ok_al:
+            rec["verdict"], rec["detail"] = "FAIL", f"alignment: {detail_al}"
+            return rec
+
     # M-REF0（2026-11-27 用户拍板融合口径）：validation:"qualitative" 用例 =
     # 外部权威基线（Khronos 官方截图 / Cornell CC0 参考渲染），只做定性对照，
     # 不进字节 diff——外部基线的 IBL 环境/相机位/色调映射与引擎不同，逐像素
@@ -418,6 +435,20 @@ def main() -> int:
             print("[regression] 色彩空间 lint 未过（--strict；详见下述），拒绝运行：",
                   file=sys.stderr)
             print(cs_check.stdout, file=sys.stderr)
+            return 2
+
+    # ---- env+镜头对齐闸（AGENTS 对齐纪律第 11 条，2026-12-11）：带 --shading pbr 的
+    # Khronos 效果卡必须带有效 alignment 记录，否则拒跑——卡上带了 --env / --cam-official
+    # 不算对齐。逃生口 NL_ALIGN_ALLOW=1（仅限刻意的主线操作）。
+    if not _os.environ.get("NL_ALIGN_ALLOW"):
+        align_check = subprocess.run(
+            [sys.executable, str(HERE / "check-alignment.py"), "--strict"]
+            + (["--only", args.only] if args.only else []),
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if align_check.returncode != 0:
+            print("[regression] env+镜头对齐闸未过，拒绝运行"
+                  "（步骤见 docs/ALIGNMENT-PLAYBOOK.md 段零-C）：", file=sys.stderr)
+            print(align_check.stdout, file=sys.stderr)
             return 2
 
     if args.only:

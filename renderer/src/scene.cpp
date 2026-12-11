@@ -156,7 +156,7 @@ bool Scene::ensureEnvResources(nvrhi::IDevice* device, std::string& outError) {
     if (!lutCb_) { outError = "createBuffer failed for IblLutCB"; return false; }
     cb.isVolatile = true;   // 背景恢复 volatile（帧循环每帧 writeBuffer 口径）——
                             // 注意 cb 参数块复用，上一行必须恢复
-    cb.byteSize = 96;
+    cb.byteSize = 112;      // A1：+ float4 g_envRot（cos/sin/背景 lod/留空）
     cb.debugName = "EnvBgCB";
     envBgCb_ = device->createBuffer(cb);
     if (!envBgCb_) { outError = "createBuffer failed for EnvBgCB"; return false; }
@@ -668,12 +668,15 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
         ld.setVisibility(nvrhi::ShaderType::All)
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
             .addItem(nvrhi::BindingLayoutItem::Sampler(0))
+            // A1：t6 = GGX 预滤波 atlas（背景按官方取 lod 2.4 的模糊环境）
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(6))
             .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2));
         envBgLayout_ = device->createBindingLayout(ld);
         if (!envBgLayout_) { outError = "createBindingLayout failed for env bg"; return false; }
         nvrhi::BindingSetDesc sd;
         sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, envEquirect_))
           .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+          .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
           .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, envBgCb_));
         envBgSet_ = device->createBindingSet(sd, envBgLayout_);
         if (!envBgSet_) { outError = "createBindingSet failed for env bg"; return false; }
@@ -1700,9 +1703,9 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
     }
     if (!bloomConstants_) {
         nvrhi::BufferDesc bcDesc;
-        // M-NL1：16→32B（g_bloom + g_gr 两 float4；CPU 每帧全量写 32B，铁律
-        // 「分配 ≥ 声明」——dxc 反汇编 cbuffer Size = 32 对齐）。
-        bcDesc.byteSize = 32;
+        // M-TM0：32→48B（g_bloom + g_gr + g_tm 三 float4）；CPU 每帧全量写，
+        // 铁律「分配 ≥ 声明」——dxc 反汇编 cbuffer Size = 48 对齐。
+        bcDesc.byteSize = 48;
         bcDesc.isConstantBuffer = true;
         bcDesc.isVolatile = true;
         bcDesc.maxVersions = 16;
@@ -3297,13 +3300,23 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         nl::math::Mat4 evp{};
         std::memcpy(evp.m, params.mvp, sizeof(evp.m));   // model 链 g_mvp = viewProj
         const nl::math::Mat4 invVP = nl::math::inverseMat4(evp);
-        float eb[24] = {};
+        float eb[28] = {};
         std::memcpy(eb, invVP.m, sizeof(invVP.m));        // [0..15]
         eb[16] = params.eye[0]; eb[17] = params.eye[1]; eb[18] = params.eye[2];  // [16..19]
         eb[20] = viewport.maxX - viewport.minX;                                  // [20..21]
         eb[21] = viewport.maxY - viewport.minY;
         eb[22] = envIntensity_;                                                  // [22]
         eb[23] = exposure_;                                                      // [23] --exposure 同乘背景（官方 Babylon 全帧作用口径）
+        // A1（官方 environment_renderer.js:69-90 + cubemap.frag:19）：背景采样方向
+        // 过环境旋转；glTF 参数集取 GGX 链 blur lod = 0.6·(mipCount−1) = 2.4。
+        // .env 参数集保持旧口径（旋转恒等、lod = −1 哨兵走 equirect 路径）。
+        if (envIblBabylon_) {
+            eb[24] = 1.0f; eb[25] = 0.0f; eb[26] = -1.0f;
+        } else {
+            eb[24] = std::cos(envRotRad_); eb[25] = std::sin(envRotRad_);
+            eb[26] = 2.4f;
+        }
+        eb[27] = 0.0f;
         cmd->writeBuffer(envBgCb_, eb, sizeof(eb));
         nvrhi::GraphicsState estate;
         estate.setPipeline(pipelineEnvBg_)

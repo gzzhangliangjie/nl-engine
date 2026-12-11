@@ -109,6 +109,12 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 每层收口 = 资产入库 + VENDOR.md + example 版本卡（基线=外部图，标注来源）
 + `regression.py --only` 过闸 + MILESTONES 台账四栏。
 
+- **已知问题（2026-12-11 登记）**：ref-m0 的 `--shading pbr` + env 卡存在 **DX12/Vulkan 跨后端像素差异**
+  （`anisotropybarnlamp` 78,013 px >2/255、maxΔ95；`iridescencesuzanne` 已提交基线对 17,696 px）。
+  判别实验已排除几何/相机/整像素偏移/扩展材质，范围切到 env-IBL → PBR 着色；**非本轮 A6 引入**
+  （12-05 基线对已存在）。全文与复现命令见 **`docs/BACKEND-PARITY-LEDGER.md` BP-1**。
+  qual 档现有判据不变（不进字节 diff），但在补 `near/bytes` 判据前，不得把跨后端差异当「HUD 误标」放过。
+
 ## 融合式扩展（2026-11-27 用户拍板「不整好几套」+「测试框架独立目录」）
 
 - **不另立 registry**：`modules/test-framework/cases.json` 继续唯一数据源；新卡只加两个字段
@@ -130,36 +136,51 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 
 官方口径：Khronos 截图 = glTF Sample Viewer + HDR 环境光（IBL 漫反射+镜面）+
 ACES tone map；Bistro 截图 = Falcor 路径追踪。
+（**各资产并不相同**，以该资产 README 的 Screenshot 段为唯一依据；#10 两个资产的官方图是 dspbr-pt 路径追踪。）
+
+> **方法口径修订（2026-12-11，用户纠正：「不是应该把官方代码跑起来、代码对齐么，怎么上来就对图，图只是辅助」）**
+> 本节下方「拿官方截图并排核验」是 11-27 的旧表述，**读法已修订**。差距清单每一项的「做完」= 
+> ① 官方 glTF-Sample-Viewer 代码跑起来、版本钉死（段零立靶）→ ② 按其源码逐行对照落码（代码对齐）→
+> ③ 图只作落码后的辅助验收。**官方仓库的静态 `screenshot.png` 不是工作靶子。**
+> 硬规则见 `AGENTS.md` 对齐纪律第 3 条段零与第 10 条；操作步骤见 `docs/ALIGNMENT-PLAYBOOK.md` 段零-A。
+>
+> - **对齐权威（2026-12-11 用户拍板）** = glTF-Sample-Renderer 实时源码。差异清单表头的「权威源码」里
+>   必须有「出图的那份官方代码」这一项，只有规范 / bevy / UE 不算做过代码对齐。
+> - **官方代码本地位置**：`E:\UE_STUDY_2026\gtsr-ref`（KhronosGroup/glTF-Sample-Renderer，blobless 浅克隆）、
+>   `gtfsv-ref`（glTF-Sample-Viewer 官方 App，渲染库是其子模块）；发布版
+>   `github.khronos.org/glTF-Sample-Viewer-Release/` 本机可达；raw 源码经 `gh-proxy.com` 可取。
+> - **坑**：`build/gt-serve/official/` 是 11-28 部署的旧版 viewer，**不支持 anisotropy**，不能当新资产的靶子。
 
 ### Tier 1 — 全局观感层（M-IBL 轨，docs/IBL-PLAN.md）
-| # | 能力 | 现状 |
+| # | 能力 | 现状（2026-12-11 核实） |
 |---|---|---|
-| 1 | IBL 镜面+漫反射（split-sum） | M-IBL0 在轨（B 路线已拍板） |
-| 2 | HDR 天空盒背景 | sky_bg 基建已有，缺 equirect 采样分支 |
-| 3 | baseColorFactor 烘贴图（--model 白模路径） | 已定位，M-IBL0 顺带落 |
-| 4 | ACES tone map + 曝光 | 无；IBL 上线硬依赖，M-IBL 内旗标门控落 |
+| 1 | IBL 镜面+漫反射（split-sum） | 已收口（M-IBL0 / M-IBL2，tag `ibl-done`） |
+| 2 | HDR 天空盒背景 | 已落 `env_bg.slang`（M-IBL0）；与官方背景口径是否一致**未对照源码**（2026-12-11 出图：我方背景清晰、官方为模糊） |
+| 3 | baseColorFactor 烘贴图（--model 白模路径） | 已落（M-REF0 白模兜底，见上「M-REF0 落地状态」） |
+| 4 | ACES tone map + 曝光 | 已落 `--tonemap aces`（Hill）/ `--exposure`；官方 viewer 现缺省 KHR_PBR_NEUTRAL，引擎无此模式（挂账） |
 
 ### Tier 2 — 材质扩展（M-EXT 轨，逐个解锁模型）
-| # | 扩展 | 被卡模型 | 代价 |
-|---|---|---|---|
-| 5 | KHR_materials_clearcoat | ClearCoatCarPaint / ToyCar | 小 |
-| 6 | KHR_materials_sheen | GlamVelvetSofa | 小 |
-| 7 | KHR_materials_specular | SpecularTest | 小 |
-| 8 | KHR_materials_anisotropy | AnisotropyBarnLamp | 中 |
-| 9 | KHR_materials_iridescence | IridescenceSuzanne | 中 |
-| 10 | transmission+volume+attenuation | TransmissionRoughnessTest / AttenuationTest | 大（透射 pass）；thin-wall 透射 pass 已落并实证（M-IBL2，`build/transmission-test.png` 5 档 IOR 球透出背景），volume+attenuation（IOR 体积吸收）仍未做 |
+| # | 扩展 | 被卡模型 | 代价 | 状态（2026-12-11 核实；「做完」口径见本节开头方法口径修订） |
+|---|---|---|---|---|
+| 5 | KHR_materials_clearcoat | ClearCoatCarPaint / ToyCar | 小 | 已实现（M-IBL2，ToyCar 用 `.env` 参数集）；`clearcoatcarpaint` 卡仍是旧口径，未立靶 |
+| 6 | KHR_materials_sheen | GlamVelvetSofa | 小 | 已实现（M-IBL2）；`glamvelvetsofa` 卡仍是旧口径，未立靶 |
+| 7 | KHR_materials_specular | SpecularTest | 小 | 已收口（M-EXT0，tag `ext0`）；验收对的是静态 screenshot 与 README 判据（按现有记录，官方代码未为该资产在本地跑起来） |
+| 8 | KHR_materials_anisotropy | AnisotropyBarnLamp | 中 | 落码 `b474e755`，段一权威 = KHR 规范 + bevy，**未对官方渲染器源码**；2026-12-11 段三出图未过（灯泡黑 / 背景清晰），转代码对齐；无 tag、无台账 |
+| 9 | KHR_materials_iridescence | IridescenceSuzanne | 中 | 落码 `74f81d2c`（权威 = 官方 `iridescence.glsl` 逐行移植）；tag `ext1-iridescence` 非 annotated、无台账；验收只对过静态 screenshot |
+| 10 | transmission+volume+attenuation | TransmissionRoughnessTest / AttenuationTest | 大（透射 pass） | thin-wall 透射 + Beer 衰减已落码（随 #8）；**体积折射取样 / 粗糙透射 / 节点缩放换算厚度未做**；两张卡无 `--shading pbr` 与 env，效果不在环 |
 
 ### Tier 3 — 几何/UV 基建（M-GEO0，一次重编）
-| # | 能力 | 被卡模型 |
-|---|---|---|
-| 11 | TEXCOORD_1 | MultiUVTest |
-| 12 | KHR_texture_transform | ClearCoatCarPaint（normal 3×实锤）等 |
-| 13 | alpha MASK（alphaCutoff） | AlphaBlendModeTest |
-| 14 | TANGENT 顶点属性 | NormalTangentTest 双卡 |
-| 15 | OrbitCamera pivot-Y | BistroInterior |
+| # | 能力 | 被卡模型 | 状态（2026-12-11 核实） |
+|---|---|---|---|
+| 11 | TEXCOORD_1 | MultiUVTest | 未实现（`mesh_io` 只读 `TEXCOORD_0`） |
+| 12 | KHR_texture_transform | ClearCoatCarPaint（normal 3×实锤）等 | 部分实现：仅 baseColor / normal 贴图的 scale；offset / rotation / texCoord 选集未做 |
+| 13 | alpha MASK（alphaCutoff） | AlphaBlendModeTest | 未实现（只识别 `BLEND`，MASK 按不透明画） |
+| 14 | TANGENT 顶点属性 | NormalTangentTest 双卡 | 未读顶点切线（shader 导数派生 TBN；顶点结构禁动，2026-12-04 用户拍板）；未立靶，是否达标未知 |
+| 15 | OrbitCamera pivot-Y | BistroInterior | 未做 |
 
 不追：Bistro 路径追踪画质（raster 定性口径已有）；多节点实例化（2026-11-27
 证伪撤销——mesh_io visitNode 有完整场景图遍历，glb 本体即单球）。
 
 推进序：M-IBL（1-4）→ M-EXT0（5+6+7）→ M-EXT1（8+9）→ M-EXT2（10）→
-M-GEO0（11-14）。每层做完拿官方截图并排核验，qual 卡逐个升级标注。
+M-GEO0（11-14）。「做完」口径见本节开头「方法口径修订」：官方代码跑起来 + 代码对齐，
+图只作辅助验收；qual 卡在代码对齐通过后才升级标注。

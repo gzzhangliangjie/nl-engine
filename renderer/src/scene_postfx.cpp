@@ -138,16 +138,18 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
     cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::ShaderResource);
     // M-NL0/M-NL1：tonemap set 无条件绑 BloomConstants（b2）——volatile CB 必须
     // 在绑定前每帧全量写（未写先绑 = NVRHI validation error，M-NL0 教训）。
-    // 32B = {threshold, bloomWeight, 1/halfW, 1/halfH} + {godraysWeight, 0,0,0}；
-    // 旗标关 = 权重 0 → psTonemap 复合 IEEE 恒等（bytes 保形）。
+    // M-TM0：48B = {threshold, bloomWeight, 1/halfW, 1/halfH} + {godraysWeight,0,0,0}
+    // + {toneMapMode, exposure, 0, 0}（整帧唯一一次映射，producer 只写线性）。
     {
         const float halfW = (t0W_ > 0) ? 1.0f / static_cast<float>((t0W_ + 1u) / 2u) : 0.0f;
         const float halfH = (t0H_ > 0) ? 1.0f / static_cast<float>((t0H_ + 1u) / 2u) : 0.0f;
-        const float bc[8] = {
+        const float bc[12] = {
             bloomThreshold_, bloomEnable_ ? bloomWeight_ : 0.0f,
             bloomEnable_ ? halfW : 0.0f, bloomEnable_ ? halfH : 0.0f,
             (godraysEnable_ && godLightVisible_) ? godraysWeight_ : 0.0f,
-            0.0f, 0.0f, 0.0f};
+            0.0f, 0.0f, 0.0f,
+            static_cast<float>(toneMapMode_), exposure_,
+            0.0f, 0.0f};
         cmd->writeBuffer(bloomConstants_, bc, sizeof(bc));
     }
     // M-NL0：bloom 链（extract→blurH→blurV ping-pong），旗标关 = 整体跳过

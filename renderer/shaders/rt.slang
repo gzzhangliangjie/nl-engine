@@ -190,10 +190,33 @@ void psTonemap(VsOut i, out float4 outColor : SV_Target)
     // M-NL1 godrays 复合：--godrays 关 / 光源不可见时 CPU 侧 g_gr.x=0 → 同款恒等。
     float3 bloom = g_bloomTex.SampleLevel(g_bloomSampler, i.uv, 0.0f).rgb;
     float3 gr = g_grTex.SampleLevel(g_bloomSampler, i.uv, 0.0f).rgb;
-    // M-CS3：scene color 线性化——出口编码一次（producer 已写线性；推翻
-    // 旧口径「gamma 已在 producer 烤进 scene color，tonemap 不二次 gamma」，
-    // plan §2 第 3 条预留的 M-CS3 改动点）。
-    outColor = float4(csGamma22Encode(saturate(hdr.rgb + bloom * g_bloom.y + gr * g_gr.x)), hdr.a);
+    // M-TM0：整帧一次——曝光 → 色调映射（mode 0/1/2）→ clamp → gamma。
+    // 生产者不再做任何映射，故透射/混合都在线性空间完成（官方 tonemap_main.frag）。
+    float3 c = hdr.rgb + bloom * g_bloom.y + gr * g_gr.x;
+    const int tmode = int(g_tm.x + 0.5f);
+    const float texp = g_tm.y > 0.0f ? g_tm.y : 1.0f;
+    c *= texp;
+    if (tmode == 1) {
+        // ACES Hill（官方 toneMapACES_Hill；slang 行主序构造 = GLSL 列主序转置）
+        c = mul(
+            float3x3( 0.59719,  0.35458,  0.04823,
+                    0.07600,  0.90834,  0.01566,
+                    0.02840,  0.13383,  0.83777),
+            c);
+        float3 a = c * (c + 0.0245786) - 0.000090537;
+        float3 b = c * (0.983729 * c + 0.4329510) + 0.238081;
+        c = a / b;
+        c = mul(
+            float3x3( 1.60475, -0.53108, -0.07367,
+                   -0.10208,  1.10813, -0.00605,
+                   -0.00327, -0.07276,  1.07602),
+            c);
+    } else if (tmode == 2) {
+        // ACES Narkowicz（官方 toneMapACES_Narkowicz）
+        const float A = 2.51f, B = 0.03f, C = 2.43f, D = 0.59f, E = 0.14f;
+        c = saturate((c * (A * c + B)) / (c * (C * c + D) + E));
+    }
+    outColor = float4(csGamma22Encode(clamp(c, 0.0f, 1.0f)), hdr.a);
 }
 
 // ---- M-NL0 bloom（--bloom，缺省关）：半分辨率 extract + 分离高斯 ping-pong ----
@@ -204,10 +227,15 @@ void psTonemap(VsOut i, out float4 outColor : SV_Target)
 // M-NL1：+t3（godraysAccum_ 复合源）；CB 扩 g_gr = {godraysWeight, 0, 0, 0}
 //（radial 本体的 density/decay/exposure 在 godrays.slang 独立 CB，互不越界）。
 // 参数：g_bloom = {threshold, weight, 1/halfW, 1/halfH}（CPU 每帧 writeBuffer）。
+// M-TM0（2026-12-11）：+g_tm = {toneMapMode, exposure, 0, 0}——色调映射阶段归位。
+// 生产者（psMain / psEnvBg）只写线性色；曝光→映射→clamp→gamma 在此对整帧做一次，
+// 与官方 tonemap_main.frag:28-33 同结构。旧口径把 ACES 放在 producer 里，透射
+// 采样缓冲（transmissionBg_）存到的是已映射值 → 玻璃双重 tonemap（发白根因）。
 cbuffer BloomConstants : register(b2)
 {
     float4 g_bloom;
     float4 g_gr;
+    float4 g_tm;
 }
 Texture2D<float4> g_bloomTex : register(t2);     // blur 源 / tonemap 复合源
 Texture2D<float4> g_grTex : register(t3);        // godraysAccum_（tonemap 复合源）

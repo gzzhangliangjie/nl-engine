@@ -99,7 +99,7 @@ slot 静态分配、空槽绑 1×1 dummy、NVRHI 拒空纹理）——**bindless
 ### 2.6 家族隔离与保形口径
 
 - bevy 家族分支（`g_iblChainP.x>0.5`）延续 `f0Base` 先例：材质表改写只进 glTF 官方链，
-  Babylon 链读原值，零影响。
+  `.env` 参数集读原值，零影响。
 - **默认材质 struct 全字段填恒等值**（与现有 specular 白兜底 `(1,1,1,1)` 同口径），
   保证无扩展资产逐字节保形。
 
@@ -135,7 +135,7 @@ slot 静态分配、空槽绑 1×1 dummy、NVRHI 拒空纹理）——**bindless
 - NVRHI `createBindlessLayout` / `createDescriptorTable` / `writeDescriptorTable` 双端实现完整；
   VK immutable layout 用 `ePartiallyBound + eUpdateAfterBindPool`，
   不需 `VK_EXT_mutable_descriptor_type`；但需要 descriptor indexing feature（见 2.5）。
-- 产物落点：`.workbuddy/tmp/bindless-probe/`（probe.slang/.hlsl/.spv/.spvasm，临时不入库）。
+- 产物落点：`out/rf5-bindless-probe/`（probe.slang/.hlsl/.spv/.spvasm，本地证据不入库；2026-12-11 从 `.workbuddy/tmp` 迁入）。
 
 ## 七、开放风险（非待拍板，落码时用实测消解）
 - **R1**：`kMaxBindlessSlots` 静态上限——按最大资产贴图总数算（当前 251 张 glb 内嵌图按
@@ -278,12 +278,12 @@ slot 静态分配、空槽绑 1×1 dummy、NVRHI 拒空纹理）——**bindless
 | 9 | g_sheenP | b.sheenColor[3]/roughness | ✅ 逐 prim | → SSBO |
 | 10 | g_tonemapP | toneMapMode/exposure/envRotRad | ❌ 全局 | **留 b1** |
 | 11 | g_emissiveP | b.emissiveFactor[3]/occlStrength | ✅ 逐 prim | → SSBO |
-| 12 | g_iblChainP | envIblNative_/Babylon_（**全局 env 设定**） | ❌ 全局 | **留 b1**；家族隔离沿用 f0Base 先例，零改动 |
+| 12 | g_iblChainP | envIblNative_/Babylon_（**全局 env 设定**） | ❌ 全局 | **留 b1**；参数集隔离沿用 f0Base 先例，零改动 |
 | 13 | g_specularP | b.specularColor[3]/factor | ✅ 逐 prim | → SSBO |
 
 **关键实测纠正（两条）**：
 1. 文档 §2.6 写「家族 `g_iblChainP.x` 跟资产走」是**错的**——CPU
-   `lc.iblChainP[0]` 来自全局 `envIblNative_/envIblBabylon_`，全场景同值。因此家族字段
+   `lc.iblChainP[0]` 来自全局 `envIblNative_/envIblBabylon_`，全场景同值。因此参数集字段
    **留 b1 不动**，家族隔离分支（pbr_shade.slangh:104/166/186/529/764/757）一行不改。
 2. **「冻结面冲突」是误判（2026-12-04 二次核实）**：`material.slang`/`direct.slang`/
    `ssr.slang` 的 b1 短声明只读**前 5 槽**（g_mrF.z 是全局 debug 开关
@@ -346,7 +346,7 @@ t10 transmissionBg / t7 shadowMap（psScene）。采样器 s0 共享不动。
 ## 十一、第三刀段二落码实况（2026-12-04）
 
 ### 11.1 开工闸探针（PS 端 bindless，实产物验证）
-- `.workbuddy/tmp/bindless-probe/psprobe.slang`：模拟 PS 入口 + `StructuredBuffer<ModelMaterial>`
+- `out/rf5-bindless-probe/psprobe.slang`：模拟 PS 入口 + `StructuredBuffer<ModelMaterial>`
   动态索引 + `ResourceDescriptorHeap` 动态句柄 + 常规 t0/b0/s0 共存。slangc SPIR-V 实产物：
   `ArrayStride 192`（= CPU struct 192B）、`g_modelMaterials @ set0/binding16`、
   `__slang_resource_heap @ set1/binding2`、`OpAccessChain %mid` 动态索引正常、无 binding 冲突。

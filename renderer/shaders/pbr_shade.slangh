@@ -216,6 +216,37 @@ float iblChainLod(float rough, float aaAlphaG)
 float2 lutUv1024(float2 uv) { const float e = 0.5f / 1024.0f; return clamp(uv, float2(e, e), float2(1.0f - e, 1.0f - e)); }
 float2 lutUv256(float2 uv)  { const float e = 0.5f / 256.0f;  return clamp(uv, float2(e, e), float2(1.0f - e, 1.0f - e)); }
 
+// 官方 ibl.glsl:37-54 getIBLGGXFresnel 原式：FssEss + FmsEms 整体作 mix 权重。
+// ab = u_GGXLUT(NdotV, perceptualRoughness)；glTF 参数集用（A12，2026-12-11）。
+float3 iblGgxFresnel(float3 f0, float specularWeight, float perceptualRoughness,
+                     float NdotV, float2 ab)
+{
+    // 内联 (1−NdotV)⁵（本函数定义在 schlickPow5 之前）。
+    const float x = clamp(1.0f - NdotV, 0.0f, 1.0f);
+    const float nv5 = x * x * x * x * x;
+    const float3 fr = max(float3(1.0f - perceptualRoughness, 1.0f - perceptualRoughness,
+                                 1.0f - perceptualRoughness), f0) - f0;
+    const float3 kS = f0 + fr * nv5;
+    const float3 fssEss = specularWeight * (kS * ab.x + ab.y);
+    const float ems = 1.0f - (ab.x + ab.y);
+    const float3 fAvg = specularWeight * (f0 + (1.0f - f0) / 21.0f);
+    const float3 fmsEms = ems * fssEss * fAvg / (1.0f - fAvg * ems);
+    return fssEss + fmsEms;
+}
+
+// 官方 functions.glsl:92-96 rgb_mix。
+float3 rgbMix(float3 base, float3 layer, float3 rgbAlpha)
+{
+    const float a = max(rgbAlpha.r, max(rgbAlpha.g, rgbAlpha.b));
+    return (1.0f - a) * base + rgbAlpha * layer;
+}
+
+// 官方 functions.glsl:85-90 applyIorToRoughness。
+float applyIorToRoughness(float r, float ior)
+{
+    return r * clamp(ior * 2.0f - 2.0f, 0.0f, 1.0f);
+}
+
 // Babylon getAARoughnessFactors（pbrHelperFunctions.js 原文，逐行照抄）：
 //   slopeSquare = max(dot(dFdx(n),dFdx(n)), dot(dFdy(n),dFdy(n)))
 //   geometricRoughnessFactor = pow(saturate(slopeSquare), 1/3)   （直射光用，.x）
@@ -238,9 +269,29 @@ float3 iblPrefilterDecoded(float4 s)
     return (g_iblChainP.x > 1.5f) ? csGamma22Decode(s.rgb) / max(s.a, 1e-4f) : s.rgb;
 }
 
-// M-EXT0：normal 贴图扰动（无 TANGENT 顶点属性 → screen-space TBN，
-// LearnOpenGL/Filament perturbNormalArb 同口径；glTF 合法回退，真切线属性挂 M-GEO0）。
-float3 perturbNormal(float3 pos, float3 n, float2 nuv, float3 texN, float scale)
+// M-EXT0：normal 贴图扰动。两套基按参数集分开（2026-12-11）：
+//   glTF 参数集 = 官方 material_info.glsl:146-177 无 TANGENT 回退路径原式
+//     （t_ 按 uv 行列式求导 → 对几何法线正交化 → b = cross(ng,t) → 正交归一基）
+//   .env 参数集 = 旧 cotangent frame（ToyCar 基线保形，未做官方对照）
+float3 perturbNormalOfficial(float3 pos, float3 n, float2 nuv, float3 texN, float scale)
+{
+    const float3 dp1 = ddx(pos);
+    const float3 dp2 = ddy(pos);
+    float2 duv1 = ddx(nuv);
+    float2 duv2 = ddy(nuv);
+    // 官方 material_info.glsl:138-144：uv 导数过小置为基向量（防退化除法）。
+    if (length(duv1) <= 1e-2f) duv1 = float2(1.0f, 0.0f);
+    if (length(duv2) <= 1e-2f) duv2 = float2(0.0f, 1.0f);
+    const float det = duv1.x * duv2.y - duv2.x * duv1.y;
+    const float3 t_ = (duv2.y * dp1 - duv1.y * dp2) / (det == 0.0f ? 1.0f : det);
+    const float3 t = normalize(t_ - n * dot(n, t_));
+    const float3 b = cross(n, t);
+    // 官方：ntex 先按 (scale,scale,1) 缩放再归一，最后乘正交基。
+    const float3 ntex = normalize(texN * float3(scale, scale, 1.0f));
+    return normalize(t * ntex.x + b * ntex.y + n * ntex.z);
+}
+
+float3 perturbNormalBabylon(float3 pos, float3 n, float2 nuv, float3 texN, float scale)
 {
     const float3 dp1 = ddx(pos);
     const float3 dp2 = ddy(pos);
@@ -428,7 +479,9 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
         //   均 true）→ tangent-space x 取反；glTF 家族（gsr 参照）保持原样。
         const float3 texNe = (g_iblChainP.x > 0.5f)
             ? float3(-texN.x, texN.y, texN.z) : texN;
-        n = perturbNormal(worldPos, n, nuvF, texNe, m.ccP.z);
+        n = (g_iblChainP.x > 0.5f)
+            ? perturbNormalBabylon(worldPos, n, nuvF, texNe, m.ccP.z)
+            : perturbNormalOfficial(worldPos, n, nuvF, texNe, m.ccP.z);
     }
     // Babylon TWOSIDEDLIGHTING（pbrBlockNormalFinal 非镜像分支原文）：
     //   normalW = select(-normalW, normalW, frontFacing)——doubleSided 材质
@@ -439,7 +492,18 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     // ——flakes 只扰底面，玻璃层保持平滑。混用是散点黑斑（flake 把 lod0 锐利
     // 反射搅进暗 texel）与「玻璃质感出不来」的共同根因（2026-11-28 实锤）。
     // clearCoatNormalW 与 normalW 同走 TWOSIDEDLIGHTING 翻转（官方同块原文）。
-    const float3 ccN = normalize(normal) * (isFront ? 1.0f : -1.0f);
+    const float3 ccNGeo = normalize(normal) * (isFront ? 1.0f : -1.0f);
+    // A6（官方 material_info.glsl:214-225）：clearcoatNormalTexture 用同一切线基
+    // 解码（scale 乘 xy、再归一化）；无贴图时 getClearcoatNormal 返回几何法线。
+    float3 ccN = ccNGeo;
+    if (m.iorP.z > 0.5f) {
+        const float3 texNcc = getModelTex(m.texCcNormal).Sample(g_sampler, uv).rgb * 2.0f - 1.0f;
+        const float3 texNccE = (g_iblChainP.x > 0.5f)
+            ? float3(-texNcc.x, texNcc.y, texNcc.z) : texNcc;
+        ccN = (g_iblChainP.x > 0.5f)
+            ? perturbNormalBabylon(worldPos, ccNGeo, uv, texNccE, m.iorP.y)
+            : perturbNormalOfficial(worldPos, ccNGeo, uv, texNccE, m.iorP.y);
+    }
     float3 v = normalize(g_cameraPos.xyz - worldPos);
     // Babylon Specular AA（官方三材质 enableSpecularAntiAliasing=true）：
     //   base/清漆各按自己的法线取 AA 因子（pbrBlockGeometryInfo /
@@ -461,7 +525,10 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     baseColor.v = m.baseColorFactor.rgb *
         (g_mrF.z >= 0.5f ? baseTex.rgb : csSrgbToLinear(baseTex.rgb));  // z>=0.5 = 误用 UNORM 直读的对照路径（全局 debug 开关，留 b1）
     float4 mrTex = getModelTex(m.texMR).Sample(g_sampler, uv);
-    float perceptualRoughness = clamp(mrTex.g * m.mrFactor.y, 0.045f, 1.0f);
+    // A7（官方 pbr.frag:302 只 clamp(0,1)、无下限）：glTF 参数集按官方；0.045
+    // 下限是 .env 参数集既有口径（保形）。
+    const float roughFloor = (g_iblChainP.x > 0.5f) ? 0.045f : 0.0f;
+    float perceptualRoughness = clamp(mrTex.g * m.mrFactor.y, roughFloor, 1.0f);
     float metallic  = saturate(mrTex.b * m.mrFactor.x);
 
     // ---- M-EXT1 #7 KHR_materials_ior：官方 getIorInfo 原式 ----
@@ -549,10 +616,12 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             const float2 duv2 = ddy(uv);
             const float det = duv1.x * duv2.y - duv2.x * duv1.y;
             float3 T = normalize((duv2.y * dp1 - duv1.y * dp2) * sign(det));
-            float3 B = normalize(cross(n, T));
-            T = normalize(cross(B, n));
+            // A9（官方 material_info.glsl:457-458）：anisotropicB = cross(几何法线, T)，
+            // 基对几何法线正交化（此前用扰动后法线，曲面会偏）。
+            float3 B = normalize(cross(ccNGeo, T));
+            T = normalize(cross(B, ccNGeo));
             const float3 Ta = normalize(dir.x * T + dir.y * B);
-            const float3 Ba = normalize(cross(n, Ta));
+            const float3 Ba = normalize(cross(ccNGeo, Ta));
             const float abA = alphaR;
             const float atA = lerp(abA, 1.0f, strength * strength);
             D = D_GGX_anisotropic(atA, abA, NdotH, dot(Ta, h), dot(Ba, h));
@@ -637,6 +706,10 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     const float ambientScale = (g_options.z > 0.5f) ? 0.0f
                              : (sceneAmb * (0.35f + 0.65f * hemi) + 0.03f);
     float3 ambient  = ambientScale * baseColor.v;
+    // A14：glTF 参数集的自发光受 clearcoat Fresnel 调制（官方 pbr.frag:706）。
+    // 两个量在 IBL 块内赋值；.env 参数集保持 0 → 调制因子恒 1（保形）。
+    float ccFresOut = 0.0f;
+    float ccFactorOut = 0.0f;
 
     // M-IBL0：IBL 环境光项（g_envP.x 闸；off = 分支不进，既有输出保形）。
     // 2026-11-27 照抄官方 pbr.frag IBL 合成段：
@@ -648,20 +721,20 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     // FssEss = k_S·ab.x + ab.y，加 multiple-scattering 补偿 FmsEms。
     if (g_envP.x > 0.5f)
     {
-        const float nv5 = schlickPow5(NdotV);
         const float envAng = g_tonemapP.w;
         const float ao = getModelTex(m.texOccl).Sample(g_sampler, uv).r;
         const float aoStrength = m.emissiveP.a;
 
         // C3（2026-11-30 拍板）：IM 合成唯一走官方 1:1 链，不再由 tonemap 模式分叉。
         {
-            // ============ 官方 glTF-Sample-Renderer IBL 1:1（mode=0 自动开）============
-            // 权威 = ref_pbr_official.frag:150/292 + ref_matinfo_official.glsl:229-230
-            //   f0    = mix(0.04, baseColor, metallic)   ← 统一 F0，非双路径 lerp
-            //   c_diff= baseColor * (1-metallic)
-            //   f_spec= getIBLRadianceGGX  = pre * (kS*ab.x+ab.y)  ← 无 FmsEms
-            //   f_diff= getIBLRadianceLambertian = (FmsEms+k_D)*irr
-            //   color = emissive + diffuse + specular → + sheen → *(1-ccW)+cc
+            // ============ 官方 glTF-Sample-Renderer IBL 1:1 ============
+            // 权威 = pbr.frag:363-464 + ibl.glsl:37-149 + brdf.glsl（2026-12-11 段一逐行复核）
+            //   f_diffuse      = getDiffuseLight(n)·baseColor（透射时 mix 进透射项）
+            //   f_specular     = GGX 预滤波采样（各向异性走 bent normal）
+            //   f_metal_ibl    = getIBLGGXFresnel(baseColor,1)·f_specular
+            //   f_diel_ibl     = mix(f_diffuse, f_specular, getIBLGGXFresnel(f0_dielectric,sw))
+            //   color = mix(f_diel, f_metal, metallic) → sheen → clearcoat mix → AO 整色乘
+            // 采样方向全部先经 u_EnvRotation（官方默认 rotateY(+90°)）。
             // 采样方向全部先经 u_EnvRotation（官方默认 rotateY(+90°)）。
             // Babylon 环境遮蔽双项（babylon.js 原文 2026-11-29，缺省全开：
             //   useRadianceOcclusion=!0 / useHorizonOcclusion=!0）：
@@ -697,10 +770,12 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                                             float3(1.0f, 1.0f, 1.0f));
             const float3 f0 = lerp(dielectricF0, baseColor.v, metallic);
             const float specularWeight = m.specularP.w * getModelTex(m.texSpec).Sample(g_sampler, uv).a;
-            const float3 cDiff = baseColor.v * (1.0f - metallic);
             float3 fSpec = float3(0.0f, 0.0f, 0.0f);
             float3 fDiff = float3(0.0f, 0.0f, 0.0f);
             float3 specRefEff = float3(0.0f, 0.0f, 0.0f); // Babylon 链 colorSpecularEnvironmentReflectance（折射用）
+            // A12：glTF 参数集的双路径 Fresnel 权重（官方 getIBLGGXFresnel 返回值）。
+            float3 fDielF = float3(0.0f, 0.0f, 0.0f);
+            float3 fMetalF = float3(0.0f, 0.0f, 0.0f);
             // GGX 预滤波采样（两家族共用；lod = 0.8·log2(dim·(r²+MINV))，官方一致）
             const float3 r = rotateEnvDir(reflect(-v, n), envAng);
             const float3 pre = iblPrefilterDecoded(samplePrefilter(r,
@@ -719,7 +794,6 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 const float2 abB = g_babylonLut.SampleLevel(g_sampler,
                                     lutUv256(float2(NdotV, perceptualRoughness)), 0.0f).rg;
                 // reflectanceF0 标量（DIELECTRIC_SPECULAR_MODEL_GLTF：mix(0.04·maxF0,1,metallic)）
-                const float f0s = lerp(0.04f, 1.0f, metallic);
                 // CLEARCOAT_REMAP_F0 = 关（glTF loader configureCoat 显设
                 //   remapF0OnInterfaceChange=false，loaders.min.js 原文实锤
                 //   2026-11-29）→ R0eff = f0Base 原值不 remap（此前错误按官方缺省
@@ -737,7 +811,6 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                     ccConservation = 1.0f - fresnelCc;
                 }
                 // base 镜面 IBL（pbrBlockReflectance height-correlated + conservation）
-                const float3 baseSpecRef = (1.0f - f0s) * abB.x + f0s * abB.y;
                 const float3 colSpecRef = (1.0f - R0eff) * abB.x + R0eff * abB.y;
                 const float3 ecColored = 1.0f + R0eff * (1.0f / abB.y - 1.0f);
                 // MIX_IBL_RADIANCE_WITH_IRRADIANCE（DEFAULT=!0，pbrBlockReflection
@@ -783,53 +856,31 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                     const float2 duv2I = ddy(uv);
                     const float detI = duv1I.x * duv2I.y - duv2I.x * duv1I.y;
                     float3 TI = normalize((duv2I.y * dp1I - duv1I.y * dp2I) * sign(detI));
-                    float3 BI = normalize(cross(n, TI));
-                    TI = normalize(cross(BI, n));
+                    // A9：基对几何法线正交化（官方 material_info.glsl:457-458）。
+                    float3 BI = normalize(cross(ccNGeo, TI));
+                    TI = normalize(cross(BI, ccNGeo));
                     const float3 TaI = normalize(dirI.x * TI + dirI.y * BI);
-                    const float3 BaI = normalize(cross(n, TaI));
-                    // 四步：bent = norm(cross(cross(Ba,V),Ba))；bendFactor =
-                    // 1−strength·(1−rough)；bent = norm(mix(bent, N, bf⁴))；
-                    // R = norm(mix(reflect(−V,bent), bent, rough²))；PMREM 仍用
-                    // 基础 roughness（=perceptualRoughness，现状即 ab 轴）。
+                    const float3 BaI = normalize(cross(ccNGeo, TaI));
+                    // A10（官方 ibl.glsl:134-142 原式）：bent = norm(cross(cross(Ba,V),Ba))；
+                    //   bendFactor = 1−strength·(1−rough)；bent = norm(mix(bent,N,bf⁴))；
+                    //   R = norm(reflect(−V,bent))。官方没有向 bentN 按 rough² 的二次插值。
                     float3 bentN = normalize(cross(cross(BaI, v), BaI));
                     const float bendFactor = 1.0f - strengthI * (1.0f - perceptualRoughness);
                     const float bfp4 = bendFactor * bendFactor * bendFactor * bendFactor;
                     bentN = normalize(lerp(bentN, n, bfp4));
-                    const float3 rB = normalize(lerp(reflect(-v, bentN), bentN,
-                                             perceptualRoughness * perceptualRoughness));
                     preUse = iblPrefilterDecoded(samplePrefilter(
-                        rotateEnvDir(rB, envAng), iblChainLod(perceptualRoughness, aaBase.y)));
-                    irrUse = g_iblIrradiance.SampleLevel(g_sampler,
-                        dirToCubeAtlasUv(rotateEnvDir(bentN, envAng)), 0.0f).rgb;
+                        rotateEnvDir(normalize(reflect(-v, bentN)), envAng),
+                        iblChainLod(perceptualRoughness, aaBase.y)));
+                    // A11：漫反射仍用原始法线（官方 pbr.frag:367 getDiffuseLight(n)）。
                 }
                 const float2 ab = g_iblLut.SampleLevel(g_sampler,
                                     lutUv1024(float2(NdotV, perceptualRoughness)), 0.0f).rg;
-                const float3 kS = f0 + (max(float3(1.0f - perceptualRoughness), f0) - f0) * nv5;
-                // M-EXT0 specularWeight 乘点（ref_ibl_official.glsl 官方两段原文）：
-                //   本合并块 = GGX(19-37) + Lambertian(101-122) 共用 split-sum。
-                //   GGX:     FssEssRaw = kS*ab.x + ab.y;  出口 × specularWeight
-                //   Lambert:FssEss = specularWeight*kS*ab.x + ab.y; Favg × weight
-                //   两段各自口径：spec 走 GGX 出口乘，diffuse/多散射走 Lambertian 内含。
-                const float3 FssEssRaw = kS * ab.x + ab.y;
-                const float3 FssEss = specularWeight * kS * ab.x + ab.y;
-                const float Ems = 1.0f - (ab.x + ab.y);
-                const float3 Favg = specularWeight * (f0 + (1.0f - f0) / 21.0f);
-                const float3 FmsEms = Ems * FssEss * Favg / (1.0f - Favg * Ems);
-                const float3 kD = cDiff * (1.0f - FssEss + FmsEms);
-                fSpec = specularWeight * preUse * FssEssRaw;
-                // Lambertian diffuse：官方 getDiffuseLight(u_EnvRotation * n)
-                fDiff = (FmsEms + kD) * irrUse;
-                // M-EXT1 #9 iridescence IBL 臂（官方 pbr.frag 原式逐项对应到本
-                // 函数「统一 F0」合并式）：metal = pre × iridFMetal（分裂和
-                // fresnel 整替）；dielectric = rgb_mix(fDiff, pre, iridFDiel)；
-                // mix(diel, metal, metallic) 展开到 fDiff/fSpec 两项。
-                // 官方 iridescent 路径不乘 specularWeight（fresnel 已整替）——
-                // 无 specular 扩展资产 sw=1 恒等；有则按官方原文不乘。
-                if (iridF > 0.0f) {
-                    const float maxD = max(iridFDiel.r, max(iridFDiel.g, iridFDiel.b));
-                    fDiff = (1.0f - metallic) * (1.0f - maxD) * fDiff;
-                    fSpec = preUse * lerp(iridFDiel, iridFMetal, metallic);
-                }
+                // A12（官方 ibl.glsl:37-54 + pbr.frag:412-416, 456）：金属 / 介质双路径，
+                // 权重 = FssEss + FmsEms（getIBLGGXFresnel 整体），不是「统一 F0」合并式。
+                fMetalF = iblGgxFresnel(baseColor.v, 1.0f, perceptualRoughness, NdotV, ab);
+                fDielF  = iblGgxFresnel(f0, specularWeight, perceptualRoughness, NdotV, ab);
+                fDiff = irrUse * baseColor.v;   // 官方 f_diffuse = getDiffuseLight(n)·baseColor
+                fSpec = preUse;                  // 官方 f_specular_*（各向异性走 bent normal）
             }
             // KHR_materials_transmission（家族分支 2026-11-29 段二全量抄）：
             //   glTF 家族：diffuse = mix(diffuse, 屏幕背景×baseColor, tf)（保形）
@@ -844,6 +895,17 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             //     refractionSampler 对应物 = ref-T10 两趟绘制的 t10（不透明场景+天空
             //     副本；官方运行时实际回落 env cube，此处按视觉验收选场景副本）
             float3 finalRefr = float3(0.0f, 0.0f, 0.0f);
+            // A3/A4：官方 ibl.glsl:70-76, 108-124 的体积透射口径。
+            // xVol = thickness(local) = thicknessTexture.g × thicknessFactor（缺省 0）。
+            // 出射点 = 位置 + normalize(refract(−v,n,1/ior))·thickness·modelScale，
+            // 投影到屏幕后取样；lod = log2(bufW)·applyIorToRoughness(r, ior)。
+            // 本实现：world ray 按官方 modelScale 口径，再经 M⁻¹ 变回局部，
+            // 用 g_mvp（w=0 抵消平移）投影——与 P·V·(p+ray) 恒等。
+            float xVol = 0.0f;
+            if (m.anisoP.z > 0.0f) {
+                const float thickTex = getModelTex(m.texThickness).Sample(g_sampler, uv).g;
+                xVol = thickTex * m.anisoP.z;
+            }
             if (m.mrFactor.w > 0.001f) {
                 // 折射源 = 场景色副本 t10（薄壁同位置采样，2026-11-30 用户视觉验收）。
                 // 官方 A/B 实锤（勿再翻案）：材质绑定读的 _refractionTexture 为 null
@@ -862,32 +924,61 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 //   × refractionTransmittance × vLightingIntensity.z
                 //   × (1 − specEnvRefl)；SS_ALBEDOFORREFRACTIONTINT 再乘 surfaceAlbedo；
                 //   LEGACY 下 surfaceAlbedo ×= (1−tf) → 本分支下方 fDiff *= 1−tf。
-                const float4 clipT = mul(g_mvp, float4(worldPos, 1.0f));
+                const float4 clipCur = mul(g_mvp, float4(worldPos, 1.0f));
+                float4 clipT = clipCur;
+                if (xVol != 0.0f) {
+                    const float3 r0 = g_model[0].xyz;
+                    const float3 r1 = g_model[1].xyz;
+                    const float3 r2 = g_model[2].xyz;
+                    const float detM = dot(r0, cross(r1, r2));
+                    const float3x3 mInv = (abs(detM) > 1e-12f)
+                        ? float3x3(cross(r1, r2), cross(r2, r0), cross(r0, r1)) / detM
+                        : float3x3(1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+                    // 官方 getVolumeTransmissionRay：thickness 是局部空间，
+                    // modelScale = 模型矩阵各列的长度。
+                    const float3 mScale = float3(
+                        length(float3(g_model[0].x, g_model[1].x, g_model[2].x)),
+                        length(float3(g_model[0].y, g_model[1].y, g_model[2].y)),
+                        length(float3(g_model[0].z, g_model[1].z, g_model[2].z)));
+                    const float3 rayW = normalize(refract(-v, n, 1.0f / m.iorP.x)) * xVol * mScale;
+                    clipT = clipCur + mul(g_mvp, float4(mul(mInv, rayW), 0.0f));
+                }
                 const float2 ndcT = clipT.xy / clipT.w;
                 const float2 sUVT = float2(ndcT.x * 0.5f + 0.5f, 0.5f - ndcT.y * 0.5f);
                 // M-CS3：transmissionBg_ 副本已随 scene color 线性化（psMatResolve
                 //   直写线性），旧「显示值解码」临时补丁删除（plan §3.1 M-IBL2 追加
                 //   行明文「M-CS3 线性化后必须删除」）。直接线性采样。
+                uint twT = 1u, thT = 1u;
+                g_transmissionBg.GetDimensions(twT, thT);
+                const float lodT = log2(float(twT))
+                    * applyIorToRoughness(perceptualRoughness, m.iorP.x);
                 const float3 envRefr =
-                    g_transmissionBg.SampleLevel(g_sampler, sUVT, 0.0f).rgb;
+                    g_transmissionBg.SampleLevel(g_sampler, sUVT, lodT).rgb;
+                // glTF 参数集：官方透射缓冲是 **RGBA8**（renderer.js:239
+                // texImage2D RGBA/UNSIGNED_BYTE），写进去的线性值被钳到 1。我方副本
+                // 是 RGBA32F，灯丝 emissive=(1,0.5,0.25)×25 原样保留 → 玻璃 1:1 采样
+                // 这条 25 的细丝会撕成一串亮白短划（2026-12-11 实锤）。按官方口径钳 1。
+                const float3 refrClamped = (g_iblChainP.x > 0.5f)
+                    ? envRefr : min(envRefr, float3(1.0f, 1.0f, 1.0f));
                 const float specRefScalar = max(specRefEff.r,
                                                 max(specRefEff.g, specRefEff.b));
-                finalRefr = envRefr * baseColor.v * (1.0f - specRefScalar) * tf;
-                fDiff *= (1.0f - tf);
-                // M-EXT1 KHR_materials_volume：透射取样点 Beer 吸收衰减。
-                // T(x) = c^(x/d)（spec σt=−log(c)/d → e^(−σt·x) 化简原文）；
-                // x = thicknessTexture.g × thicknessFactor，d = attenuationDistance。
-                // thicknessFactor=0（缺省）→ x=0 → pow(c,0)=1 精确恒等（保形）；
-                // d 缺省 FLT_MAX → x/d 下溢 0 同恒等。c 下限 1e-6 防 pow(0,0)=NaN
-                // （HLSL pow = exp2(y·log2 x)，x=0 时 log2=−inf）。
-                // 注：薄壁透射链（REF-T10）无折射 microfacet/TIR 分支，spec 的
-                // 「TIR 时 F90 不被 specular 缩放」在本链无落点（REF-T10 复用口径）。
+                // Beer-Lambert T(x) = c^(x/d)（attenuationDistance 缺省由
+                //  m.anisoP.w=FLT_MAX 表示无穷 → x/d 下溢 0，精确恒等）；c 下限
+                //  1e-6 防 pow(0,·)=NaN（HLSL pow = exp2(y·log2 x)）。
+                float3 transBase = refrClamped * baseColor.v;
                 if (m.anisoP.z > 0.0f) {
-                    const float thickTex = getModelTex(m.texThickness).Sample(g_sampler, uv).g;
-                    const float xVol = thickTex * m.anisoP.z;
                     const float dVol = max(m.anisoP.w, 1e-8f);
                     const float3 cVol = max(m.attenP.rgb, float3(1e-6f, 1e-6f, 1e-6f));
-                    finalRefr *= pow(cVol, xVol / dVol);
+                    transBase *= pow(cVol, xVol / dVol);
+                }
+                if (g_iblChainP.x > 0.5f) {
+                    // .env 参数集：Babylon 口径（(1−specEnvRefl) 与 (1−tf) 扣除保留）。
+                    finalRefr = transBase * (1.0f - specRefScalar) * tf;
+                    fDiff *= (1.0f - tf);
+                } else {
+                    // A12（官方 pbr.frag:399）：f_diffuse = mix(f_diffuse, f_specular_transmission, tf)。
+                    // 旧代码只做了 fDiff *= (1−tf) 而没把透射项加回最终色——玻璃发黑的根因。
+                    fDiff = lerp(fDiff, transBase, tf);
                 }
             }
 
@@ -927,12 +1018,10 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                     }
                     fCc = preC * ccRef * ccFactorEff * ecCc * ehoCc;
                 } else {
-                    const float2 abC = g_iblLut.SampleLevel(g_sampler,
-                                        float2(NdotV, ccR), 0.0f).rg;
-                    const float3 F0c = float3(0.04f, 0.04f, 0.04f); // 官方 clearcoatF0(ior1.5)
-                    const float3 kSc = F0c + (max(float3(1.0f - ccR), F0c) - F0c) * nv5;
-                    const float3 FssEssC = kSc * abC.x + abC.y;
-                    fCc = preC * FssEssC * ccFactorEff;
+                    // A13（官方 pbr.frag:448, 458）：clearcoat_brdf = 预滤波采样本身，
+                    // 权重 = clearcoatFactor × F_Schlick(clearcoatF0, 1, NdotV_cc)；
+                    // 官方 clearcoat IBL 没有 LUT 加权。
+                    fCc = preC;
                 }
             }
 
@@ -975,8 +1064,10 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                     const float maxSheenC = max(max(m.sheenP.x, m.sheenP.y), m.sheenP.z);
                     sheenScale = 1.0f - sheenIntensity * maxSheenC * brdfC;
                 } else {
-                    const float brdfC = g_babylonLut.SampleLevel(g_sampler,
-                        lutUv256(float2(NdotV, sheenRough)), 0.0f).b;
+                    // 官方 ibl.glsl:153-165 getIBLRadianceCharlie：brdf = u_CharlieLUT.b
+                    //（我方 Charlie LUT 灌在 g_iblLut.b，1024²）。
+                    const float brdfC = g_iblLut.SampleLevel(g_sampler,
+                        lutUv1024(float2(NdotV, sheenRough)), 0.0f).b;
                     fSheen = sheenEnv * m.sheenP.rgb * brdfC;
                     // 官方 pbr.frag:390 IBL 路径 albedoSheenScaling（glTF 家族保形）：
                     //   albedoSheenScaling = 1 - max3(sheenColor) × albedoSheenScalingLUT(
@@ -1017,10 +1108,22 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 color = (fDiff + fSpec) * sheenScale + finalRefr + fCc;
                 color = fSheen + color;
             } else {
-                color = fDiff + fSpec;
+                // A12/A13（官方 pbr.frag:456-458）：mix(介质, 金属, metallic) →
+                //   f_sheen + color·albedoSheenScaling → mix(color, cc_brdf, ccFactor·ccFres)。
+                float3 dielIbl = lerp(fDiff, fSpec, fDielF);
+                float3 metalIbl = fMetalF * fSpec;
+                if (iridF > 0.0f) {
+                    // 官方 pbr.frag:419-420：两条路径各自整替 Fresnel 后再参与 metallic mix。
+                    metalIbl = lerp(metalIbl, fSpec * iridFMetal, iridF);
+                    dielIbl = lerp(dielIbl, rgbMix(fDiff, fSpec, iridFDiel), iridF);
+                }
+                color = lerp(dielIbl, metalIbl, metallic);
                 color = fSheen + color * sheenScale;
-                const float ccFres = 0.04f + 0.96f * schlickPow5(saturate(dot(ccN, v)));
-                color = color * (1.0f - ccFactorEff * ccFres) + fCc;
+                // 官方 clearcoatF0 = ((ior−1)/(ior+1))²、F90 = 1（material_info.glsl:414-415）；
+                // 权重 = clearcoatFactor × Fresnel，清晰层按 mix（不是加性）。
+                ccFresOut = iorF0 + (1.0f - iorF0) * schlickPow5(saturate(dot(ccN, v)));
+                ccFactorOut = ccFactorEff;
+                color = lerp(color, fCc, ccFactorEff * ccFresOut);
             }
             ambient = color * saturate(g_envP.y);
         }
@@ -1031,52 +1134,26 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     // 2026-11-30 实锤：官方 emissiveTexture 的 gammaSpace=false（dump_mat 贴图表），
     // Babylon pbrBlockEmissive 的 GAMMAEMISSIVE 分支不定义 → 纹素**按线性直用**。
     // 此前无条件 srgbToLinear 解码 → 车灯/发光区系统性压暗（车头 0.85 的贡献项之一）。
-    const float3 emissiveTex = getModelTex(m.texEmissive).Sample(g_sampler, uv).rgb;
+    // A15：官方 glTF 参数集 emissive 贴图是 SRGB8_ALPHA8 硬件解码（material.js:622）；
+    // .env 参数集官方 gammaSpace=false → 线性直读（保形）。
+    const float3 emissiveTexRaw = getModelTex(m.texEmissive).Sample(g_sampler, uv).rgb;
+    const float3 emissiveTex = (g_iblChainP.x > 0.5f)
+        ? emissiveTexRaw : csSrgbToLinear(emissiveTexRaw);
     // M-EXT1 KHR_materials_emissive_strength：官方伪代码
     //   color += emissiveFactor.rgb × sRGB_to_Linear(emissiveTexture.rgb) × strength
     // 缺省 1.0 → ×1 精确恒等（保形）；>1 参与 bloom/tonemap（HDR 灯丝）。
     const float3 fEmissive = m.emissiveP.rgb * emissiveTex * m.attenP.w;
-    ambient += fEmissive;
+    // A14（官方 pbr.frag:706）：color = f_emissive·(1 − ccFactor·ccFres) + color。
+    ambient += (g_iblChainP.x > 0.5f)
+        ? fEmissive : fEmissive * (1.0f - ccFactorOut * ccFresOut);
 
     float alpha = m.baseColorFactor.a * baseTex.a;
-    // 输出端：官方 toneMap()（GltfSVApp.js:3455 tonemappingShader）：
-    //   color *= u_Exposure（默认 1）→ [可选 ACES] → linearTosRGB(pow 1/2.2)。
-    // 2026-11-28 review 实锤：官方 bundle 默认 toneMap=NONE（枚举无 LINEAR 成员，
-    // UI 初值 "None"），ACES 是用户显式选择项。此前引擎无条件 ACES Hill 是
-    // 整图偏暗/高光染色的根因。P0-1 改为可选：mode 0=NONE（官方默认），
-    // 1=ACES_HILL（旧行为保形），2=NARKOWICZ。默认由 CPU 传 0。
-    // slang mat3x3 行主序构造 = GLSL mat3 列主序的转置，矩阵已换算。
-    const int toneMapMode = int(g_tonemapP.x + 0.5f);
-    float exposure = g_tonemapP.y > 0.0f ? g_tonemapP.y : 1.0f;
+    // M-TM0（2026-12-11，官方 tonemap_main.frag 结构）：**生产者只写线性色**，
+    // 曝光 / 色调映射 / clamp / gamma 一律由出口 psTonemap 对整帧做一次。
+    // 旧口径在 shadePbr 内就跑 ACES，导致透射采样缓冲（transmissionBg_ = 第一趟
+    // 场景色副本）里存的是已映射值，玻璃再映射一次 = 双重 tonemap（Lamp Glass
+    // 发白根因，2026-12-11 实锤）。官方 pbr.frag:721-722 只写线性 + toneMapFlag。
     float3 tc = (direct * (g_lightColor.rgb * g_lightColor.a) + ambient);
-    tc *= exposure;   // 官方 tonemap() 第一步 color *= u_Exposure（缺省 1）
-    // 2026-11-29 实锤收口：官方 ImageProcessing 类缺省 _toneMappingEnabled=false
-    //   / exposure=1 / contrast=1 → sample viewer harness 从未调用 setupImage
-    //   Processing → 官方输出 = 纯 gamma，无任何 ×0.8/exp 曲线/contrast。
-    //   此前的硬编码三连探针已删（混合符号偏差根因：中点下压暗上提亮）。
-    if (toneMapMode == 1) {
-        // ACESInputMat（RRT_SAT 前的线性→AP1 空间变换）
-        tc = mul(
-            float3x3( 0.59719,  0.35458,  0.04823,
-                    0.07600,  0.90834,  0.01566,
-                    0.02840,  0.13383,  0.83777),
-            tc);
-        // RRTAndODTFit
-        float3 a = tc * (tc + 0.0245786) - 0.000090537;
-        float3 b = tc * (0.983729 * tc + 0.4329510) + 0.238081;
-        tc = a / b;
-        // ACESOutputMat（ODT_SAT → sRGB D65）
-        tc = mul(
-            float3x3( 1.60475, -0.53108, -0.07367,
-                   -0.10208,  1.10813, -0.00605,
-                   -0.00327, -0.07276,  1.07602),
-            tc);
-    } else if (toneMapMode == 2) {
-        // ACES Narkowicz（官方 tonemapping.glsl toneMapACES_Narkowicz）
-        const float A = 2.51f, B = 0.03f, C = 2.43f, D = 0.59f, E = 0.14f;
-        tc = saturate((tc * (A * tc + B)) / (tc * (C * tc + D) + E));
-    }
-    tc = clamp(tc, 0.0f, 1.0f);
     if (diagMode > 3.5f) {
         const float lodSweep = saturate(uv.x) * 5.0f;
         const float3 pre = g_iblPrefilter.SampleLevel(g_sampler,
@@ -1086,9 +1163,8 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
     if (diagMode > 2.5f) return float4(d3, alpha);
     if (diagMode > 1.5f) return float4(d2, alpha);
     if (diagMode > 0.5f) return float4(d1, alpha);
-    // M-CS3：model 直写链出口即 swapchain，编码保留（本函数不经 hdrSceneColor_）
-    float3 encoded = tc;
-    return float4(encoded, alpha);
+    // M-TM0：出口只交线性色（曝光/映射/编码在 psTonemap 一次完成）。
+    return float4(tc, alpha);
 }
 
 // toon 穿插项（mode 6）：三段阶梯漫反射 + Blinn-Phong 二值高光 + rim。

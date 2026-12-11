@@ -19,6 +19,11 @@
 
 相机框架表 CAM 是人工核验过的取景（对着渲染图调）；重跑本脚本会覆盖
 cases.json 里的 ref-m0 卡，调过框架直接改这里的表再重跑。
+
+效果卡（带 --shading pbr 的对拍卡，2026-12-11 起）：CAM 表项写全量 `args` + `expectLog`
++ `note`（可选 `baselines` / `alignment`），卡与 run.bat 同源生成，**不手改 cases.json**
+——手改过的卡一重跑就被打回，这是历史上「卡与 run.bat 漂移」的来源。带 alignment 记录的
+效果卡才过得了 check-alignment.py --strict（docs/ALIGNMENT-PLAYBOOK.md 段零-C）。
 """
 from __future__ import annotations
 
@@ -62,27 +67,86 @@ CAM = {
         "tests": "法线/切线基础贴图（顶点切线 vs 贴图切线）"},
     "NormalTangentMirrorTest":    {"yaw": 12, "pitch": 10, "dist": 3.5,
         "tests": "UV 镜像下法线贴图 handedness（+/- 切线 w）"},
-    "SpecularTest":               {"yaw": 0, "pitch": 8, "dist": 2.2,
-        "tests": "KHR_materials_specular 镜面反射控制",
-        "gap": "specular 扩展引擎未实现，退化为基础 PBR"},
+    "SpecularTest":               {"tests": "KHR_materials_specular 镜面反射控制",
+        "args": ["--screenshot", "{out}", "--frames", "8", "--no-hud",
+                 "--size", "960x540", "--cull", "back", "--model", "SpecularTest.glb",
+                 "--env", "{root}/assets/env/artist_workshop_2k.hdr",
+                 "--shading", "pbr", "--tonemap", "none", "--env-rot", "90", "--sun", "0",
+                 "--cam-official"],
+        "expectLog": "shading: pbr",
+        "note": ("外部权威基线定性对照：Khronos 官方截图。2026-12-04 曾按官方源码静态对过口径"
+                 "（SpecularTest/README.md 指定 Artist Workshop by HDRI Haven；toneMap=LINEAR、"
+                 "environmentRotation=90），但官方 viewer 没有跑起来取活实参。2026-12-11：env 文件未与官方"
+                 "实际加载的那一份逐字节核对，相机未取官方活实参——**未对齐**，被对齐闸拦，待按"
+                 "docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。")},
     "TransmissionRoughnessTest":  {"yaw": 0, "pitch": 6, "dist": 2.8,
         "tests": "KHR_materials_transmission 透射 + 粗糙度",
-        "gap": "transmission 扩展引擎未实现，退化为不透明"},
-    "AnisotropyBarnLamp":         {"yaw": 20, "pitch": 5, "dist": 1.2,
-        "tests": "KHR_materials_anisotropy 各向异性高光（真实灯具扫描资产）",
-        "gap": "anisotropy 扩展引擎未实现"},
+        "gap": "transmission 已实现（thin-wall 场景副本 + gamma 解码，2026-11-30），本卡仍为定性对照"},
+    "AnisotropyBarnLamp":         {"tests": "KHR_materials_anisotropy 各向异性高光（真实灯具扫描资产）",
+        "args": ["--screenshot", "{out}", "--frames", "8", "--no-hud",
+                 "--size", "1055x1202", "--cull", "back",
+                 "--shading", "pbr", "--tonemap", "aces", "--env-rot", "90", "--sun", "0",
+                 "--cam-direct", "-0.009214535,-0.057677381,0.697997275,"
+                                "-0.009214535,-0.057677381,0.113268159,45",
+                 "--env", "{root}/assets/env/neutral_lowres.hdr",
+                 "--model", "AnisotropyBarnLamp.glb"],
+        "expectLog": "shading: pbr",
+        "note": ("官方活基准对拍（跑起来的 Khronos glTF-Sample-Viewer，钉死发布版；工具 "
+                 "tools/align-ref/shot_khronos.py）。env = 官方 App 实际加载的 low_resolution_hdrs/neutral.hdr"
+                 "（assets/env/neutral_lowres.hdr，同一份字节）；相机 = 官方活位姿直给（target / distance / "
+                 "yaw=0 / pitch=0 / 垂直 fov 45）；lighting 照官方活状态：ACES Filmic (Hill)、环境旋转 +Z(90°)、"
+                 "资产无 punctual 灯 → --sun 0、视口 1055x1202。M-EXT1 #8 已落码 KHR_materials_anisotropy"
+                 "（+ volume / emissive_strength）。不进字节 diff（regression qual 档）；效果按 "
+                 "docs/EXT1-ANISOTROPY-DIFFS.md §四 逐项人工核对。"),
+        # env + 镜头对齐记录（AGENTS 对齐纪律第 11 条）。官方活值由
+        # tools/align-ref/shot_khronos.py 取得：相机位姿读自官方 App 的 IndexedDB，
+        # eye = target − forward × distance（官方 camera_controller.js basis()）。
+        "alignment": {
+            "env": {"file": "assets/env/neutral_lowres.hdr",
+                    "sha256": "dad135da12b0bc55c488574bd56bf011407c9ed3040493f240528cdfb51782e8",
+                    "official": {
+                        "url": ("https://raw.githubusercontent.com/KhronosGroup/"
+                                "glTF-Sample-Environments/low_resolution_hdrs/neutral.hdr"),
+                        "commit": "3a030b54c2e4f0f4d469eec2f98f47398c9a2a30",
+                        "blob": "3a649663aa0ddd7be74222bb53d60e8436701271"}},
+            "camera": {"source": "official-live",
+                       "pose": {"target": [-0.009214535355567932, -0.05767738074064255,
+                                           0.1132681593298912],
+                                "distance": 0.5847291158222555, "yaw": 0, "pitch": 0, "fov": 45},
+                       "canvas": [1055, 1202]},
+            "official": {"app": "ff8138a7fde653099082a85ec1fb2044e0e3fe52",
+                         "renderer": "89790a0f2512c43cd632a699550c582bfc48a2ea",
+                         "release": "4d538748d8d13170d20dfcfbf0abc8d7a0ad5a5f"},
+            "baseline": "example/ref-m0/anisotropybarnlamp-official.png",
+            "parity": {
+                "method": ("饱和度 ≥ 0.10 的掩膜取灯体 bbox。背景饱和度为 0；灯罩左右尖端是掠射边，"
+                           "中高阈值下边缘着色差异会让 bbox 漂 2~3px，所以用低阈值定轮廓外沿；"
+                           "玻璃泡的微弱着色（< 0.10）不计入。实测双后端 bbox 差 [-1, 0, 0, -1]，"
+                           "掩膜质心差 < 0.2px。"),
+                "satMin": 0.10, "dx": 1, "dy": 1}}},
     "GlamVelvetSofa":             {"yaw": 12, "pitch": 9, "dist": None,
         "tests": "KHR_materials_sheen 织物光泽（无贴图 baseColorFactor 路径）",
-        "gap": "sheen 扩展引擎未实现，退化为 Lambert 底色"},
+        "gap": "sheen 已实现（M-IBL2 Fabric 同款），本卡待 IBL 对拍升卡"},
     "AttenuationTest":            {"yaw": 12, "pitch": 9, "dist": None,
         "tests": "KHR_materials_attenuation 距离衰减染色",
-        "gap": "attenuation 扩展引擎未实现，退化为不透明"},
+        "gap": "thin-wall transmission 已实现；volume/attenuation（体积吸收）未实现"},
     "ClearCoatCarPaint":          {"yaw": 12, "pitch": 9, "dist": None,
         "tests": "KHR_materials_clearcoat 清漆层（无贴图 baseColorFactor 路径）",
-        "gap": "clearcoat 扩展引擎未实现，退化为光滑 PBR"},
-    "IridescenceSuzanne":         {"yaw": 12, "pitch": 9, "dist": None,
-        "tests": "KHR_materials_iridescence 薄膜干涉（无贴图 baseColorFactor 路径）",
-        "gap": "iridescence 扩展引擎未实现，退化为纯色 PBR"},
+        "gap": "clearcoat 已实现（M-IBL2 ToyCar 同款），本卡待 IBL 对拍升卡"},
+    "IridescenceSuzanne":         {"tests": "KHR_materials_iridescence 薄膜干涉（无贴图 baseColorFactor 路径）",
+        "args": ["--screenshot", "{out}", "--frames", "8", "--no-hud",
+                 "--size", "960x540", "--cull", "back",
+                 "--shading", "pbr", "--tonemap", "none", "--yaw", "0", "--pitch", "0",
+                 "--dist", "5.4", "--env", "{root}/assets/env/neutral.hdr",
+                 "--model", "IridescenceSuzanne.glb"],
+        "expectLog": "shading: pbr",
+        "baselines": {"dx12": "example/ref-m0/iridescencesuzanne-dx12.png",
+                      "vulkan": "example/ref-m0/iridescencesuzanne-vulkan.png"},
+        "note": ("外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + 资产灯）。"
+                 "M-EXT1 #9 已实现 iridescence（官方 sample renderer evalIridescence 逐行移植 + ior 注入）"
+                 "+ KHR_lights_punctual 资产方向灯提取。2026-12-11：env 用的不是官方 App 实际加载的那一份"
+                 "（neutral.hdr 8K，来源不明），相机未取官方活实参——**未对齐**，被对齐闸拦，待按"
+                 "docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。")},
 }
 LICENSE_RE = re.compile(r"\b(CC0|CC-BY(?:-[A-Z0-9]+)*(?:[- ]4\.0|[- ]3\.0)?)\b", re.I)
 
@@ -124,10 +188,10 @@ def collect() -> list[dict]:
         shot = d / "screenshot"
         ref_img = None
         if shot.is_dir():
-            for cand in ("screenshot.png", "screenshot_large.jpg", "screenshot_Large.jpg",
-                         "screenshot.jpg"):
-                p = shot / cand
-                if p.is_file():
+            # 按磁盘上的真实文件名记（Windows 大小写不敏感，直接拼候选名会记错大小写）
+            for cand in ("screenshot.png", "screenshot_large.jpg", "screenshot.jpg"):
+                p = next((q for q in shot.iterdir() if q.name.lower() == cand), None)
+                if p is not None:
                     ref_img = p
                     break
         out.append({
@@ -143,12 +207,16 @@ def collect() -> list[dict]:
 
 def case_card(m: dict) -> dict:
     cid = m["name"].lower().replace("_", "-")
-    args = ["--screenshot", "{out}", "--frames", "8", "--no-hud",
-            "--size", "960x540",
-            "--yaw", str(m["yaw"]), "--pitch", str(m["pitch"])]
-    if m["dist"] is not None:
-        args += ["--dist", str(m["dist"])]
-    args += ["--cull", "back", "--model", m["glb_src"].name]
+    if m.get("args"):
+        # 效果卡：全量参数写在 CAM 表里（卡与 run.bat 同源，不手改 cases.json）
+        args = list(m["args"])
+    else:
+        args = ["--screenshot", "{out}", "--frames", "8", "--no-hud",
+                "--size", "960x540",
+                "--yaw", str(m["yaw"]), "--pitch", str(m["pitch"])]
+        if m["dist"] is not None:
+            args += ["--dist", str(m["dist"])]
+        args += ["--cull", "back", "--model", m["glb_src"].name]
     card = {
         "id": cid,
         "name": f"{m['name']}（{m['tests']}）",
@@ -157,14 +225,20 @@ def case_card(m: dict) -> dict:
         "baselineSource": "khronos-gltf-sample-assets",
         "license": m["license"],
         "refImage": m["ref_img"].relative_to(ROOT).as_posix() if m["ref_img"] else None,
-        "note": (f"外部权威基线定性对照：Khronos 官方截图（sample viewer，"
-                 f"Studio Neutral IBL + ACES）。{('已知差异：' + m['gap'] + '。') if m.get('gap') else ''}"
-                 f"不进字节 diff（regression qual 档）。"),
-        "baselines": {},   # qualitative：无自家 golden，防误入字节比对
+        "note": m.get("note") or (
+            f"外部权威基线定性对照：Khronos 官方截图（sample viewer，"
+            f"Studio Neutral IBL + ACES）。{('已知差异：' + m['gap'] + '。') if m.get('gap') else ''}"
+            f"不进字节 diff（regression qual 档）。"),
+        "baselines": m.get("baselines") or {},   # qualitative：无自家 golden，防误入字节比对
         "args": args,
         "command": "viewer.exe " + " ".join(a if a != "{out}" else "<out.png>" for a in args),
         "script": f"example/ref-m0/run.bat {cid}",
     }
+    # 对齐闸相关字段原样带过：expectLog = PBR 路径在环证明；alignment = env+镜头对齐记录
+    # （格式见 docs/ALIGNMENT-PLAYBOOK.md 段零-C，缺了会被 check-alignment.py --strict 拦）
+    for key in ("expectLog", "alignment"):
+        if m.get(key) is not None:
+            card[key] = m[key]
     return card
 
 
@@ -226,6 +300,7 @@ def write_run_bat(models: list[dict]) -> None:
         cid = m["name"].lower().replace("_", "-")
         a = case_card(m)["args"]
         argv = " ".join(a).replace("{out}", "%OUT%\\" + VERSION_ID + "-" + cid + "-@B@.png")
+        argv = argv.replace("{root}", "%ROOT%")   # bat 里没有 {root} 占位符替换，落成仓库根变量
         L += ["", f":{cid}",
               f"echo === M-REF0 {m['name']} (external ref: {m['ref_img'].name if m['ref_img'] else 'n/a'}) ==="]
         for backend, exe in (("DX12", "%DX%"), ("VULKAN", "%VK%")):
@@ -267,8 +342,12 @@ def main() -> int:
         return 0
 
     data = json.loads(CASES_JSON.read_text(encoding="utf-8"))
-    data["versions"] = [v for v in data["versions"] if v["id"] != VERSION_ID]
-    data["versions"].append(card)
+    # 原位替换：保持版本在列表里的位置（展示台顺序），不「删掉再追加到末尾」
+    at = [i for i, v in enumerate(data["versions"]) if v["id"] == VERSION_ID]
+    if at:
+        data["versions"][at[0]] = card
+    else:
+        data["versions"].append(card)
     CASES_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n",
                           encoding="utf-8", newline="\n")
     write_run_bat(models)

@@ -376,6 +376,27 @@ bool extractClearcoat(const Model& model, int materialIndex,
             }
         }
     }
+    // KHR_materials_clearcoat.clearcoatNormalTexture（官方 getClearcoatNormal 用
+    // 同一 TBN 解码；scale 缺省 1.0，显式 0 按官方 gltfTextureInfo.scale 保留 0）。
+    if (v.Has("clearcoatNormalTexture") && v.Get("clearcoatNormalTexture").IsObject()) {
+        const auto& cnt = v.Get("clearcoatNormalTexture");
+        if (cnt.Has("scale") && cnt.Get("scale").IsNumber())
+            prim.ccNormalScale = static_cast<float>(cnt.Get("scale").GetNumberAsDouble());
+        if (cnt.Has("index") && cnt.Get("index").IsNumber()) {
+            const int texIndex = cnt.Get("index").GetNumberAsInt();
+            if (texIndex >= 0 && texIndex < static_cast<int>(model.textures.size())) {
+                const int imageIndex = model.textures[texIndex].source;
+                if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) &&
+                    toRGBA8(model.images[imageIndex], prim.ccNormalRGBA, outError)) {
+                    prim.hasCcNormalTex = true;
+                    prim.ccNormalWidth =
+                        static_cast<std::uint32_t>(model.images[imageIndex].width);
+                    prim.ccNormalHeight =
+                        static_cast<std::uint32_t>(model.images[imageIndex].height);
+                }
+            }
+        }
+    }
     return true;
 }
 

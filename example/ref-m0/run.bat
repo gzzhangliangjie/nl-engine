@@ -53,9 +53,9 @@ echo === M-REF0 AlphaBlendModeTest (external ref: screenshot.png) ===
 exit /b 0
 
 :anisotropybarnlamp
-echo === M-REF0 AnisotropyBarnLamp (external ref: screenshot_large.jpg) ===
-"%DX%" --screenshot %OUT%\ref-m0-anisotropybarnlamp-DX12.png --frames 8 --no-hud --size 960x540 --yaw 20 --pitch 5 --dist 1.2 --cull back --model AnisotropyBarnLamp.glb || exit /b 1
-"%VK%" --screenshot %OUT%\ref-m0-anisotropybarnlamp-VULKAN.png --frames 8 --no-hud --size 960x540 --yaw 20 --pitch 5 --dist 1.2 --cull back --model AnisotropyBarnLamp.glb || exit /b 1
+echo === M-REF0 AnisotropyBarnLamp (external ref: screenshot_Large.jpg) ===
+"%DX%" --screenshot %OUT%\ref-m0-anisotropybarnlamp-DX12.png --frames 8 --no-hud --size 1055x1202 --cull back --shading pbr --tonemap aces --env-rot 90 --sun 0 --cam-direct -0.009214535,-0.057677381,0.697997275,-0.009214535,-0.057677381,0.113268159,45 --env %ROOT%/assets/env/neutral_lowres.hdr --model AnisotropyBarnLamp.glb || exit /b 1
+"%VK%" --screenshot %OUT%\ref-m0-anisotropybarnlamp-VULKAN.png --frames 8 --no-hud --size 1055x1202 --cull back --shading pbr --tonemap aces --env-rot 90 --sun 0 --cam-direct -0.009214535,-0.057677381,0.697997275,-0.009214535,-0.057677381,0.113268159,45 --env %ROOT%/assets/env/neutral_lowres.hdr --model AnisotropyBarnLamp.glb || exit /b 1
 exit /b 0
 
 :attenuationtest
@@ -78,8 +78,8 @@ exit /b 0
 
 :iridescencesuzanne
 echo === M-REF0 IridescenceSuzanne (external ref: screenshot.png) ===
-"%DX%" --screenshot %OUT%\ref-m0-iridescencesuzanne-DX12.png --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env %ROOT%\assets\env\neutral.hdr --model IridescenceSuzanne.glb || exit /b 1
-"%VK%" --screenshot %OUT%\ref-m0-iridescencesuzanne-VULKAN.png --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env %ROOT%\assets\env\neutral.hdr --model IridescenceSuzanne.glb || exit /b 1
+"%DX%" --screenshot %OUT%\ref-m0-iridescencesuzanne-DX12.png --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env %ROOT%/assets/env/neutral.hdr --model IridescenceSuzanne.glb || exit /b 1
+"%VK%" --screenshot %OUT%\ref-m0-iridescencesuzanne-VULKAN.png --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env %ROOT%/assets/env/neutral.hdr --model IridescenceSuzanne.glb || exit /b 1
 exit /b 0
 
 :metalroughspheres
@@ -108,8 +108,8 @@ exit /b 0
 
 :speculartest
 echo === M-REF0 SpecularTest (external ref: screenshot.png) ===
-"%DX%" --screenshot %OUT%\ref-m0-speculartest-DX12.png --frames 8 --no-hud --size 960x540 --yaw 0 --pitch 8 --dist 2.2 --cull back --model SpecularTest.glb || exit /b 1
-"%VK%" --screenshot %OUT%\ref-m0-speculartest-VULKAN.png --frames 8 --no-hud --size 960x540 --yaw 0 --pitch 8 --dist 2.2 --cull back --model SpecularTest.glb || exit /b 1
+"%DX%" --screenshot %OUT%\ref-m0-speculartest-DX12.png --frames 8 --no-hud --size 960x540 --cull back --model SpecularTest.glb --env %ROOT%/assets/env/artist_workshop_2k.hdr --shading pbr --tonemap none --env-rot 90 --sun 0 --cam-official || exit /b 1
+"%VK%" --screenshot %OUT%\ref-m0-speculartest-VULKAN.png --frames 8 --no-hud --size 960x540 --cull back --model SpecularTest.glb --env %ROOT%/assets/env/artist_workshop_2k.hdr --shading pbr --tonemap none --env-rot 90 --sun 0 --cam-official || exit /b 1
 exit /b 0
 
 :toycar

@@ -41,8 +41,9 @@
 Texture2D<float4>     g_panSource  : register(t0);
 // 其余 compute：atlas 源（GGX/Lambertian 卷积 + downsample 读）
 Texture2D<float4>     g_cubeSource : register(t0);
-// psEnvBg：equirect 背景（不变）
+// psEnvBg：equirect 背景（t0）+ 预滤波 atlas（t6，A1：官方背景取 GGX 链 lod 2.4）
 Texture2D<float4>     g_bgEquirect : register(t0);
+Texture2D<float4>     g_bgPrefilter : register(t6);
 
 SamplerState          g_panSampler : register(s0);
 SamplerState          g_cubeSampler : register(s0);
@@ -108,7 +109,7 @@ float2 dirToCubeAtlasUv(float3 d)
 // generateMipmap 每面独立 box（我们的 csCubeDownsample 已等价）+
 // textureLod(samplerCube) 硬件 bilinear（面内 4 tap、边缘面内 clamp）——
 // 本函数逐项等价实现，接缝行为与官方一致。
-float3 bilinearCubeMip(uint face, float2 uv01, uint mip)
+float3 bilinearCubeMip(Texture2D<float4> tex, uint face, float2 uv01, uint mip)
 {
     const uint fsize = kCubeFace >> mip;
     const float2 px = uv01 * float(fsize) - 0.5f;
@@ -119,14 +120,14 @@ float3 bilinearCubeMip(uint face, float2 uv01, uint mip)
     const int yc = clamp(i0.y, 0, int(fsize) - 1);
     const int xs = clamp(i0.x + 1, 0, int(fsize) - 1);
     const int ys = clamp(i0.y + 1, 0, int(fsize) - 1);
-    const float3 c00 = g_cubeSource.Load(uint3(x0 + xc, y0 + yc, mip)).rgb;
-    const float3 c10 = g_cubeSource.Load(uint3(x0 + xs, y0 + yc, mip)).rgb;
-    const float3 c01 = g_cubeSource.Load(uint3(x0 + xc, y0 + ys, mip)).rgb;
-    const float3 c11 = g_cubeSource.Load(uint3(x0 + xs, y0 + ys, mip)).rgb;
+    const float3 c00 = tex.Load(uint3(x0 + xc, y0 + yc, mip)).rgb;
+    const float3 c10 = tex.Load(uint3(x0 + xs, y0 + yc, mip)).rgb;
+    const float3 c01 = tex.Load(uint3(x0 + xc, y0 + ys, mip)).rgb;
+    const float3 c11 = tex.Load(uint3(x0 + xs, y0 + ys, mip)).rgb;
     return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
 }
 
-float3 sampleCubeAtlas(float3 dir, float lod)
+float3 sampleCubeAtlas(Texture2D<float4> tex, float3 dir, float lod)
 {
     const float ax = abs(dir.x), ay = abs(dir.y), az = abs(dir.z);
     float2 uv;
@@ -150,8 +151,8 @@ float3 sampleCubeAtlas(float3 dir, float lod)
     const float lodC = clamp(lod, 0.0f, 8.0f);
     const float lf = floor(lodC);
     const uint l0 = uint(lf);
-    const float3 c0 = bilinearCubeMip(face, uv01, l0);
-    const float3 c1 = bilinearCubeMip(face, uv01, min(l0 + 1u, 8u));
+    const float3 c0 = bilinearCubeMip(tex, face, uv01, l0);
+    const float3 c1 = bilinearCubeMip(tex, face, uv01, min(l0 + 1u, 8u));
     return lerp(c0, c1, lodC - lf);
 }
 
@@ -349,7 +350,7 @@ void csIblPrefilterGgx(uint3 tid : SV_DispatchThreadID)
         if (ndl > 0.0f) {
             if (roughness == 0.0f)
                 lod = 0.0f;   // 官方 u_lodBias=0（防 roughness=0 lod 过高）
-            color += sampleCubeAtlas(l, lod) * ndl;
+            color += sampleCubeAtlas(g_cubeSource, l, lod) * ndl;
             weight += ndl;
         }
     }
@@ -409,7 +410,7 @@ void csIblLambertian(uint3 tid : SV_DispatchThreadID)
             tangent * (sinTheta * cos(phi)) +
             bitangent * (sinTheta * sin(phi)) +
             n * cosTheta);
-        color += sampleCubeAtlas(h, lod);
+        color += sampleCubeAtlas(g_cubeSource, h, lod);
     }
     g_lamTarget[tid.xy] = float4(color / float(nSamples), 1.0f);
 }
@@ -489,6 +490,9 @@ cbuffer EnvBgCB : register(b2)
     float4x4 g_invVP;      // CPU invViewProj（Mesa 口径，skyBgCB 同源）
     float4   g_eye;        // xyz
     float4   g_sizeIntensity; // xy = viewport，z = 背景强度，w = 曝光（--exposure 对齐官方全帧作用）
+    // A1（官方 environment_renderer.js:69-90）：x/y = cos/sin(环境旋转)，
+    // z = 背景 lod（blurEnv 开 = 0.6·(u_MipCount−1) = 2.4；<0 = 旧 equirect 路径）
+    float4   g_envRot;
 };
 
 struct EnvBgOut
@@ -510,25 +514,21 @@ float4 psEnvBg(EnvBgOut input) : SV_Target
     const uint2 pixel = uint2(input.position.xy);
     const float3 wpFar = gbReconstructWorldPos(pixel, 1.0f, size, g_invVP);
     const float3 vd = normalize(wpFar - g_eye.xyz);
-    const float3 env = sampleEquirect(g_bgEquirect, g_bgSampler, vd)
-                     * g_sizeIntensity.z * g_sizeIntensity.w;
-    // Babylon Sandbox：背景立方与模型同帧过 DefaultRenderingPipeline imageProcessing
-    // （exposure→ACES Hill 拟合→gamma；imageProcessingFunctions.glsl TONEMAPPING==2
-    // 原文抄入，与 model 链 tonemap 同常数）
-    float3 c = env;
-    c = mul(
-        float3x3( 0.59719,  0.35458,  0.04823,
-                0.07600,  0.90834,  0.01566,
-                0.02840,  0.13383,  0.83777),
-        c);
-    c = (c * (c + 0.0245786) - 0.000090537) /
-        (c * (0.983729 * c + 0.4329510) + 0.238081);
-    c = mul(
-        float3x3( 1.60475, -0.53108, -0.07367,
-               -0.10208,  1.10813, -0.00605,
-               -0.00327, -0.07276,  1.07602),
-        c);
-    return float4(c, 1.0f);   // M-CS3：线性直写
+    // A1（官方 cubemap.vert:11-15 + cubemap.frag:19 + environment_renderer.js:69-73）：
+    // 背景取 GGX 预滤波链，采样方向先过 u_EnvRotation（rotateEnvDir 同式），
+    // blurEnv 缺省开 → lod = 0.6·(u_MipCount−1) = 2.4。g_envRot.z < 0 = 旧口径。
+    const float3 vdr = float3(g_envRot.x * vd.x + g_envRot.y * vd.z, vd.y,
+                              -g_envRot.y * vd.x + g_envRot.x * vd.z);
+    // M-TM0：只乘背景强度（g_sizeIntensity.z）。曝光 g_sizeIntensity.w 不再在
+    // 这里乘——已移到 psTonemap 对整帧乘一次，否则背景会被连乘两次。
+    const float3 env = (g_envRot.z >= 0.0f)
+        ? sampleCubeAtlas(g_bgPrefilter, vdr, g_envRot.z) * g_sizeIntensity.z
+        : sampleEquirect(g_bgEquirect, g_bgSampler, vd) * g_sizeIntensity.z;
+    // M-TM0（2026-12-11）：背景只写线性色（强度已乘）。曝光 / 色调映射 / gamma
+    // 统一由 psTonemap 对整帧做一次——旧口径在背景 shader 内跑 ACES，使透射
+    // 采样缓冲存到已映射值（玻璃双重 tonemap 根因）。官方 cubemap.frag:17-25
+    // 同样只写线性 + toneMapFlag=2。
+    return float4(env, 1.0f);
 }
 
 // ============================================================================
@@ -597,7 +597,7 @@ void csIblPrefilterCharlie(uint3 tid : SV_DispatchThreadID)
         const float ndl = dot(n, l);
         if (ndl > 0.0f) {
             if (roughness == 0.0f) lod = 0.0f;
-            color += sampleCubeAtlas(l, lod) * ndl;
+            color += sampleCubeAtlas(g_cubeSource, l, lod) * ndl;
             weight += ndl;
         }
     }

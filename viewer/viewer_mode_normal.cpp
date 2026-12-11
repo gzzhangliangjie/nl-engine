@@ -206,7 +206,15 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
         return 1;
     }
     // 效果对齐 P0-1：tonemap 模式（未指定=-1→1 ACES 旧行为保形）+ exposure。
-    renderer->setTonemap(o.toneMapMode < 0 ? 1 : o.toneMapMode, o.exposure);
+    // M-TM0（2026-12-11）：映射阶段归位——色调映射改由出口 psTonemap 对整帧做一次
+    //（官方 tonemap_main.frag 结构）。只有 pbr 着色路径（mode 5）历史上做映射，
+    // 其余路径（textured / cluster / toon）从不消费它，必须显式传 0 保持逐字节：
+    // 否则 ACES 会突然作用到这些卡上。exposure 同理（非 pbr 传 1 = 恒等）。
+    {
+        const bool pbrShading = (o.shading == 5);
+        const int tmMode = pbrShading ? (o.toneMapMode < 0 ? 1 : o.toneMapMode) : 0;
+        renderer->setTonemap(tmMode, pbrShading ? o.exposure : 1.0f);
+    }
     // 效果对齐：官方样例缺省不显示环境背景（HDR 只供 IBL）。缺省 true 保形。
     renderer->setEnvBackgroundVisible(!o.noEnvBg);
     if (o.envRotSet) renderer->setEnvRotation(o.envRotDeg);

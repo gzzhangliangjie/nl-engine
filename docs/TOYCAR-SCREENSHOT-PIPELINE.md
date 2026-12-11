@@ -1,4 +1,4 @@
-# ToyCar Babylon 对齐 · 官方分量截图流水线（2026-11-29 固化）
+# ToyCar 对齐（参考实现 Babylon.js 9.38）· 官方分量截图流水线（2026-11-29 固化）
 
 > 用户拍板：官方分量截图是 ToyCar 对齐的**前置基建**——没有它对拍全靠猜，走弯路。
 > 本文档固化整条流程：一键脚本、权威枚举、对拍口径、已实锤的坑。
@@ -8,7 +8,7 @@
 脚本：`tools/align-ref/shot_all.py`（单进程完成「起 Edge→逐 dbg 加载→等满帧→截图→落盘」，进程不退出 Edge 不被沙箱回收）。
 
 > **入库状态（2026-11-30）**：工具集正本已入 `tools/align-ref/`（shot/dump/compare + harness.html）；
-> `.workbuddy/tmp/babylon_harness/` 只是本机临时副本。大文件资产不随仓库，先跑
+> 工作目录 = `tools/align-ref/`（原 `.workbuddy/tmp/babylon_harness/` 已于 2026-12-11 清空）。大文件资产不随仓库，先跑
 > `python tools/align-ref/prepare_assets.py`（哈希见 `tools/align-ref/manifest.json`）。
 
 ```bash
@@ -92,7 +92,7 @@ ToyCar 材质事实（glTF 原文，2026-11-29 解析）：漆面 metallic≈1+c
 ## 4. 已实锤的坑（2026-11-29）
 
 - **坑 A：探针线性裸输出**。官方 debug 带 γ，我方 diag 直出**线性**（`model.slang:1129-1131` 未编码）→ 线性 0.036 的绒布红在屏上近黑，曾误判「diffuse 链清零」。正确做法是**先证域再换算**：我方值 ^2.2 或官方值 ^2.2 归一到同域；不要给探针加编码后再比（会二次编码）。
-- **坑 B：clearcoat conservation Fresnel 点积反向**。官方 `fresnelSchlickGGX(NdotV_cc, F0, F90)=F0+(F90-F0)·pow5(1-NdotV)`，此前误抄 `pow5(NdotV)` → 正对相机面 conservation≈0 → diffuse+specular 全黑、镜像明暗反相（黑白条纹、无立体感根因）。修：model.slang Babylon 分支 `saturate(1.0f - dot(ccN, v))`。
+- **坑 B：clearcoat conservation Fresnel 点积反向**。官方 `fresnelSchlickGGX(NdotV_cc, F0, F90)=F0+(F90-F0)·pow5(1-NdotV)`，此前误抄 `pow5(NdotV)` → 正对相机面 conservation≈0 → diffuse+specular 全黑、镜像明暗反相（黑白条纹、无立体感根因）。修：model.slang `.env` 参数集分支 `saturate(1.0f - dot(ccN, v))`。
 - **坑 C：TEMP 探针互相覆写**（历史）。d1/d2/d3 先收 raw texel/factor/sheenP、后被法线/fDiff/fSpec 覆写 → dm7/8 返回值名不副实（探针注释撒谎）。当时修法：dm7/8 改直取表达式 `g_baseColorF.rgb` / `baseTex.rgb`。**2026-11-30 现状：dm7/8 已不存在，d2/d3 停用（见 §3）；不要再按本条恢复旧探针。**
 - **坑 D：CDP Edge 进程回收**。沙箱回收派生子进程 → 必须单脚本进程内 Popen Edge 并等它跑完再退（一发子弹），或 msedge 本体作为后台任务。
 - **坑 L：LUT UV 口径**（已核对无坑）：官方 `getBRDFLookup(NdotV, perceptualRoughness)`，`roughness=1-microSurface`=perceptualRoughness——我方 `float2(NdotV, perceptualRoughness)` 一致；t12 资产 RGBA32F 256² 上传正常。

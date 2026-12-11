@@ -17302,7 +17302,7 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
      "refImage": "assets/thirdparty/gltf-sample-assets/Models/AnisotropyBarnLamp/screenshot/screenshot_Large.jpg",
-     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + ACES）。已知差异：anisotropy 扩展引擎未实现。不进字节 diff（regression qual 档）。",
+     "note": "官方活基准对拍（跑起来的 Khronos glTF-Sample-Viewer，钉死发布版；工具 tools/align-ref/shot_khronos.py）。env = 官方 App 实际加载的 low_resolution_hdrs/neutral.hdr（assets/env/neutral_lowres.hdr，同一份字节）；相机 = 官方活位姿直给（target / distance / yaw=0 / pitch=0 / 垂直 fov 45）；lighting 照官方活状态：ACES Filmic (Hill)、环境旋转 +Z(90°)、资产无 punctual 灯 → --sun 0、视口 1055x1202。M-EXT1 #8 已落码 KHR_materials_anisotropy（+ volume / emissive_strength）。不进字节 diff（regression qual 档）；效果按 docs/EXT1-ANISOTROPY-DIFFS.md §四 逐项人工核对。",
      "baselines": {},
      "args": [
       "--screenshot",
@@ -17311,20 +17311,68 @@
       "8",
       "--no-hud",
       "--size",
-      "960x540",
-      "--yaw",
-      "20",
-      "--pitch",
-      "5",
-      "--dist",
-      "1.2",
+      "1055x1202",
       "--cull",
       "back",
+      "--shading",
+      "pbr",
+      "--tonemap",
+      "aces",
+      "--env-rot",
+      "90",
+      "--sun",
+      "0",
+      "--cam-direct",
+      "-0.009214535,-0.057677381,0.697997275,-0.009214535,-0.057677381,0.113268159,45",
+      "--env",
+      "{root}/assets/env/neutral_lowres.hdr",
       "--model",
       "AnisotropyBarnLamp.glb"
      ],
-     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --yaw 20 --pitch 5 --dist 1.2 --cull back --model AnisotropyBarnLamp.glb",
-     "script": "example/ref-m0/run.bat anisotropybarnlamp"
+     "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 1055x1202 --cull back --shading pbr --tonemap aces --env-rot 90 --sun 0 --cam-direct -0.009214535,-0.057677381,0.697997275,-0.009214535,-0.057677381,0.113268159,45 --env {root}/assets/env/neutral_lowres.hdr --model AnisotropyBarnLamp.glb",
+     "script": "example/ref-m0/run.bat anisotropybarnlamp",
+     "expectLog": "shading: pbr",
+     "alignment": {
+      "env": {
+       "file": "assets/env/neutral_lowres.hdr",
+       "sha256": "dad135da12b0bc55c488574bd56bf011407c9ed3040493f240528cdfb51782e8",
+       "official": {
+        "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Environments/low_resolution_hdrs/neutral.hdr",
+        "commit": "3a030b54c2e4f0f4d469eec2f98f47398c9a2a30",
+        "blob": "3a649663aa0ddd7be74222bb53d60e8436701271"
+       }
+      },
+      "camera": {
+       "source": "official-live",
+       "pose": {
+        "target": [
+         -0.009214535355567932,
+         -0.05767738074064255,
+         0.1132681593298912
+        ],
+        "distance": 0.5847291158222555,
+        "yaw": 0,
+        "pitch": 0,
+        "fov": 45
+       },
+       "canvas": [
+        1055,
+        1202
+       ]
+      },
+      "official": {
+       "app": "ff8138a7fde653099082a85ec1fb2044e0e3fe52",
+       "renderer": "89790a0f2512c43cd632a699550c582bfc48a2ea",
+       "release": "4d538748d8d13170d20dfcfbf0abc8d7a0ad5a5f"
+      },
+      "baseline": "example/ref-m0/anisotropybarnlamp-official.png",
+      "parity": {
+       "method": "饱和度 ≥ 0.10 的掩膜取灯体 bbox。背景饱和度为 0；灯罩左右尖端是掠射边，中高阈值下边缘着色差异会让 bbox 漂 2~3px，所以用低阈值定轮廓外沿；玻璃泡的微弱着色（< 0.10）不计入。实测双后端 bbox 差 [-1, 0, 0, -1]，掩膜质心差 < 0.2px。",
+       "satMin": 0.1,
+       "dx": 1,
+       "dy": 1
+      }
+     }
     },
     {
      "id": "attenuationtest",
@@ -17424,7 +17472,7 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC0",
      "refImage": "assets/thirdparty/gltf-sample-assets/Models/IridescenceSuzanne/screenshot/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + 资产灯）。M-EXT1 #9 已实现 iridescence（官方 sample renderer evalIridescence 逐行移植 + ior 注入）+ KHR_lights_punctual 资产方向灯提取（官方 usePunctual 缺省 true）。已知差异：官方 viewer 缺省 tonemap = KHR_PBR_NEUTRAL（引擎暂无此模式，挂账，用 none 定性）；不进字节 diff（regression qual 档）。",
+     "note": "外部权威基线定性对照：Khronos 官方截图（sample viewer，Studio Neutral IBL + 资产灯）。M-EXT1 #9 已实现 iridescence（官方 sample renderer evalIridescence 逐行移植 + ior 注入）+ KHR_lights_punctual 资产方向灯提取。2026-12-11：env 用的不是官方 App 实际加载的那一份（neutral.hdr 8K，来源不明），相机未取官方活实参——**未对齐**，被对齐闸拦，待按docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。",
      "baselines": {
       "dx12": "example/ref-m0/iridescencesuzanne-dx12.png",
       "vulkan": "example/ref-m0/iridescencesuzanne-vulkan.png"
@@ -17455,7 +17503,8 @@
       "IridescenceSuzanne.glb"
      ],
      "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --cull back --shading pbr --tonemap none --yaw 0 --pitch 0 --dist 5.4 --env {root}/assets/env/neutral.hdr --model IridescenceSuzanne.glb",
-     "script": "example/ref-m0/run.bat iridescencesuzanne"
+     "script": "example/ref-m0/run.bat iridescencesuzanne",
+     "expectLog": "shading: pbr"
     },
     {
      "id": "metalroughspheres",
@@ -17593,7 +17642,7 @@
      "baselineSource": "khronos-gltf-sample-assets",
      "license": "CC-BY",
      "refImage": "assets/thirdparty/gltf-sample-assets/Models/SpecularTest/screenshot/screenshot.png",
-     "note": "外部权威基线定性对照：Khronos 官方截图。env/镜头按官方 v1.0.10 源码逐行对齐（SpecularTest/README.md 指定 Artist Workshop by HDRI Haven；gltf_state.js: toneMap=LINEAR, environmentRotation=90, clearColor=[58,64,74]; camera.js yfov=45° + user_camera.js fitViewToScene → 我方 --cam-official）。旧卡零 env 旗标导致 35 球全黑、qual 只判 PNG 非空假绿，2026-12-04 修正。背景为模糊 env（官方 renderEnvironmentMap=true），不加 --no-env-bg。不进字节 diff（regression qual 档）；效果由 README 五条视觉判据人工核对。",
+     "note": "外部权威基线定性对照：Khronos 官方截图。2026-12-04 曾按官方源码静态对过口径（SpecularTest/README.md 指定 Artist Workshop by HDRI Haven；toneMap=LINEAR、environmentRotation=90），但官方 viewer 没有跑起来取活实参。2026-12-11：env 文件未与官方实际加载的那一份逐字节核对，相机未取官方活实参——**未对齐**，被对齐闸拦，待按docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。",
      "baselines": {},
      "args": [
       "--screenshot",
@@ -17620,7 +17669,8 @@
       "--cam-official"
      ],
      "command": "viewer.exe --screenshot <out.png> --frames 8 --no-hud --size 960x540 --cull back --model SpecularTest.glb --env {root}/assets/env/artist_workshop_2k.hdr --shading pbr --tonemap none --env-rot 90 --sun 0 --cam-official",
-     "script": "example/ref-m0/run.bat speculartest"
+     "script": "example/ref-m0/run.bat speculartest",
+     "expectLog": "shading: pbr"
     },
     {
      "id": "toycar",
@@ -18326,9 +18376,9 @@
    "cases": [
     {
      "id": "toycar-align",
-     "name": "ToyCar + babylon_studio（Babylon 家族 native .env）官方机位终色",
+     "name": "ToyCar + babylon_studio（`.env` 参数集）官方机位终色",
      "kind": "image",
-     "note": "M-IBL2 定案口径：官方原机位 Camera001（fov 51.57）+ --env-rot 180 + 黑底 + 三旗标（--shading pbr / --tonemap none / --sun 0）。Babylon 家族走 native .env 直传（同名 .env 存在）+ 官方 1:1 合成（C3 后唯一路径）。基线由本机双后端生成，bytes 档验收。",
+     "note": "M-IBL2 定案口径：官方原机位 Camera001（fov 51.57）+ --env-rot 180 + 黑底 + 三旗标（--shading pbr / --tonemap none / --sun 0）。`.env` 参数集走 native .env 直传（同名 .env 存在）+ 官方 1:1 合成（C3 后唯一路径）。基线由本机双后端生成，bytes 档验收。",
      "baselines": {
       "dx12": "example/ibl-done/toycar-align-dx12.png",
       "vulkan": "example/ibl-done/toycar-align-vulkan.png"
@@ -18363,9 +18413,9 @@
     },
     {
      "id": "toycar-gltf",
-     "name": "ToyCar + studio_01_2k（glTF 家族自烘链）缺省取景终色",
+     "name": "ToyCar + studio_01_2k（自烘链：glTF 官方参数集）缺省取景终色",
      "kind": "image",
-     "note": "glTF 家族（无同名 .env → CPU 自烘 prefilter/LUT）+ 官方 1:1 合成。取景用 --cam-official（官方 fitViewToScene 同口径），验证非 Babylon 资产链路。",
+     "note": "自烘参数集（无同名 .env → CPU 自烘 prefilter/LUT）+ 官方 1:1 合成。取景用 --cam-official（官方 fitViewToScene 同口径），验证自烘链路（非 `.env` 参数集）。",
      "baselines": {
       "dx12": "example/ibl-done/toycar-gltf-dx12.png",
       "vulkan": "example/ibl-done/toycar-gltf-vulkan.png"
@@ -18468,6 +18518,74 @@
      ],
      "expectExit": 1,
      "expectLog": "CS1 hits"
+    }
+   ]
+  },
+  {
+   "id": "align-lint",
+   "tag": "align-lint",
+   "label": "对齐护栏",
+   "name": "env+镜头对齐闸：alignment 记录校验 + strict 拦截 + 掩膜 bbox 对拍（AGENTS 对齐纪律第 11 条）",
+   "date": "2026-12-11",
+   "summary": "2026-12-04 用户定铁律「先保证 env 和镜头一致」，2026-12-11 效果还原再犯（卡上带 --env / --cam-official 就自称对齐并出效果对比图）。口头规矩两次没挡住，改机械闸：`modules/test-framework/check-alignment.py` 认定效果卡 = Khronos 来源 + `--shading pbr`，要求 AL1（expectLog `shading: pbr` + `--sun 0`，证明 PBR 路径在环）与 AL2（alignment 记录逐项有效：env 文件 sha256 / git blob 与记录一致且卡的 --env 就是它、相机取官方实参、画布与 --size 及官方活基准 PNG 尺寸一致、官方三个 commit、掩膜 bbox ≤1px）。regression.py 预检接 `--strict`，未对齐的效果卡拒跑；出图后对带记录的卡复算 bbox，镜头/几何漂了当场 FAIL。逃生口 NL_ALIGN_ALLOW=1 仅限刻意主线操作。零像素。",
+   "acceptance": [
+    "usage / report / strict-negative / selftest 四条工具用例双后端全绿（expectExit 0/0/1/0）",
+    "`--selftest` 内置样例 17 项通过（记录有效 / 缺记录 / 缺路径证明 / 哈希不符 / blob 不符 / bbox 超差 / 冒烟卡不拦 / bbox 偏 1px 过、偏 4px 拒）",
+    "负向 fixture `modules/test-framework/fixtures/alignment-bad` 三条卡被 strict 拦住（AL1/AL2）",
+    "`regression.py --only ref-m0/anisotropybarnlamp` 在卡未对齐时预检拒跑 exit 2；`NL_ALIGN_ALLOW=1` 可放行"
+   ],
+   "exe": {
+    "dx12": "tools/check-alignment.bat",
+    "vulkan": "tools/check-alignment.bat"
+   },
+   "cases": [
+    {
+     "id": "usage",
+     "name": "usage：--help",
+     "kind": "tool",
+     "note": "argparse usage 文本，退出 0。",
+     "args": [
+      "--help"
+     ],
+     "expectExit": 0,
+     "expectLog": "usage:"
+    },
+    {
+     "id": "report",
+     "name": "报告模式：全表扫描 JSON 输出",
+     "kind": "tool",
+     "note": "报告模式退出 0（不拦）；JSON 含 counts。",
+     "args": [
+      "--json"
+     ],
+     "expectExit": 0,
+     "expectLog": "\"counts\""
+    },
+    {
+     "id": "strict-negative",
+     "name": "负向：未对齐 fixture 必须被 --strict 拦住",
+     "kind": "tool",
+     "note": "fixture 三条卡：只有旗标无记录 / 缺路径证明 / 记录过期（哈希不符 + bbox 超差）；strict 退出 1。",
+     "args": [
+      "--cases",
+      "{root}/modules/test-framework/fixtures/alignment-bad/cases.json",
+      "--root",
+      "{root}/modules/test-framework/fixtures/alignment-bad",
+      "--strict"
+     ],
+     "expectExit": 1,
+     "expectLog": "AL2"
+    },
+    {
+     "id": "selftest",
+     "name": "自测：--selftest 内置样例",
+     "kind": "tool",
+     "note": "记录校验正反例 + bbox 偏 1px 过 / 偏 4px 拒；退出 0。",
+     "args": [
+      "--selftest"
+     ],
+     "expectExit": 0,
+     "expectLog": "SELFTEST PASS"
     }
    ]
   },

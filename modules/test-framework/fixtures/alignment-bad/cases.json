@@ -1,0 +1,141 @@
+{
+ "versions": [
+  {
+   "id": "fix",
+   "cases": [
+    {
+     "id": "flags-only",
+     "note": "卡上带了 --env/--sun 0，但没有 alignment 记录 → 必须拦",
+     "kind": "pair",
+     "baselineSource": "khronos-gltf-sample-assets",
+     "expectLog": "shading: pbr",
+     "args": [
+      "--shading",
+      "pbr",
+      "--sun",
+      "0",
+      "--env",
+      "{root}/env.hdr",
+      "--size",
+      "64x64"
+     ]
+    },
+    {
+     "id": "no-proof",
+     "note": "记录有效但缺 expectLog，PBR 路径没证明在环 → 必须拦",
+     "kind": "pair",
+     "baselineSource": "khronos-gltf-sample-assets",
+     "args": [
+      "--shading",
+      "pbr",
+      "--sun",
+      "0",
+      "--env",
+      "{root}/env.hdr",
+      "--size",
+      "64x64"
+     ],
+     "alignment": {
+      "env": {
+       "file": "env.hdr",
+       "sha256": "f293431454db5f9b55ced8985434823dd82f752374512bce6e3f42846e1c1afd",
+       "official": {
+        "url": "https://x/env.hdr",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "blob": "e656071b61bb21a84db01f6659ac444db1915e3f"
+       }
+      },
+      "camera": {
+       "source": "official-live",
+       "pose": {
+        "target": [
+         0,
+         0,
+         0
+        ],
+        "distance": 1,
+        "yaw": 0,
+        "pitch": 0,
+        "fov": 45
+       },
+       "canvas": [
+        64,
+        64
+       ]
+      },
+      "official": {
+       "app": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "renderer": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "release": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "baseline": "official.png",
+      "parity": {
+       "method": "sat>=0.25",
+       "satMin": 0.25,
+       "dx": 0,
+       "dy": 0
+      }
+     }
+    },
+    {
+     "id": "stale-record",
+     "note": "env sha256 不符 + bbox dx=2 超差 → 必须拦",
+     "kind": "pair",
+     "baselineSource": "khronos-gltf-sample-assets",
+     "expectLog": "shading: pbr",
+     "args": [
+      "--shading",
+      "pbr",
+      "--sun",
+      "0",
+      "--env",
+      "{root}/env.hdr",
+      "--size",
+      "64x64"
+     ],
+     "alignment": {
+      "env": {
+       "file": "env.hdr",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "official": {
+        "url": "https://x/env.hdr",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "blob": "e656071b61bb21a84db01f6659ac444db1915e3f"
+       }
+      },
+      "camera": {
+       "source": "official-live",
+       "pose": {
+        "target": [
+         0,
+         0,
+         0
+        ],
+        "distance": 1,
+        "yaw": 0,
+        "pitch": 0,
+        "fov": 45
+       },
+       "canvas": [
+        64,
+        64
+       ]
+      },
+      "official": {
+       "app": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "renderer": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "release": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "baseline": "official.png",
+      "parity": {
+       "method": "sat>=0.25",
+       "satMin": 0.25,
+       "dx": 2,
+       "dy": 0
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -135,6 +135,12 @@ struct ModelMaterial
     // M-EXT1 #9：iridescenceTexture（R=factor）与 iridescenceThicknessTexture（G=厚度）
     uint texIrid;
     uint texIridThick;
+    // A6：clearcoatNormalTexture（KHR_materials_clearcoat 规范字段）
+    uint texCcNormal;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    // 13×float4(208B)+16×uint(64B)=272B（CPU 同构）
     // 13×float4(208B)+12×uint(48B)=256B（16B 对齐，无尾 pad；CPU 同构）
 };
 

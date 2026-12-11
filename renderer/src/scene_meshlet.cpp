@@ -3354,7 +3354,7 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
         std::vector<nvrhi::TextureHandle> one(1, texture_), oneMr(1, mrTexture_);
         if (!buildModelMaterialTable(device, skinMesh,
                                      one, oneMr, one, one, one, one, one, one,
-                                     one, one, one, one, outError))  // M-EXT1 #9：+irid/iridThick dummy
+                                     one, one, one, one, one, outError))  // +irid/iridThick/ccNormal dummy
             return false;
     }
 

@@ -118,7 +118,8 @@ struct ModelMaterial {
     // M-EXT1 #9：x=iridescenceFactor / y=iridescenceIor / z=thickMin / w=thickMax
     //（KHR_materials_iridescence，spec 缺省 factor=0 = 关）
     float iridP[4];
-    // M-EXT1 #7：x=materialIor（KHR_materials_ior，官方链介质 F0 注入；y/z/w 未用）
+    // M-EXT1 #7：x=materialIor（KHR_materials_ior，官方链介质 F0 注入）；
+    // A6（2026-12-11）：y=clearcoatNormalScale，z=hasClearcoatNormalTexture（>0.5 采样）。
     float iorP[4];
     std::uint32_t texBaseColor;  // bindless descriptor index（表首 + 本值 = shader 句柄）
     std::uint32_t texMR;
@@ -134,13 +135,17 @@ struct ModelMaterial {
     // M-EXT1 #9：iridescenceTexture（R=factor）与 iridescenceThicknessTexture（G=厚度）
     std::uint32_t texIrid;
     std::uint32_t texIridThick;
-    // 13×float4(208B)+12×uint(48B)=256B，16B 对齐（无尾 pad）。
+    // A6：clearcoatNormalTexture（KHR_materials_clearcoat 规范字段）。
+    std::uint32_t texCcNormal;
+    std::uint32_t pad[3];
+    // 13×float4(208B)+16×uint(64B)=272B，16B 对齐。
     // C++ sizeof 必须与 shader 侧同构，否则 writeBuffer 逐条错位。
 };
-static_assert(sizeof(ModelMaterial) == 256, "ModelMaterial must be 256B and match shader");
-// bindless 表容量：单模型 glb 内嵌贴图去重上界（含 dummy）。M-EXT1 每 prim
-// 8→10 张（+aniso/thickness），512→1024；M-EXT1 #9 再 +2（irid/iridThick）→12，
-// 1024 容量保持余量（Suzanne 全模型 3 prim）。
+static_assert(sizeof(ModelMaterial) == 272, "ModelMaterial must be 272B and match shader");
+// bindless 表容量：**去重后**的唯一声明符槽数上界（不是 prim×字段）。
+// 2026-12-11 起槽位按纹理共享分配：同一张图（含全部 prim 共用的 1×1 dummy）
+// 全局只占一格，故新增扩展字段的 per-prim 边际成本 = 0（无贴图）或该 prim 新增
+// 的唯一贴图数；上限不再按「prim×每 prim 贴图数」塌缩。
 inline constexpr std::uint32_t kModelBindlessSlots = 1024;
 
 // M7.2（S7.2）：vis buffer 材质间接表条目（shader 侧 GPUMaterial 同布局，见
@@ -1073,6 +1078,7 @@ public:
                                  const std::vector<nvrhi::TextureHandle>& thickness,
                                  const std::vector<nvrhi::TextureHandle>& irid,
                                  const std::vector<nvrhi::TextureHandle>& iridThick,
+                                 const std::vector<nvrhi::TextureHandle>& ccNormal,
                                  std::string& outError);
   public:
   private:

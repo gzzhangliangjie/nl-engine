@@ -1,4 +1,4 @@
-# assets/brdf — Babylon 多散射 BRDF LUT（对齐用）
+# assets/brdf — 多散射 BRDF LUT（数据源：Babylon.js 官方 PBR 材质库；对齐用）
 
 > 2026-11-30 建立（M-IBL 补收口轮）。
 
@@ -27,4 +27,4 @@
 
 - **不是 512×512**：262144 float ÷ 4 通道 = 65536 texel = 256²。按 512 开方会得到
   「v=0 行坏掉」的假结论（2026-11-30 已作废）。
-- shader 侧消费点：`model.slang` 的 `g_babylonLut`（Babylon 家族 IBL）。
+- shader 侧消费点：`model.slang` 的 `g_babylonLut`（`.env` 预过滤参数集的 IBL）。

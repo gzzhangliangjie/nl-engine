@@ -14,11 +14,49 @@
 #include "nl/core/mesh_io.hpp"
 #include "nl/core/meshlet_io.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 namespace nl::renderer::detail {
+
+namespace {
+
+// BP-1（2026-12-11 用户要求）：模型贴图按内容去重 + bindless 槽位按纹理去重。
+// 64-bit FNV-1a 内容寻址——同 image 只建一张纹理、只占一个描述符槽。
+std::uint64_t texHashBytes(std::uint64_t h, const void* data, std::size_t n) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    for (std::size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+// key = 尺寸 + mip 数 + sRGB 滤波语义 + level0 字节（mip 链由同源数据确定性生成）。
+std::uint64_t texContentKey(std::uint32_t w, std::uint32_t h, std::uint32_t mips,
+                            bool srgbFilter, const std::uint8_t* px, std::size_t bytes) {
+    std::uint64_t k = 1469598103934665603ull;
+    k = texHashBytes(k, &w, sizeof w);
+    k = texHashBytes(k, &h, sizeof h);
+    k = texHashBytes(k, &mips, sizeof mips);
+    const std::uint8_t srgb = srgbFilter ? 1u : 0u;
+    k = texHashBytes(k, &srgb, 1);
+    return texHashBytes(k, px, bytes);
+}
+
+// 与上传段 baseColor 烘焙逐字同源（同输入必同 key）。
+std::uint8_t encSrgb8(float f) {
+    const float s = std::min(1.0f, std::max(0.0f, f));
+    const float e = (s <= 0.0031308f) ? 12.92f * s
+                                     : 1.055f * std::pow(s, 1.0f / 2.4f) - 0.055f;
+    return static_cast<std::uint8_t>(std::lround(e * 255.0f));
+}
+std::uint8_t encLin8(float f) {
+    return static_cast<std::uint8_t>(
+        std::lround(std::min(1.0f, std::max(0.0f, f)) * 255.0f));
+}
+
+} // namespace
 
 bool Scene::ensureToonRampTexture(nvrhi::IDevice* device, std::string& outError)
 {
@@ -175,6 +213,7 @@ bool Scene::buildModelMaterialTable(
     const std::vector<nvrhi::TextureHandle>& thickness,
     const std::vector<nvrhi::TextureHandle>& irid,
     const std::vector<nvrhi::TextureHandle>& iridThick,
+    const std::vector<nvrhi::TextureHandle>& ccNormal,
     std::string& outError) {
     if (!ensureModelBindless(device, outError)) return false;
     const size_t n = meshes.size();
@@ -182,17 +221,22 @@ bool Scene::buildModelMaterialTable(
         occl.size() != n || emissive.size() != n || cc.size() != n ||
         spec.size() != n || specColor.size() != n ||
         aniso.size() != n || thickness.size() != n ||
-        irid.size() != n || iridThick.size() != n) {
+        irid.size() != n || iridThick.size() != n || ccNormal.size() != n) {
         outError = "model material texture arrays size mismatch";
         return false;
     }
-    // 每 prim 连续 12 个 descriptor slot（M-EXT1：8→10 +aniso/thickness；
-    // #9：10→12 +irid/iridThick）；句柄 = 表首 + slot。
-    const std::uint32_t kTexPerPrim = 12u;
-    if (n * kTexPerPrim > kModelBindlessSlots) {
-        outError = "model bindless slots overflow (need " + std::to_string(n * kTexPerPrim) + ")";
+    // 扩展性（2026-12-11 用户要求）：每 prim 仍有 13 个「逻辑字段」，但描述符槽
+    // **按纹理去重分配**——同一张图（含所有 prim 共享的 1×1 dummy）全局只占一格。
+    // per-prim 边际成本 = 该 prim 新增的唯一贴图数；无贴图的扩展字段边际成本 0，
+    // 故 prim 上限不再按 1024/(13+n) 线性塌缩（n 指每 prim 字段数）。
+    const std::uint32_t kTexPerPrim = 13u;
+    if (n > kModelBindlessSlots) {
+        outError = "model bindless slots overflow (prims=" + std::to_string(n) + ")";
         return false;
     }
+    std::size_t slotCount = 0;
+    std::unordered_map<const void*, std::uint32_t> slotByTex;
+    slotByTex.reserve(n * 4 + 8);
     std::vector<ModelMaterial> table(n);
     for (size_t pi = 0; pi < n; ++pi) {
         const nl::core::PrimitiveMesh& prim = meshes[pi];
@@ -234,29 +278,54 @@ bool Scene::buildModelMaterialTable(
         m.iridP[2] = prim.iridescenceThicknessMin;
         m.iridP[3] = prim.iridescenceThicknessMax;
         m.iorP[0] = prim.materialIor;
-        m.iorP[1] = 0.0f; m.iorP[2] = 0.0f; m.iorP[3] = 0.0f;
-        // 12 张贴图句柄：写 descriptor table + 记表内 slot。
-        const std::uint32_t slotBase = static_cast<std::uint32_t>(pi) * kTexPerPrim;
-        const nvrhi::TextureHandle tex12[12] = {
+        m.iorP[1] = prim.hasCcNormalTex ? prim.ccNormalScale : 0.0f;   // A6
+        m.iorP[2] = prim.hasCcNormalTex ? 1.0f : 0.0f;                 // A6
+        m.iorP[3] = 0.0f;
+        // 13 个逻辑贴图字段：按纹理指针分配共享槽（同图只写一次 descriptor）。
+        const nvrhi::TextureHandle tex13[13] = {
             baseColor[pi], mr[pi], normal[pi], occl[pi],
             emissive[pi], cc[pi], spec[pi], specColor[pi],
-            aniso[pi], thickness[pi], irid[pi], iridThick[pi]
+            aniso[pi], thickness[pi], irid[pi], iridThick[pi], ccNormal[pi]
         };
-        std::uint32_t* h12[12] = {
+        std::uint32_t* h13[13] = {
             &m.texBaseColor, &m.texMR, &m.texNormal, &m.texOccl,
             &m.texEmissive, &m.texCc, &m.texSpec, &m.texSpecColor,
-            &m.texAniso, &m.texThickness, &m.texIrid, &m.texIridThick
+            &m.texAniso, &m.texThickness, &m.texIrid, &m.texIridThick,
+            &m.texCcNormal
         };
-        for (std::uint32_t t = 0; t < 12u; ++t) {
-            const std::uint32_t slot = slotBase + t;
-            if (!device->writeDescriptorTable(modelBindlessTable_,
-                    nvrhi::BindingSetItem::Texture_SRV(slot, tex12[t]))) {
-                outError = "writeDescriptorTable failed for model prim " + std::to_string(pi);
+        for (std::uint32_t t = 0; t < 13u; ++t) {
+            if (!tex13[t]) {
+                outError = "null model texture at prim " + std::to_string(pi) +
+                           " field " + std::to_string(t);
                 return false;
             }
-            *h12[t] = modelBindlessBase_ + slot;
+            const void* key = tex13[t].Get();
+            auto it = slotByTex.find(key);
+            std::uint32_t slot;
+            if (it != slotByTex.end()) {
+                slot = it->second;
+            } else {
+                if (slotCount >= kModelBindlessSlots) {
+                    outError = "model bindless slots overflow (unique=" +
+                               std::to_string(slotCount) + ")";
+                    return false;
+                }
+                slot = static_cast<std::uint32_t>(slotCount);
+                if (!device->writeDescriptorTable(modelBindlessTable_,
+                        nvrhi::BindingSetItem::Texture_SRV(slot, tex13[t]))) {
+                    outError = "writeDescriptorTable failed for model prim " +
+                               std::to_string(pi);
+                    return false;
+                }
+                slotByTex.emplace(key, slot);
+                ++slotCount;
+            }
+            *h13[t] = modelBindlessBase_ + slot;
         }
     }
+    nl::core::log::infoCh("renderer", "model material: prims=", n,
+        " fields=", n * kTexPerPrim, " -> bindless slots=", slotCount,
+        " (cap ", kModelBindlessSlots, ")");
     // SSBO：StructuredBuffer<ModelMaterial>（常规 t16，非 heap）。
     // beginModelMaterialTable 已建（initModelMaterials 时序闸）则只填内容；
     // initSkin 单条目直调时才在此新建。
@@ -282,6 +351,7 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                                std::string& outError) {
     nvrhi::TextureHandle prim0BaseColor, prim0MR;
     std::vector<nvrhi::TextureHandle> bcHandles, mrHandles, normalHandles, ccHandles;
+    std::vector<nvrhi::TextureHandle> ccNormalHandles;   // A6
     std::vector<nvrhi::TextureHandle> specHandles, specColorHandles;  // M-EXT0
     std::vector<nvrhi::TextureHandle> occlHandles, emissiveHandles;  // P0-4
     std::vector<nvrhi::TextureHandle> anisoHandles, thicknessHandles;  // M-EXT1
@@ -300,6 +370,22 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
     modelPunctualColor_[1] = meshData.punctualColor[1];
     modelPunctualColor_[2] = meshData.punctualColor[2];
     modelPunctualIntensity_ = meshData.punctualIntensity;
+    // 扩展性（2026-12-11）：每 prim 每槽不再各建一张纹理——按内容寻址共享。
+    // 未用槽在全部 prim 之间共用同一张全局 1×1；同 image（含跨 prim 重复解码）
+    // 只建一次。槽位侧在 buildModelMaterialTable 同样按纹理指针去重，故新增扩展的
+    // per-prim 槽位边际成本 = 0（无贴图 → 共享 dummy），prim 上限不再按
+    // 1024/(13+n) 塌缩。
+    std::unordered_map<std::uint64_t, nvrhi::TextureHandle> texByContent;
+    texByContent.reserve(meshData.meshes.size() * 4 + 8);
+    std::uint32_t texObjectsCreated = 0;
+    const auto acquireTex = [&](const nvrhi::TextureDesc& desc, std::uint64_t key)
+            -> nvrhi::TextureHandle {
+        auto it = texByContent.find(key);
+        if (it != texByContent.end()) return it->second;
+        nvrhi::TextureHandle h = device->createTexture(desc);
+        if (h) { texByContent.emplace(key, h); ++texObjectsCreated; }
+        return h;
+    };
     for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
         const nl::core::PrimitiveMesh& prim = meshData.meshes[pi];
         const std::string suffix = std::to_string(pi);
@@ -320,7 +406,18 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             // 2026-11-28：显式全链（NVRHI 本版拒 mipLevels=0）——flakes/极点无
             // mip 时单纹素糊 30px 大星斑（官方样例同资产有 mip 平滑）。
             bcDesc.mipLevels = prim.hasBaseColor ? mipChainCount(prim.texWidth, prim.texHeight) : 1u;
-            bcHandle = device->createTexture(bcDesc);
+            std::uint8_t bcPx[4] = {255u, 255u, 255u, 255u};
+            const std::uint8_t* bcSrc = prim.hasBaseColor ? prim.baseColorRGBA.data() : bcPx;
+            if (!prim.hasBaseColor) {
+                bcPx[0] = encSrgb8(prim.baseColorFactor[0]);
+                bcPx[1] = encSrgb8(prim.baseColorFactor[1]);
+                bcPx[2] = encSrgb8(prim.baseColorFactor[2]);
+                bcPx[3] = encLin8(prim.baseColorFactor[3]);
+            }
+            const std::size_t bcBytes = prim.hasBaseColor
+                ? static_cast<std::size_t>(bcDesc.width) * bcDesc.height * 4u : 4u;
+            bcHandle = acquireTex(bcDesc, texContentKey(bcDesc.width, bcDesc.height,
+                bcDesc.mipLevels, /*srgb=*/true, bcSrc, bcBytes));
             if (!bcHandle) { outError = "createTexture failed for base color " + suffix; return false; }
         }
         // M-EXT0：normal 贴图（t2）。无贴图材质退 1×1 中性兜底（0.5,0.5,1），
@@ -340,8 +437,34 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             ntDesc.initialState = nvrhi::ResourceStates::ShaderResource;
             ntDesc.keepInitialState = true;
             ntDesc.mipLevels = prim.hasNormalTex ? mipChainCount(prim.normalWidth, prim.normalHeight) : 1u;   // 全链：极点缩小采样必须走 mip（同 bcDesc 注释）。
-            normalHandle = device->createTexture(ntDesc);
+            static const std::uint8_t kFlatNormal[4] = {128u, 128u, 255u, 255u};
+            const std::uint8_t* ntSrc = prim.hasNormalTex ? prim.normalRGBA.data() : kFlatNormal;
+            const std::size_t ntBytes = prim.hasNormalTex
+                ? static_cast<std::size_t>(ntDesc.width) * ntDesc.height * 4u : 4u;
+            normalHandle = acquireTex(ntDesc, texContentKey(ntDesc.width, ntDesc.height,
+                ntDesc.mipLevels, false, ntSrc, ntBytes));
             if (!normalHandle) { outError = "createTexture failed for normal " + suffix; return false; }
+        }
+        // A6：clearcoatNormalTexture（KHR_materials_clearcoat）。无贴图退 1×1
+        // 中性兜底 (0.5,0.5,1)；shader 按 m.iorP.z<0.5 关分支零采样。
+        nvrhi::TextureHandle ccNormalHandle;
+        {
+            nvrhi::TextureDesc cnd;
+            cnd.width = prim.hasCcNormalTex ? prim.ccNormalWidth : 1;
+            cnd.height = prim.hasCcNormalTex ? prim.ccNormalHeight : 1;
+            cnd.format = nvrhi::Format::RGBA8_UNORM;
+            cnd.debugName = (std::string(modelFile) + "CcNormal" + suffix).c_str();
+            cnd.initialState = nvrhi::ResourceStates::ShaderResource;
+            cnd.keepInitialState = true;
+            cnd.mipLevels = prim.hasCcNormalTex
+                ? mipChainCount(prim.ccNormalWidth, prim.ccNormalHeight) : 1u;
+            static const std::uint8_t kFlatNormal2[4] = {128u, 128u, 255u, 255u};
+            const std::uint8_t* cndSrc = prim.hasCcNormalTex ? prim.ccNormalRGBA.data() : kFlatNormal2;
+            const std::size_t cndBytes = prim.hasCcNormalTex
+                ? static_cast<std::size_t>(cnd.width) * cnd.height * 4u : 4u;
+            ccNormalHandle = acquireTex(cnd, texContentKey(cnd.width, cnd.height,
+                cnd.mipLevels, false, cndSrc, cndBytes));
+            if (!ccNormalHandle) { outError = "createTexture failed for cc normal " + suffix; return false; }
         }
         // M-IBL1：clearcoatTexture 遮罩（t9）。无贴图退 1×1 白兜底（=1，遮罩恒开），
         // shader 按 g_envP.w<0.5 关分支零采样。
@@ -355,7 +478,12 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             ccDesc.initialState = nvrhi::ResourceStates::ShaderResource;
             ccDesc.keepInitialState = true;
             ccDesc.mipLevels = 1u;   // 遮罩线性采样，无需 mip 链
-            ccHandle = device->createTexture(ccDesc);
+            static const std::uint8_t kWhite[4] = {255u, 255u, 255u, 255u};
+            const std::uint8_t* ccSrc = prim.hasCcTex ? prim.ccRGBA.data() : kWhite;
+            const std::size_t ccBytes = prim.hasCcTex
+                ? static_cast<std::size_t>(ccDesc.width) * ccDesc.height * 4u : 4u;
+            ccHandle = acquireTex(ccDesc, texContentKey(ccDesc.width, ccDesc.height,
+                ccDesc.mipLevels, false, ccSrc, ccBytes));
             if (!ccHandle) { outError = "createTexture failed for cc mask " + suffix; return false; }
         }
         // M-EXT0：specularTexture (t14) / specularColorTexture (t15)。无贴图退
@@ -370,12 +498,21 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             sd.width = prim.hasSpecTex ? prim.specWidth : 1;
             sd.height = prim.hasSpecTex ? prim.specHeight : 1;
             sd.debugName = (std::string(modelFile) + "SpecTex" + suffix).c_str();
-            specHandle = device->createTexture(sd);
+            static const std::uint8_t kWhiteSpec[4] = {255u, 255u, 255u, 255u};
+            const std::uint8_t* sSrc = prim.hasSpecTex ? prim.specRGBA.data() : kWhiteSpec;
+            const std::size_t sBytes = prim.hasSpecTex
+                ? static_cast<std::size_t>(sd.width) * sd.height * 4u : 4u;
+            specHandle = acquireTex(sd, texContentKey(sd.width, sd.height, sd.mipLevels,
+                false, sSrc, sBytes));
             if (!specHandle) { outError = "createTexture failed for spec " + suffix; return false; }
             sd.width = prim.hasSpecColorTex ? prim.specColorWidth : 1;
             sd.height = prim.hasSpecColorTex ? prim.specColorHeight : 1;
             sd.debugName = (std::string(modelFile) + "SpecColorTex" + suffix).c_str();
-            specColorHandle = device->createTexture(sd);
+            const std::uint8_t* scSrc = prim.hasSpecColorTex ? prim.specColorRGBA.data() : kWhiteSpec;
+            const std::size_t scBytes = prim.hasSpecColorTex
+                ? static_cast<std::size_t>(sd.width) * sd.height * 4u : 4u;
+            specColorHandle = acquireTex(sd, texContentKey(sd.width, sd.height, sd.mipLevels,
+                false, scSrc, scBytes));
             if (!specColorHandle) { outError = "createTexture failed for spec color " + suffix; return false; }
         }
         // P0-4：occlusion (t3) / emissive (t4)。无贴图退 1×1 中性兜底
@@ -390,13 +527,22 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             od.initialState = nvrhi::ResourceStates::ShaderResource;
             od.keepInitialState = true;
             od.mipLevels = 1u;
-            occlHandle = device->createTexture(od);
+            static const std::uint8_t kWhiteOccl[4] = {255u, 255u, 255u, 255u};
+            const std::uint8_t* odSrc = prim.hasOcclTex ? prim.occlRGBA.data() : kWhiteOccl;
+            const std::size_t odBytes = prim.hasOcclTex
+                ? static_cast<std::size_t>(od.width) * od.height * 4u : 4u;
+            occlHandle = acquireTex(od, texContentKey(od.width, od.height, od.mipLevels,
+                false, odSrc, odBytes));
             if (!occlHandle) { outError = "createTexture failed for occlusion " + suffix; return false; }
             nvrhi::TextureDesc ed = od;
             ed.width = prim.hasEmissiveTex ? prim.emissiveWidth : 1;
             ed.height = prim.hasEmissiveTex ? prim.emissiveHeight : 1;
             ed.debugName = (std::string(modelFile) + "Emissive" + suffix).c_str();
-            emissiveHandle = device->createTexture(ed);
+            const std::uint8_t* edSrc = prim.hasEmissiveTex ? prim.emissiveRGBA.data() : kWhiteOccl;
+            const std::size_t edBytes = prim.hasEmissiveTex
+                ? static_cast<std::size_t>(ed.width) * ed.height * 4u : 4u;
+            emissiveHandle = acquireTex(ed, texContentKey(ed.width, ed.height, ed.mipLevels,
+                false, edSrc, edBytes));
             if (!emissiveHandle) { outError = "createTexture failed for emissive " + suffix; return false; }
         }
         // pbr-direct：metallicRoughness 贴图（t1）。RGBA8_UNORM——MR 是线性数据
@@ -417,7 +563,16 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             }
             mrDesc.debugName = (std::string(modelFile) + "MetallicRoughness" + suffix).c_str();
             mrDesc.mipLevels = prim.hasMR ? mipChainCount(prim.mrWidth, prim.mrHeight) : 1u;   // 全链（同 bcDesc 注释）。
-            mrHandle = device->createTexture(mrDesc);
+            std::uint8_t mrPx[4] = {0u, 255u, 0u, 255u};
+            const std::uint8_t* mrSrc = prim.hasMR ? prim.metallicRoughnessRGBA.data() : mrPx;
+            if (!prim.hasMR) {
+                mrPx[1] = encLin8(prim.roughnessFactor);
+                mrPx[2] = encLin8(prim.metallicFactor);
+            }
+            const std::size_t mrBytes = prim.hasMR
+                ? static_cast<std::size_t>(mrDesc.width) * mrDesc.height * 4u : 4u;
+            mrHandle = acquireTex(mrDesc, texContentKey(mrDesc.width, mrDesc.height,
+                mrDesc.mipLevels, false, mrSrc, mrBytes));
             if (!mrHandle) { outError = "createTexture failed for metallicRoughness " + suffix; return false; }
         }
         // M-EXT1：anisotropyTexture（RG 方向 2×−1 / B strength）与
@@ -436,7 +591,12 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             ad.width = prim.hasAnisoTex ? prim.anisoWidth : 1;
             ad.height = prim.hasAnisoTex ? prim.anisoHeight : 1;
             ad.debugName = (std::string(modelFile) + "Anisotropy" + suffix).c_str();
-            anisoHandle = device->createTexture(ad);
+            static const std::uint8_t kAnisoDefault[4] = {255u, 128u, 255u, 255u};
+            const std::uint8_t* adSrc = prim.hasAnisoTex ? prim.anisoRGBA.data() : kAnisoDefault;
+            const std::size_t adBytes = prim.hasAnisoTex
+                ? static_cast<std::size_t>(ad.width) * ad.height * 4u : 4u;
+            anisoHandle = acquireTex(ad, texContentKey(ad.width, ad.height, ad.mipLevels,
+                false, adSrc, adBytes));
             if (!anisoHandle) { outError = "createTexture failed for anisotropy " + suffix; return false; }
             nvrhi::TextureDesc td = ad;
             td.width = prim.hasThicknessTex ? prim.thicknessWidth : 1;
@@ -446,7 +606,12 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             // "MipLevels must be 0 or <= 1 when Width is 1"），创建残废→TDR。
             td.mipLevels = prim.hasThicknessTex ? mipChainCount(prim.thicknessWidth, prim.thicknessHeight) : 1u;
             td.debugName = (std::string(modelFile) + "Thickness" + suffix).c_str();
-            thicknessHandle = device->createTexture(td);
+            static const std::uint8_t kThickDefault[4] = {0u, 255u, 0u, 255u};
+            const std::uint8_t* tdSrc = prim.hasThicknessTex ? prim.thicknessRGBA.data() : kThickDefault;
+            const std::size_t tdBytes = prim.hasThicknessTex
+                ? static_cast<std::size_t>(td.width) * td.height * 4u : 4u;
+            thicknessHandle = acquireTex(td, texContentKey(td.width, td.height, td.mipLevels,
+                false, tdSrc, tdBytes));
             if (!thicknessHandle) { outError = "createTexture failed for thickness " + suffix; return false; }
         }
         // M-EXT1 #9：iridescenceTexture（R=factor）与 iridescenceThicknessTexture
@@ -463,7 +628,12 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             rd.width = prim.hasIridTex ? prim.iridWidth : 1;
             rd.height = prim.hasIridTex ? prim.iridHeight : 1;
             rd.debugName = (std::string(modelFile) + "Iridescence" + suffix).c_str();
-            iridHandle = device->createTexture(rd);
+            static const std::uint8_t kWhiteIrid[4] = {255u, 255u, 255u, 255u};
+            const std::uint8_t* rdSrc = prim.hasIridTex ? prim.iridRGBA.data() : kWhiteIrid;
+            const std::size_t rdBytes = prim.hasIridTex
+                ? static_cast<std::size_t>(rd.width) * rd.height * 4u : 4u;
+            iridHandle = acquireTex(rd, texContentKey(rd.width, rd.height, rd.mipLevels,
+                false, rdSrc, rdBytes));
             if (!iridHandle) { outError = "createTexture failed for iridescence " + suffix; return false; }
             nvrhi::TextureDesc rtd;
             rtd.format = nvrhi::Format::RGBA8_UNORM;
@@ -474,7 +644,12 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             rtd.width = prim.hasIridThickTex ? prim.iridThickWidth : 1;
             rtd.height = prim.hasIridThickTex ? prim.iridThickHeight : 1;
             rtd.debugName = (std::string(modelFile) + "IridescenceThickness" + suffix).c_str();
-            iridThickHandle = device->createTexture(rtd);
+            static const std::uint8_t kThickDefault2[4] = {0u, 255u, 0u, 255u};
+            const std::uint8_t* rtdSrc = prim.hasIridThickTex ? prim.iridThickRGBA.data() : kThickDefault2;
+            const std::size_t rtdBytes = prim.hasIridThickTex
+                ? static_cast<std::size_t>(rtd.width) * rtd.height * 4u : 4u;
+            iridThickHandle = acquireTex(rtd, texContentKey(rtd.width, rtd.height, rtd.mipLevels,
+                false, rtdSrc, rtdBytes));
             if (!iridThickHandle) { outError = "createTexture failed for iridescence thickness " + suffix; return false; }
         }
         // 每 prim 独立 b1（因子不同；光照/相机每帧同值写入各批）。
@@ -626,6 +801,7 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
         bcHandles.push_back(bcHandle);
         mrHandles.push_back(mrHandle);
         normalHandles.push_back(normalHandle);
+        ccNormalHandles.push_back(ccNormalHandle);   // A6
         ccHandles.push_back(ccHandle);
         specHandles.push_back(specHandle);          // M-EXT0
         specColorHandles.push_back(specColorHandle);
@@ -639,16 +815,19 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
     }
     // M-RF5 第三刀：按 mesh 列表建 SSBO + bindless 句柄表。必须在所有 8 张
     // 贴图 handle 收集完成后调用（数组与 meshData.meshes 同序）。
+    nl::core::log::infoCh("renderer", "model textures: prims=", meshData.meshes.size(),
+        " logical fields=", meshData.meshes.size() * 13u,
+        " -> unique texture objects=", texObjectsCreated);
     if (!buildModelMaterialTable(device, meshData.meshes, bcHandles, mrHandles,
                                  normalHandles, occlHandles, emissiveHandles,
                                  ccHandles, specHandles, specColorHandles,
                                  anisoHandles, thicknessHandles,
-                                 iridHandles, iridThickHandles, outError))
+                                 iridHandles, iridThickHandles, ccNormalHandles, outError))
         return false;
     // M-EXT1：全 per-prim 纹理句柄转 Scene 持有（含 RF5 起就裸奔的 8 老槽位
     // 纹理——init 局部 vector 析构后 NVRHI 无人持引用，仅靠延迟释放窗口侥幸）。
     {
-        modelTexKeep_.reserve(modelTexKeep_.size() + bcHandles.size() * 12);
+        modelTexKeep_.reserve(modelTexKeep_.size() + bcHandles.size() * 13);
         for (const auto& h : bcHandles) modelTexKeep_.push_back(h);
         for (const auto& h : mrHandles) modelTexKeep_.push_back(h);
         for (const auto& h : normalHandles) modelTexKeep_.push_back(h);
@@ -661,6 +840,7 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
         for (const auto& h : thicknessHandles) modelTexKeep_.push_back(h);
         for (const auto& h : iridHandles) modelTexKeep_.push_back(h);
         for (const auto& h : iridThickHandles) modelTexKeep_.push_back(h);
+        for (const auto& h : ccNormalHandles) modelTexKeep_.push_back(h);   // A6
     }
 
     // 老 fields 指向 prim 0（既有消费者/日志语义不变）。
@@ -784,6 +964,24 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                                      static_cast<size_t>(mw) * 4u);
             }
         }
+        // A6：clearcoatNormalTexture 上传（线性数据，全 mip 链同 normal）。
+        {
+            std::vector<std::uint8_t> ccn1x1;
+            const std::uint8_t* ccnData = prim.ccNormalRGBA.data();
+            std::uint32_t ccnW = prim.ccNormalWidth;
+            if (!prim.hasCcNormalTex) {
+                ccn1x1 = {128u, 128u, 255u, 255u};
+                ccnData = ccn1x1.data();
+                ccnW = 1;
+            }
+            const auto chain = buildMipChainRGBA8(ccnData, ccnW,
+                prim.hasCcNormalTex ? prim.ccNormalHeight : 1, /*srgb=*/false);
+            for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                const std::uint32_t mw = std::max(1u, ccnW >> m);
+                upload->writeTexture(ccNormalHandles[pi], 0, m, chain[m].data(),
+                                     static_cast<size_t>(mw) * 4u);
+            }
+        }
         // M-IBL1：clearcoatTexture 遮罩上传（线性数据，单 mip）。无贴图白兜底
         // （R=255 → 遮罩恒 1，配合 g_envP.w=0 关分支）。
         {
@@ -812,9 +1010,12 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
         // P0-4：occlusion/emissive 上传（线性数据，单 mip，rowPitch 单行字节）。
         {
             const std::uint8_t occlWhite[4] = {255u, 255u, 255u, 255u};
-            const std::uint8_t emisBlack[4] = {0u, 0u, 0u, 255u};
+            // 官方 pbr.frag:694-700：HAS_EMISSIVE_MAP 才乘贴图，无贴图时只乘
+            // emissiveFactor。兜底必须是白色（乘 1），黑色会把 factor 乘成 0
+            //（Lamp Filament 灯丝 category 实锤 2026-12-11）。
+            const std::uint8_t emisWhite[4] = {255u, 255u, 255u, 255u};
             const std::uint8_t* occlData = prim.hasOcclTex ? prim.occlRGBA.data() : occlWhite;
-            const std::uint8_t* emisData = prim.hasEmissiveTex ? prim.emissiveRGBA.data() : emisBlack;
+            const std::uint8_t* emisData = prim.hasEmissiveTex ? prim.emissiveRGBA.data() : emisWhite;
             const size_t occlRow = prim.hasOcclTex ? static_cast<size_t>(prim.occlWidth) * 4u : 4u;
             const size_t emisRow = prim.hasEmissiveTex ? static_cast<size_t>(prim.emissiveWidth) * 4u : 4u;
             upload->writeTexture(occlHandles[pi], 0, 0, occlData, occlRow);

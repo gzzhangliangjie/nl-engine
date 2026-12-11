@@ -2,6 +2,17 @@
 
 > 目标：AnisotropyBarnLamp（Khronos glTF Sample Assets）官方截图**整图对拍**。
 >
+> **口径修订（2026-12-11，用户纠正）**：上面「整图对拍」指**官方代码跑起来之后的辅助验收**，不是拿静态
+> `screenshot_Large.jpg` 当靶子对图。本清单段一的权威是 KHR 规范 + bevy + UE，**缺出图的那份官方渲染器
+> （glTF-Sample-Renderer）的源码**，且官方 viewer 从未为该资产在本地跑起来——段二落码只做到了「按规范实现」，
+> 没做到「与官方实现代码对齐」。补做顺序：段零立靶 → 段一补官方 `pbr.frag` / `material_info.glsl` /
+> `brdf.glsl` 等源码对照 → 段二按差异落码 → 段三图作辅助。
+> 硬规则见 `AGENTS.md` 对齐纪律第 3 条段零、第 10 条。
+>
+> **时效声明（2026-12-11 段一补做后）**：立靶已完成，官方出图源码已钉死并逐行读完（§七）。下方「权威源码」
+> 里的 KHR 规范 + bevy 口径与官方活代码有三处不同——切线基、各向异性 IBL 的反射向量、漫反射采样方向——
+> **一律以 §七 为准**。§一.3、§三 #5 / #10 / #11、§五 是 2026-12-04 的阶段快照，仅作历史保留。
+>
 > **范围（用户 2026-12-04 拍板）** = 补齐到整图对拍（anisotropy + volume/attenuation +
 > emissive_strength 一起做，clearcoat/transmission 复用已有实现）——跨清单 #8 与 #10 边界，
 > 用户明示授权。
@@ -20,7 +31,7 @@
 > - Carrot 无 anisotropy 实现（grep 零命中）。
 >
 > 历史约定：`docs/REF-ASSETS-PLAN.md` 差距清单 #8 / 推进序 `M-EXT1（8+9）`；
-> M-EXT0 家族隔离先例（`f0Base` 供 Babylon 链、改写 `f0` 仅官方链）；
+> M-EXT0 参数集隔离先例（`f0Base` 供 `.env` 参数集、改写 `f0` 仅 glTF 官方参数集）；
 > `AGENTS.md` 对齐纪律第 2 条（参数扩展、无 CLI 分叉）。
 
 ## 一、官方口径（原文，非推测）
@@ -95,7 +106,7 @@
 | 9 | fresnel | `F_Schlick(f0,f90,VdotH)` | 已有 `schlickPow5` | 复用 |
 | 10 | IBL bent normal | §3 四步 bent normal 链 | 无 | 官方链 `else` 分支内 |
 | 11 | IBL PMREM 采样 | 用基础 roughness（ab 轴） | 用原 roughness | 同 #10 |
-| 12 | 家族隔离 | anisotropy 属 glTF 官方扩展 | Babylon 链存在（`g_iblChainP.x>0.5`） | 延续 `f0Base` 先例，Babylon 链零影响 |
+| 12 | 参数集隔离 | anisotropy 属 glTF 官方扩展 | `.env` 参数集在场（`g_iblChainP.x>0.5`） | 延续 `f0Base` 先例，`.env` 参数集零影响 |
 | 13 | 参数落点 | — | （本行 2026-12-04 早版作废，写于 RF5 收敛拍板之前） | **RF5 方案 A 已收口（tag `rf5-m0`）：参数只扩 `ModelMaterial` SSBO struct（192B→208B），贴图走句柄堆加槽；`LightConstants` CB 一字不动、不加 CLI 旗标。此后加效果 = mesh_io 加字段 + struct 加字段，两处**（拍板：会话 d8883c0f L2016~L2047「先收敛 再落地新效果」） |
 | 14 | 贴图采样 | 方向贴图 linear、ddx/ddy | 既有 `g_sampler` | 按 M-GAME-FACADE 先例 ddx/ddy |
 | 15 | clearcoat 叠加 | mat0 有 clearcoat | 已实现（M-IBL1） | 复用，无新增 |
@@ -105,12 +116,18 @@
 | 19 | TIR 与 specular 交互 | volume 的 TIR 分支 `F90` 不被 specular 参数缩放 | specular 已实现但无 volume 分支 | 随 #16 落码时保证 TIR 分支不二次缩放 |
 
 ## 四、验收标准清单（用户 2026-12-04 拍板整图对拍；按官方 README 判据固化；段三逐项打勾）
+
+> **状态（2026-12-11）：未通过。** 卡口径已按官方源码改（Studio Neutral + ACES Hill + `--env-rot 90` +
+> `--cam-official` + `--sun 0`，1055×1202，`expectLog shading: pbr`），双后端在环、deviceErrors=0，
+> 各向异性拉丝可见。与官方图有两项差异：灯泡玻璃呈黑色不透明（官方为透明玻璃，可见背景与灯丝）、
+> 背景为清晰环境图（官方为模糊灰渐变）。两项均**未做像素分析**——按段零 / 第 10 条，先立靶、回官方源码
+> 确认口径，再落码；下方勾选留到代码对齐之后。
 - [ ] 铜面拉丝高光呈各向异性拉伸，方向与 anisotropyTexture RG 一致
 - [ ] 径向 / 横向 / 纵向拉伸三区形态与官方图对应
 - [ ] B 通道黑区（浮雕字、滚花握把）关闭 anisotropy
 - [ ] 灯丝发光 >1（emissive_strength），玻璃透射带体积吸收（thickness + attenuationColor/Distance）
 - [ ] **整图**与官方 screenshot_Large.jpg 定性对拍（不是只看铜面；env/镜头/tonemap 口径一致）
-- [ ] Babylon 链资产（ToyCar）双端回归零漂（家族隔离不破）
+- [ ] `.env` 参数集资产（ToyCar）双端回归零漂（参数集隔离不破）
 - [ ] 双后端编译 + selftest 全过；既有回归 3D 区 bytes 零漂（TANGENT 末尾追加不破 layout）
 
 ## 五、覆盖度自检（段一完成判据）
@@ -119,7 +136,7 @@
 - volume 节（thickness/attenuation/Beer/TIR/specular 交互）→ #16/#19 及 §1.5 覆盖。
 - emissive_strength（strength 乘点/伪代码）→ #17 及 §1.6 覆盖。
 - 资产 5 个扩展 → #15/#16/#17/#19 全覆盖（无范围外遗漏）。
-- 家族隔离（M-EXT0 教训）→ #12 覆盖。
+- 参数集隔离（M-EXT0 教训）→ #12 覆盖。
 
 ## 六、拍板状态（2026-12-04）
 1. **范围 = 用户已拍板**：补齐到整图对拍——anisotropy + volume/attenuation +
@@ -127,3 +144,162 @@
    （跨清单 #8 与 #10 边界，用户明示授权）。
 2. **切线空间 = 2026-12-05 修正**：顶点结构禁动（用户 L2016 拍板），tangent 走 shader 内
    屏幕空间导数派生 TBN；「末尾追加 attribute」早版方案作废。段二准入条件已满足，进入全量落码。
+
+---
+
+## 七、官方活代码逐行对照差异清单（段一补做，2026-12-11）
+
+> **靶**：Khronos glTF-Sample-Viewer，版本钉死——App `glTF-Sample-Viewer@ff8138a7fd`、渲染库
+> `glTF-Sample-Renderer@89790a0f25`、发布根 `glTF-Sample-Viewer-Release@4d538748`。源码快照在
+> `tools/align-ref/assets/khronos-viewer-src/`（逐文件核 git blob），只读对照不抄代码。
+>
+> **官方活状态**（`shot_khronos.py` 实读）：env = `neutral.hdr`（与 `assets/env/neutral_lowres.hdr` 同一份字节）；
+> rotation `+Z`（90°）；`iblIntensity 0 → 10⁰ = 1`；`exposure 0 → 2⁻⁰ = 1`；`blurEnv true`；tone map =
+> ACES Filmic (Hill)；资产 0 盏灯 → `LIGHT_COUNT 0`。
+>
+> **验收目标**（用户本会话明示）：我方渲染与跑起来的官方代码的渲染一致。env / 镜头三证已过（卡
+> `anisotropybarnlamp` 的 `alignment` 记录过闸）；子项判据沿用 §四，但靶改为官方活基准
+> `example/ref-m0/anisotropybarnlamp-official.png`，不再用 `screenshot_Large.jpg`。
+>
+> **三处来源的地位**：本轮对齐权威只有上面这份官方源码。bevy 的各向异性 IBL 与 KHR 规范伪代码同族
+> （`bend_normal_for_anisotropy`），与官方活代码差在 A10 / A11 两行，以官方为准；UE `AnisotropyRendering`
+> 只读对照、Carrot 无各向异性实现，二者都不是对齐目标，本清单不从它们取任何判定。
+>
+> 出处缩写：`shaders/…` = `gtsr-89790a0f25/source/Renderer/shaders/`；`renderer.js` / `webgl.js` /
+> `environment_renderer.js` = 同级 `Renderer/`；`ibl_sampler.js` = `source/`；`material.js` = `source/gltf/`；
+> `main.js` = `gtfsv-ff8138a7fd/src/`。我方出处省略目录：`pbr_shade.slangh` / `env.slang` 在
+> `renderer/shaders/`，`scene.cpp` / `scene_material.cpp` 在 `renderer/src/`。
+
+### 7.1 在环差异
+
+> **落地状态（2026-12-11 段二，编译校验后未渲染）**：A1 / A3 / A4 / A7 / A9 / A10 / A11 / A12 / A13 /
+> A14 / A15 / A6 已落码；**A5 只保留导数基**（glTF 参数集按官方「无 TANGENT 回退路径」原式，.env 参数集保形）——
+> TANGENT 顶点属性路线维持 2026-12-05「顶点结构禁动」拍板，**未启用**；A8 / A2 / A16 按既定规范不追
+> （参照实现的驱动/内部缓冲细节，见 §7.4 D6~D8）。A12 同时修掉玻璃发黑根因（旧代码 `fDiff *= (1−tf)`
+> 后从未把透射项加回，官方是 `f_diffuse = mix(f_diffuse, f_specular_transmission, tf)`）。
+
+| # | 差异项 | 官方原文口径 | 我方现状 | 处置 |
+|---|---|---|---|---|
+| A1 | 背景 | `shaders/cubemap.frag:17-25`：`textureLod(u_GGXEnvSampler, u_EnvRotation·dir, u_EnvBlurNormalized·(u_MipCount−1))`，背景模糊开关开 → `0.6`（`environment_renderer.js:69-73`）→ **lod 2.4**；× `u_EnvIntensity`；`toneMapFlag = 2`（过色调映射） | `env.slang:507-532`：原始 equirect **lod 0**，**不随环境旋转**，ACES 后线性直写 | 落码（glTF 参数集） |
+| A2 | 透射采样缓冲 | 固定 **1024×1024 RGBA8 线性**（`renderer.js:123-124, 233-239`），大于 1 的值被钳到 1；box mip 链；内容 = 背景 + opaque + BLEND 物体 | `scene.cpp:3451-3461`：全分辨率 RGBA32F 场景色副本，无钳制、单 mip | **不追（D7）** |
+| A3 | 透射采样位置 | `shaders/ibl.glsl:108-119`：出射点 = 位置 + `normalize(refract(−v, n, 1/ior)) · thickness · modelScale`，经 `proj·view` 投影到屏幕 | `pbr_shade.slangh:865-872`：像素自身 NDC，无偏移 | 落码 |
+| A4 | 透射 lod | `shaders/ibl.glsl:72` + `functions.glsl:89`：`log2(size) · applyIorToRoughness(r, ior)` | 恒 0 | 本资产玻璃 r = 0，两边同为 0；随 A2 一并处置 |
+| A5 | 切线基 | `shaders/primitive.vert:159-176` + `material_info.glsl:153-165`：读资产 `TANGENT` 建基；法线贴图用**未归一化的插值基** `tbn = v_TBN`，`n = normalize(tbn · normalize(ntex))` | 屏幕空间导数基（`pbr_shade.slangh:243-262, 426-431`）；glTF 参数集已换成官方「无 TANGENT 回退路径」原式 | **维持 2026-12-05 拍板**（D9） |
+| A6 | clearcoat 法线贴图 | `material_info.glsl:214-225`：`normalize(tbn · normalize(ntex_cc))`；本资产 `clearcoatNormalTexture` 有值 | 已按 `ModelMaterial` 尾部扩槽 + 第 13 个 bindless 句柄落码（`iorP.y` = scale、`iorP.z` = 有贴图）；解码走同一导数基 | 已落码 |
+| A7 | 粗糙度下限 | `shaders/pbr.frag:302`：`clamp(perceptualRoughness, 0.0, 1.0)`，**无下限** | `pbr_shade.slangh:464`：按参数集分（glTF 无下限、.env 保 0.045） | 已落码 |
+| A8 | 贴图各向异性过滤 | `Renderer/webgl.js:301-311`：minFilter 为 mipmap-linear 时取**设备最大值** | `scene.cpp:1319`：固定 4（参照实现 CDP 实参） | **不追**：驱动/参照实现细节，规范不规定；登记 D6 |
+| A9 | `anisotropicB` 的基准法线 | `material_info.glsl:457-458`：`anisotropicT = (t, b, n) · normalize(dir)`，`anisotropicB = cross(ng, anisotropicT)`（**几何法线**） | `pbr_shade.slangh:551-555, 785-789`：`B = cross(n, T)`，用的是扰动后的法线 | 落码 |
+| A10 | 各向异性镜面反射向量 | `shaders/ibl.glsl:135-142`：`cross(B, v)` → `cross(·, B)` → `mix(·, n, bendFactor⁴)` → **`reflect(−v, bentNormal)`** | `pbr_shade.slangh:794-801`：之后**多一步** `lerp(reflect(−v, bentN), bentN, r²)` | 落码 |
+| A11 | 漫反射采样方向 | `shaders/pbr.frag:367`：`getDiffuseLight(n)`，用**原始法线** | `pbr_shade.slangh:802-803`：沿 `bentN` 采 | 落码 |
+| A12 | IBL 合成 | `shaders/ibl.glsl:37-54` + `pbr.frag:412-416, 456`：金属 / 介质**双路径**；`getIBLGGXFresnel` 返回 `FssEss + FmsEms`，整体作 `mix(f_diffuse, f_specular, ·)` 的权重；`color = mix(介质, 金属, metallic)` | `pbr_shade.slangh:805-821, 1020`：「统一 F0 合并式」；镜面不含 `FmsEms`，`FmsEms` 落在漫反射项上 | 落码 |
+| A13 | clearcoat IBL | `pbr.frag:360, 448, 458`：`mix(color, getIBLRadianceGGX(ccNormal, v, ccR), clearcoatFactor · F_Schlick(0.04, 1, NdotV_cc))`，**不带 LUT 加权** | `pbr_shade.slangh:929-935, 1022-1023`：`fCc = preC · FssEssC`（LUT 权重） | 落码 |
+| A14 | 自发光受 clearcoat 调制 | `pbr.frag:706`：`color = f_emissive · (1 − clearcoatFactor · clearcoatFresnel) + color` | `pbr_shade.slangh:1039`：直接相加 | 落码（本资产无「自发光 + clearcoat」同材质，像素不变） |
+| A15 | 自发光贴图颜色空间 | 自发光贴图用 `SRGB8_ALPHA8`（`material.js:622`、`webgl.js:113-118`） | `pbr_shade.slangh:1034`：线性直读 | 落码（glTF 参数集；Filament 无自发光贴图，本资产像素不变） |
+| A16 | 主帧缓冲精度 | RGBA16F（`renderer.js:1236`） | RGBA32F | 不追（D8） |
+| A17 | 背景纹理源 | `u_GGXEnvSampler`（GGX 预滤波链，`cubemap.frag:19`） | 首版绑 panorama box 链（`envCubeAtlas_`）；已改绑 `envGgxAtlas_`（2026-12-11 段三后修正） | 已落码 |
+| A18 | 无 emissive 贴图时的乘点 | `pbr.frag:694-700`：只有 `HAS_EMISSIVE_MAP` 才乘贴图；无贴图只乘 `emissiveFactor` | 黑色 1×1 兜底把 factor 乘成 0（Lamp Filament 灯丝发黑）；已改白色兜底（2026-12-11 段三后修正） | 已落码 |
+
+### 7.2 在环、已核对一致
+
+| # | 项 | 官方 | 我方 |
+|---|---|---|---|
+| B1 | HDR 解码 | RGBE → float 线性，无 gamma（`libs/hdrpng.js:9-21`） | `core/src/env_hdr.cpp:32-49`，同 |
+| B2 | 环境卷积 | 256²/面；GGX 6 级、每级粗糙度 l/4、每级 1024 采样；`u_MipCount = 5` → `lod = roughness · 4`；漫反射 cosine 采样 2048、预除 π（`ibl_sampler.js:11-17, 263, 378-387`） | `scene.cpp:716-735` + `env.slang:296-415`，逐项同 |
+| B3 | BRDF LUT | 1024²、512 采样、运行时生成、只含单次散射（`ibl_sampler.js:435-450`） | `scene.cpp:48-52` + `env.slang:466-483`，同 |
+| B4 | 环境强度 / 曝光 | `10^iblIntensity`、`2^−exposure`，缺省各为 1（`main.js:68-69`） | 固定 1.0 |
+| B5 | 环境旋转 | 绕 +Y 作用于采样方向，`(x·c + z·s, y, −x·s + z·c)`（`renderer.js:3306-3314`） | `pbr_shade.slangh:399-403`，同式 |
+| B6 | 色调映射与输出编码 | ACES Hill（无 exposure boost）→ clamp → `pow(1/2.2)`（`shaders/tonemapping.glsl:110-134`） | `pbr_shade.slangh:1057-1079` + `rt.slang:196`，同常数 |
+| B7 | 几何抗锯齿 | 主 pass 无 MSAA、无 FXAA | 无 MSAA |
+| B8 | 材质缺省与赋值 | `u_Anisotropy = (cos θ, sin θ, strength)`（`renderer.js:2374-2377`）；clearcoat 0.25 / 0.15；`attenuationDistance` 缺省 0 表示无穷（`material.js:977-980`）；ior 缺省 1.5 | 同值 |
+| B9 | 材质贴图颜色空间与过滤 | baseColor 由硬件 sRGB 解码；法线 / ORM / 各向异性贴图线性；`LINEAR` / `REPEAT` / 自动 mip（`webgl.js:113-143`） | baseColor shader 内精确 sRGB 解码；其余线性；同过滤 |
+| B10 | 材质公式 | `metallic · mr.b`、`roughness · mr.g`、`alphaRoughness = r²`；各向异性贴图 RG 方向、B 强度、`clamp(strength, 0, 1)`（`material_info.glsl:241-256, 443-461`） | 同式 |
+| B11 | AO | 乘在整个 IBL 色上（`pbr.frag:460-464`） | 逐项乘后相加，线性等价 |
+| B12 | 无直射光 | `LIGHT_COUNT 0` | `--sun 0` |
+| B13 | 背面 | 单面材质 cull back | `--cull back` |
+
+### 7.3 官方入口里在本卡未启用的分支（逐条过，不在环）
+
+`pbr.frag`：`MATERIAL_UNLIT`（174-186）、全部 `DEBUG`（196-227）、`MATERIAL_SHEEN`（262-268、451-454、624-628）、
+`MATERIAL_SPECULAR`（270-272）、`MATERIAL_IRIDESCENCE`（282-284、329-336、418-421、585-588）、
+`MATERIAL_RETROREFLECTION`、`MATERIAL_DIFFUSE_TRANSMISSION`、`MATERIAL_SCATTER`、`MATERIAL_DISPERSION`、
+`USE_PUNCTUAL` 灯循环（474-655）、`ALPHAMODE` MASK / BLEND、`NOT_TRIANGLE`、顶点色。
+`ibl.glsl`：`getSheenSample`、`getIBLRadianceCharlie`、`u_UseUniformEnvironment`。`brdf.glsl`：sheen 两函数。
+`punctual.glsl`：灯循环内全部函数。`textures.glsl`：全部 `HAS_*_UV_TRANSFORM`。`tonemapping.glsl`：
+PBR Neutral / Narkowicz / exposure boost。`primitive.vert`：morph / skin / instancing / clipping / wireframe。
+`material_info.glsl`：`DEBUG_TANGENT_W`。`iridescence.glsl`：整文件（资产无该扩展）。
+
+### 7.4 本卡不在环、但与官方口径不符（挂账，本轮不改）
+
+| # | 项 | 官方 | 我方 | 为何不在环 |
+|---|---|---|---|---|
+| D1 | 直射光 | `intensity · NdotL · BRDF`（`pbr.frag:509, 575-583`）；clearcoat 直射瓣同样乘光强与 NdotL（`:620`） | `pbr_shade.slangh:566-570, 614`：未乘 NdotL、未乘光强 | 本卡 `--sun 0`。**这是全局偏离，改它会动所有带灯的 pbr 基线，须单独拍板** |
+| D2 | 直射 clearcoat 粗糙度下限 | 无 | `aCc = max(ccR², 9e-4)`（`:605`） | 同上 |
+| D3 | specular 扩展进直射光 | `f0_dielectric · specularWeight`、`f90 = specularWeight` | 直射不消费 | 本卡无灯、资产无该扩展 |
+| D4 | `transmissionTexture` / `clearcoatRoughnessTexture` / 贴图 `texCoord` 选择 | 支持 | 未解析 | 资产未使用 |
+| D5 | glTF 参数集 sheen 的 BRDF LUT | `u_CharlieLUT.b`（1024²，`ibl.glsl:160`） | 旧代码取 `g_babylonLut.b`（256²） | 本卡无 sheen；已按官方改为 `g_iblLut.b`（2026-12-11） |
+| D6 | 贴图各向异性过滤（A8） | 取设备最大值（`webgl.js:301-311`） | 固定 4（参照实现 CDP 实参） | **有意偏离**：AF 档位是驱动/参照实现内部细节，规范不规定；引入按参数集切换采样器属于新机制。触发条件：掠射角贴图糊化被确认 AF 为主因时再评估 |
+| D7 | 透射采样缓冲（A2） | 独立 1024² RGBA8 + MSAA 4× + resolve + box mip（`renderer.js:123-124, 223-224, 325, 1209-1225`） | 全分辨率 RGBA32F 单采样单 mip；2026-12-11 临时对 glTF 参数集加 `min(·,1)`（等价 8-bit 钳制） | **已立项 M-TM1**（`docs/M-TM1-PLAN.md`，用户拍板照官方补 MSAA 透射缓冲）。可见后果：灯丝断续短条；收口后撤销本行 |
+| D8 | 主帧缓冲格式（A16） | RGBA16F（`renderer.js:1236`） | RGBA32F | **有意偏离**：规范不规定中间缓冲格式；我方精度更高。触发条件：需要与官方字节级一致或显存带宽成瓶颈 |
+| D9 | TANGENT 顶点属性（A5） | 读资产 TANGENT / 缺省 mikktspace 生成 | 屏幕空间导数基（官方「无 TANGENT 回退路径」原式，2026-12-11） | **维持 2026-12-05 拍板「顶点结构禁动」**，不启用 TANGENT。触发条件：用户明确解除该拍板 |
+
+### 7.5 覆盖度自检
+
+`pbr.frag` 的 8 个 include 逐个落位：`tonemapping.glsl` → B6；`textures.glsl` → B9 / 7.3；`functions.glsl`
+→ A4 / B10；`brdf.glsl` → A12 / A13（IBL 侧）、D1（直射侧）、7.3（sheen）；`punctual.glsl` → A3 / B8 / 7.3；
+`ibl.glsl` → A3 / A4 / A10 / A11 / A12 / A13 / 7.3；`material_info.glsl` → A5 / A6 / A9 / B8 / B10 / 7.3；
+`iridescence.glsl` → 7.3。每个 `#ifdef` 分支都在 7.1 或 7.3 出现过。
+
+### 7.6 波及面
+
+`cases.json` 里带 `--shading pbr` 的卡共 21 张，全部走 glTF 参数集这一支代码（`.env` 参数集的 pbr 卡为 0 张）。
+其中 10 张带环境图，受 A1 / A12 / A13 等公式项影响；另 10 张无环境图，只受 A7 影响。这些卡的基线在
+段三确认后需要重拍。
+
+**SLOT-1 材质贴图槽去重（2026-12-11 已落码）**：
+
+- **问题**：旧做法是每 prim × 每字段各建一张纹理（无贴图就建 1×1 dummy）并各占一个
+  bindless 描述符槽。3 prim × 13 字段 = 39 槽，真实贴图常只有 4~6 张；
+  每加一个「每 prim 贴图」扩展，上限按 `1024/(13+n)` 继续塌缩。
+- **三处参考（本轮实读）**：
+  - Carrot：`MaterialData` 只存 4 个 uint32 slot 索引（`MaterialSystem.h:22-32`）；
+    未用槽写**全局默认纹理的 slot**（白/黑/flatNormal 各建一次，`MaterialSystem.cpp:250-308`；
+    `getSlot(tex, defaultTex)` 兜底 `:137-148`）；描述符是一个 1024 元素采样数组（`:171-215`）。
+  - bevy：bindless slab 里**每个 material 占一格**（`bevy_render/src/material_bind_groups.rs`），
+    空 binding 用全局 `fallback_buffers`；纹理兜底是全局单例 `FallbackImage`
+    （`bevy_render/src/texture/fallback_image.rs:23-230`）；meshlet 每 instance 只存一个
+    `material_bind_group_slot`（`visibility_buffer_resolve.wesl:95`）。
+  - UE 5.8：`FNaniteMaterialSlot` 只打包 5 个 uint16 bin 号（`Nanite/NaniteMaterials.h:15-47`），
+    着色走 bindless `MaterialUB`（`NaniteCullRaster.cpp:3316-3318`）；未用贴图用全局
+    `GSystemTextures.WhiteDummy/BlackDummy`（`DistanceFieldLightingPost.cpp:234`）。
+  - **共同点**：参数只存索引，未用槽指向全局共享默认资源；没有一家按 prim×槽建 dummy。
+- **我方落码（两层，均在既有 bindless 表内部，不新增机制、不改 `ModelMaterial` 布局）**：
+  ① 纹理对象按内容寻址去重：key = 尺寸 + mip 数 + sRGB 滤波语义 + level0 字节
+     （`renderer/src/scene_material.cpp` `texContentKey` / `acquireTex`）；
+  ② bindless 槽按纹理指针共享分配：同一张图全局只写一次 descriptor，
+     `ModelMaterial` 各字段存共享槽号（`buildModelMaterialTable` 的 `slotByTex`）；
+  ③ 无贴图槽在全部 prim 之间共用同一张 1×1 默认纹理（白 / flat normal / aniso 默认 /
+     thickness / irid 等按语义各一张）。
+- **扩展性结论**：新增扩展字段的 **per-prim 边际成本 = 0 槽（无贴图）或该 prim 新增的唯一贴图数**；
+  上限与 prim 数解耦，不再按 `1024/(13+n)` 塌缩。
+- **实测日志**：`[nl:info|renderer] model material: prims=2 fields=26 -> bindless slots=11`
+  （2 prim 资产：26 → 11 槽，旧口径 26）；BarnLamp 3 prim 同格式输出 `prims=3 fields=39 -> ...`。
+- **边界**：内容去重用 64-bit FNV-1a，哈希冲突概率可忽略；显存按唯一贴图数计，
+  不再按 prim 数重复占；溢出与 null 纹理在唯一槽分配处显式报错。
+- **双后端差异（2026-12-11 发现并登记）**：本卡 `--shading pbr` 的 DX12/Vulkan 差
+  78,013 px（>2/255，maxΔ95）。判别实验（`--shading normal` 差 0；`textured` 850 px；
+  关 env 后降到 1,989 px；无 aniso 的 MetalRoughSpheres 仍差 47,960 px）把范围切到
+  **env-IBL → PBR 着色**，与 aniso / A6 无关，也**非本轮引入**（12-05 `iridescencesuzanne`
+  已提交基线对已差 17,696 px）。全文、复现命令与下一步见
+  **`docs/BACKEND-PARITY-LEDGER.md` BP-1**。
+
+## 八、决策定案（2026-12-11，按既定规范收口）
+
+1. **A5 切线基 = 维持 2026-12-05 拍板**：顶点结构禁动，glTF 参数集用官方「无 TANGENT 回退路径」原式
+   （导数基正交化 + ntex 先归一化），.env 参数集保形。TANGENT / mikktspace 方案**不启用**，
+   登记 D9；如后续要启用，须先明确解除该拍板。
+2. **A6 clearcoat 法线贴图 = 保留并落码**：KHR 规范字段，走 RF5 既定扩展方式
+   （`ModelMaterial` 尾部扩槽 256→272B + 每 prim 第 13 个 bindless 句柄，`iorP.y/z` 承载 scale 与开关）。
+3. **A8 / A2 / A16 = 不追**（参照实现的驱动/内部缓冲细节，规范不规定；引入对应机制会破坏
+   「参数扩展、一条管线」约定），登记 D6 / D7 / D8，附触发条件。
+4. **A1 背景 = 保留**：环境旋转参数在背景上的补齐 + 参照缺省的 blur lod；属既有参数扩展，
+   且对齐纪律第 10 条要求跟活基准。

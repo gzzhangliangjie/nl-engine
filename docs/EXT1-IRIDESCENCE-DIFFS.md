@@ -1,6 +1,10 @@
 # M-EXT1 #9 — KHR_materials_iridescence 差异清单（段一，2026-12-05）
 
 > 目标：IridescenceSuzanne（Khronos glTF Sample Assets）官方截图**整图对拍**。
+>
+> **口径备注（2026-12-11）**：上面「整图对拍」指官方代码跑起来之后的辅助验收。#9 的段三只对过静态
+> `screenshot.png`，官方 viewer 未在本地跑起来；立靶补做随 M-EXT1 补收口进行
+> （见 `EXT1-ANISOTROPY-DIFFS.md` 口径修订与 `AGENTS.md` 对齐纪律第 10 条）。
 > 推进序 M-EXT1 = #8+#9；#8 anisotropy 已收口（`b474e755`），本清单补 #9。
 >
 > **权威源码（段一全量读，对齐纪律 #1）**：
@@ -18,7 +22,7 @@
 > - Carrot：grep 零命中，无实现。
 >
 > 历史约定：RF5 方案 A 参数落点（ModelMaterial struct 加字段 + mesh_io extract +
-> 句柄堆加槽）；M-EXT0 `f0Base/f0` 家族隔离先例；AGENTS.md 对齐纪律第 2 条。
+> 句柄堆加槽）；M-EXT0 `f0Base/f0` 参数集隔离先例；AGENTS.md 对齐纪律第 2 条。
 
 ## 一、官方口径（已验证源码原文，非推测）
 
@@ -106,7 +110,7 @@ rgb_mix(base, spec, α) = (1 − max(α.r,α.g,α.b))·base + α·spec   // max 
 | 6 | rgb_mix 用 max 分量 | 防逐通道反色 | 无 | 随 #3 |
 | 7 | **KHR_materials_ior** | `f0_dielectric=((ior−1)/(ior+1))²`（getIorInfo 原文）；mat0=2.0→0.111 | **未提取**，介质 F0 恒 0.04 | **范围拍板项**（见 §五） |
 | 8 | 句柄堆 +2 槽 | texIridescence + texIridescenceThickness | 现 10 槽 224B | RF5 口径：struct uint 再扩 2 + 句柄表 stride 公式 + kModelBindlessSlots 对账 assert（EXT1 先例：9→10 槽已改过一轮） |
-| 9 | 家族隔离 | iridescence 属 glTF 官方扩展 | Babylon 链（g_iblChainP.x>0.5）在场 | factor 缺省 0 恒等 + 分支只在官方链内；Babylon 资产（ToyCar）无该扩展 → 双端回归零漂验收 |
+| 9 | 参数集隔离 | iridescence 属 glTF 官方扩展 | `.env` 参数集（g_iblChainP.x>0.5）在场 | factor 缺省 0 恒等 + 分支只在 glTF 官方参数集内；ToyCar 无该扩展 → 双端回归零漂验收 |
 | 10 | 对拍口径 | 官方图 env/tonemap 未注明 | — | 段三实测确认（先 neutral.hdr+ACES 试拍） |
 | 11 | scatter 块 iridescenceMask | `1−factor` × 单次散射透射项 | — | 零影响（Suzanne 未用 scatter），不落 |
 
@@ -116,7 +120,7 @@ rgb_mix(base, spec, α) = (1 − max(α.r,α.g,α.b))·base + α·spec   // max 
 - [ ] mat2（厚度贴图 200–600nm、η=1.8）厚度渐变→虹彩渐变，官方图对应
 - [ ] mat0/1 仍不透明（transmission=0 门控不被 thickness=2 破坏）
 - [ ] 整图与官方 screenshot.png 定性对拍（env/镜头/tonemap 口径一致）
-- [ ] Babylon 链资产（ToyCar）双端回归零漂（家族隔离不破）
+- [ ] `.env` 参数集资产（ToyCar）双端回归零漂（参数集隔离不破）
 - [ ] 双后端编译 + selftest 全过；既有回归 3D 区 bytes 零漂（factor=0 恒等）
 
 ## 五、拍板状态（2026-12-05）
