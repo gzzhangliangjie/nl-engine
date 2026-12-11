@@ -7,7 +7,7 @@
 职责（机械生成，不手抄——cases.json 唯一数据源）：
   1. 检查 assets/models/BistroExterior.glb / BistroInterior.glb 就位（不入库，
      由 build/bistro-dl 的 zip 经 obj2glb.py --merge-materials 转换，见
-     assets/thirdparty/bistro/VENDOR.md 的资产口径）；
+     assets/thirdparty/refs/bistro/VENDOR.md 的资产口径）；
   2. 组装 ref-b0 版本卡（2 张 qualitative 用例卡）写入
      modules/test-framework/cases.json（幂等：已有 ref-b0 先删后加，
      其余卡原样保留）；indent=1 + 尾换行 LF（仓库铁律）；
@@ -33,7 +33,7 @@ RUN_BAT = ROOT / "example" / "ref-b0" / "run.bat"
 
 VERSION_ID = "ref-b0"
 
-REF_BASE = "assets/thirdparty/bistro/reference"
+REF_BASE = "assets/thirdparty/refs/bistro"
 
 # ---- 每模型取景表（探针人工核验后固化；无 --dist = assetSphere 自适应取景）----
 # BistroInterior 不入卡（探针结论）：场景 bbox y∈[38.9, 441.8]，OrbitCamera

@@ -2,7 +2,7 @@
 
 > 2026-11-27 用户拍板「都接吧 做成module或者third_party」。三层外部用例，
 > 基线全部来自**外部权威来源**（Khronos 官方 / CC0 参考渲染 / NVIDIA 官方渲染图），
-> 不再用「自己照自己」的基线。位置沿用既有惯例 `assets/thirdparty/<套件>/`。
+> 不再用「自己照自己」的基线。位置统一为引擎自有资产目录（`assets/refs|kits|textures|brdf/`），第三方下载镜像单根 `assets/thirdparty/` 整根忽略。
 
 ## 背景（对照三处来源）
 
@@ -25,9 +25,9 @@
 ## 目录约定
 
 ```
-assets/thirdparty/cornell-box/           # M-REF1：场景 zip + 参考渲染图 + VENDOR.md
-assets/thirdparty/gltf-sample-assets/    # M-REF0：Models/<名>/{glb, screenshot/, README.md} + VENDOR.md
-assets/thirdparty/bistro/                # M-REF2：待下载
+assets/thirdparty/refs/cornell-box/           # M-REF1：场景 zip + 参考渲染图 + VENDOR.md
+assets/thirdparty/thirdparty/refs/gltf-sample-assets/    # M-REF0：Models/<名>/{glb, screenshot/, README.md} + VENDOR.md
+assets/thirdparty/refs/bistro/                # M-REF2：待下载
 tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许可自动过滤）
 ```
 
@@ -66,7 +66,7 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
 - `modules/test-framework/gen_cornell_case.py` 已落：程序化生成 Cube.glb（单位
   立方体，无贴图走 scene 管线兜底）+ `example/ref-c0/cornell.scene`（纯数据
   ECS 场景，零引擎改动）+ run.bat + cases.json 卡，幂等可重跑。
-- 几何/颜色取自 `assets/thirdparty/cornell-box/scene` 权威文本（pbrt-v4 顶点
+- 几何/颜色取自 `assets/thirdparty/refs/cornell-box/scene` 权威文本（pbrt-v4 顶点
   bbox 提取）：房间 2x2x2、左墙红 (0.63,0.065,0.05)、右墙绿 (0.14,0.45,0.091)、
   短箱 0.75x0.6、高箱 1.2 高、顶面光 0.47x0.38 @ y=1.98；房间整体下移 1 使
   原点=房间中心（轨道相机 pitch 0 = 参考机位水平视线），`--console-exec
@@ -124,7 +124,7 @@ tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许
   跳过字节比对，产出「我们的图 + 外部基线图」并排对照。`--only`、
   后端字典、并行口径全复用。
 - **新卡由 `modules/test-framework/gen_ref_cases.py`（待落）从
-  assets/thirdparty 的 VENDOR.md/资产清单机械生成**，不手抄。
+  assets/refs 的 VENDOR.md/资产清单机械生成**，不手抄。
 - **测试框架物理独立**（同日拍板）：`tools/{regression,reshoot_cases,showcase}`
   → `modules/test-framework/`（同日二拍：cases.json 登记表也随迁该目录，
   基线 PNG 产物留 `example/<版本>/`）；共享门闸 tree_gate/wt_gate 留

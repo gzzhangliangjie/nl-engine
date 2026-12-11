@@ -118,15 +118,18 @@ def copy_tree(src: Path, dst: Path) -> int:
 
 
 def collect_thirdparty_notices(dst: Path) -> list:
-    """汇总 thirdparty/<lib>/LICENSE* 与 assets/thirdparty/<资产>/LICENSE* 到
-    THIRD-PARTY-NOTICES.txt（M-MOD0：第三方资产归 assets/thirdparty/，许可义务
-    必须继续入汇总——kenney CC0 / ambientCG CC0 / poly-streetlight CC0）。
+    """汇总 thirdparty/<lib>/LICENSE* 与 assets/{kits,textures,refs}/<素材>/LICENSE* 到
+    THIRD-PARTY-NOTICES.txt（2026-12-11 资产归位：入库的第三方素材在
+    assets/{kits,textures,refs,brdf}/，下载镜像单根 assets/thirdparty/ 整根忽略；
+    许可义务必须继续入汇总——kenney CC0 / ambientCG CC0 / poly-streetlight CC0）。
     缺 LICENSE 的库记入 missing，由调用方决定是否放行。"""
     lines = ["nl-engine THIRD-PARTY NOTICES", "=" * 60, ""]
     missing = []
     roots = [
         (THIRDPARTY_DIR, "thirdparty"),
-        (REPO_ROOT / "assets" / "thirdparty", "assets/thirdparty"),
+        (REPO_ROOT / "assets" / "kits", "assets/kits"),
+        (REPO_ROOT / "assets" / "textures", "assets/textures"),
+        (REPO_ROOT / "assets" / "refs", "assets/refs"),
     ]
     for root, root_label in roots:
         if not root.is_dir():

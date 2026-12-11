@@ -11,9 +11,9 @@ Builds the classic Cornell Box as a pure-data ECS scene (no engine changes):
   - front wall intentionally omitted so the orbit camera (yaw/pitch/dist
     around origin) sees into the box from outside.
 
-Geometry/colors are taken verbatim from assets/thirdparty/cornell-box/scene/
+Geometry/colors are taken verbatim from assets/thirdparty/refs/cornell-box/scene/
 (scene_v3.xml / scene-v4.pbrt, CC0) via bbox extraction of the pbrt mesh data.
-Reference image: assets/thirdparty/cornell-box/reference/cornell-box.png
+Reference image: assets/thirdparty/refs/cornell-box/cornell-box.png
 (bitterli resources, CC0; Tungsten path-traced reference also ships inside the
 scene zips).
 
@@ -230,7 +230,7 @@ def case_card() -> dict:
             "外部权威基线定性对照：bitterli CC0 参考渲染（Tungsten 路径追踪收敛图；"
             "zip 内另带同场景多渲染器参考）。引擎侧为直射光点阵近似面光（12 点光网格），"
             "无 GI 间接弹射时色渗弱于参考属已知差异；构造/颜色/机位取自 "
-            "assets/thirdparty/cornell-box/scene 权威文本。不进字节 diff。"),
+            "assets/thirdparty/refs/cornell-box/scene 权威文本。不进字节 diff。"),
         "baselines": {},
         "args": args,
         "command": "viewer.exe " + " ".join(a if a != "{out}" else "<out.png>"
@@ -248,7 +248,7 @@ def version_card() -> dict:
         "date": "2026-11-27",
         "summary": (
             "M-REF1：Cornell Box 接卡。房间 2x2x2 + 左红右绿墙 + 双块 + 顶面光，"
-            "几何/颜色取自 assets/thirdparty/cornell-box/scene（CC0 权威文本 bbox "
+            "几何/颜色取自 assets/thirdparty/refs/cornell-box/scene（CC0 权威文本 bbox "
             "提取）；实现为纯数据 ECS 场景（Cube.glb 实体 tint 着色，零引擎改动）"
             "+ 12 点光网格近似面光（LightComponent JSON 仅 type 0/1，rect 面光旗标"
             "参数硬编码不适用该尺度——rect 参数旗标化挂账）。"
