@@ -2,7 +2,47 @@
 
 > 2026-11-27 用户拍板「都接吧 做成module或者third_party」。三层外部用例，
 > 基线全部来自**外部权威来源**（Khronos 官方 / CC0 参考渲染 / NVIDIA 官方渲染图），
-> 不再用「自己照自己」的基线。位置统一为引擎自有资产目录（`assets/refs|kits|textures|brdf/`），第三方下载镜像单根 `assets/thirdparty/` 整根忽略。
+> 不再用「自己照自己」的基线。**放置规范见 §0（第三方基线资源怎么放）**，目录口径与 `assets/README.md` 一致。
+
+## 0. 第三方基线资源放置规范（2026-12-11 定稿）
+
+### 0.1 两个维度不许混
+
+| 维度 | 位置 | 说明 |
+|---|---|---|
+| **基线资源**（输入 / 对照物） | `assets/baseline_refs/` | 官方参考截图、参考渲染图、权威场景文本、kit、贴图。**整目录忽略**，不入库 |
+| **基线对比结果**（我方产出） | `example/<版本>/` + `modules/test-framework/cases.json` | 我方渲染基线 PNG、用例卡、`run.bat`。**入库** |
+| 运行期数据（我方） | `assets/brdf|env|models/` | LUT、HDR、模型。**入库** |
+
+资源是「拿来对照别人的」，结果是我们「自己的产出」——不同维度，不放同一目录、不共用版本口径。
+
+### 0.2 `assets/baseline_refs/` 内的固定结构
+
+```
+assets/baseline_refs/
+├── gltf-sample-assets/<模型名>/screenshot*.png|jpg   # Khronos 官方截图（cases.json 的 refImage）
+│                                              README.md
+├── bistro/<名字>.png + VENDOR.md                     # 参考渲染图
+├── cornell-box/cornell-box.png + scene/*.pbrt|*.xml   # 参考图 + CC0 权威场景文本
+├── kits/<kit 名>/                                     # kenney 车/树、poly-streetlight
+├── textures/<来源>/tier*.jpg                          # ambientCG 立面
+└── polyhaven/VENDOR.md                                # 说明（无二进制）
+```
+
+规则：
+
+1. **只放第三方资源**。我方产物（烘出的 `.ktx2`、生成的 `*.png`、诊断变体）一律放 `assets/` 下对应自有目录并入库——它们属于结果/运行期数据，不是资源。
+2. **每个 kit/来源目录必须有 `VENDOR.md`**：上游地址、版本或 commit、许可证、`sha256`。删除任何二进制前，先把它的大小与 sha256 写进 `VENDOR.md`（可复取）。
+3. **不在 `.gitignore` 里给单个套件写例外**——目录整体忽略，靠放置位置表达其性质。禁否定块（会误伤新目录 / 漏扩展名 / 同行注释失效）。
+4. **用例引用**：`cases.json` 的 `refImage` / 生成脚本用相对仓库根的 `assets/baseline_refs/...` 路径；新环境缺该目录时，对拍卡会缺基线——这是「资源不入库」的既定代价，不静默降级。
+5. **下载镜像与重复副本不保留**：能由上游 URL + `VENDOR.md` 哈希复取的 zip / 原始 glb 不入 `baseline_refs`；glb 正本只在 `assets/models/`。
+
+### 0.3 提交前自检
+
+- [ ] 新增文件是否全部为第三方资源？（我方产物 → 移出到 `assets/` 自有目录）
+- [ ] 是否新增/更新了 `VENDOR.md`（来源 + 许可 + sha256）？
+- [ ] 是否残留重复副本（同一 glb/zip 出现在两处）？
+- [ ] `git status` 是否干净（`baseline_refs` 被整体忽略，不应出现任何条目）？
 
 ## 背景（对照三处来源）
 
@@ -26,7 +66,7 @@
 
 ```
 assets/baseline_refs/cornell-box/           # M-REF1：场景 zip + 参考渲染图 + VENDOR.md
-assets/baseline_refs/gltf-sample-assets/    # M-REF0：Models/<名>/{glb, screenshot/, README.md} + VENDOR.md
+assets/baseline_refs/gltf-sample-assets/    # M-REF0：<名>/{screenshot.png, README.md} + VENDOR.md（glb 正本在 assets/models/）
 assets/baseline_refs/bistro/                # M-REF2：待下载
 tools/fetch_gltf_sample_assets.sh        # M-REF0 拉取脚本（可重跑，许可自动过滤）
 ```
