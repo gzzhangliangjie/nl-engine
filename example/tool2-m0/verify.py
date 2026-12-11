@@ -42,9 +42,9 @@ def main():
     fails = []
 
     print('== ktx2 containers ==')
-    verify_ktx2(os.path.join(args.root, 'assets/baseline_refs/textures/bc7_test_sc.ktx2'),
+    verify_ktx2(os.path.join(args.root, 'assets/textures/bc7/bc7_test_sc.ktx2'),
                 fails, want_faces=1, want_scheme=0)
-    verify_ktx2(os.path.join(args.root, 'assets/baseline_refs/textures/Ryfjallet_cubemap_bc7.ktx2'),
+    verify_ktx2(os.path.join(args.root, 'assets/textures/bc7/Ryfjallet_cubemap_bc7.ktx2'),
                 fails, want_faces=6, want_scheme=2)
 
     print('== log anchors (viewer) ==')

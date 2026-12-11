@@ -17912,11 +17912,11 @@
       "--size",
       "960x540",
       "--ktx2",
-      "{root}/assets/baseline_refs/textures/bc7_test_sc.ktx2"
+      "{root}/assets/textures/bc7/bc7_test_sc.ktx2"
      ],
      "expectExit": 0,
      "expectLog": "ktx2: loaded",
-     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/baseline_refs/textures/bc7_test_sc.ktx2"
+     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/textures/bc7/bc7_test_sc.ktx2"
     },
     {
      "id": "ktx2-cube",
@@ -17936,11 +17936,11 @@
       "--size",
       "960x540",
       "--ktx2",
-      "{root}/assets/baseline_refs/textures/Ryfjallet_cubemap_bc7.ktx2"
+      "{root}/assets/textures/bc7/Ryfjallet_cubemap_bc7.ktx2"
      ],
      "expectExit": 0,
      "expectLog": "cubemap 6 faces",
-     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/baseline_refs/textures/Ryfjallet_cubemap_bc7.ktx2"
+     "command": "viewer.exe --screenshot <out> --frames 8 --no-hud --size 960x540 --ktx2 assets/textures/bc7/Ryfjallet_cubemap_bc7.ktx2"
     },
     {
      "id": "hot-ledger",
