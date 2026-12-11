@@ -106,10 +106,13 @@ NEAR_MAX_DELTA = 1
 NEAR_MAX_PIXELS = 2
 # M-NL2-C 拍板 A（2026-11-14）：vk + --sky-bg 卡宽容档。根因实锤 = NVIDIA GLCache
 # （VK SPIR-V JIT SASS 缓存）内两版 SASS run-to-run 随机命中 → 全画面稀疏 ±1/255
-# （11~14 px，含既有 psScene 几何区，驱动 JIT 非确定，非本项目 bug；清 GLCache 后
-# 单态、重建后旧态低概率再现，DX12 DXCache 无此现象）。宽容档只放宽像素数上限，
-# maxDelta 仍锁 NEAR_MAX_DELTA=1（真数值回归 >1/255 照样 FAIL）。
-SKY_TOL_MAX_PIXELS = 16
+# （M-NL2-C 时标定 11~14 px，含既有 psScene 几何区，驱动 JIT 非确定，非本项目 bug；
+# 清 GLCache 后单态、重建后旧态低概率再现，DX12 DXCache 无此现象）。宽容档只放宽
+# 像素数上限，maxDelta 仍锁 NEAR_MAX_DELTA=1（真数值回归 >1/255 照样 FAIL）。
+# M-TM1 收口（2026-12-11）：M-TM0 整帧 tonemap 归位后旧态幅度涨到 17 px
+# （4 连跑采样 = 3×bytes + 1×17px maxDelta 1，同签名复现两轮全量闸），
+# 16→24 留余量；数值锁不松。
+SKY_TOL_MAX_PIXELS = 24
 
 # ---- exe 新鲜度门禁（2026-11-08 固化，P8 合并总闸的假绿教训）----
 # 事故：M4.2 重拍 HUD 基线时 vulkan exe 是旧构建（面板 cap 510），dx12 用新 exe
