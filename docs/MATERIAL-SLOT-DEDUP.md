@@ -92,15 +92,21 @@ model material: prims=2 fields=26 -> bindless slots=11 (cap 1024)
 
 | 项 | 状态 |
 |---|---|
-| 代码 | 已落（`scene_material.cpp` + `scene.hpp` 注释） |
-| 双后端构建 | DX12 / VULKAN 均 `rc=0`，selftest 29/29（2026-12-11 17:41） |
-| 像素复验 | **未完成**：本轮同树存在另一会话的未提交 shader/postfx 改动（`env.slang` / `pbr_shade.slangh` / `scene.cpp` / `scene_postfx.cpp` / `rt.slang` / `viewer_mode_normal.cpp`，17:28~17:32），基线卡 FAIL 表现为**背景/全局亮度漂移**（如角落 113→135），不能归因于本改动。需在干净树重跑 `ref-m0/iridescencesuzanne`、`ibl-done/toycar-gltf`、`cs-calib/k3-white-const-env` |
+| 代码 | 已落（`scene_material.cpp` + `scene.hpp` 注释）。两层去重 + 上传按句柄去重（§6.1）；`scene_material.cpp` 头部注释的条目号由误写的 `BP-1` 修正为 `SLOT-1`（分账不混记）。 |
+| 三处对照（2026-12-11 实读） | Carrot `MaterialSystem.cpp:137-148`、`bevy material_bind_groups.rs:2082-2175`、`UE NaniteMaterials.h:15-46` 均"参数存 slot 索引 + 未用指向全局默认纹理"，与本条目两层去重同构；bevy 的 `resource_to_slot`+`ref_count` 是"按纹理共享槽"的完整权威实现。 |
+| 双后端构建 | DX12 / VULKAN 均 `rc=0`，selftest 29/29（2026-12-11 17:41；上传去重落码后 18:48 双后端复检均 `BUILD OK` + `SELFTEST PASS (29/29)`，日志 `build/slot1-dedup-{dx12,vulkan}.log`，锚 `.workbuddy/bg-last.log`） |
+| 收口闸（2026-12-11 18:55） | 双后端编译 `BUILD OK` + selftest 29/29 ✓；ctest DX12/VULKAN 各 **195/195 rc=0** ✓；回归 **未过**（三类 FAIL，均非本改动引起，见下）。按「未过闸不打 tag」，本轮**不打包里程碑 tag**。 |
+| 像素复验 | **已跑但未过，三类 FAIL 全部非本改动引起**：① `ref-m0` rc=2 = 对齐闸预检拒跑（`iridescencesuzanne` 缺 `--sun 0` + 缺 alignment 记录、`speculartest` 缺记录，MEMORY 已记欠账），根本没进像素比对；② `cs-calib` rc=1 = 本机 Python 缺 `PIL`，`expectPixel` 全异常（环境问题，非代码）；③ `ibl-done` rc=1 = `toycar-gltf` 51 万像素 maxDelta 186、`toycar-align` 9592 像素 maxDelta 25，表现为**全局亮度漂移**——TM0 色调映射阶段归位（commit `95995f2b` 17:46 已进 HEAD：ACES 从 `shadePbr` 挪到 `psTonemap` 整帧一次）导致基线过期，与 SLOT-1 §5 早先记录的亮度漂移同源。上传去重是幂等跳过重复字节写入，逻辑上不可能改像素；要正面证明需在 TM0 后的干净基线上单独重拍这三张卡（待拍板，不在本轮范围）。日志 `build/slot1-reg-{refm0,ibldone,cscalib}.log`。 |
 | 文档 | 本文件（独立条目）+ `EXT1-ANISOTROPY-DIFFS.md §7.6` 摘要指针 |
 
 ## 6. 已知边界与后续待办
 
-1. **上传仍按 prim 重复**：共享纹理会被多个 prim 各上传一次（字节相同）。正确但浪费；
-   后续可在上传循环加 `uploaded` 集合跳过重复（小改动，收益仅加载期）。
+1. **上传仍按 prim 重复**（2026-12-11 已落码）：共享纹理原先会被多个 prim 各上传一次
+   （字节相同）。现 `initModelMaterials()` 上传循环按 `ITexture*` 维护 `uploadedTex` 集合，
+   每个纹理句柄首次出现才上传整条 mip 链、后续复用句柄整条跳过。按句柄而非内容 hash
+   判重（与 `buildModelMaterialTable` 的 `slotByTex` 同 key），成对字段（spec/specColor、
+   occl/emissive、aniso/thickness、irid/iridThick）各自独立判重。幂等前提：`acquireTex`
+   保证同内容→同句柄、同句柄 level0 字节→同 mip 链，故跳过零像素影响，收益仅加载期。
 2. **debugName 取首个创建者**：共享纹理的名字是第一个 prim 的名字，调试时注意。
 3. **多模型重入**：`buildModelMaterialTable` 目前每次调用从 slot 0 重新分配；
    若将来同 Scene 需要并存多个模型的材质表，需改为「每模型独立 slot 基址」或全局分配器。

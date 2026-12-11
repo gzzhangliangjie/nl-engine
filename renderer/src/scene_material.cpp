@@ -18,13 +18,14 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace nl::renderer::detail {
 
 namespace {
 
-// BP-1（2026-12-11 用户要求）：模型贴图按内容去重 + bindless 槽位按纹理去重。
+// SLOT-1（2026-12-11 用户要求）：模型贴图按内容去重 + bindless 槽位按纹理去重。
 // 64-bit FNV-1a 内容寻址——同 image 只建一张纹理、只占一个描述符槽。
 std::uint64_t texHashBytes(std::uint64_t h, const void* data, std::size_t n) {
     const auto* p = static_cast<const std::uint8_t*>(data);
@@ -884,6 +885,12 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
     upload->beginTrackingBufferState(indexBuffer_, nvrhi::ResourceStates::CopyDest);
     upload->writeBuffer(indexBuffer_, indices.data(), indices.size() * sizeof(std::uint32_t));
     upload->setPermanentBufferState(indexBuffer_, nvrhi::ResourceStates::IndexBuffer);
+    // SLOT-1 待办 1（2026-12-11）：共享纹理按句柄去重上传。acquireTex 已保证
+    // 同内容 → 同一 ITexture*，同句柄的全部 mip 数据逐字节相同，故首次见到某
+    // 句柄才上传整条链、后续 prim 复用该句柄时整条跳过（幂等，零像素影响；
+    // 收益仅加载期少一轮 staging/copy）。按 ITexture* 而非内容 hash 判重，
+    // 与 buildModelMaterialTable 的 slotByTex 用同一个 key。
+    std::unordered_set<const nvrhi::ITexture*> uploadedTex;
     // pbr-direct：MR 贴图同一命令列表上传（线性数据，无 gamma 语义）；M7.2
     // 起 per-prim 贴图逐套上传（句柄由创建循环的 bcHandles/mrHandles 给出）。
     for (size_t pi = 0; pi < meshData.meshes.size(); ++pi) {
@@ -917,12 +924,14 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                 bcData = bc1x1.data();
                 bcW = 1;
             }
-            const auto chain = buildMipChainRGBA8(bcData, bcW,
-                prim.hasBaseColor ? prim.texHeight : 1, /*srgb=*/true);
-            for (std::uint32_t m = 0; m < chain.size(); ++m) {
-                const std::uint32_t mw = std::max(1u, bcW >> m);
-                upload->writeTexture(bcHandles[pi], 0, m, chain[m].data(),
-                                     static_cast<size_t>(mw) * 4u);
+            if (uploadedTex.insert(bcHandles[pi].Get()).second) {
+                const auto chain = buildMipChainRGBA8(bcData, bcW,
+                    prim.hasBaseColor ? prim.texHeight : 1, /*srgb=*/true);
+                for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                    const std::uint32_t mw = std::max(1u, bcW >> m);
+                    upload->writeTexture(bcHandles[pi], 0, m, chain[m].data(),
+                                         static_cast<size_t>(mw) * 4u);
+                }
             }
         }
         {
@@ -939,12 +948,14 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                 mrData = mr1x1.data();
                 mrW = 1;
             }
-            const auto chain = buildMipChainRGBA8(mrData, mrW,
-                prim.hasMR ? prim.mrHeight : 1, /*srgb=*/false);
-            for (std::uint32_t m = 0; m < chain.size(); ++m) {
-                const std::uint32_t mw = std::max(1u, mrW >> m);
-                upload->writeTexture(mrHandles[pi], 0, m, chain[m].data(),
-                                     static_cast<size_t>(mw) * 4u);
+            if (uploadedTex.insert(mrHandles[pi].Get()).second) {
+                const auto chain = buildMipChainRGBA8(mrData, mrW,
+                    prim.hasMR ? prim.mrHeight : 1, /*srgb=*/false);
+                for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                    const std::uint32_t mw = std::max(1u, mrW >> m);
+                    upload->writeTexture(mrHandles[pi], 0, m, chain[m].data(),
+                                         static_cast<size_t>(mw) * 4u);
+                }
             }
         }
         {
@@ -956,12 +967,14 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                 ntData = nt1x1.data();
                 ntW = 1;
             }
-            const auto chain = buildMipChainRGBA8(ntData, ntW,
-                prim.hasNormalTex ? prim.normalHeight : 1, /*srgb=*/false);
-            for (std::uint32_t m = 0; m < chain.size(); ++m) {
-                const std::uint32_t mw = std::max(1u, ntW >> m);
-                upload->writeTexture(normalHandles[pi], 0, m, chain[m].data(),
-                                     static_cast<size_t>(mw) * 4u);
+            if (uploadedTex.insert(normalHandles[pi].Get()).second) {
+                const auto chain = buildMipChainRGBA8(ntData, ntW,
+                    prim.hasNormalTex ? prim.normalHeight : 1, /*srgb=*/false);
+                for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                    const std::uint32_t mw = std::max(1u, ntW >> m);
+                    upload->writeTexture(normalHandles[pi], 0, m, chain[m].data(),
+                                         static_cast<size_t>(mw) * 4u);
+                }
             }
         }
         // A6：clearcoatNormalTexture 上传（线性数据，全 mip 链同 normal）。
@@ -974,12 +987,14 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
                 ccnData = ccn1x1.data();
                 ccnW = 1;
             }
-            const auto chain = buildMipChainRGBA8(ccnData, ccnW,
-                prim.hasCcNormalTex ? prim.ccNormalHeight : 1, /*srgb=*/false);
-            for (std::uint32_t m = 0; m < chain.size(); ++m) {
-                const std::uint32_t mw = std::max(1u, ccnW >> m);
-                upload->writeTexture(ccNormalHandles[pi], 0, m, chain[m].data(),
-                                     static_cast<size_t>(mw) * 4u);
+            if (uploadedTex.insert(ccNormalHandles[pi].Get()).second) {
+                const auto chain = buildMipChainRGBA8(ccnData, ccnW,
+                    prim.hasCcNormalTex ? prim.ccNormalHeight : 1, /*srgb=*/false);
+                for (std::uint32_t m = 0; m < chain.size(); ++m) {
+                    const std::uint32_t mw = std::max(1u, ccnW >> m);
+                    upload->writeTexture(ccNormalHandles[pi], 0, m, chain[m].data(),
+                                         static_cast<size_t>(mw) * 4u);
+                }
             }
         }
         // M-IBL1：clearcoatTexture 遮罩上传（线性数据，单 mip）。无贴图白兜底
@@ -992,7 +1007,7 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             // → 越界 segfault（2026-11-28 实锤 rc=139，ToyCar ccTexture 专属）。
             const size_t ccRowPitch = prim.hasCcTex
                 ? static_cast<size_t>(prim.ccWidth) * 4u : 4u;
-            if (ccData) {
+            if (ccData && uploadedTex.insert(ccHandles[pi].Get()).second) {
                 upload->writeTexture(ccHandles[pi], 0, 0, ccData, ccRowPitch);
             }
         }
@@ -1001,11 +1016,13 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             const std::uint8_t specWhite[4] = {255u, 255u, 255u, 255u};
             const std::uint8_t* sData = prim.hasSpecTex ? prim.specRGBA.data() : specWhite;
             const size_t sPitch = prim.hasSpecTex ? static_cast<size_t>(prim.specWidth) * 4u : 4u;
-            upload->writeTexture(specHandles[pi], 0, 0, sData, sPitch);
+            if (uploadedTex.insert(specHandles[pi].Get()).second)
+                upload->writeTexture(specHandles[pi], 0, 0, sData, sPitch);
             const std::uint8_t* scData = prim.hasSpecColorTex ? prim.specColorRGBA.data() : specWhite;
             const size_t scPitch = prim.hasSpecColorTex
                 ? static_cast<size_t>(prim.specColorWidth) * 4u : 4u;
-            upload->writeTexture(specColorHandles[pi], 0, 0, scData, scPitch);
+            if (uploadedTex.insert(specColorHandles[pi].Get()).second)
+                upload->writeTexture(specColorHandles[pi], 0, 0, scData, scPitch);
         }
         // P0-4：occlusion/emissive 上传（线性数据，单 mip，rowPitch 单行字节）。
         {
@@ -1018,8 +1035,10 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             const std::uint8_t* emisData = prim.hasEmissiveTex ? prim.emissiveRGBA.data() : emisWhite;
             const size_t occlRow = prim.hasOcclTex ? static_cast<size_t>(prim.occlWidth) * 4u : 4u;
             const size_t emisRow = prim.hasEmissiveTex ? static_cast<size_t>(prim.emissiveWidth) * 4u : 4u;
-            upload->writeTexture(occlHandles[pi], 0, 0, occlData, occlRow);
-            upload->writeTexture(emissiveHandles[pi], 0, 0, emisData, emisRow);
+            if (uploadedTex.insert(occlHandles[pi].Get()).second)
+                upload->writeTexture(occlHandles[pi], 0, 0, occlData, occlRow);
+            if (uploadedTex.insert(emissiveHandles[pi].Get()).second)
+                upload->writeTexture(emissiveHandles[pi], 0, 0, emisData, emisRow);
         }
         // M-EXT1：anisotropy/thickness 上传（线性数据，rowPitch 单行字节）。
         // 无贴图兜底 = 规范默认 texel：aniso (1,0.5,1)→(255,128,255,255)（方向 (1,0)
@@ -1029,24 +1048,28 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             const std::uint8_t thickDefault[4] = {0u, 255u, 0u, 255u};
             // 全 mip 链上传（同 normal 段式样；desc.mipLevels 见创建段）。
             const std::uint8_t* aData0 = prim.hasAnisoTex ? prim.anisoRGBA.data() : anisoDefault;
-            const auto aChain = buildMipChainRGBA8(aData0,
-                prim.hasAnisoTex ? prim.anisoWidth : 1,
-                prim.hasAnisoTex ? prim.anisoHeight : 1, /*srgb=*/false);
-            for (std::uint32_t am = 0; am < aChain.size(); ++am) {
-                const std::uint32_t amw = std::max(1u,
-                    (prim.hasAnisoTex ? prim.anisoWidth : 1u) >> am);
-                upload->writeTexture(anisoHandles[pi], 0, am, aChain[am].data(),
-                                     static_cast<size_t>(amw) * 4u);
+            if (uploadedTex.insert(anisoHandles[pi].Get()).second) {
+                const auto aChain = buildMipChainRGBA8(aData0,
+                    prim.hasAnisoTex ? prim.anisoWidth : 1,
+                    prim.hasAnisoTex ? prim.anisoHeight : 1, /*srgb=*/false);
+                for (std::uint32_t am = 0; am < aChain.size(); ++am) {
+                    const std::uint32_t amw = std::max(1u,
+                        (prim.hasAnisoTex ? prim.anisoWidth : 1u) >> am);
+                    upload->writeTexture(anisoHandles[pi], 0, am, aChain[am].data(),
+                                         static_cast<size_t>(amw) * 4u);
+                }
             }
             const std::uint8_t* tData0 = prim.hasThicknessTex ? prim.thicknessRGBA.data() : thickDefault;
-            const auto tChain = buildMipChainRGBA8(tData0,
-                prim.hasThicknessTex ? prim.thicknessWidth : 1,
-                prim.hasThicknessTex ? prim.thicknessHeight : 1, /*srgb=*/false);
-            for (std::uint32_t tm = 0; tm < tChain.size(); ++tm) {
-                const std::uint32_t tmw = std::max(1u,
-                    (prim.hasThicknessTex ? prim.thicknessWidth : 1u) >> tm);
-                upload->writeTexture(thicknessHandles[pi], 0, tm, tChain[tm].data(),
-                                     static_cast<size_t>(tmw) * 4u);
+            if (uploadedTex.insert(thicknessHandles[pi].Get()).second) {
+                const auto tChain = buildMipChainRGBA8(tData0,
+                    prim.hasThicknessTex ? prim.thicknessWidth : 1,
+                    prim.hasThicknessTex ? prim.thicknessHeight : 1, /*srgb=*/false);
+                for (std::uint32_t tm = 0; tm < tChain.size(); ++tm) {
+                    const std::uint32_t tmw = std::max(1u,
+                        (prim.hasThicknessTex ? prim.thicknessWidth : 1u) >> tm);
+                    upload->writeTexture(thicknessHandles[pi], 0, tm, tChain[tm].data(),
+                                         static_cast<size_t>(tmw) * 4u);
+                }
             }
         }
         // M-EXT1 #9：iridescence 两张贴图上传（线性数据全 mip 链）。无贴图兜底 =
@@ -1056,24 +1079,28 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             const std::uint8_t iridDefault[4] = {255u, 255u, 255u, 255u};
             const std::uint8_t iridThickDefault[4] = {0u, 255u, 0u, 255u};
             const std::uint8_t* irData0 = prim.hasIridTex ? prim.iridRGBA.data() : iridDefault;
-            const auto irChain = buildMipChainRGBA8(irData0,
-                prim.hasIridTex ? prim.iridWidth : 1,
-                prim.hasIridTex ? prim.iridHeight : 1, /*srgb=*/false);
-            for (std::uint32_t im = 0; im < irChain.size(); ++im) {
-                const std::uint32_t imw = std::max(1u,
-                    (prim.hasIridTex ? prim.iridWidth : 1u) >> im);
-                upload->writeTexture(iridHandles[pi], 0, im, irChain[im].data(),
-                                     static_cast<size_t>(imw) * 4u);
+            if (uploadedTex.insert(iridHandles[pi].Get()).second) {
+                const auto irChain = buildMipChainRGBA8(irData0,
+                    prim.hasIridTex ? prim.iridWidth : 1,
+                    prim.hasIridTex ? prim.iridHeight : 1, /*srgb=*/false);
+                for (std::uint32_t im = 0; im < irChain.size(); ++im) {
+                    const std::uint32_t imw = std::max(1u,
+                        (prim.hasIridTex ? prim.iridWidth : 1u) >> im);
+                    upload->writeTexture(iridHandles[pi], 0, im, irChain[im].data(),
+                                         static_cast<size_t>(imw) * 4u);
+                }
             }
             const std::uint8_t* irtData0 = prim.hasIridThickTex ? prim.iridThickRGBA.data() : iridThickDefault;
-            const auto irtChain = buildMipChainRGBA8(irtData0,
-                prim.hasIridThickTex ? prim.iridThickWidth : 1,
-                prim.hasIridThickTex ? prim.iridThickHeight : 1, /*srgb=*/false);
-            for (std::uint32_t itm = 0; itm < irtChain.size(); ++itm) {
-                const std::uint32_t itmw = std::max(1u,
-                    (prim.hasIridThickTex ? prim.iridThickWidth : 1u) >> itm);
-                upload->writeTexture(iridThickHandles[pi], 0, itm, irtChain[itm].data(),
-                                     static_cast<size_t>(itmw) * 4u);
+            if (uploadedTex.insert(iridThickHandles[pi].Get()).second) {
+                const auto irtChain = buildMipChainRGBA8(irtData0,
+                    prim.hasIridThickTex ? prim.iridThickWidth : 1,
+                    prim.hasIridThickTex ? prim.iridThickHeight : 1, /*srgb=*/false);
+                for (std::uint32_t itm = 0; itm < irtChain.size(); ++itm) {
+                    const std::uint32_t itmw = std::max(1u,
+                        (prim.hasIridThickTex ? prim.iridThickWidth : 1u) >> itm);
+                    upload->writeTexture(iridThickHandles[pi], 0, itm, irtChain[itm].data(),
+                                         static_cast<size_t>(itmw) * 4u);
+                }
             }
         }
     }
