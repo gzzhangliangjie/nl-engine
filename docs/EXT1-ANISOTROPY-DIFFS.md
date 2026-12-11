@@ -242,7 +242,6 @@ PBR Neutral / Narkowicz / exposure boost。`primitive.vert`：morph / skin / ins
 | D7 | 透射采样缓冲（A2） | 独立 1024² RGBA8 + MSAA 4× + resolve + box mip（`renderer.js:123-124, 223-224, 325, 1209-1225`） | 全分辨率 RGBA32F 单采样单 mip；2026-12-11 临时对 glTF 参数集加 `min(·,1)`（等价 8-bit 钳制） | **已立项 M-TM1**（`docs/M-TM1-PLAN.md`，用户拍板照官方补 MSAA 透射缓冲）。可见后果：灯丝断续短条；收口后撤销本行 |
 | D8 | 主帧缓冲格式（A16） | RGBA16F（`renderer.js:1236`） | RGBA32F | **有意偏离**：规范不规定中间缓冲格式；我方精度更高。触发条件：需要与官方字节级一致或显存带宽成瓶颈 |
 | D9 | TANGENT 顶点属性（A5） | 读资产 TANGENT / 缺省 mikktspace 生成 | 屏幕空间导数基（官方「无 TANGENT 回退路径」原式，2026-12-11） | **维持 2026-12-05 拍板「顶点结构禁动」**，不启用 TANGENT。触发条件：用户明确解除该拍板 |
-| D10 | KHR_lights_punctual 资产灯动态性 | glTF 核心动画可动灯节点 rotation（方向随时间变）；intensity/color 动态需 `KHR_animation_pointer` | `mesh_io.cpp:806 extractPunctualLight` 是加载期一次性快照（只读 node.rotation + light.intensity/color）；`scene.hpp:1282-1288` Scene 单灯静态副本，`scene_material.cpp:1165-1173` 每帧只把它拷进各批 b1，不随动画更新 | **有意不追（本轮）**：当前对齐卡资产灯是静态的，引擎动画链只驱动骨骼、不驱动灯节点；动态灯必须走 Scene 层灯数组/槽逐帧更新（参考 `sceneLights_` + `updateEcsLights`），**绝不塞进 `ModelMaterial`/逐对象**（否则每对象都要同步、必然漏）。触发条件：出现带动画灯节点的对齐卡，或用户明确要求支持动态资产灯 |
 
 ### 7.5 覆盖度自检
 
@@ -280,7 +279,5 @@ bevy `fallback_buffers`/`FallbackImage`、UE `FNaniteMaterialSlot` + bindless `M
    （`ModelMaterial` 尾部扩槽 256→272B + 每 prim 第 13 个 bindless 句柄，`iorP.y/z` 承载 scale 与开关）。
 3. **A8 / A2 / A16 = 不追**（参照实现的驱动/内部缓冲细节，规范不规定；引入对应机制会破坏
    「参数扩展、一条管线」约定），登记 D6 / D7 / D8，附触发条件。
-4. **资产灯动态性 = 本轮不追**：当前静态快照满足全部对齐卡；动态灯走 Scene 灯数组逐帧更新，
-   不进材质表，登记 D10 并写明触发条件（用户 2026-12-11 20:00 指出「灯有可能动态变化，记到各个对象上坑爹」）。
-5. **A1 背景 = 保留**：环境旋转参数在背景上的补齐 + 参照缺省的 blur lod；属既有参数扩展，
+4. **A1 背景 = 保留**：环境旋转参数在背景上的补齐 + 参照缺省的 blur lod；属既有参数扩展，
    且对齐纪律第 10 条要求跟活基准。
