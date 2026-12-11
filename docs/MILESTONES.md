@@ -5238,4 +5238,15 @@ push 前用 `git filter-repo` 从全部历史中移除 54 个广州城/terrain �
 
 **踩坑**：①底层改动不能只靠「逻辑幂等」推理就 push——用户当场追责「FAIL 不处理就推了」，必须 A/B 逐字节实证 + 逐类归因后才收口；②回归 `--only` 出图目录禁用相对 `NL_REGRESSION_RUNS_DIR`（run.bat cwd 在用例目录 → PNG 未生成假 FAIL），用默认 `build/regression/runs` 跑完立刻拷；③`gen_card_baselines.py` 原先只替换 `{out}` 漏 `{root}`，脏 PNG 仍落盘且 rc 非 0——判基线性不能只看文件存在；④`git diff --stat` 对 LFS PNG 显示 `Bin xxx -> 131 bytes` 是指针 diff 误读，`stat -c %s` 看真实尺寸；⑤`--sun` 语义必须解耦：引擎全局太阳与资产 `KHR_lights_punctual` 不共用乘数，否则官方口径 `--sun 0` 会灭掉 glb 自带灯。
 
-**未做（登记不追）**：BP-1 三条（near 判据 / atlas dump / `regression.py:678` 措辞）、SLOT-1 §6.3 多模型重入与 §6.4 shader 开关省 dummy，均需拍板另立；D6/D7/D8 有意偏离见 `EXT1-ANISOTROPY-DIFFS.md §7.4`，M-TM1 已立项未开工。
+**未做（登记不追）**：BP-1 三条（near 判据 / atlas dump / `regression.py:678` 措辞）、SLOT-1 §6.3 多模型重入与 §6.4 shader 开关省 dummy，均需拍板另立；D6/D8 有意偏离见 `EXT1-ANISOTROPY-DIFFS.md §7.4`（D7 已随 M-TM1 收口撤销）。
+
+
+## M-TM1 收口 — 官方结构透射采样缓冲：1024² RGBA8 + 4× MSAA + resolve + box mip（主线 master，2026-12-11，annotated tag `tm1-m0`）
+
+**动作**：照官方 glTF-Sample-Viewer `renderer.js:1127-1225` 落 M-TM1 路线 A（`docs/M-TM1-PLAN.md`）：①透射采样缓冲从全分辨率 RGBA32F 单采样单 mip 换独立 1024² RGBA8_UNORM + 4× MSAA（`Texture2DMS` + 独立深度 + Framebuffer `setSampleCount(4)`）+ `resolveTexture` 回 mip0；②NVRHI 无原生 generateMipmap——复用既有手写 box downsample 基建形态（`env.slang:csCubeDownsample`/`ssr.slang:csSSRMip` 同族）新增 `env.slang:csTxMip`（2×2 Load 均值），逐级 dispatch 建 10 级 mip 链；每级一份静态 CB 存源/目标矩形、初始化写一次；③透射 pass 重画 env 背景 + 非透射 prim（txBg/tx/txNone 三支 MSAA 专用管线），BLEND 纳入；④删 M-TM0 临时 `min(·,1)` 透射钳制（RGBA8 [0,1] 即官方 8-bit 钳制语义）；⑤`EXT1-ANISOTROPY-DIFFS.md` D7（透射缓冲挂账）随收口撤销；⑥BarnLamp 官方对切证据图按修后口径重出。
+
+**提交版本**：`57fd0c13`（M-TM1 功能 + ToyCar 玻璃基线重拍）→ `aa2ecfe1`（TM0 收口欠账 12 卡基线重拍）→ `2e1a122c`（cg2 资产路径修复）→ `fe4db2e0`（SKY_TOL 16→24）。收口台账（本条目）+ **annotated tag `tm1-m0`**（打在 `fe4db2e0`）。
+
+**完成情况**：四项自查全绿——①双后端构建 RC=0 + selftest **29/29 ×2**（`env.cstxmip.dxil/spv` 入 108 artifacts）+ ctest DX12/VULKAN 各 **195/195**；②BarnLamp 修复实证：与 HEAD 基线全图 mean 0.023 / max 203 / pct>2 0.074%，灯泡框 dark<60：official 330 / HEAD 371 / fix 254，对切证据图 bbox dx=1 dy=0；对齐闸 strict `effect=3 ok=749 violation=0` + `server.py --check` OK；③ToyCar 玻璃预期色变重拍 8 张（cs-calib/ibl-done/ft-m2）：定量锚点 `(444,210)` 不漂、车身/车灯/红布零差异，复验 6/6 + 6/6 + 16/16 ALL GREEN；④全量总闸三轮收敛：r1 1470 runs 41 FAIL → 三分类归因（34=TM0 时代旧基线整帧漂移，12 卡重拍 12/12 OK；cg2-m0=资产重构死路径已修 selftest 59 断言 PASS；m-sc×2/m-j5c=并行竞态串行全绿）→ r2 仅剩 nl1/gr-off VK 17px（NV GLCache 双态 ±1，超宽容档 1px；串行 4 连跑 3×bytes+1×17px 实锤）→ SKY_TOL 16→24（maxDelta 仍锁 1）→ r3 1469 绿 + log-m2/selftest 并行竞态假红（M15.1 案底同族，串行 3/3 复绿）。
+
+**踩坑**：①**NVRHI `Viewport` 六参构造是 `(minX,maxX,minY,maxY,minZ,maxZ)`**——写成 (x,y,w,h) 产生零面积 viewport，draw 静默不落像素且无 validation 报错，BarnLamp 黑灯泡根因；②改 `scene.hpp` 成员布局必须 touch 全部 `renderer/src/*.cpp` + `viewer/*.cpp` 全量重编（backend 旧 obj = ODR segfault 假 device error）；③MSAA 目标必须 `Texture2DMS` 维度 + `initialState/keepInitialState` 声明；静态 CB 绑定布局必须 `BindingLayoutItem::ConstantBuffer`（volatile CB 每帧 10 写 VK 版本环必挂）；④**TM0 收口只重拍 ft-m2 一张、之后一直没跑全量**——12 卡旧基线欠账潜伏到本轮总闸才炸出（「收口=全量闸绿」不能被子集闸替代，与 rf2 三 tag 同教训）；⑤**LFS 禁滤通道漏走**——首笔提交 62 张 PNG 落成 131B 指针（M-EXT1 踩坑④已有案底），`git reset` 返工走 `-c filter.lfs.process= -c filter.lfs.clean= -c filter.lfs.smudge= -c filter.lfs.required=false add` + 索引 blob 尺寸实证非指针；⑥全量闸 FAIL 归因纪律：先看基线提交时间 vs 渲染链大改时间 + 失败类型（像素/退出码），退出码失败必须直跑复现定性，宽容档标定值随渲染链大改（tonemap/sky）要复验。
