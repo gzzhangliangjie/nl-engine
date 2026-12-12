@@ -69,6 +69,13 @@ struct MaterialParams {
     float emissiveFactor[3] = {0.f, 0.f, 0.f};
     // glTF alphaMode == "BLEND"（透明网面；缺省 OPAQUE 保形）
     bool alphaBlend = false;
+    // A21（2026-12-12）：节点世界矩阵烘顶点时留下的旋转无关缩放（官方
+    // punctual.glsl:146-149 getVolumeTransmissionRay 的 modelScale 口径——列长）。
+    // 顶点已带缩放，此值仅供体积透射出射偏移/吸收行程用。缺省恒等。
+    // 【尾插】二分实证（2026-12-12）：中段插入 (+12B 平移 PrimitiveMesh 派生
+    // 布局) 令 nanite-tools cluster Suzanne SEGFAULT（变体 A/B 崩、C 回滚即愈）；
+    // 机制待查（结构体全是堆容器，疑某处按偏移消费），先尾插保数据流。
+    float volumeModelScale[3] = {1.f, 1.f, 1.f};
 };
 
 // 每个 glTF primitive 一份（即一个子网格）。

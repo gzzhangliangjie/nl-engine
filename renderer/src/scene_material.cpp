@@ -282,6 +282,11 @@ bool Scene::buildModelMaterialTable(
         m.iorP[1] = prim.hasCcNormalTex ? prim.ccNormalScale : 0.0f;   // A6
         m.iorP[2] = prim.hasCcNormalTex ? 1.0f : 0.0f;                 // A6
         m.iorP[3] = 0.0f;
+        // A21：节点烘焙缩放（官方 modelScale 口径，缺省恒等）。
+        m.volP[0] = prim.volumeModelScale[0];
+        m.volP[1] = prim.volumeModelScale[1];
+        m.volP[2] = prim.volumeModelScale[2];
+        m.volP[3] = 0.0f;
         // 13 个逻辑贴图字段：按纹理指针分配共享槽（同图只写一次 descriptor）。
         const nvrhi::TextureHandle tex13[13] = {
             baseColor[pi], mr[pi], normal[pi], occl[pi],

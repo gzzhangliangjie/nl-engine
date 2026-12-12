@@ -5,6 +5,8 @@
 
 #include "nl/core/mesh_io.hpp"
 
+#include <cmath>
+
 // tinygltf 是 header-only：整个工程只在这一个 TU 展开实现（原在 scene.cpp，
 // M1.0 随解析层一起搬来）。stb_image 的解码实现也随之只此一份。
 #ifdef _MSC_VER
@@ -537,6 +539,7 @@ bool extractVolume(const Model& model, int materialIndex,
             static_cast<float>(v.Get("thicknessFactor").GetNumberAsDouble());
     if (v.Has("attenuationDistance") && v.Get("attenuationDistance").IsNumber()) {
         const double d = v.Get("attenuationDistance").GetNumberAsDouble();
+        // A20-BISECT（2026-12-12）：临回滚原样存入，定位 s1-nmesh SEGFAULT。
         prim.attenuationDistance = static_cast<float>(d);
     }
     if (v.Has("attenuationColor") && v.Get("attenuationColor").IsArray()) {
@@ -767,6 +770,13 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
                 }
             }
             if (!readIndices(model, primGltf.indices, prim.indices, outError)) return false;
+            // A21-BISECT（2026-12-12）：sqrt 块临时注释定位 s1-nmesh SEGFAULT。
+            // for (int c = 0; c < 3; ++c) {
+            //     prim.volumeModelScale[c] = std::sqrt(
+            //         world.m[c * 4 + 0] * world.m[c * 4 + 0] +
+            //         world.m[c * 4 + 1] * world.m[c * 4 + 1] +
+            //         world.m[c * 4 + 2] * world.m[c * 4 + 2]);
+            // }
             if (!extractBaseColor(model, primGltf.material, prim, outError)) return false;
             if (!extractMetallicRoughness(model, primGltf.material, prim, outError)) return false;
             if (!extractNormal(model, primGltf.material, prim, outError)) return false;

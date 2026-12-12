@@ -902,6 +902,10 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
             // 本实现：world ray 按官方 modelScale 口径，再经 M⁻¹ 变回局部，
             // 用 g_mvp（w=0 抵消平移）投影——与 P·V·(p+ray) 恒等。
             float xVol = 0.0f;
+            // A19（2026-12-12，官方 ibl.glsl:108-122 + pbr.frag:541-548）：衰减行程
+            // 距离 = length(transmissionRay) = thickness × modelScale（节点缩放计入
+            // 吸收行程），不是局部 thickness。xTravel==0 → pow(c,0)=1 恒等。
+            float xTravel = 0.0f;
             if (m.anisoP.z > 0.0f) {
                 const float thickTex = getModelTex(m.texThickness).Sample(g_sampler, uv).g;
                 xVol = thickTex * m.anisoP.z;
@@ -935,12 +939,16 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                         ? float3x3(cross(r1, r2), cross(r2, r0), cross(r0, r1)) / detM
                         : float3x3(1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
                     // 官方 getVolumeTransmissionRay：thickness 是局部空间，
-                    // modelScale = 模型矩阵各列的长度。
+                    // modelScale = 模型矩阵各列的长度。A21：节点世界矩阵在加载期
+                    // 烘进顶点（g_model 对 glb 模型链恒等），烘焙缩放由 volP.xyz
+                    // 留档——两者逐分量相乘（任一侧恒等/纯缩放时与官方精确一致）。
                     const float3 mScale = float3(
                         length(float3(g_model[0].x, g_model[1].x, g_model[2].x)),
                         length(float3(g_model[0].y, g_model[1].y, g_model[2].y)),
-                        length(float3(g_model[0].z, g_model[1].z, g_model[2].z)));
+                        length(float3(g_model[0].z, g_model[1].z, g_model[2].z)))
+                        * m.volP.xyz;
                     const float3 rayW = normalize(refract(-v, n, 1.0f / m.iorP.x)) * xVol * mScale;
+                    xTravel = length(rayW);
                     clipT = clipCur + mul(g_mvp, float4(mul(mInv, rayW), 0.0f));
                 }
                 const float2 ndcT = clipT.xy / clipT.w;
@@ -963,11 +971,14 @@ float4 shadePbr(bool isFront, float3 normal, float3 worldPos, float2 uv, float d
                 // Beer-Lambert T(x) = c^(x/d)（attenuationDistance 缺省由
                 //  m.anisoP.w=FLT_MAX 表示无穷 → x/d 下溢 0，精确恒等）；c 下限
                 //  1e-6 防 pow(0,·)=NaN（HLSL pow = exp2(y·log2 x)）。
+                // A19：行程 x = length(transmissionRay)（官方 pbr.frag:548 /
+                //  ibl.glsl:122），含 modelScale——AttenuationTest Node Scale 行的
+                //  节点缩放同时放大几何与吸收行程。
                 float3 transBase = refrClamped * baseColor.v;
                 if (m.anisoP.z > 0.0f) {
                     const float dVol = max(m.anisoP.w, 1e-8f);
                     const float3 cVol = max(m.attenP.rgb, float3(1e-6f, 1e-6f, 1e-6f));
-                    transBase *= pow(cVol, xVol / dVol);
+                    transBase *= pow(cVol, xTravel / dVol);
                 }
                 if (g_iblChainP.x > 0.5f) {
                     // .env 参数集：Babylon 口径（(1−specEnvRefl) 与 (1−tf) 扣除保留）。

@@ -140,8 +140,10 @@ struct ModelMaterial
     uint pad0;
     uint pad1;
     uint pad2;
-    // 13×float4(208B)+16×uint(64B)=272B（CPU 同构）
-    // 13×float4(208B)+12×uint(48B)=256B（16B 对齐，无尾 pad；CPU 同构）
+    // A21（2026-12-12）：volumeModelScale（xyz = 烘顶点前节点世界矩阵列长，
+    // 官方 getVolumeTransmissionRay modelScale 口径；w 备用恒 0）。
+    float4 volP;
+    // 14×float4(224B)+16×uint(64B)=288B（CPU 同构）
 };
 
 StructuredBuffer<ModelMaterial> g_modelMaterials : register(t16);
