@@ -139,13 +139,16 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
     cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::ShaderResource);
     // M-AA0：TAA resolve（tonemap 前、bloom/godrays 复合前——bloom 读的
     // hdrSceneColor_ 已是 TAA 后画面）。--taa 关 = 整块跳过（缺省关先例）。
-    if (taaEnable_ && taaPSO_ && taaOut_ && taaDepth_ && t0Depth_ && t0W_ > 0 && sampler_) {
+    // M-AA1：深度拷贝改 ping-pong——[phase]=本帧，[1-phase]=上帧残留供 shader
+    // disocclusion 拒绝比对（重投影期望 deviceZ vs 上帧实测）。
+    if (taaEnable_ && taaPSO_ && taaOut_ && taaDepth_[0] && taaDepth_[1] && t0Depth_ && t0W_ > 0 && sampler_) {
+        const int phase = taaFrame_ & 1;             // 本帧写 taaDepth_[phase]，读 [1-phase]
         // ---- 深度瞬态拷贝（gtaoDepth_ 同款口径：t0Depth_ 临时 CopySource，copy
         // 后立即切回 DepthWrite 永驻态——overlay 深度测试不受影响）。
         cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::CopySource);
-        cmd->setTextureState(taaDepth_, allSub, nvrhi::ResourceStates::CopyDest);
-        cmd->copyTexture(taaDepth_, nvrhi::TextureSlice(), t0Depth_, nvrhi::TextureSlice());
-        cmd->setTextureState(taaDepth_, allSub, nvrhi::ResourceStates::ShaderResource);
+        cmd->setTextureState(taaDepth_[phase], allSub, nvrhi::ResourceStates::CopyDest);
+        cmd->copyTexture(taaDepth_[phase], nvrhi::TextureSlice(), t0Depth_, nvrhi::TextureSlice());
+        cmd->setTextureState(taaDepth_[phase], allSub, nvrhi::ResourceStates::ShaderResource);
         cmd->setTextureState(t0Depth_, allSub, nvrhi::ResourceStates::DepthWrite);
 
         // ---- volatile CB（208B）：curVP = 本帧 jittered mvp（taaCurVP_，viewer
@@ -162,6 +165,7 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
             tc[48] = static_cast<float>(t0W_);      // g_taaParams.x（3×mat4=192B 后）
             tc[49] = static_cast<float>(t0H_);      // g_taaParams.y
             tc[50] = taaReset_ ? 1.0f : 0.0f;       // g_taaParams.z
+            tc[51] = 0.01f;                         // g_taaParams.w = disocclusion 相对容差（M-AA1）
             cmd->writeBuffer(taaCB_, tc, sizeof(tc));
         }
 
@@ -171,8 +175,9 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
                 nvrhi::BindingSetDesc bs;
                 bs.bindings = {
                     nvrhi::BindingSetItem::Texture_SRV(0, hdrSceneColor_),
-                    nvrhi::BindingSetItem::Texture_SRV(1, taaDepth_),
+                    nvrhi::BindingSetItem::Texture_SRV(1, taaDepth_[i]),        // 本帧场景深度
                     nvrhi::BindingSetItem::Texture_SRV(2, taaHistory_[i]),
+                    nvrhi::BindingSetItem::Texture_SRV(3, taaDepth_[1 - i]),    // 上帧（disocclusion 拒绝，M-AA1）
                     nvrhi::BindingSetItem::Texture_UAV(0, taaOut_),
                     nvrhi::BindingSetItem::Texture_UAV(1, taaHistory_[1 - i]),
                     nvrhi::BindingSetItem::Sampler(0, sampler_),
@@ -183,7 +188,7 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
             }
         }
 
-        const int phase = taaFrame_ & 1;                 // read = H[phase]
+        // phase 已在块首（M-AA1 深度 ping-pong 同相位）：read = H[phase]
         // ping-pong history 不设 keepInitialState（M12.0 实锤）——逐帧如实声明
         // 上帧末态 SRV；write 切 UAV。
         cmd->beginTrackingTextureState(taaHistory_[phase], allSub,

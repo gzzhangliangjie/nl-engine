@@ -1680,17 +1680,20 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         od.debugName = "TaaOut";
         taaOut_ = device->createTexture(od);
         if (!taaOut_) { outError = "createTexture failed for taa out"; return false; }
-        // 深度瞬态拷贝（gtaoDepth_ 同款：D32 keepInitialState SRV，纯 copy/SRV
-        // 链，非 RT 附件禁 setClearValue）。
-        nvrhi::TextureDesc td;
-        td.width = w; td.height = h;
-        td.format = nvrhi::Format::D32;
-        td.isRenderTarget = true;
-        td.initialState = nvrhi::ResourceStates::ShaderResource;
-        td.keepInitialState = true;
-        td.debugName = "TaaDepth";
-        taaDepth_ = device->createTexture(td);
-        if (!taaDepth_) { outError = "createTexture failed for taa depth"; return false; }
+        // 深度瞬态拷贝 ping-pong（gtaoDepth_ 同款：D32 keepInitialState SRV，纯
+        // copy/SRV 链，非 RT 附件禁 setClearValue）。[phase]=本帧 t0Depth_ 拷贝，
+        // [1-phase]=上帧残留——M-AA1 disocclusion 拒绝的「上帧实测深度」来源。
+        for (int i = 0; i < 2; ++i) {
+            nvrhi::TextureDesc td;
+            td.width = w; td.height = h;
+            td.format = nvrhi::Format::D32;
+            td.isRenderTarget = true;
+            td.initialState = nvrhi::ResourceStates::ShaderResource;
+            td.keepInitialState = true;
+            td.debugName = (i == 0) ? "TaaDepth0" : "TaaDepth1";
+            taaDepth_[i] = device->createTexture(td);
+            if (!taaDepth_[i]) { outError = "createTexture failed for taa depth"; return false; }
+        }
         taaSets_[0] = nullptr; taaSets_[1] = nullptr;
         taaReset_ = true;                       // history 换新 → 无效，首帧 current-only
     }
@@ -1864,13 +1867,15 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         }
     }
     if (csTaa_ && !taaLayout_) {
-        // t0=hdrSceneColor_ t1=taaDepth_ t2=history read | u0=taaOut_ u1=history
-        // write | s0=linear | b0=volatile TaaCB（208B：双帧矩阵+参数）。
+        // t0=hdrSceneColor_ t1=本帧深度 t2=history read t3=上帧深度（M-AA1
+        // disocclusion）| u0=taaOut_ u1=history write | s0=linear | b0=volatile
+        // TaaCB（208B：双帧矩阵+参数）。
         nvrhi::BindingLayoutDesc tl;
         tl.setVisibility(nvrhi::ShaderType::All)
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
             .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
             .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1))
             .addItem(nvrhi::BindingLayoutItem::Sampler(0))
@@ -4151,7 +4156,8 @@ void Scene::shutdown() {
     taaHistory_[0] = nullptr;
     taaHistory_[1] = nullptr;
     taaOut_ = nullptr;
-    taaDepth_ = nullptr;
+    taaDepth_[0] = nullptr;
+    taaDepth_[1] = nullptr;
     csTaa_ = nullptr;
     taaLayout_ = nullptr;
     taaSets_[0] = nullptr;

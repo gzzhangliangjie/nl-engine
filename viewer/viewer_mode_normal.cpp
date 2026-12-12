@@ -1700,18 +1700,22 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
         const auto vp = resolveViewProjection(camera, physicsScene);
         const auto model = camera.model();
         std::memcpy(fp.mvp, vp.m, sizeof(fp.mvp));
-        // M-AA0：--taa 时注入相机 jitter（bevy 8 点 Halton(2,3)-0.5 表，frame%8；
-        // Carrot 口径 clip 空间平移 = 左乘 T(jx,jy,0) → 列主序 col3 直接加平移，
-        // NDC 偏移 = (2*ox/w, -2*oy/h) = 屏幕偏移 ox/oy texel）。velocity 侧用
-        // jittered 双帧矩阵在 shader 内差分，jitter 分量自然进入重投影（bevy 口径）。
+        // M-AA0：--taa 时注入相机 jitter（Carrot 口径 clip 空间平移 = 左乘
+        // T(jx,jy,0) → 列主序 col3 直接加平移，NDC 偏移 = (2*ox/w, -2*oy/h) =
+        // 屏幕偏移 ox/oy texel）。velocity 侧用 jittered 双帧矩阵在 shader 内
+        // 差分，jitter 分量自然进入重投影（bevy 口径）。
+        // M-AA1：序列 8 点 Halton(2,3) → R2 无限序列（Carrot
+        // CameraBufferObject.cpp r2Sequence 同款：塑料数 g=1.32471795724474602596，
+        // fract(0.5+a_i*frame)，逐帧不重复、无需取模）。
         if (o.taaEnable) {
-            static const float kTaaHalton[8][2] = {
-                {0.0f, 0.0f},          {0.0f, -0.16666666f},
-                {-0.25f, 0.16666669f}, {0.25f, -0.3888889f},
-                {-0.375f, -0.055555552f}, {0.125f, 0.2777778f},
-                {-0.125f, -0.2777778f}, {0.375f, 0.055555582f}};
-            const float jx = (2.0f * kTaaHalton[frame % 8][0]) / float(o.width);
-            const float jy = (-2.0f * kTaaHalton[frame % 8][1]) / float(o.height);
+            const float g  = 1.32471795724474602596f;
+            const float a1 = 1.0f / g;
+            const float a2 = 1.0f / (g * g);
+            const float fn = static_cast<float>(frame);
+            const float rx = std::fmod(0.5f + a1 * fn, 1.0f);
+            const float ry = std::fmod(0.5f + a2 * fn, 1.0f);
+            const float jx = (2.0f * (rx - 0.5f)) / float(o.width);
+            const float jy = (-2.0f * (ry - 0.5f)) / float(o.height);
             fp.mvp[12] += jx;   // 列主序 col3.x（m[col*4+row]）
             fp.mvp[13] += jy;   // col3.y
         }

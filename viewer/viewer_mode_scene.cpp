@@ -1750,15 +1750,19 @@ int runScene(const Options& o) {
         camera.update(static_cast<float>(dtMs) * 0.001f);
         const auto vp = camera.viewProjection();
         std::memcpy(fp.mvp, vp.m, sizeof(fp.mvp));   // model = 单位阵 → mvp = viewProj
-        // M-AA0：--taa jitter 注入（viewer_mode_normal 同款 bevy 8 点 Halton）。
+        // M-AA0：--taa jitter 注入（viewer_mode_normal 同款）。
+        // M-AA1：序列 8 点 Halton(2,3) → R2 无限序列（Carrot
+        // CameraBufferObject.cpp r2Sequence 同款：塑料数 g=1.32471795724474602596，
+        // fract(0.5+a_i*frame)，逐帧不重复、无需取模）。
         if (o.taaEnable) {
-            static const float kTaaHalton[8][2] = {
-                {0.0f, 0.0f},          {0.0f, -0.16666666f},
-                {-0.25f, 0.16666669f}, {0.25f, -0.3888889f},
-                {-0.375f, -0.055555552f}, {0.125f, 0.2777778f},
-                {-0.125f, -0.2777778f}, {0.375f, 0.055555582f}};
-            const float jx = (2.0f * kTaaHalton[frame % 8][0]) / float(o.width);
-            const float jy = (-2.0f * kTaaHalton[frame % 8][1]) / float(o.height);
+            const float g  = 1.32471795724474602596f;
+            const float a1 = 1.0f / g;
+            const float a2 = 1.0f / (g * g);
+            const float fn = static_cast<float>(frame);
+            const float rx = std::fmod(0.5f + a1 * fn, 1.0f);
+            const float ry = std::fmod(0.5f + a2 * fn, 1.0f);
+            const float jx = (2.0f * (rx - 0.5f)) / float(o.width);
+            const float jy = (-2.0f * (ry - 0.5f)) / float(o.height);
             fp.mvp[12] += jx;
             fp.mvp[13] += jy;
         }

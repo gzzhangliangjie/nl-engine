@@ -2038,7 +2038,7 @@ private:
     bool                         taaPrevValid_ = false;
     nvrhi::TextureHandle         taaHistory_[2];          // history ping-pong（RGBA32F，a=confidence）
     nvrhi::TextureHandle         taaOut_;                 // resolve 输出（copy 回 hdrSceneColor_）
-    nvrhi::TextureHandle         taaDepth_;               // t0Depth_ 瞬态拷贝（gtaoDepth_ 同款，keepInitialState SRV）
+    nvrhi::TextureHandle         taaDepth_[2];            // t0Depth_ 瞬态拷贝 ping-pong（gtaoDepth_ 同款 keepInitialState SRV）：[phase]=本帧，[1-phase]=上帧（M-AA1 disocclusion 拒绝读）
     nvrhi::ShaderHandle          csTaa_;
     nvrhi::BindingLayoutHandle   taaLayout_;
     nvrhi::BindingSetHandle      taaSets_[2];             // 两相位各一套（read/write 交换）

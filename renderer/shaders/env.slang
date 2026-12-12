@@ -678,6 +678,9 @@ void csTxMip(uint3 tid : SV_DispatchThreadID)
 
 // ============================================================================
 // M-AA0: csTaa — 主画面 TAA resolve（tonemap 前，HDR 域 + bevy 可逆 tonemap）。
+// M-AA1 增量：①disocclusion 深度拒绝（taaPrevUvZ 返回期望 deviceZ，与 t3=上帧
+// 场景深度比对，命中当帧 current-only）；②jitter 序列升级 R2（CPU 侧 viewer 注入，
+// Carrot CameraBufferObject.cpp r2Sequence 塑料数口径）。
 // 参考实读（2026-12-12，docs/M-AA0-PLAN.md §1）：bevy taa.wesl（构件主参照：
 // closest-depth 5-tap 十字、5-tap Catmull-Rom 忽略角点、3x3 YCoCg 方差
 // clip-towards-AABB-center、confidence 存 alpha、off-screen 拒绝、RESET 路径、
@@ -690,8 +693,9 @@ void csTxMip(uint3 tid : SV_DispatchThreadID)
 // closest-depth 取 **最小** deviceZ（Carrot view-z 同向）。
 // ============================================================================
 Texture2D<float4>     g_taaCur     : register(t0);  // hdrSceneColor_（线性 HDR）
-Texture2D<float>      g_taaDepth   : register(t1);  // t0Depth_（D32，deviceZ）
+Texture2D<float>      g_taaDepth   : register(t1);  // taaDepth_[phase]（D32，deviceZ，本帧）
 Texture2D<float4>     g_taaHistory : register(t2);  // 上一帧 history（tonemap 域，a=confidence）
+Texture2D<float>      g_taaPrevDepth : register(t3);  // taaDepth_[1-phase]（上帧场景深度，M-AA1 disocclusion 拒绝）
 RWTexture2D<float4>   g_taaOut     : register(u0);  // resolve 输出（copy 回 hdrSceneColor_）
 RWTexture2D<float4>   g_taaHistWr  : register(u1);  // history write（ping-pong 另一张）
 SamplerState          g_taaSampler : register(s0);
@@ -700,7 +704,7 @@ cbuffer TaaCB : register(b0)
     float4x4 g_taaCurVP;      // 本帧 unjittered viewProj（列主序，mul(M,v)=M*v）
     float4x4 g_taaPrevVP;     // 上一帧 unjittered viewProj
     float4x4 g_taaInvCurVP;   // inverseMat4(curVP)（CPU 求逆，M8.2/probe/ssr 同款）
-    float4   g_taaParams;     // x = width, y = height, z = reset(0/1), w = 备用
+    float4   g_taaParams;     // x = width, y = height, z = reset(0/1), w = disocclusion 相对容差（M-AA1，CPU 下发 0.01）
 };
 
 // bevy taa.wesl 同款常量（经验值）：history 混合率上下限
@@ -736,16 +740,17 @@ float3 taaClipTowardsAabbCenter(float3 historyColor, float3 aabbMin, float3 aabb
     return (maUnit > 1.0f) ? (pClip + vClip / maUnit) : historyColor;
 }
 
-// 深度 → 上一帧 uv（deviceZ 反投影 → unjittered prevVP 投影；gbuffer_common
-// gbReconstructWorldPos 的 uv↔ndc 口径：ndc = (uv*2-1, 1-uv*2)）。
-float2 taaPrevUv(float2 uv, float deviceZ)
+// 深度 → 上一帧 uv + 期望 deviceZ（deviceZ 反投影 → unjittered prevVP 投影；
+// gbuffer_common gbReconstructWorldPos 的 uv↔ndc 口径：ndc = (uv*2-1, 1-uv*2)）。
+// 返回 z = prevClip.z/w —— M-AA1 disocclusion 拒绝与上帧实测深度比对用。
+float3 taaPrevUvZ(float2 uv, float deviceZ)
 {
     const float2 ndc  = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 h    = mul(g_taaInvCurVP, float4(ndc, deviceZ, 1.0f));
     const float3 wpos = h.xyz / h.w;
     const float4 hp   = mul(g_taaPrevVP, float4(wpos, 1.0f));
     const float2 ndcP = hp.xy / hp.w;
-    return float2((ndcP.x + 1.0f) * 0.5f, (1.0f - ndcP.y) * 0.5f);
+    return float3((ndcP.x + 1.0f) * 0.5f, (1.0f - ndcP.y) * 0.5f, hp.z / hp.w);
 }
 
 float3 taaSampleHistory(float2 uv) { return g_taaHistory.SampleLevel(g_taaSampler, uv, 0.0f).rgb; }
@@ -812,7 +817,8 @@ void csTaa(uint3 tid : SV_DispatchThreadID)
     if (dBr < closestDepth) { closestUv = dUvBr; }
 
     // 重投影（unjittered 双帧矩阵，inline 相机版 velocity —— M-AA1 接逐物体）
-    const float2 motion = closestUv - taaPrevUv(closestUv, closestDepth);
+    const float3 prevReproj = taaPrevUvZ(closestUv, closestDepth);
+    const float2 motion = closestUv - prevReproj.xy;
     const float2 historyUvClean = uv - motion;
 
     float3 historyColor = taaCatmullRomHistory(historyUvClean, texelSize);
@@ -861,6 +867,19 @@ void csTaa(uint3 tid : SV_DispatchThreadID)
     if (any(saturate(historyUvClean) != historyUvClean)) {
         currentColorFactor = 1.0f;
         historyConfidence = 1.0f;
+    }
+
+    // disocclusion 深度拒绝（M-AA1；bevy/Carrot taa 均无此构件——UE parallax
+    // reprojection field 同症状，标准做法：重投影期望 deviceZ vs 上帧实测比对）。
+    // 我方 deviceZ 0=near 1=far，远处非线性压缩 → 相对容差 g_taaParams.w
+    // （CPU 下发 0.01）。命中 = 上帧该像素是别的表面 → 当帧 current-only
+    // （off-screen 同款），防 ghost 拖尾。
+    if (closestDepth < 1.0f && prevReproj.z > 0.0f && prevReproj.z < 1.0f) {
+        const float prevZMeas = g_taaPrevDepth.SampleLevel(g_taaSampler, historyUvClean, 0.0f);
+        if (abs(prevZMeas - prevReproj.z) > g_taaParams.w * prevReproj.z) {
+            currentColorFactor = 1.0f;
+            historyConfidence = 1.0f;
+        }
     }
 
     currentColor = lerp(historyColor, currentColor, currentColorFactor);
