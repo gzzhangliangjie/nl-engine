@@ -696,6 +696,7 @@ Texture2D<float4>     g_taaCur     : register(t0);  // hdrSceneColor_（线性 H
 Texture2D<float>      g_taaDepth   : register(t1);  // taaDepth_[phase]（D32，deviceZ，本帧）
 Texture2D<float4>     g_taaHistory : register(t2);  // 上一帧 history（tonemap 域，a=confidence）
 Texture2D<float>      g_taaPrevDepth : register(t3);  // taaDepth_[1-phase]（上帧场景深度，M-AA1 disocclusion 拒绝）
+Texture2D<float2>     g_taaVel     : register(t4);  // velocity_（RG16F；非零=逐物体速度 M-AA1，零=相机路径）
 RWTexture2D<float4>   g_taaOut     : register(u0);  // resolve 输出（copy 回 hdrSceneColor_）
 RWTexture2D<float4>   g_taaHistWr  : register(u1);  // history write（ping-pong 另一张）
 SamplerState          g_taaSampler : register(s0);
@@ -816,10 +817,22 @@ void csTaa(uint3 tid : SV_DispatchThreadID)
     if (dBl < closestDepth) { closestUv = dUvBl; closestDepth = dBl; }
     if (dBr < closestDepth) { closestUv = dUvBr; }
 
-    // 重投影（unjittered 双帧矩阵，inline 相机版 velocity —— M-AA1 接逐物体）
-    const float3 prevReproj = taaPrevUvZ(closestUv, closestDepth);
-    const float2 motion = closestUv - prevReproj.xy;
-    const float2 historyUvClean = uv - motion;
+    // 重投影：逐物体 velocity 优先（M-AA1），非零 → 直接用（深度反投影对
+    // 物体运动不成立，disocclusion 拒绝一并跳过——prevReproj.z 置 -1 关闸）；
+    // 零（静态/天空/首帧）→ inline 相机版 velocity（unjittered 双帧矩阵）。
+    const float2 objVel = g_taaVel.Load(int3(int(tid.x), int(tid.y), 0)).xy;
+    float3 prevReproj;
+    float2 motion;
+    float2 historyUvClean;
+    if (dot(objVel, objVel) > 1.0e-12f) {
+        motion = objVel;
+        historyUvClean = uv - objVel;
+        prevReproj = float3(0.0f, 0.0f, -1.0f);
+    } else {
+        prevReproj = taaPrevUvZ(closestUv, closestDepth);
+        motion = closestUv - prevReproj.xy;
+        historyUvClean = uv - motion;
+    }
 
     float3 historyColor = taaCatmullRomHistory(historyUvClean, texelSize);
 

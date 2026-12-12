@@ -52,8 +52,10 @@
 #include "sky.slangh"
 #include "water_common.slangh"  // M-WAT1：水体解析法线 + WaterConstants 布局规范
 
-// M-WAT1（拍板 A）：水体常量（b6，352B；ssr 侧 b1 空置、b2=b0 别名防碰不用，
+// M-WAT1（拍板 A）：水体常量（b6，432B；ssr 侧 b1 空置、b2=b0 别名防碰不用，
 // 取 b6）。--water 关时渲染端不建不绑本 CB。
+// M-AA1：352 → 432（wcI=(taaFlag, prevTime) + wcJ/wcK=prevVP jittered——
+// csWaterComposite 解析双时刻 Gerstner 产逐物体 velocity，TAA 消费）。
 cbuffer WaterConstants : register(b6)
 {
     float4 g_wcA[8];   // (D.x, D.y, A, k) × 8 波
@@ -64,7 +66,13 @@ cbuffer WaterConstants : register(b6)
     float4 g_wcF;      // M-WAT2 (absorb.rgb, thickMeters)
     float4 g_wcG;      // M-WAT2 (noReflect, floorY, floorHalf, noRefract)
     float4 g_wcH;      // M-WAT3 (fadeDist, shoreFoamDist, shoreFoamGain, noShore)
+    float4 g_wcI;      // M-AA1 (taaFlag, prevTime, 0, 0)
+    float4x4 g_wcPrevVP;  // M-AA1 上一帧 jittered viewProj（wcJ/wcK，列主序 4 列）
 };
+
+// M-AA1：TAA 逐物体 velocity（RG16F；水像素由 csWaterComposite 写，非水像素
+// 保持清零态 = csTaa 回落相机路径）。--taa 关时不写（wcI.x 门控），绑定恒在。
+RWTexture2D<float2> g_waterVel : register(u4);
 
 // ============================================================================
 // 常量块
@@ -296,6 +304,13 @@ void csWaterComposite(uint3 tid : SV_DispatchThreadID)
     if (pixel.x >= width || pixel.y >= height) return;
 
     float4 color;
-    if (waterCompositePixel(pixel, color))
+    float2 vel;
+    if (waterCompositePixel(pixel, color, vel))
+    {
         g_hdrCompose[pixel] = color;
+        // M-AA1：水像素逐物体 velocity（wcI.x = taaFlag 门控已在本体内部——
+        // 非水像素/关旗标不写，保持清零态 = csTaa 回落相机路径）。
+        if (g_wcI.x > 0.5f)
+            g_waterVel[pixel] = vel;
+    }
 }

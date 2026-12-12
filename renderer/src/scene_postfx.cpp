@@ -141,7 +141,7 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
     // hdrSceneColor_ 已是 TAA 后画面）。--taa 关 = 整块跳过（缺省关先例）。
     // M-AA1：深度拷贝改 ping-pong——[phase]=本帧，[1-phase]=上帧残留供 shader
     // disocclusion 拒绝比对（重投影期望 deviceZ vs 上帧实测）。
-    if (taaEnable_ && taaPSO_ && taaOut_ && taaDepth_[0] && taaDepth_[1] && t0Depth_ && t0W_ > 0 && sampler_) {
+    if (taaEnable_ && taaPSO_ && taaOut_ && taaDepth_[0] && taaDepth_[1] && velocity_ && t0Depth_ && t0W_ > 0 && sampler_) {
         const int phase = taaFrame_ & 1;             // 本帧写 taaDepth_[phase]，读 [1-phase]
         // ---- 深度瞬态拷贝（gtaoDepth_ 同款口径：t0Depth_ 临时 CopySource，copy
         // 后立即切回 DepthWrite 永驻态——overlay 深度测试不受影响）。
@@ -178,6 +178,7 @@ bool Scene::presentTonemap(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* frameb
                     nvrhi::BindingSetItem::Texture_SRV(1, taaDepth_[i]),        // 本帧场景深度
                     nvrhi::BindingSetItem::Texture_SRV(2, taaHistory_[i]),
                     nvrhi::BindingSetItem::Texture_SRV(3, taaDepth_[1 - i]),    // 上帧（disocclusion 拒绝，M-AA1）
+                    nvrhi::BindingSetItem::Texture_SRV(4, velocity_),           // 逐物体 velocity（M-AA1：非零=物体速度，零=回落相机路径）
                     nvrhi::BindingSetItem::Texture_UAV(0, taaOut_),
                     nvrhi::BindingSetItem::Texture_UAV(1, taaHistory_[1 - i]),
                     nvrhi::BindingSetItem::Sampler(0, sampler_),

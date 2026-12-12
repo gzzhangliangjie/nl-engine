@@ -836,6 +836,10 @@ set(_ENTRIES_VELOCITY "vsVelocity|vsvelocity|vertex" "psVelocity|psvelocity|frag
 # 深度反投：城市静态几何 → 纯相机运动速度，probe raster prepass 消费契约同构；
 # 纯纹理读写无 RayQuery → 默认 profile，不入 _SM66 白名单）。
 set(_ENTRIES_CITY_VELOCITY "csCityVelocity|cscityvelocity|compute")
+# M-AA1（逐物体 velocity ② ECS）：ecs_velocity.slang 双入口——实体 velocity
+# raster prepass（cur/prev 双实例 StructuredBuffer，velocity.slang 消费契约同构；
+# 纯 StructuredBuffer 读无 RayQuery → 默认 profile，不入 _SM66 白名单）。
+set(_ENTRIES_ECS_VELOCITY "vsEcsVel|vsecvel|vertex" "psEcsVel|psecvel|fragment")
 # M10.0（S10）：probe.slang 单 compute 入口——cascade 探针布点（反投影+法线偏移）。
 set(_ENTRIES_PROBE "csPlace|csplace|compute"
                     "csAdaptiveMark|csadaptivemark|compute"
@@ -946,6 +950,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         set(_ENTRIES "${_ENTRIES_VELOCITY}")
     elseif(_SRC_NAME STREQUAL "city_velocity")
         set(_ENTRIES "${_ENTRIES_CITY_VELOCITY}")
+    elseif(_SRC_NAME STREQUAL "ecs_velocity")
+        set(_ENTRIES "${_ENTRIES_ECS_VELOCITY}")
     elseif(_SRC_NAME STREQUAL "probe")
         set(_ENTRIES "${_ENTRIES_PROBE}")
     elseif(_SRC_NAME STREQUAL "probe_viz")

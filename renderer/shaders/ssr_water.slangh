@@ -56,8 +56,10 @@ void waterSampleDistortedBg(float2 uvR, float2 size, float waterDist,
 //   E. 太阳高光 + 波峰泡沫；B3 岸线软化+岸线泡沫（M-WAT3，wcH）；
 // 全 float 同源（GameClock::kStep 时间），bilateral/tap 固定行走无动态分支。
 // 返回 false = 空像素 / 非水像素（入口不写，透传保形）。
+// M-AA1：outVel = 水像素逐物体 velocity（解析双时刻 Gerstner：同一网格点
+// surf(t) vs surf(t−dt) 投影差；非水像素不写。taaFlag=0（--taa 关）恒 0）。
 [ForceInline]
-bool waterCompositePixel(uint2 pixel, out float4 outColor)
+bool waterCompositePixel(uint2 pixel, out float4 outColor, out float2 outVel)
 {
     const uint  width  = uint(g_width);
     const uint  height = uint(g_height);
@@ -95,6 +97,25 @@ bool waterCompositePixel(uint2 pixel, out float4 outColor)
     float3 disp;
     const float3 N = waterGerstner(gbuf.worldPos.xz, g_wcC.x, g_wcA, g_wcB, disp);
     const float3 surfPos = gbuf.worldPos + disp;
+
+    // ---- M-AA1：逐物体 velocity（解析双时刻 Gerstner）。同一网格点：surf(t)
+    // 本帧投影 = 像素自身 uv；surf(t−dt) 用 wcPrevVP（jittered prev，与深度
+    // 同域）投影 → velocity = curUV − prevUV（velocity.slang 契约）。taaFlag=0
+    // / 相机后方 → 0（csTaa 回落相机路径）。网格 xz 反解沿用本函数 first-order
+    // 口径（worldPos.xz 直接当网格坐标，与合成法线同一近似）。
+    outVel = float2(0.0f, 0.0f);
+    if (g_wcI.x > 0.5f) {
+        float3 dispPrev;
+        waterGerstner(gbuf.worldPos.xz, g_wcI.y, g_wcA, g_wcB, dispPrev);
+        const float3 surfPrev = gbuf.worldPos + dispPrev;
+        const float4 pc = mul(g_wcPrevVP, float4(surfPrev, 1.0f));
+        if (pc.w > 0.0f) {
+            const float2 prevUv = float2(pc.x / pc.w * 0.5f + 0.5f,
+                                         0.5f - 0.5f * (pc.y / pc.w));
+            outVel = fragPos / size - prevUv;
+        }
+    }
+
     const float3 V = normalize(g_cameraPos.xyz - surfPos);
     const float  waterDist = distance(surfPos, g_cameraPos.xyz);
     const float3 L = normalize(g_lightDirW.xyz);

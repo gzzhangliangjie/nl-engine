@@ -1696,6 +1696,13 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
         }
         taaSets_[0] = nullptr; taaSets_[1] = nullptr;
         taaReset_ = true;                       // history 换新 → 无效，首帧 current-only
+        // M-AA1：ECS velocity prepass fb（velocity_ RT + t0Depth_ 深度只测不写
+        // LEQUAL——t0Depth_ 永驻态就是 DepthWrite，作第二 fb 深度附件零状态搅动）。
+        nvrhi::FramebufferDesc vfb;
+        vfb.addColorAttachment(velocity_);
+        vfb.setDepthAttachment(t0Depth_);
+        velocityTaaFb_ = device->createFramebuffer(vfb);
+        if (!velocityTaaFb_) { outError = "createFramebuffer failed for velocity taa"; return false; }
     }
     // T0 T2：离屏场景深度（D32）+ 含 depth 的 hdrSceneFb_（场景主 pass 渲点）。
     // depth 不设 permanent/keepInitialState，逐帧 beginTracking（§2.15/§2.19）。
@@ -1868,14 +1875,15 @@ bool Scene::ensureRtTargets(nvrhi::IDevice* device, float viewportW, float viewp
     }
     if (csTaa_ && !taaLayout_) {
         // t0=hdrSceneColor_ t1=本帧深度 t2=history read t3=上帧深度（M-AA1
-        // disocclusion）| u0=taaOut_ u1=history write | s0=linear | b0=volatile
-        // TaaCB（208B：双帧矩阵+参数）。
+        // disocclusion）t4=velocity_（M-AA1 逐物体 velocity）| u0=taaOut_
+        // u1=history write | s0=linear | b0=volatile TaaCB（208B：双帧矩阵+参数）。
         nvrhi::BindingLayoutDesc tl;
         tl.setVisibility(nvrhi::ShaderType::All)
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(2))
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(3))
+            .addItem(nvrhi::BindingLayoutItem::Texture_SRV(4))
             .addItem(nvrhi::BindingLayoutItem::Texture_UAV(0))
             .addItem(nvrhi::BindingLayoutItem::Texture_UAV(1))
             .addItem(nvrhi::BindingLayoutItem::Sampler(0))
@@ -2127,11 +2135,154 @@ bool Scene::updateObjects(nvrhi::IDevice* device,
         upload->beginTrackingBufferState(batch.instances,
             instanceTrackSRV_ ? nvrhi::ResourceStates::ShaderResource
                               : nvrhi::ResourceStates::CopyDest);
+        // M-AA1：写前整块 copyBuffer cur→prev（双帧实例矩阵，ECS velocity
+        // prepass 数据源；零 CPU 回传）。prev 跨列表状态由 velPrevTrackSRV_
+        // 跟踪（末态 SRV，与 instanceTrackSRV_ 同款口径）。首帧 prev = 初建
+        // 内容（无效），由 velEcsHasPrev_ 旗标在 prepass 侧守门输出 0。
+        if (batch.instancesPrev) {
+            upload->beginTrackingBufferState(batch.instancesPrev,
+                velPrevTrackSRV_ ? nvrhi::ResourceStates::ShaderResource
+                                 : nvrhi::ResourceStates::CopyDest);
+            upload->setBufferState(batch.instances, nvrhi::ResourceStates::CopySource);
+            upload->setBufferState(batch.instancesPrev, nvrhi::ResourceStates::CopyDest);
+            upload->copyBuffer(batch.instancesPrev, 0, batch.instances, 0,
+                               batch.instances->getDesc().byteSize);
+            upload->setBufferState(batch.instancesPrev, nvrhi::ResourceStates::ShaderResource);
+        }
         upload->writeBuffer(batch.instances, data.data(), data.size() * sizeof(float));
     }
     upload->close();
     device->executeCommandList(upload);
     instanceTrackSRV_ = false;   // update 列表末态 = CopyDest（writeBuffer 无转换落盘）
+    velPrevTrackSRV_ = true;     // M-AA1：prev 末态 = SRV（显式 setBufferState 落盘）
+    velEcsHasPrev_ = true;       // 首帧 copy 已做，下帧起 prev 有效
+    return true;
+}
+
+// M-AA1（逐物体 velocity ② ECS）：实体 velocity raster prepass。--taa 门控
+//（调用点闸），本函数只管画。流程：velocity_ RT 态清零 → 实体全 batch 用
+// cur/prev 双实例矩阵重画（velocityTaaFb_ = velocity_ + t0Depth_，深度只测
+// 不写 LEQUAL——遮挡正确，同深度 = 本帧实体自身 LEQUAL 通过）→ velocity_ 回
+// SRV（csWaterComposite/csTaa 消费态）。契约同 velocity.slang：velocity.xy =
+// curUV − prevUV；hasPrev=0（首帧/taaReset）输出 0 → csTaa 回落相机路径。
+// 静态实例 cur==prev → velocity≈0 → 同样回落（无需 CPU 动态/静态分拣）。
+bool Scene::drawTaaVelocityEcs(nvrhi::ICommandList* cmd, const FrameParams& params,
+                               const nvrhi::Viewport& viewport, std::string& outError) {
+    if (!velocity_ || !t0Depth_ || !velocityTaaFb_ || sceneBatches_.empty())
+        { outError = "taa velocity: targets missing"; return false; }
+    nvrhi::IDevice* device = cmd->getDevice();
+    const nvrhi::TextureSubresourceSet allSub(0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                                              0, nvrhi::TextureSubresourceSet::AllArraySlices);
+
+    // ---- 懒建：shader 对 + layout + CB + PSO + 每 batch velSet（句柄稳定）。
+    if (!velEcsPSO_) {
+        const auto velPath = [&](const char* artifact) {
+            return nl::core::paths::shaderDir() + "/ecs_velocity." + artifact + "." + shaderSuffix_;
+        };
+        std::vector<std::uint8_t> velVsBlob, velPsBlob;
+        if (!readFileBytes(velPath("vsecvel").c_str(), velVsBlob) ||
+            !readFileBytes(velPath("psecvel").c_str(), velPsBlob)) {
+            outError = std::string("taa velocity: failed to load ecs_velocity (") +
+                       shaderSuffix_ + ")";
+            return false;
+        }
+        // entry = "main"：SPIR-V 恒 main；DX12 忽略 entryName（sky_bg 同款注释）。
+        nvrhi::ShaderDesc vDesc;
+        vDesc.setShaderType(nvrhi::ShaderType::Vertex).setEntryName("main");
+        nvrhi::ShaderDesc pDesc;
+        pDesc.setShaderType(nvrhi::ShaderType::Pixel).setEntryName("main");
+        const nvrhi::ShaderHandle vsVel = device->createShader(vDesc, velVsBlob.data(), velVsBlob.size());
+        const nvrhi::ShaderHandle psVel = device->createShader(pDesc, velPsBlob.data(), velPsBlob.size());
+        if (!vsVel || !psVel) { outError = "taa velocity: createShader failed"; return false; }
+        if (!velEcsLayout_) {
+            nvrhi::BindingLayoutDesc vl;
+            vl.setVisibility(nvrhi::ShaderType::All)
+                .addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
+                .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1));
+            velEcsLayout_ = device->createBindingLayout(vl);
+            if (!velEcsLayout_) { outError = "taa velocity: layout failed"; return false; }
+        }
+        if (!velEcsCB_) {
+            nvrhi::BufferDesc cb;
+            cb.byteSize = 144;               // 2×mat4 + float4
+            cb.isConstantBuffer = true;
+            cb.isVolatile = true;
+            cb.maxVersions = 16;
+            cb.debugName = "EcsVelocityConstants";
+            velEcsCB_ = device->createBuffer(cb);
+            if (!velEcsCB_) { outError = "taa velocity: CB failed"; return false; }
+        }
+        // PSO：RT = velocity_（RG16F），深度只测不写 LEQUAL（vs t0Depth_——实体
+        // 已画深度，同深度自身须 LEQUAL 通过；楼群遮挡的实体像素被拒写）。
+        nvrhi::GraphicsPipelineDesc gp;
+        gp.setPrimType(nvrhi::PrimitiveType::TriangleList)
+          .setInputLayout(sceneInputLayout_)
+          .setVertexShader(vsVel)
+          .setFragmentShader(psVel)
+          .addBindingLayout(velEcsLayout_);
+        gp.renderState.rasterState
+            .setFrontCounterClockwise(true)
+            .setFillMode(nvrhi::RasterFillMode::Solid)
+            .setCullMode(nvrhi::RasterCullMode::Back);
+        gp.renderState.depthStencilState
+            .enableDepthTest()
+            .disableDepthWrite()
+            .setDepthFunc(nvrhi::ComparisonFunc::LessOrEqual);
+        gp.renderState.blendState.targets[0].disableBlend();
+        velEcsPSO_ = device->createGraphicsPipeline(gp, velocityTaaFb_->getFramebufferInfo());
+        if (!velEcsPSO_) { outError = "taa velocity: PSO failed"; return false; }
+        // 每 batch prepass 绑定（t0=instances t1=instancesPrev b0=velEcsCB_）。
+        for (SceneMeshBatch& b : sceneBatches_) {
+            if (!b.instancesPrev) continue;
+            nvrhi::BindingSetDesc bs;
+            bs.bindings = {
+                nvrhi::BindingSetItem::StructuredBuffer_SRV(0, b.instances),
+                nvrhi::BindingSetItem::StructuredBuffer_SRV(1, b.instancesPrev),
+                nvrhi::BindingSetItem::ConstantBuffer(0, velEcsCB_),
+            };
+            b.velSet = device->createBindingSet(bs, velEcsLayout_);
+            if (!b.velSet) { outError = "taa velocity: batch set failed"; return false; }
+        }
+    }
+
+    // ---- CB（volatile 每帧全量铁律）：vpCur = 本帧 jittered mvp（taaCurVP_，
+    // 与深度同域）；vpPrev = taaPrevVP_；hasPrev = 双帧就绪且非 TAA 复位帧。
+    {
+        float vc[36] = {};
+        std::memcpy(vc, taaCurVP_, 64);
+        std::memcpy(vc + 16, taaPrevVP_, 64);
+        vc[32] = (velEcsHasPrev_ && !taaReset_ && taaPrevValid_) ? 1.0f : 0.0f;
+        vc[33] = viewport.maxX - viewport.minX;
+        vc[34] = viewport.maxY - viewport.minY;
+        cmd->writeBuffer(velEcsCB_, vc, sizeof(vc));
+    }
+
+    // ---- 清零 + 绘制（清零抹掉 csCityVelocity 的相机速度——静态像素走
+    // csTaa 精确回落路径；velocity_ 帧首已在 draw 入口清零过一次，此处针对
+    // cityGi filterTemporal 覆写兜底）。RT 态画实体后回 SRV。
+    cmd->beginTrackingTextureState(velocity_, allSub, nvrhi::ResourceStates::ShaderResource);
+    cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::RenderTarget);
+    cmd->clearTextureFloat(velocity_, allSub, nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+    for (const SceneMeshBatch& b : sceneBatches_) {
+        if (!b.velSet) continue;
+        nvrhi::GraphicsState vstate;
+        vstate.setPipeline(velEcsPSO_)
+              .setFramebuffer(velocityTaaFb_)
+              .addBindingSet(b.velSet)
+              .addVertexBuffer(nvrhi::VertexBufferBinding()
+                  .setBuffer(b.vb).setSlot(0).setOffset(0))
+              .setIndexBuffer(nvrhi::IndexBufferBinding()
+                  .setBuffer(b.ib).setFormat(nvrhi::Format::R32_UINT).setOffset(0));
+        vstate.viewport.addViewportAndScissorRect(viewport);
+        cmd->setGraphicsState(vstate);
+        nvrhi::DrawArguments args;
+        args.setVertexCount(b.indexCount)
+            .setInstanceCount(b.instanceCount);
+        noteDraw();
+        cmd->drawIndexed(args);
+    }
+    cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::ShaderResource);
     return true;
 }
 
@@ -2383,6 +2534,19 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     taaEnable_ = params.taaEnable;
     if (taaEnable_) {
         std::memcpy(taaCurVP_, params.mvp, sizeof(taaCurVP_));   // jittered（viewer 注入后）
+        // M-AA1：帧首清零 velocity_（各 producer 帧中覆写各自像素——ECS prepass
+        // 整批重画实体、水合成 UAV 写水像素；模型链等无 producer 路径恒 0 =
+        // csTaa 全帧回落相机反投影，即 M-AA1 前行为）。RT 清零后回 SRV。
+        if (velocity_) {
+            const nvrhi::TextureSubresourceSet velSub(
+                0, nvrhi::TextureSubresourceSet::AllMipLevels,
+                0, nvrhi::TextureSubresourceSet::AllArraySlices);
+            cmd->beginTrackingTextureState(velocity_, velSub,
+                                           nvrhi::ResourceStates::ShaderResource);
+            cmd->setTextureState(velocity_, velSub, nvrhi::ResourceStates::RenderTarget);
+            cmd->clearTextureFloat(velocity_, velSub, nvrhi::Color(0.f, 0.f, 0.f, 0.f));
+            cmd->setTextureState(velocity_, velSub, nvrhi::ResourceStates::ShaderResource);
+        }
     }
     // M-NL1：godrays 帧参数成员化；光源可见性每帧重算（rt/shadow 链不进
     // sceneMode_ 分支 → 恒 false → 复合权重 0，呈现路径零扰动）。
@@ -2563,6 +2727,17 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
             : nvrhi::ResourceStates::CopyDest;
         for (const SceneMeshBatch& batch : sceneBatches_)
             cmd->beginTrackingBufferState(batch.instances, instState);
+        // M-AA1：prev 双缓冲同口径登记（velocity prepass velSet 的 SRV 绑定
+        // 校验需要——跟踪态不跨列表，本列表不声明则 Unknown prior state 炸，
+        // traffic-city 实锤 217 batch × 1 错 + Device Removed）。updateObjects
+        // 的 upload 列表每帧把 prev 落盘 SRV（含首帧），此处声明与真实一致。
+        if (taaEnable_) {
+            for (const SceneMeshBatch& batch : sceneBatches_)
+                if (batch.instancesPrev)
+                    cmd->beginTrackingBufferState(batch.instancesPrev,
+                        velPrevTrackSRV_ ? nvrhi::ResourceStates::ShaderResource
+                                         : nvrhi::ResourceStates::CopyDest);
+        }
 
         // ---- M-SC-SH（缓解包③）：影锥跟眼。init 视锥包全场 AABB——城市 2~3km
         // 尺度下 1024² 阴影图 ≈ 0.3 texel/m，楼影糊成雾（M-CITY-LIT 实拍）。场景
@@ -2899,6 +3074,14 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                 nl::core::log::deviceError("city-gi", giErr);
         }
 #endif // NL_WITH_GI
+        // M-AA1：--taa ECS velocity prepass（cityGi 之后——csCityVelocity 若跑会
+        // 全覆盖 velocity_，GI 已在 runCityGi 内部消费完，此处清零+实体 velocity
+        // 不伤 GI；缺省关 = 一行不执行）。
+        if (taaEnable_ && t0Active) {
+            std::string velErr;
+            if (!drawTaaVelocityEcs(cmd, params, viewport, velErr))
+                nl::core::log::deviceError("taa-velocity", velErr);
+        }
 #if NL_WITH_DEMO
         if (params.mirrorEnable) {
             std::string mirrorErr;
@@ -3165,6 +3348,7 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
                     // M-WAT0（water 轨）：SSR 反射全链——合成叠加写回
                     // hdrSceneColor_（UAV 全替换），presentTonemap 转回 SRV。
                     // 关（缺省）= 一行不执行 = 冻结基线 bytes。
+                    //（velocity_ 帧首清零在 draw 入口统一做，M-AA1。）
                     if (params.ssr) {
                         std::string sErr;
                         if (!drawSSR(cmd, viewport, params, sErr))
@@ -4167,6 +4351,14 @@ void Scene::shutdown() {
     taaFrame_ = 0;
     taaReset_ = true;
     taaPrevValid_ = false;
+    // M-AA1：ECS velocity prepass 资产（batch.velSet 随 sceneBatches_.clear()
+    // 释放；成员按声明逆序析构——fb 引用 velocity_/t0Depth_ 置空即可）。
+    velocityTaaFb_ = nullptr;
+    velEcsPSO_ = nullptr;
+    velEcsLayout_ = nullptr;
+    velEcsCB_ = nullptr;
+    velEcsHasPrev_ = false;
+    velPrevTrackSRV_ = false;
     hdrSceneFb_ = nullptr;
     t0W_ = 0;
     t0H_ = 0;

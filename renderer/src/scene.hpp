@@ -1003,6 +1003,14 @@ public:
     //（GTAO 之后、presentTonemap 之前）；关（缺省）= 一行不执行 = 冻结基线 bytes。
     bool drawFroxe(nvrhi::ICommandList* cmd, const FrameParams& params,
                    const nvrhi::Viewport& viewport, std::string& outError);
+    // drawTaaVelocityEcs（M-AA1 逐物体 velocity ② ECS）：实体 velocity raster
+    // prepass——velocity_ 清零后以 cur/prev 双实例矩阵（updateObjects 写前拷贝的
+    // instancesPrev）重画实体，深度只测不写 LEQUAL vs t0Depth_（遮挡正确）。
+    // 契约同 velocity.slang（velocity=curUV−prevUV，首帧/复位输出 0）；静态实例
+    // ≈0 → csTaa 回落相机路径。仅 --taa 开时由 sceneMode_ 分支调用（cityGi 块
+    // 之后——csCityVelocity 若跑会全覆盖，GI 已在 runCityGi 内部消费完）。
+    bool drawTaaVelocityEcs(nvrhi::ICommandList* cmd, const FrameParams& params,
+                            const nvrhi::Viewport& viewport, std::string& outError);
   private:
     // 懒建 cache sets（依赖 probeDepth_ / hdrSceneColor_，句柄变了就重建——
     // set 是不可变对象，纹理重建后必须换新 set）。
@@ -1524,6 +1532,11 @@ private:
     struct SceneMeshBatch {
         nvrhi::BufferHandle vb, ib;
         nvrhi::BufferHandle instances;   // 本 batch 的 StructuredBuffer<float4>，7/实例
+        // M-AA1：上一帧实例数据（updateObjects writeBuffer 前整块 copyBuffer
+        // cur→prev）——ECS velocity prepass（ecs_velocity.slang）双帧实例矩阵源；
+        // velSet = prepass 专用绑定（t0=cur t1=prev b0=velEcsCB_），--taa 门控。
+        nvrhi::BufferHandle instancesPrev;
+        nvrhi::BindingSetHandle velSet;
         nvrhi::TextureHandle tex;        // t0 baseColor（RGBA8_UNORM，单 mip）
         // P9 V2 全 PBR：t1 metallicRoughness / t2 normal / t3 occlusion / t4
         // emissive。无对应贴图的 primitive 绑共享中性兜底纹理（见
@@ -2044,6 +2057,19 @@ private:
     nvrhi::BindingSetHandle      taaSets_[2];             // 两相位各一套（read/write 交换）
     nvrhi::BufferHandle          taaCB_;                  // volatile：双帧矩阵 + 参数
     nvrhi::ComputePipelineHandle taaPSO_;
+
+    // ---- M-AA1（逐物体 velocity）：接管城市链 velocity_ 作 TAA motion 源 ----
+    // velocity_（RG16F，T0 ensureRtTargets 恒建）非零像素 = 逐物体速度，零 =
+    // csTaa 回落相机反投影+disocclusion（静态/天空零变化）。两个 producer：
+    // ①ECS 实体（本组资产 + ecs_velocity.slang raster prepass，sceneMode_ 分支）；
+    // ②水（csWaterComposite 解析双时刻 Gerstner，pulling 分支 drawSSR 内）。
+    // P-SKIN（CPU 蒙皮 prevVB）留 M-AA1.5。
+    nvrhi::FramebufferHandle     velocityTaaFb_;          // velocity_ + t0Depth_（只测不写 LEQUAL）
+    nvrhi::GraphicsPipelineHandle velEcsPSO_;             // vsEcsVel/psEcsVel
+    nvrhi::BindingLayoutHandle   velEcsLayout_;           // t0/t1 实例双缓冲 + b0
+    nvrhi::BufferHandle          velEcsCB_;               // volatile：双帧 VP + (hasPrev,w,h)
+    bool                         velEcsHasPrev_ = false;  // updateObjects 首次拷贝前 prev 无效
+    bool                         velPrevTrackSRV_ = false;// instancesPrev 跨列表状态跟踪
 
     // ---- M-NL1：屏幕空间 God Rays（--godrays，缺省关；Q-NL3 A 方案）----
     // 三段式：遮挡预渲（occlusionMask_ R8 半分辨率清黑 → 光源 quad 渲白（深度 =

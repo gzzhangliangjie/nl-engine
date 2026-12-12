@@ -1651,7 +1651,7 @@ bool Scene::initVisbuf(nvrhi::IDevice* device, const char* shaderSuffix,
     // 分支不进 + CB 内容不消费（writeWaterConstants 照写），全链 bytes 保形。
     {
         nvrhi::BufferDesc wcDesc;
-        wcDesc.byteSize = 352;   // M-WAT3：336 → 352（wcH 岸线软化/泡沫参数）
+        wcDesc.byteSize = 432;   // M-AA1：352 → 432（wcH=(taaFlag,prevTime) + wcI/wcJ=prevVP jittered，ecs/water velocity）
         wcDesc.isConstantBuffer = true;
         wcDesc.isVolatile = true;
         wcDesc.maxVersions = 16;
@@ -3957,6 +3957,13 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
         instDesc.initialState = nvrhi::ResourceStates::CopyDest;
         batch.instances = device->createBuffer(instDesc);
         if (!batch.instances) { outError = "createBuffer failed for ecs scene instances"; return false; }
+        // M-AA1：上一帧实例双缓冲（updateObjects 写前整块 copyBuffer cur→prev，
+        // ECS velocity prepass 双帧实例矩阵源）。首帧内容由首帧 copy 填充，
+        // hasPrev 旗标（velEcsHasPrev_）守门。
+        nvrhi::BufferDesc instPrevDesc = instDesc;
+        instPrevDesc.debugName = "SceneInstancesPrev";
+        batch.instancesPrev = device->createBuffer(instPrevDesc);
+        if (!batch.instancesPrev) { outError = "createBuffer failed for ecs scene instances prev"; return false; }
     }
 
     // M-E1b.2：每灯 3 个 float4 —— {dir.xyz,I}、{color.rgb,type}、{pos.xyz,InvRadius}。

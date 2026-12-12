@@ -255,7 +255,8 @@ bool Scene::ensureSsrPipelines(nvrhi::IDevice* device, const char* shaderSuffix,
          .addItem(nvrhi::BindingLayoutItem::Texture_SRV(14))
          .addItem(nvrhi::BindingLayoutItem::Texture_SRV(18))
          .addItem(nvrhi::BindingLayoutItem::Texture_SRV(19))
-         .addItem(nvrhi::BindingLayoutItem::Texture_UAV(3));
+         .addItem(nvrhi::BindingLayoutItem::Texture_UAV(3))
+         .addItem(nvrhi::BindingLayoutItem::Texture_UAV(4));   // M-AA1：velocity_（水像素逐物体 velocity）
         waterCompositeLayout_ = device->createBindingLayout(d);
     }
     if (!ssrDepthLayout_ || !ssrDownLayout_ || !ssrMipLayout_ ||
@@ -528,19 +529,26 @@ bool Scene::drawSSR(nvrhi::ICommandList* cmd, const nvrhi::Viewport& viewport,
               .addItem(nvrhi::BindingSetItem::Texture_UAV(3, hdrSceneColor_,
                           nvrhi::Format::UNKNOWN,
                           nvrhi::TextureSubresourceSet(0, 1, 0,
-                              nvrhi::TextureSubresourceSet::AllArraySlices)));
+                              nvrhi::TextureSubresourceSet::AllArraySlices)))
+              .addItem(nvrhi::BindingSetItem::Texture_UAV(4, velocity_,
+                          nvrhi::Format::UNKNOWN,
+                          nvrhi::TextureSubresourceSet(0, 1, 0,
+                              nvrhi::TextureSubresourceSet::AllArraySlices)));  // M-AA1：水像素逐物体 velocity
             waterCompositeSet_ = t0Device_->createBindingSet(sd, waterCompositeLayout_);
             if (!waterCompositeSet_) { outError = "createBindingSet failed for water composite"; return false; }
             waterCompositeSetBg_ = waterBg_;
         }
         cmd->setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceStates::UnorderedAccess);
+        cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::UnorderedAccess);  // M-AA1：清零态 SRV → UAV 写
         {
             nvrhi::ComputeState cstate;
             cstate.setPipeline(waterCompositePSO_).addBindingSet(waterCompositeSet_);
             cmd->setComputeState(cstate);
             cmd->dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
         }
-        // hdr 留 UAV 态（presentTonemap 自己转回 SRV，compose 同款收尾口径）。
+        // hdr 留 UAV 态（presentTonemap 自己转回 SRV，compose 同款收尾口径）；
+        // velocity_ 回 SRV（csTaa 消费态，M-AA1）。
+        cmd->setTextureState(velocity_, allSub, nvrhi::ResourceStates::ShaderResource);
 
         if (!waterCompositeLogged_) {
             nl::core::log::infoCh("scene", "water: composite ready (refract+absorb+fresnel+ssr+foam)");

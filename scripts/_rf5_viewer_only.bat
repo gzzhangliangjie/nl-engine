@@ -11,4 +11,6 @@ set "PATH=%MSVC%\bin\Hostx64\x64;%SDK%\bin\%SDKVER%\x64;%PATH%"
 set "VCToolsInstallDir=%MSVC%\"
 echo === viewer-only build ===
 "%CMAKE_BIN%" --build "%ROOT%\build\DX12" --target viewer
-echo RC=%ERRORLEVEL%
+set "NINJA_RC=%ERRORLEVEL%"
+echo RC=%NINJA_RC%
+exit /b %NINJA_RC%

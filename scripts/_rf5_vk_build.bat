@@ -11,4 +11,6 @@ set "PATH=%MSVC%\bin\Hostx64\x64;%SDK%\bin\%SDKVER%\x64;%PATH%"
 set "VCToolsInstallDir=%MSVC%\"
 echo === VK target build (viewer + stale tools, skip crashrpt) ===
 "%CMAKE_BIN%" --build "%ROOT%\build\VULKAN" --target viewer nanite-tools material-graph-tools
-echo RC=%ERRORLEVEL%
+set "NINJA_RC=%ERRORLEVEL%"
+echo RC=%NINJA_RC%
+exit /b %NINJA_RC%

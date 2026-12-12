@@ -10,6 +10,7 @@
 
 #include "nl/core/log.hpp"
 #include "nl/core/paths.hpp"
+#include "nl/core/game_clock.hpp"  // M-AA1：kStep（water velocity prevTime 步进锚）
 
 #include <cmath>
 #include <cstdint>
@@ -1301,7 +1302,8 @@ void Scene::writeWaterConstants(nvrhi::ICommandList* cmd, const FrameParams& par
     // 恒写：DX12 下绑定了 volatile CB 不写 = 「before it was written」错误；
     // --water 关时内容无消费方（无水簇），time 走 params.waterTime 缺省 0。
     // M-WAT3：21 → 22 × float4（wcH 岸线软化/泡沫参数；wcE/wcF/wcG 承 M-WAT2）。
-    float wc[88];   // 22 × float4
+    // M-AA1：22 → 27 × float4（432B；wcI=(taaFlag,prevTime) + wcJ/wcK=prevVP）。
+    float wc[108];   // 27 × float4
     for (int i = 0; i < 8; ++i) {
         const auto& w = kWaterWaves[i];
         const float k = 6.2831853f / w.lambda;
@@ -1335,6 +1337,20 @@ void Scene::writeWaterConstants(nvrhi::ICommandList* cmd, const FrameParams& par
     wc[85] = kWaterShoreFoamDist;
     wc[86] = kWaterShoreFoamGain;
     wc[87] = params.waterNoShore ? 1.0f : 0.0f;
+    // M-AA1（逐物体 velocity ①水）：wcI = (taaFlag, prevTime, 0, 0)——taaFlag =
+    // taaEnable_（csWaterComposite velocity UAV 写门控，--taa 关 = 零写 bytes
+    // 保形）；prevTime = waterTime − GameClock::kStep（viewer 固定步进锚，解析
+    // 双时刻 Gerstner 的上一帧时刻；帧 0 钳 0）。wcJ/wcK = 上一帧 jittered
+    // viewProj（taaPrevVP_，draw 入口存）——velocity = curUV−prevUV 的 prev
+    // 投影矩阵（csTaa prevVP 同源）。--taa 关时 prevVP 恒等本帧 → taaFlag=0
+    // 不消费，内容无副作用。
+    wc[88] = taaEnable_ ? 1.0f : 0.0f;
+    wc[89] = (params.waterTime > nl::core::GameClock::kStep)
+                 ? static_cast<float>(params.waterTime - nl::core::GameClock::kStep)
+                 : 0.0f;
+    wc[90] = 0.0f; wc[91] = 0.0f;
+    for (int c = 0; c < 16; ++c)
+        wc[92 + c] = taaPrevVP_[c];
     cmd->writeBuffer(waterConstants_, wc, sizeof(wc));
 }
 } // namespace nl::renderer::detail
