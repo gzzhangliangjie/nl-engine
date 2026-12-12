@@ -56,6 +56,38 @@ const stripSee = [];                                         // 本次合并里�
 const resyncIds = new Set((opt('--resync') || '').split(',').map((s) => s.trim()).filter(Boolean));   // --resync a,b：按批文件版本重新同步这些已入库词条
 const resynced = new Set();
 
+// --rewrite a,b：整体重写这些已入库词条——标题 / 分类 / 项目落点等全部以批文件版本为准（没写的字段沿用旧值，cases / img 自然保留）
+const rewriteIds = new Set((opt('--rewrite') || '').split(',').map((s) => s.trim()).filter(Boolean));
+const rewritten = new Set();
+
+// ---------- 质量闸（2026-12-12 用户「是不是都这么敷衍」后加）----------
+// 此前的深度检查量的是 detail 的原始长度：示意图的标记也算字数，一张图就好几千字符，两三段文字也能过。
+// 现在按「纯文字量」量，概念类词条（图形学基础 / Nanite / Lumen·GI / 材质 / 可见性·阴影 / 架构）入库前逐条过：
+//   正文纯文字 ≥ 2000 字、有示意图、流程 ≥ 3 步且每步 ≥ 40 字详解、≥ 4 个分节、大白话 ≥ 150 字、
+//   有 stage / biz（本项目落点）、代码锚点 ≥ 2、三处参考 ≥ 2 处。
+// 某条确实达不到（比如三处里有两处没有对应实现）：正文写明原因，并用 --allow-thin <id> 显式放行（留痕）。
+const CONCEPT_CATS = new Set(['fund', 'nanite', 'lumen', 'material', 'vis', 'arch']);
+const allowThin = new Set((opt('--allow-thin') || '').split(',').map((s) => s.trim()).filter(Boolean));
+let gatePassed = 0;
+function qualityGate(e) {
+  const id = e.id;
+  if (!CONCEPT_CATS.has(e.category)) return;
+  if (allowThin.has(id)) { console.log(`  质量闸放行（--allow-thin）: ${id}`); return; }
+  const p = String(e.detail || '').replace(/<svg[\s\S]*?<\/svg>/g, ' ').replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, 'x').replace(/\s+/g, '');
+  if (p.length < 2000) bad(id, `质量闸：正文纯文字 ${p.length} 字 < 2000（示意图与标记不算字数）`);
+  if (!/<svg[\s>]/.test(e.detail || '')) bad(id, '质量闸：缺内联示意图 <svg>');
+  const flow = e.flow || [];
+  if (flow.length < 3 || flow.some((s) => !s || !s.d || String(s.d).length < 40)) bad(id, '质量闸：流程至少 3 步，且每步有 ≥ 40 字的详解');
+  const secs = (String(e.detail || '').match(/<b>[一二三四五六七八九十]+、/g) || []).length;
+  if (secs < 4) bad(id, `质量闸：分节只有 ${secs} 个（至少 4 节：口径 / 原理 / 在本项目里 / 三处对照…）`);
+  if (String(e.plain || '').replace(/<[^>]+>/g, '').length < 150) bad(id, '质量闸：大白话不足 150 字');
+  if (!String(e.stage || '').trim() || !String(e.biz || '').trim()) bad(id, '质量闸：缺 stage（帧管线环节）或 biz（在本项目里的一句话落点）');
+  if ((e.refs || []).filter((r) => r && r.file).length < 2) bad(id, '质量闸：代码锚点少于 2 条');
+  const extN = ['ue', 'ueshader', 'bevy', 'carrot'].filter((k) => (e.ext || {})[k]).length;
+  if (extN < 2) bad(id, `质量闸：三处参考只有 ${extN} 处（UE / bevy / Carrot 至少 2 处；确实没有的在正文写明并用 --allow-thin 放行）`);
+  if (!errs.some((x) => x.startsWith(`${id}: 质量闸`))) gatePassed++;
+}
+
 // ---------- 行号引用回查 ----------
 const lineCache = new Map();
 function fileLines(f) {
@@ -83,11 +115,13 @@ const CITE_RE = /([A-Za-z0-9_.\-]+\.(?:cpp|hpp|h|inl|ush|usf|cs|hlsl|glsl|slang|
 const errs = [];
 const bad = (id, msg) => errs.push(`${id}: ${msg}`);
 const seenIds = new Set();
+// 同一批里的新词条互相 see 是合法的：先把本批所有词条 id 收齐，checkEntry 里遇到它们不当作悬空
+const batchIds = new Set(files.flatMap((f) => { try { return ((rd(f).entries) || []).map((e) => e && e.id).filter(Boolean); } catch (e) { return []; } }));
 const skipped = [];
 const newNames = new Map();
 const verified = new Set();                                 // 已回查通过的 basename:line
 const pendingSee = [];
-const ORDER = ['id', 'overview', 'term', 'aliases', 'category', 'brief', 'plain', 'flow', 'img', 'cases', 'detail', 'refs', 'see', 'ext'];
+const ORDER = ['id', 'overview', 'roadmap', 'term', 'aliases', 'category', 'stage', 'biz', 'unused', 'brief', 'plain', 'flow', 'img', 'cases', 'detail', 'refs', 'see', 'ext'];
 function checkEntry(e) {
   const id = e.id;
   const e0 = errs.length;
@@ -95,10 +129,13 @@ function checkEntry(e) {
   const old = G.TERMS.find((t) => t.id === id);
   if (!e.upgrade && old) {
     if (resyncIds.has(id)) resynced.add(id);                 // --resync：按批文件版本重新同步已入库词条
+    else if (rewriteIds.has(id)) rewritten.add(id);          // --rewrite：整体重写已入库词条
     else if (args.includes('--skip-existing')) { skipped.push(id); return 'skip'; }
-    else return bad(id, 'id 已存在于字典（升级既有词条请加 upgrade:true；续合同一批文件可加 --skip-existing）');
+    else return bad(id, 'id 已存在于字典（升级既有词条请加 upgrade:true；整体重写用 --rewrite <id>；续合同一批文件可加 --skip-existing）');
   }
   if (e.upgrade && !old) return bad(id, 'upgrade:true 但 id 不在字典里');
+  if (rewritten.has(id) && !old) return bad(id, '--rewrite 的 id 不在字典里');
+  if ((e.upgrade || rewritten.has(id)) && allowThin.has(id) && !CONCEPT_CATS.has(e.category || (old && old.category))) return bad(id, '--allow-thin 只对概念类词条有意义');
   if (seenIds.has(id)) return bad(id, '本次合并内 id 重复');
   seenIds.add(id);
   for (const k of ['plain', 'detail'].concat(e.upgrade || resynced.has(id) ? [] : ['term', 'brief'])) if (typeof e[k] !== 'string' || !e[k].trim()) bad(id, `缺必填 ${k}`);
@@ -119,7 +156,8 @@ function checkEntry(e) {
     if (typeof a !== 'string' || a.trim().length < 2) { bad(id, `别名非法 ${JSON.stringify(a)}`); continue; }
     const k = norm(a);
     const owner = names.get(k);
-    if (owner && owner !== id) bad(id, `别名「${a}」已是词条 ${owner} 的本名/别名——换一个带限定的名字，或改用 see 链过去`);
+    // 别名冲突：占用者如果是本批正在被整体重写的词条（它的别名会被新版本替换），不算冲突
+    if (owner && owner !== id && !rewriteIds.has(owner)) bad(id, `别名「${a}」已是词条 ${owner} 的本名/别名——换一个带限定的名字，或改用 see 链过去`);
     if (newNames.has(k) && newNames.get(k) !== id) bad(id, `别名「${a}」与本批词条 ${newNames.get(k)} 重名`);
     newNames.set(k, id);
   }
@@ -133,6 +171,8 @@ function checkEntry(e) {
     if (!/<svg[\s>]/.test(e.detail)) bad(id, 'tier 1 词条 detail 必须含一张内嵌 <svg>');
   }
   if (/<svg[\s>]/.test(e.detail) && !/<\/svg>/.test(e.detail)) bad(id, 'svg 没有闭合');
+  // 质量闸：概念类词条（新写 / 升级 / 重写）按纯文字量过；升级词条的分类与项目落点取合并后的有效值
+  qualityGate(Object.assign({}, old || {}, e));
   for (const k of Object.keys(e)) if (!ORDER.includes(k) && k !== 'upgrade') bad(id, `未知字段 ${k}`);
   for (const [k, v] of Object.entries(e.ext || {})) {
     if (!EXT_KEYS.includes(k)) bad(id, `ext 未知键 ${k}`);
@@ -149,7 +189,7 @@ function checkEntry(e) {
   }
   // 正文引用：每个「文件名:行号」都要有已回查的 cites
   for (const m of JSON.stringify(e).matchAll(CITE_RE)) if (!verified.has(`${m[1].toLowerCase()}:${m[2]}`)) bad(id, `正文引用 ${m[1]}:${m[2]} 没有对应的已回查 cites（补 {file,line,has}）`);
-  for (const s of e.see || []) if (!G.TERMS.some((t) => t.id === s)) { if (future.has(s)) stripSee.push([id, s]); else pendingSee.push([id, s]); }
+  for (const s of e.see || []) if (!G.TERMS.some((t) => t.id === s) && !batchIds.has(s)) { if (future.has(s)) stripSee.push([id, s]); else pendingSee.push([id, s]); }
 }
 
 // ---------- 序列化与升级合并 ----------
@@ -280,8 +320,9 @@ const newIds = new Set(accepted.map((e) => e.id));
 for (const [id, s] of pendingSee) if (!newIds.has(s) && !future.has(s)) bad(id, `see 引用不存在 ${s}`);
 
 if (errs.length) { console.log(`合并闸 FAIL ${errs.length} 条:`); errs.forEach((x) => console.log('  ' + x)); process.exit(1); }
-const ups = accepted.filter((e) => e.upgrade || resynced.has(e.id));
-const fresh = accepted.filter((e) => !e.upgrade && !resynced.has(e.id));
+const ups = accepted.filter((e) => e.upgrade || resynced.has(e.id) || rewritten.has(e.id));
+const fresh = accepted.filter((e) => !e.upgrade && !resynced.has(e.id) && !rewritten.has(e.id));
+console.log(`质量闸：概念类词条过闸 ${gatePassed} 条`);
 if (skipped.length) console.log(`已入库跳过 ${skipped.length} 条（--skip-existing）: ${skipped.join(' ')}`);
 // see 指向尚未入库的词条：入库对象上先摘掉，记入延期表（目标入库时自动补回），页面自检不留红字
 if (!dry) {
@@ -293,14 +334,20 @@ if (!dry) {
   }
   if (stripSee.length) console.log(`延期互链 ${stripSee.length} 处（目标尚未入库，入库时自动补回）`);
 }
-const label = `新词条 ${fresh.length} 条 + 升级 ${ups.length - resynced.size} 条 + 重新同步 ${resynced.size} 条（${n0} → ${n0 + fresh.length}），引用回查通过 ${verified.size} 处`;
+const label = `新词条 ${fresh.length} 条 + 升级 ${ups.length - resynced.size - rewritten.size} 条 + 重新同步 ${resynced.size} 条 + 整体重写 ${rewritten.size} 条（${n0} → ${n0 + fresh.length}），引用回查通过 ${verified.size} 处，质量闸过闸 ${gatePassed} 条`;
 if (dry) { console.log(`合并闸 DRY PASS：${label}`); process.exit(0); }
 
 const raw = fs.readFileSync(dataFile, 'utf8');
 const eol = raw.includes('\r\n') ? '\r\n' : '\n';
 let src = raw.replace(/\r\n/g, '\n');
 try {
-  for (const e of ups) src = replaceEntry(src, e.id, ser(clean(mergeUpgrade(G.TERMS.find((t) => t.id === e.id), e, resynced.has(e.id))), '  '));
+  for (const e of ups) {
+    const oldE = G.TERMS.find((t) => t.id === e.id);
+    // 整体重写 = 新版本字段逐项覆盖旧词条（没写的字段沿用旧值，cases / img / overview 因此保留）
+    const merged = rewritten.has(e.id) ? Object.assign({}, oldE, e) : mergeUpgrade(oldE, e, resynced.has(e.id));
+    delete merged.upgrade;
+    src = replaceEntry(src, e.id, ser(clean(merged), '  '));
+  }
 } catch (e) { console.log('合并闸 FAIL: 升级替换中止，文件未动 — ' + e.message); process.exit(1); }
 if (fresh.length) {
   // 数组末尾原本就带一个逗号（"…},\n  ],\n};"）：有则不再补，否则会多出一个空元素

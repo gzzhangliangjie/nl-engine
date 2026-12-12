@@ -66,6 +66,38 @@
   .term-item .b{color:var(--muted);font-size:13px;margin-top:2px}
   mark{background:#ffe9a8;padding:0 1px;border-radius:2px}
 
+  /* 基础概念：目录小节标题 / 业务关联行 / 路线导航（数据来自 glossary-data.js 的 GROUPS 与各词条的 stage / biz / unused） */
+  .sec-head{display:flex;align-items:baseline;gap:10px;margin:22px 0 10px;padding-bottom:6px;
+    border-bottom:2px solid var(--accent-soft);font-size:15px;font-weight:600}
+  .sec-head.first{margin-top:0}
+  .sec-head .n{color:var(--muted);font-size:12px;font-weight:400}
+  .sec-head a{margin-left:auto;font-size:12px;color:var(--accent);text-decoration:none;font-weight:400}
+  .sec-head .step{min-width:52px;color:var(--muted);font-size:12px;font-weight:400}
+  .term-item .biz{margin-top:5px;font-size:13px;color:var(--ink);background:#f3f7ff;
+    border-left:3px solid var(--accent);padding:5px 9px;border-radius:0 6px 6px 0;line-height:1.55}
+  .term-item .biz.off{background:#f4f5f7;border-left-color:#b8c0cc;color:var(--muted)}
+  .biz .stage{color:var(--accent);font-weight:600;margin-right:6px}
+  .biz.off .stage{color:var(--muted)}
+  .tag-un{display:inline-block;margin-left:6px;padding:0 7px;border:1px solid #c9ced6;border-radius:999px;
+    font-size:11px;color:var(--muted);background:#fff;white-space:nowrap}
+  .bizbox{margin:0 0 14px;padding:10px 14px;border:1px solid #c9dbff;background:#f5f8ff;
+    border-radius:10px;font-size:14px;line-height:1.6}
+  .bizbox.off{border-color:var(--line);background:#f6f7f9}
+  .bizbox .lb{display:inline-block;background:var(--accent);color:#fff;border-radius:4px;
+    padding:0 7px;font-size:12px;margin-right:6px;vertical-align:1px}
+  .bizbox.off .lb{background:#8a96a8}
+  .bizbox .stage{color:var(--accent);font-weight:600}
+  .bizbox.off .stage{color:var(--muted)}
+  .bizbox .links,.bizbox .tocnav{margin-top:6px;font-size:12.5px;color:var(--muted)}
+  .bizbox .links a,.bizbox .tocnav a{color:var(--accent);text-decoration:none;margin:0 10px 0 0}
+  .bizbox .tag-un{margin-left:8px;font-size:12px}
+  .road h3{margin:18px 0 4px;font-size:15px}
+  .road .stg{margin:14px 0 2px;font-size:14px;color:var(--accent);font-weight:600}
+  .road ol{margin:4px 0 8px;padding-left:22px}
+  .road li{margin:3px 0;font-size:13.5px;line-height:1.6}
+  .road li.off{color:var(--muted)}
+  .road li .s{color:var(--muted);font-size:12px;margin-right:6px}
+
   /* 详情卡 */
   .detail-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;
     padding:26px 30px}
@@ -248,7 +280,7 @@
   </div>
 </dialog>
 
-<script src="glossary-data.js?v=183"></script>
+<script src="glossary-data.js?v=194"></script>
 <script>
 'use strict';
 /* ============ 状态与工具 ============ */
@@ -305,6 +337,22 @@ function extLink(kind, path) {
 /* ============ 渲染 ============ */
 function termById(id) { return GLOSSARY.TERMS.find(t => t.id === id); }
 
+/* ============ 基础概念目录表（GROUPS）：小节、阅读顺序、帧管线环节、业务关联行 ============ */
+const TOC_POS = new Map(), TOC_SEC = new Map();   // 词条 id -> 阅读序号 / 所在小节
+(GLOSSARY.GROUPS || []).forEach(g => g.members.forEach(id => { if (!TOC_POS.has(id)) { TOC_POS.set(id, TOC_POS.size); TOC_SEC.set(id, g); } }));
+const tocOrder = id => TOC_POS.has(id) ? TOC_POS.get(id) : 1e6;   // 不在目录里的排在后面
+const tocSeq = id => TOC_SEC.has(id) ? TOC_SEC.get(id).members : [];
+const STAGES = ['总览', '资产与离线构建', '相机与常量', '剔除', '几何 pass（可见性缓冲）', '材质解析与着色', '直光与阴影', '全局光照', '后处理与呈现', 'GPU 基础设施', '着色器与 compute'];
+function bizLine(t, link) {  // 业务关联行：用在本项目帧管线的哪一步 + 一句话项目落点 + 未使用标注
+  if (!t.biz) return '';
+  const off = t.unused === true;
+  const txt = link ? linkify(t.biz, t.id) : esc(t.biz);
+  return `<div class="biz${off ? ' off' : ''}"><span class="stage">〔${esc(t.stage || '')}〕</span>${txt}${off ? '<span class="tag-un">本项目未用</span>' : ''}</div>`;
+}
+function projLinks(t) {  // 相关词条里属于项目业务的那些（不在基础目录表里的）
+  return (t.see || []).filter(id => TOC_POS.has(id) === false && termById(id));
+}
+
 function matchScore(t, q) {
   const term = t.term.toLowerCase(), id = t.id.toLowerCase();
   let s;
@@ -332,11 +380,11 @@ function matchList() {
   if (!q) return list;
   return list
     .filter(t => {
-      const hay = [t.term, t.id, t.brief, t.plain || '', ...(t.aliases||[]), String(t.detail||'')]
+      const hay = [t.term, t.id, t.brief, t.plain || '', ...(t.aliases||[]), t.stage || '', t.biz || '', String(t.detail||'')]
         .join(' ').toLowerCase();
       return hay.includes(q);
     })
-    .sort((a, b) => matchScore(b, q) - matchScore(a, q));   // 相关性降序，同分保持录入序
+    .sort((a, b) => matchScore(b, q) - matchScore(a, q) || tocOrder(a.id) - tocOrder(b.id));   // 相关性降序，同分按目录表的阅读顺序
 }
 
 function renderNav() {
@@ -514,7 +562,23 @@ function detailHtml(t) {
   /* pane 1 · 说明：大白话（置顶）+ 摘要 + 详细 */
   const plainBox = t.plain
     ? `<div class="plain-box"><span class="lb">大白话</span>${linkify(t.plain, t.id)}</div>` : '';
-  const paneRead = `<div>${plainBox}<p class="brief">${hi(t.brief, q)}</p>
+  /* 业务关联条（基础概念必有）：用在本项目帧管线的哪一步 + 一句话项目落点 + 相关项目词条 + 在阅读路线里的位置 */
+  let bizBox = '';
+  if (t.biz) {
+    const off = t.unused === true;
+    const pl = projLinks(t);
+    const links = pl.length ? `<div class="links">相关项目词条：${pl.map(id => { const o = termById(id); return `<a href="#${id}" target="_blank">${esc(o.term)}</a>`; }).join('')}</div>` : '';
+    let nav = '';
+    if (TOC_SEC.has(t.id)) {
+      const g = TOC_SEC.get(t.id), seq = tocSeq(t.id), i = seq.indexOf(t.id), prev = seq[i - 1], next = seq[i + 1];
+      nav = `<div class="tocnav">阅读路线：${esc(g.name)} · 第 ${i + 1} / ${seq.length} 条` +
+        (prev ? ` <a href="#${prev}" target="_blank">‹ 上一条</a>` : '') +
+        (next ? `<a href="#${next}" target="_blank">下一条 ›</a>` : '') +
+        `<a href="#${g.lead}" target="_blank">回到本节入口</a></div>`;
+    }
+    bizBox = `<div class="bizbox${off ? ' off' : ''}"><span class="lb">在本项目里</span><span class="stage">〔${esc(t.stage || '')}〕</span>${linkify(t.biz, t.id)}${off ? '<span class="tag-un">本项目未使用</span>' : ''}${links}${nav}</div>`;
+  }
+  const paneRead = `<div>${bizBox}${plainBox}<p class="brief">${hi(t.brief, q)}</p>
     <div class="detail">${linkify(t.detail, t.id)}</div></div>`;
 
   /* pane 2 · 流程 / 图（有才显示） */
@@ -568,10 +632,22 @@ function detailHtml(t) {
   const paneExt = (extRows ? `<div class="section"><h3>三处参考 / 外部资料</h3>${extRows}</div>` : '') +
     (seeLinks ? `<div class="section"><h3>相关词条（新标签页打开）</h3>${seeLinks}</div>` : '');
 
+  /* pane · 路线（总览词条专用）：按本项目帧管线环节、按目录小节两种看法。
+     数据来自各词条的 stage / biz 与 GROUPS，自动生成——加词、改环节都不会让这张表过期 */
+  let paneRoad = '';
+  if (t.roadmap) {
+    const li = x => `<li class="${x.unused === true ? 'off' : ''}"><a href="#${x.id}" target="_blank" style="color:inherit">${esc(x.term)}</a><span class="s">#${esc(x.id)}${x.unused === true ? ' · 本项目未用' : ''}</span><br>${esc(x.biz || '')}</li>`;
+    const members = [...TOC_POS.keys()].map(termById).filter(Boolean);
+    const byStage = STAGES.filter(s => s !== '总览').map(s => { const xs = members.filter(x => x.stage === s); return xs.length ? `<div class="stg">${esc(s)}<span style="color:var(--muted);font-weight:400;font-size:12px">（${xs.length} 条）</span></div><ol>${xs.map(li).join('')}</ol>` : ''; }).join('');
+    const bySec = (GLOSSARY.GROUPS || []).map(g => `<div class="stg">${esc(g.name)}</div><ol>${g.members.map(termById).filter(Boolean).map(li).join('')}</ol>`).join('');
+    paneRoad = `<div class="road"><h3>一、按本项目帧管线的环节</h3><p style="font-size:13px;color:var(--muted);margin:4px 0 0">每个环节下面是它在本书里用到的基础概念和一句话项目落点；灰色的条目是本项目没有用的。</p>${byStage}<h3>二、按目录小节（阅读顺序）</h3>${bySec}</div>`;
+  }
+
   /* 组 tab */
   const tabs = [
     ['read', '📘 说明', paneRead],
     ['flow', '🪜 流程 / 图', paneFlow],
+    ['road', '🧭 路线', paneRoad],
     ['refs', `💻 代码跳转${t.refs&&t.refs.length ? ' ('+t.refs.length+')' : ''}`, paneRefs],
     ['cases', `🧪 验收用例${(t.cases&&t.cases.length) ? ' ('+t.cases.length+')' : ''}`, paneCases],
     ['ext',  '🔗 参考 / 相关', paneExt],
@@ -600,12 +676,33 @@ function render() {
   } else {                                       // 列表
     const list = matchList();
     const q = state.q.trim();
-    main.innerHTML = list.length
-      ? `<div id="listView">` + list.map(t =>
-          `<a class="term-item" href="#${t.id}" target="_blank" style="display:block;color:inherit;text-decoration:none">
+    // 列表卡片里的大白话：无搜索词时按标记渲染、只露第一段（最多 160 字符，业务关联行才是卡片主体）；有搜索词时整段转义高亮
+    const lead = t => {
+      const s = String(t.plain || t.brief || '');
+      if (q) return hi(s, q);
+      let x = s.split(/<br\s*\/?>/)[0];
+      if (x.length > 160) x = x.slice(0, 160).replace(/<[^>]*$/, '') + '…';
+      // 卡片整体是一个 <a>，链接不能套链接（浏览器会提前闭合外层卡片）：列表里只留排版，互链去掉
+      return linkify(x, t.id).replace(/<a [^>]*>/g, '').replace(/<\/a>/g, '');
+    };
+    const card = t => `<a class="term-item" href="#${t.id}" target="_blank" style="display:block;color:inherit;text-decoration:none">
              <div class="t">${t.overview ? '<span style="background:#fff3cd;border:1px solid #f0e2a8;border-radius:4px;padding:0 5px;font-size:11px;color:#7a5b00;margin-right:6px">📌 总览</span>' : ''}${hi(t.term,q)} <span style="color:var(--muted);font-weight:400;font-size:12px">#${esc(t.id)}</span></div>
-             <div class="b">${hi(t.plain || t.brief, q)}</div>
-           </a>`).join('') + `</div>`
+             ${bizLine(t, false)}
+             <div class="b">${lead(t)}</div>
+           </a>`;
+    let listHtml;
+    if (state.cat === 'fund' && !q) {   // 图形学基础：置顶的业务总览 + 按目录表分小节、按阅读顺序编号
+      const pinned = list.filter(t => !TOC_POS.has(t.id));
+      listHtml = (pinned.length
+        ? `<div class="sec-head first">从这里开始<span class="n">先看本项目的一帧在做什么</span></div>` + pinned.map(card).join('') : '') +
+        (GLOSSARY.GROUPS || []).map((g, gi) => {
+          const seq = g.members.map(termById).filter(Boolean), lead = termById(g.lead);
+          return `<div class="sec-head${gi === 0 && !pinned.length ? ' first' : ''}">${esc(g.name)}<span class="n">${seq.length} 条</span><a href="#${g.lead}" target="_blank">入口 → ${esc(lead ? lead.term : g.lead)}</a></div>` +
+            seq.map((t, i) => `<div style="display:flex;gap:10px;align-items:flex-start"><span class="step" style="flex:0 0 26px;text-align:right;color:var(--muted);font-size:12px;padding-top:14px">${i + 1}</span><div style="flex:1">${card(t)}</div></div>`).join('');
+        }).join('');
+    } else listHtml = list.map(card).join('');
+    main.innerHTML = list.length
+      ? `<div id="listView">` + listHtml + `</div>`
       : `<div class="empty">没有命中「${esc(q)}」的词条。<br>
            <button onclick="openAdd('${esc(q).replace(/'/g,'')}')">＋ 新建词条「${esc(q)}」…</button>
            <div style="margin-top:12px;font-size:12px">或点右上「+ 新增词条」手工填。</div></div>`;

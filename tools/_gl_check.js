@@ -11,7 +11,7 @@ const errs = [];
 const catIdSet = new Set(G.CATEGORIES.map(c => c.id));
 const seenIds = new Set();
 const byId = {};
-const knownFields = new Set(['id', 'term', 'aliases', 'category', 'brief', 'plain', 'flow', 'img', 'overview', 'cases', 'detail', 'refs', 'see', 'ext']);
+const knownFields = new Set(['id', 'term', 'aliases', 'category', 'brief', 'plain', 'flow', 'img', 'overview', 'roadmap', 'cases', 'detail', 'refs', 'see', 'ext', 'stage', 'biz', 'unused']);
 
 G.TERMS.forEach((t, i) => {
   const at = `TERMS[${i}](${t.term || '?'})`;

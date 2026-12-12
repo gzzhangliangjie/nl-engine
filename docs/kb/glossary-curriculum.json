@@ -107,17 +107,6 @@
    "Normalized Device Coordinates"
   ],
   [
-   "transform-mvp",
-   "变换（世界 / 观察 / 投影）",
-   "fund",
-   1,
-   "geom-space-b",
-   "Transform overview",
-   "World transform",
-   "View transform",
-   "Projection transform"
-  ],
-  [
    "aabb",
    "轴对齐包围盒",
    "fund",
@@ -147,7 +136,7 @@
   [
    "gpu",
    "GPU（图形处理器）",
-   "arch",
+   "fund",
    1,
    "raster-pipeline-a",
    "GPU"
@@ -155,7 +144,7 @@
   [
    "shader",
    "着色器与着色器阶段",
-   "arch",
+   "fund",
    1,
    "raster-pipeline-a",
    "Shader",
@@ -212,15 +201,6 @@
    "Hull Shader stage",
    "Tessellator stage",
    "Domain Shader stage"
-  ],
-  [
-   "rasterization-rules",
-   "光栅化规则",
-   "fund",
-   2,
-   "raster-pipeline-b",
-   "Rasterization rules",
-   "Introduction to rasterization rules"
   ],
   [
    "geometry-shader",
@@ -281,7 +261,7 @@
   [
    "stencil-buffer",
    "模板缓冲与 DSV",
-   "vis",
+   "fund",
    1,
    "depth-blend",
    "Stencil buffers",
@@ -300,7 +280,7 @@
   [
    "frame-rate",
    "帧率与刷新率",
-   "arch",
+   "fund",
    2,
    "depth-blend",
    "Frame Rate",
@@ -311,18 +291,9 @@
    "Image Present Rate"
   ],
   [
-   "msaa-resolve",
-   "解析",
-   "vis",
-   2,
-   "depth-blend",
-   "Resolve Attachment",
-   "Depth/Stencil Resolve Attachment"
-  ],
-  [
    "texture-blending",
    "纹理混合与多重纹理",
-   "material",
+   "fund",
    2,
    "depth-blend",
    "Texture blending",
@@ -332,7 +303,7 @@
   [
    "lightmap",
    "光照贴图",
-   "material",
+   "fund",
    2,
    "depth-blend",
    "Light mapping with textures",
@@ -344,7 +315,7 @@
   [
    "alpha-texture",
    "Alpha 通道纹理",
-   "material",
+   "fund",
    2,
    "depth-blend",
    "Textures with alpha channels",
@@ -353,7 +324,7 @@
   [
    "predication",
    "谓词化绘制",
-   "vis",
+   "fund",
    2,
    "depth-blend",
    "predication"
@@ -361,7 +332,7 @@
   [
    "texture",
    "纹理",
-   "material",
+   "fund",
    1,
    "texture-a",
    "Texture",
@@ -380,7 +351,7 @@
   [
    "texture-filtering",
    "纹理过滤",
-   "material",
+   "fund",
    1,
    "texture-a",
    "Texture filtering",
@@ -393,7 +364,7 @@
   [
    "texture-addressing",
    "纹理寻址模式",
-   "material",
+   "fund",
    1,
    "texture-a",
    "Texture addressing modes",
@@ -402,50 +373,18 @@
    "Unnormalized"
   ],
   [
-   "texture-views",
-   "资源视图（纹理 / 图像 / 缓冲视图）",
-   "arch",
-   2,
-   "texture-a",
-   "Texture views",
-   "Image View",
-   "Buffer View",
-   "Uniform Texel Buffer",
-   "Compatible Image Formats",
-   "Size-Compatible Image Formats"
-  ],
-  [
    "texture-tiling",
    "纹理平铺布局与 swizzle",
-   "arch",
+   "fund",
    2,
    "texture-a",
    "Linear Resource",
    "swizzle"
   ],
   [
-   "pixel-format",
-   "像素格式",
-   "arch",
-   1,
-   "texture-a",
-   "Component (Format)",
-   "Format Features",
-   "Color Renderable Format",
-   "Depth/Stencil Format",
-   "Packed Format",
-   "Planar",
-   "Multi-planar",
-   "Plane",
-   "Single-plane format",
-   "Aspect (Image)",
-   "Potential Format Features",
-   "Linear Color Attachment"
-  ],
-  [
    "tiled-resources",
    "平铺资源 / 稀疏资源",
-   "arch",
+   "fund",
    2,
    "texture-a",
    "The need for streaming resources",
@@ -464,7 +403,7 @@
   [
    "gpu-buffer",
    "缓冲区",
-   "arch",
+   "fund",
    1,
    "buffer-a",
    "Introduction to buffers",
@@ -476,7 +415,7 @@
   [
    "vertex-buffer",
    "顶点缓冲",
-   "arch",
+   "fund",
    1,
    "buffer-a",
    "Vertex buffer view (VBV) and Index buffer view (IBV)"
@@ -484,7 +423,7 @@
   [
    "index-buffer",
    "索引缓冲",
-   "arch",
+   "fund",
    1,
    "buffer-a",
    "Index buffers",
@@ -494,7 +433,7 @@
   [
    "vertex-input",
    "顶点输入布局",
-   "arch",
+   "fund",
    1,
    "buffer-a",
    "Vertex Input Attribute",
@@ -505,7 +444,7 @@
   [
    "ssbo",
    "着色器存储缓冲（SSBO）",
-   "arch",
+   "fund",
    1,
    "buffer-a",
    "Storage Buffer",
@@ -515,7 +454,7 @@
   [
    "structured-buffer",
    "结构化缓冲（StructuredBuffer）",
-   "arch",
+   "fund",
    1,
    "buffer-a",
    "Storage Texel Buffer",
@@ -524,7 +463,7 @@
   [
    "constant-buffer",
    "常量缓冲（Constant Buffer / UBO）",
-   "arch",
+   "fund",
    1,
    "buffer-a",
    "Constant buffer view (CBV)",
@@ -537,7 +476,7 @@
   [
    "push-constants",
    "推送常量",
-   "arch",
+   "fund",
    2,
    "buffer-a",
    "Push Constants",
@@ -547,7 +486,7 @@
   [
    "buffer-device-address",
    "缓冲设备地址",
-   "arch",
+   "fund",
    2,
    "buffer-a",
    "Buffer Device Address"
@@ -555,7 +494,7 @@
   [
    "srv-uav",
    "SRV 与 UAV",
-   "arch",
+   "fund",
    1,
    "binding-a1",
    "Shader resource view (SRV) and Unordered Access view (UAV)",
@@ -566,7 +505,7 @@
   [
    "render-target",
    "渲染目标与 RTV",
-   "arch",
+   "fund",
    1,
    "binding-a1",
    "Render target view (RTV)",
@@ -575,7 +514,7 @@
   [
    "rov",
    "光栅化器有序视图",
-   "arch",
+   "fund",
    2,
    "binding-a1",
    "Rasterizer ordered view (ROV)",
@@ -584,7 +523,7 @@
   [
    "descriptor",
    "描述符",
-   "arch",
+   "fund",
    1,
    "binding-a1",
    "descriptor",
@@ -597,7 +536,7 @@
   [
    "descriptor-heap",
    "描述符堆与描述符表",
-   "arch",
+   "fund",
    1,
    "binding-a1",
    "descriptor heap",
@@ -606,7 +545,7 @@
   [
    "descriptor-set",
    "描述符集与根签名（绑定布局）",
-   "arch",
+   "fund",
    1,
    "binding-a1",
    "Descriptor Set",
@@ -620,7 +559,7 @@
   [
    "bindless",
    "无绑定（bindless）",
-   "arch",
+   "fund",
    1,
    "binding-a2",
    "§extra: 官方术语表未收；对应 Vulkan 的 descriptor indexing、D3D12 的 ResourceDescriptorHeap 直接索引"
@@ -628,7 +567,7 @@
   [
    "pso",
    "管线状态对象",
-   "arch",
+   "fund",
    1,
    "binding-a2",
    "Pipeline State object (PSO)",
@@ -638,7 +577,7 @@
   [
    "draw-command",
    "绘制命令",
-   "arch",
+   "fund",
    1,
    "binding-a2",
    "Drawing Commands",
@@ -652,7 +591,7 @@
   [
    "gpu-resource",
    "GPU 资源",
-   "arch",
+   "fund",
    1,
    "resource-sync-a",
    "Resource types",
@@ -664,7 +603,7 @@
   [
    "upload-readback",
    "上传与回读",
-   "arch",
+   "fund",
    1,
    "resource-sync-a",
    "Copying and accessing resource data",
@@ -677,7 +616,7 @@
   [
    "heap-types",
    "堆与内存类型",
-   "arch",
+   "fund",
    2,
    "resource-sync-a",
    "default heap",
@@ -696,7 +635,7 @@
   [
    "resource-barrier",
    "资源屏障、状态与依赖",
-   "arch",
+   "fund",
    1,
    "resource-sync-a",
    "resource barrier",
@@ -719,7 +658,7 @@
   [
    "command-allocator",
    "命令分配器与命令池",
-   "arch",
+   "fund",
    1,
    "resource-sync-a",
    "command allocator",
@@ -728,7 +667,7 @@
   [
    "command-list",
    "命令列表与命令缓冲",
-   "arch",
+   "fund",
    1,
    "resource-sync-a",
    "command list",
@@ -746,7 +685,7 @@
   [
    "command-queue",
    "命令队列与队列族",
-   "arch",
+   "fund",
    1,
    "resource-sync-a",
    "command queue",
@@ -761,7 +700,7 @@
   [
    "fence",
    "围栏与信号量",
-   "arch",
+   "fund",
    1,
    "resource-sync-b",
    "fence",
@@ -773,7 +712,7 @@
   [
    "graphics-device",
    "图形设备",
-   "arch",
+   "fund",
    1,
    "resource-sync-b",
    "Device types",
@@ -784,7 +723,7 @@
   [
    "device-lost",
    "设备丢失",
-   "arch",
+   "fund",
    1,
    "resource-sync-b",
    "Lost devices",
@@ -793,7 +732,7 @@
   [
    "swap-chain",
    "交换链",
-   "arch",
+   "fund",
    1,
    "resource-sync-b",
    "Swap chains",
@@ -805,7 +744,7 @@
   [
    "render-pass",
    "渲染通道与子通道",
-   "arch",
+   "fund",
    2,
    "resource-sync-b",
    "Render Pass",
@@ -822,7 +761,7 @@
   [
    "framebuffer",
    "帧缓冲",
-   "arch",
+   "fund",
    2,
    "resource-sync-b",
    "Framebuffer",
@@ -838,7 +777,7 @@
   [
    "thread-group",
    "线程组与分派",
-   "arch",
+   "fund",
    1,
    "resource-sync-b",
    "Invocation (Shader)",
@@ -850,7 +789,7 @@
   [
    "uniform-branch",
    "一致控制流",
-   "arch",
+   "fund",
    2,
    "resource-sync-b",
    "Uniform Control Flow",
@@ -859,7 +798,7 @@
   [
    "lighting-model",
    "经典光照模型",
-   "material",
+   "fund",
    1,
    "light-material",
    "Lighting overview",
@@ -868,7 +807,7 @@
   [
    "light-types",
    "光源类型与属性",
-   "material",
+   "fund",
    1,
    "light-material",
    "Light types",
@@ -877,7 +816,7 @@
   [
    "light-attenuation",
    "光衰减与聚光因子",
-   "material",
+   "fund",
    1,
    "light-material",
    "Attenuation and spotlight factor"
@@ -885,7 +824,7 @@
   [
    "ambient-light",
    "环境光",
-   "material",
+   "fund",
    2,
    "light-material",
    "Ambient lighting"
@@ -893,7 +832,7 @@
   [
    "diffuse-lighting",
    "漫反射光照",
-   "material",
+   "fund",
    1,
    "light-material",
    "Diffuse lighting"
@@ -901,7 +840,7 @@
   [
    "specular-lighting",
    "镜面光照",
-   "material",
+   "fund",
    1,
    "light-material",
    "Specular lighting"
@@ -909,7 +848,7 @@
   [
    "hlsl",
    "HLSL",
-   "arch",
+   "fund",
    2,
    "light-material",
    "High-Level Shader Language (HLSL)"
@@ -917,7 +856,7 @@
   [
    "mesh-shader",
    "网格着色器",
-   "arch",
+   "fund",
    2,
    "light-material",
    "Mesh Shading Pipeline",
@@ -926,7 +865,7 @@
   [
    "variable-rate-shading",
    "可变速率着色",
-   "arch",
+   "fund",
    2,
    "light-material",
    "Shading Rate",
@@ -953,7 +892,19 @@
    "Texel Block Size",
    "Compressed Texel Block",
    "Block compression",
-   "Compressed texture formats"
+   "Compressed texture formats",
+   "Component (Format)",
+   "Format Features",
+   "Color Renderable Format",
+   "Depth/Stencil Format",
+   "Packed Format",
+   "Planar",
+   "Multi-planar",
+   "Plane",
+   "Single-plane format",
+   "Aspect (Image)",
+   "Potential Format Features",
+   "Linear Color Attachment"
   ],
   "mip-chain": [
    "Level, Mipmap",
@@ -965,7 +916,9 @@
    "Sample Index",
    "Sample Shading",
    "Coverage Index",
-   "Coverage Mask"
+   "Coverage Mask",
+   "Resolve Attachment",
+   "Depth/Stencil Resolve Attachment"
   ],
   "gpu-warp": [
    "Subgroup",
@@ -999,7 +952,9 @@
    "Shader Group"
   ],
   "rasterization": [
-   "Rasterizer stage"
+   "Rasterizer stage",
+   "Rasterization rules",
+   "Introduction to rasterization rules"
   ],
   "khr-extensions": [
    "Promoted (feature)",
@@ -1020,6 +975,20 @@
    "sampler",
    "Immutable Sampler",
    "Combined Image Sampler"
+  ],
+  "srv-uav": [
+   "Texture views",
+   "Image View",
+   "Buffer View",
+   "Uniform Texel Buffer",
+   "Compatible Image Formats",
+   "Size-Compatible Image Formats"
+  ],
+  "transform-pipeline": [
+   "Transform overview",
+   "World transform",
+   "View transform",
+   "Projection transform"
   ]
  },
  "exclude": [

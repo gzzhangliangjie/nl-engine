@@ -48,90 +48,500 @@ window.GLOSSARY = {
     { id: "tool",       name: "工具链与闸门",          icon: "🧰" },
   ],
 
+  GROUPS: [
+    { id: "sec-geo", name: "① 数据与几何（资产 → 相机）", lead: "transform-pipeline", members: ["transform-pipeline", "vectors-quaternions", "coordinate-systems", "vertex-normal", "primitives", "aabb", "ndc", "view-frustum", "viewport-clipping", "perspective-interpolation"] },
+    { id: "sec-gpu", name: "② GPU 与着色器执行", lead: "gpu", members: ["gpu", "graphics-device", "shader", "hlsl", "compute-shader", "thread-group", "gpu-warp", "uniform-branch", "floating-point-rules"] },
+    { id: "sec-res", name: "③ 资源：缓冲与纹理", lead: "gpu-resource", members: ["gpu-resource", "gpu-buffer", "vertex-buffer", "index-buffer", "structured-buffer", "ssbo", "constant-buffer", "push-constants", "buffer-device-address", "texture", "texture-compression", "texture-tiling", "tiled-resources", "render-target", "framebuffer", "upload-readback", "heap-types"] },
+    { id: "sec-bind", name: "④ 绑定、管线与同步", lead: "cb-srv-uav", members: ["cb-srv-uav", "srv-uav", "descriptor", "descriptor-heap", "descriptor-set", "bindless", "pso", "render-pass", "command-list", "command-queue", "command-allocator", "fence", "resource-barrier", "device-lost"] },
+    { id: "sec-pipe", name: "⑤ 剔除、绘制与图形管线各阶段", lead: "graphics-pipeline", members: ["graphics-pipeline", "draw-command", "indirect-draw", "gpu-instancing", "predication", "overdraw", "input-assembler", "vertex-input", "vertex-shader", "mesh-shader", "rasterization", "back-face-culling", "flat-shading", "conservative-rasterization", "variable-rate-shading", "pixel-shader", "depth-buffer", "stencil-buffer", "output-merger", "tessellation", "geometry-shader", "rov"] },
+    { id: "sec-tex", name: "⑥ 纹理采样", lead: "texture-sampler", members: ["texture-sampler", "texture-filtering", "texture-addressing", "mip-chain", "screen-derivative", "texture-blending", "alpha-texture"] },
+    { id: "sec-light", name: "⑦ 光照与全局光照", lead: "lighting-model", members: ["lighting-model", "light-types", "light-attenuation", "diffuse-lighting", "specular-lighting", "ambient-light", "ambient-occlusion", "ssao", "radiometry", "lightmap", "path-tracing"] },
+    { id: "sec-out", name: "⑧ 显示输出", lead: "blending", members: ["blending", "swap-chain", "frame-rate", "msaa"] },
+  ],
   TERMS: [
     /* ==================== 虚拟几何 Nanite ==================== */
     {
-      id: "frame-overview",
-      overview: true,
-      term: "一帧的旅程（Frame Overview · 总览）",
-      aliases: ["一帧", "frame overview", "帧结构", "渲染流程", "pass 顺序", "帧循环"],
-      category: "fund",
-      brief: "从输入到 present 的完整一帧：输入采样 → ECS/物理更新 → 相机与常量 → 剔除 → 几何 pass（VBL）→ 材质解析 → 直光/阴影 → GI → 后处理链 → tonemap → present。所有词条的「目录页」——任何一个效果都能在这张图上找到自己的位置。",
-      plain: "把「一帧 16 毫秒」从头到尾走一遍，你就能给引擎里任何一个系统定位：<b>①输入采样</b>——键盘/手柄/IME 事件收进队列（input-system）；<b>②模拟更新</b>——ECS 组件逻辑、Jolt 物理步进、碰撞事件流消费（PostPhysics 阶段）；<b>③相机与常量</b>——OrbitCamera 算 viewProj，SceneConstants 逐成员写入 volatile 常量；<b>④剔除</b>——csCull 视锥 + DAG 误差选级 + Hi-Z 遮挡，幸存簇进可见列表；<b>⑤几何 pass</b>——一条 indirect draw 把可见簇画进可见性缓冲（只记编号）；<b>⑥材质解析</b>——读编号回解位置/法线/材质，跑 PBR 直光（含 punctual 灯、VSM/阴影射线采样）；<b>⑦GI</b>——探针 gather 出间接光叠加；<b>⑧后处理链</b>——SSR/AO/bloom/godrays/体积雾在 HDR 域加工；<b>⑨tonemap + 伽马</b>——压回屏幕范围；<b>⑩present</b>——交换链上屏，GPU 开始画这帧的同时 CPU 已经在准备下一帧（飞行帧）。<br><br>这张图的用法：①<b>定位系统</b>——「体积雾在哪一步？」→ ⑧ 的雾环，且记得五接线点；②<b>判断顺序对错</b>——「AO 为什么必须在 tonemap 前？」→ 线性域效果不能在压缩后做；③<b>找性能瓶颈</b>——GpuTimer 在每个大环节插桩，[frame]/[cull] 分行计时。",
-      detail:
-        "<svg viewBox='0 0 780 168' xmlns='http://www.w3.org/2000/svg'>" +
-        "<defs><marker id='foA' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#6b7482'/></marker></defs>" +
-        "<rect x='10' y='24' width='118' height='50' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='69' y='45' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#1b1f24'>① 输入</text><text x='69' y='62' text-anchor='middle' font-size='10' fill='#6b7482'>键盘/手柄/IME</text>" +
-        "<rect x='146' y='24' width='118' height='50' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='205' y='45' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#1b1f24'>② 模拟</text><text x='205' y='62' text-anchor='middle' font-size='10' fill='#6b7482'>ECS · 物理 · 事件流</text>" +
-        "<rect x='282' y='24' width='118' height='50' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='341' y='45' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#1b1f24'>③ 相机常量</text><text x='341' y='62' text-anchor='middle' font-size='10' fill='#6b7482'>viewProj · volatile CB</text>" +
-        "<rect x='418' y='24' width='118' height='50' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='477' y='45' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#1b1f24'>④ 剔除</text><text x='477' y='62' text-anchor='middle' font-size='10' fill='#6b7482'>视锥·DAG·Hi-Z</text>" +
-        "<rect x='554' y='24' width='100' height='50' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='604' y='45' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#1b1f24'>⑤ 几何</text><text x='604' y='62' text-anchor='middle' font-size='10' fill='#6b7482'>1×draw → VBL</text>" +
-        "<rect x='672' y='24' width='98' height='50' rx='8' fill='#fff3cd' stroke='#d9a400'/><text x='721' y='45' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#4a3b00'>⑥ 材质+光</text><text x='721' y='62' text-anchor='middle' font-size='10' fill='#6b7482'>resolve · PBR · 阴影</text>" +
-        "<line x1='128' y1='49' x2='144' y2='49' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<line x1='264' y1='49' x2='280' y2='49' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<line x1='400' y1='49' x2='416' y2='49' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<line x1='536' y1='49' x2='552' y2='49' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<line x1='654' y1='49' x2='670' y2='49' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<rect x='300' y='104' width='118' height='50' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='359' y='125' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#1b1f24'>⑦ GI</text><text x='359' y='142' text-anchor='middle' font-size='10' fill='#6b7482'>探针·缓存·滤波</text>" +
-        "<rect x='436' y='104' width='118' height='50' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='495' y='125' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#1b1f24'>⑧ 后处理</text><text x='495' y='142' text-anchor='middle' font-size='10' fill='#6b7482'>SSR·AO·bloom·雾(HDR)</text>" +
-        "<rect x='572' y='104' width='100' height='50' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='622' y='125' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#1b1f24'>⑨ tonemap</text><text x='622' y='142' text-anchor='middle' font-size='10' fill='#6b7482'>ACES/None + 伽马</text>" +
-        "<rect x='690' y='104' width='80' height='50' rx='8' fill='#fff3cd' stroke='#d9a400'/><text x='730' y='125' text-anchor='middle' font-size='11.5' font-weight='bold' fill='#4a3b00'>⑩ present</text><text x='730' y='142' text-anchor='middle' font-size='10' fill='#6b7482'>上屏，转下一帧</text>" +
-        "<path d='M721,74 L721,88 L359,88 L359,102' fill='none' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<line x1='418' y1='129' x2='434' y2='129' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<line x1='554' y1='129' x2='570' y2='129' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<line x1='672' y1='129' x2='688' y2='129' stroke='#6b7482' stroke-width='2' marker-end='url(#foA)'/>" +
-        "<text x='390' y='30' text-anchor='middle' font-size='0' fill='#000'> </text>" +
-        "</svg>" +
-        "<p class='svg-cap'>示意图 · 一帧的十个环节——CPU/GPU 错拍飞行（frame-in-flight），体积雾在 ⑧ 且有五接线点，tonemap 永远收尾</p>" +
-        "<b>帧循环的业务分层</b>：①在 CPU（GLFW 事件回调 + XInput 轮询）；②③纯 CPU（Jolt 在 worktree 轨、场景 JSON 在 nanite-scene）；④~⑨ GPU 命令流（Renderer::renderFrame 编排）；⑩ backend present。ECS 的 forward 叠画发生在 ⑥ 后（nanite defer 画完叠加动态物件）；透明/粒子在 ⑧ 前叠（post-chain 词条的 HDR 域内）。<b>调试定位法</b>：GpuTimer [frame]/[cull] 分行 → HUD 曲线看谁超预算；--mode 系列旗标就是「只跑 ⑤~⑨ 的某一环」的开关（cluster/cull/dag/hiz/visbuf/rt/shadow/filter 各关一环）。",
-      refs: [
-        { file: "renderer/src/renderer.cpp", line: 498, note: "renderFrame：一帧命令流的编排入口" },
-        { file: "renderer/src/gpu_timer.hpp", note: "各环节 GpuTimer 插桩（[frame]/[cull]）" },
-        { file: "viewer/main.cpp", line: 877, note: "--mode 旗标族：逐环节开关" },
-      ],
-      see: ["transform-pipeline", "frame-in-flight", "post-chain", "input-system", "ecs-lite", "gpu-timer", "viewer-main"],
-    },
+    id: "frame-overview",
+    overview: true,
+    term: "一帧的旅程（Frame Overview · 总览）",
+    aliases: ["frame overview", "帧结构", "渲染流程", "pass 顺序", "帧循环", "一帧的旅程"],
+    category: "fund",
+    stage: "总览",
+    biz: "这是本书引擎一帧的真实顺序：viewer 主循环（输入 → 逻辑帧 → 相机 → 上传数据和帧参数）→ renderFrame → 后端 12 个 pass → scene.draw 里的 nanite deferred 链。各环节用到的基础概念都从本页出发去找。",
+    brief: "本书一帧从输入到呈现的真实顺序：CPU 侧的 viewer 主循环把逻辑帧、相机、对象与灯光、帧参数准备好，交给后端按注册顺序执行 12 个 pass，其中 scene.draw 走 nanite deferred 链（可见性缓冲 → 材质解析 → 光照类效果 → 色调映射）。",
+    plain: "一帧就是引擎把「现在的世界是什么样」算一次、画一次的全过程。可以把它想成一条流水线上的三段：第一段在 CPU 上——先问你有没有按键、鼠标动没动；再让世界往前走一小步（物理、脚本、声音都跟着走一步）；然后把相机摆好，把要画的东西和灯的参数打包。第二段是把这一帧要做的所有 GPU 指令录成一张单子——本书的单子固定分 12 道工序，按注册顺序执行。第三段是单子里最重的一道「场景绘制」：本书的 nanite 链先把所有簇画进一张只存编号的可见性缓冲，再用一遍全屏 pass 按编号把材质算出来，然后依次叠上探针 GI、屏幕反射、环境光遮蔽、体积雾，最后做色调映射送到屏幕。单子后面还有几道叠加工序——调试线、粒子、界面、HUD——它们都画在已经映射好的画面上。<b>本页只讲骨架</b>：每一步用到的概念（剔除、可见性缓冲、材质解析……）各有专门词条，这里给出它们在一帧里的位置和先后。",
+    flow: [
+      {
+        t: "轮询输入与热更",
+        d: "每一帧开头先取窗口事件（键盘、鼠标、尺寸变化），并轮询资产热更：开着热更时，改过的场景 json 或纹理在这一步被消费，失败就保持旧内容并在日志里报错。对应 viewer 主循环开头。"
+      },
+      {
+        t: "逻辑帧：让世界走一步",
+        d: "逻辑帧用固定步长推进（渲染帧的时间差也被钉死，保证对拍可复现），时钟以双帧驱动，物理、脚本等子系统按 TickGroup 注册的回调依次执行，音频跟着实体位置同步。逻辑帧和渲染帧是两个节拍，中间用快照与插值衔接。"
+      },
+      {
+        t: "相机",
+        d: "按输入推进相机（轨道相机，或玩法相机），然后算本帧的抖动（开 TAA 时）、镜像用的后向相机矩阵，以及屏幕拾取（如果开了）。这些结果写进相机对象，供后面填帧参数时用。"
+      },
+      {
+        t: "上传对象和灯光",
+        d: "把 ECS 世界里的物体位姿、实例属性通过 updateEcsObjects 交给渲染器，灯的方向、颜色、强度、衰减范围通过 updateEcsLights 交过去。一天的时间曲线、手动调光的通道也在这里改写灯的数据。"
+      },
+      {
+        t: "填本帧参数",
+        d: "FrameParams 是 CPU 交给场景绘制的参数包：着色模式、开关（bloom、godrays、TAA、SSR、GTAO、体积雾……）、卡通与描边参数、视向量来源都在这里逐项填好。它决定这一帧 scene.draw 里的哪些分支会执行。"
+      },
+      {
+        t: "renderFrame：交给后端",
+        d: "viewer 调 renderer 的 renderFrame，把清屏色补进参数包后转给后端对象。后端这一帧要做的所有事，提前注册在一张薄 render graph 里，共 12 个 pass，按注册顺序执行。"
+      },
+      {
+        t: "后端开场：计时、加速结构、清屏",
+        d: "先开始 GPU 计时；再构建本帧的光追加速结构（给光追和探针 GI 用）；然后把交换链当前槽的颜色和深度清掉。这三步是所有场景绘制的前置。"
+      },
+      {
+        t: "scene.draw：选链",
+        d: "场景绘制按资产与旗标走三条链中的一条：普通单模型直绘；簇链（带计算着色器剔除、DAG 遍历或 Hi-Z 遮挡剔除的演示模式）；以及 nanite deferred 链（--scene-nanite）。前两条是子系统验证用，本书的城市场景走第三条。"
+      },
+      {
+        t: "nanite deferred 链",
+        d: "先画天空盒背景；把可见性缓冲清成「空」；一条间接绘制把所有簇画出去，每个像素用原子最小值留最近的；然后一遍全屏三角形做材质解析，算出 HDR 颜色（开 GTAO 时顺带写法线）。"
+      },
+      {
+        t: "光照类效果与色调映射",
+        d: "材质解析之后依次是：探针 GI（布点、缓存、ReSTIR 或 gather）、屏幕空间反射、GTAO、体积雾——它们都直接读写同一张离屏 HDR。最后 presentTonemap 把 HDR 映射到交换链，bloom 也在这里做。之后后端继续叠加调试线、粒子、界面、HUD，再把画面拷给截图用的暂存缓冲。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 300' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-frame-overview' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='22' font-size='13' fill='#1b1f24'>① viewer 主循环（CPU）</text><rect x='16' y='30' width='116' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='74' y='52' text-anchor='middle' font-size='13' fill='#1b1f24'>输入与热更</text><text x='74' y='72' text-anchor='middle' font-size='12' fill='#3d4653'>每帧开头</text><line x1='132' y1='56' x2='142' y2='56' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='144' y='30' width='116' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='202' y='52' text-anchor='middle' font-size='13' fill='#1b1f24'>逻辑帧</text><text x='202' y='72' text-anchor='middle' font-size='12' fill='#3d4653'>固定步长</text><line x1='260' y1='56' x2='270' y2='56' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='272' y='30' width='116' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='330' y='52' text-anchor='middle' font-size='13' fill='#1b1f24'>相机</text><text x='330' y='72' text-anchor='middle' font-size='12' fill='#3d4653'>位姿与抖动</text><line x1='388' y1='56' x2='398' y2='56' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='400' y='30' width='116' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='458' y='52' text-anchor='middle' font-size='13' fill='#1b1f24'>上传数据</text><text x='458' y='72' text-anchor='middle' font-size='12' fill='#3d4653'>对象与灯光</text><line x1='516' y1='56' x2='526' y2='56' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='528' y='30' width='116' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='586' y='52' text-anchor='middle' font-size='13' fill='#1b1f24'>填帧参数</text><text x='586' y='72' text-anchor='middle' font-size='12' fill='#3d4653'>各效果的开关</text><line x1='644' y1='56' x2='654' y2='56' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='656' y='30' width='116' height='52' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='714' y='52' text-anchor='middle' font-size='13' fill='#1b1f24'>renderFrame</text><text x='714' y='72' text-anchor='middle' font-size='12' fill='#3d4653'>交给后端</text><text x='16' y='116' font-size='13' fill='#1b1f24'>② 后端的 12 个 pass（按注册顺序执行）</text><rect x='16' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='44' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>计时</text><rect x='78' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='106' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>加速结构</text><rect x='140' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='168' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>清屏</text><rect x='202' y='124' width='56' height='44' rx='6' fill='#fff1c9' stroke='#d9a400' stroke-width='2'/><text x='230' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>场景</text><rect x='264' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='292' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>调试线</text><rect x='326' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='354' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>粒子</text><rect x='388' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='416' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>对照图</text><rect x='450' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='478' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>界面</text><rect x='512' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='540' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>镜像</text><rect x='576' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='604' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>精灵</text><rect x='640' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='668' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>HUD</text><rect x='704' y='124' width='56' height='44' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='732' y='150' text-anchor='middle' font-size='12' fill='#1b1f24'>截图</text><text x='16' y='206' font-size='13' fill='#1b1f24'>③ 「场景」pass 内部的 nanite deferred 链</text><rect x='16' y='214' width='84' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='58' y='240' text-anchor='middle' font-size='12' fill='#1b1f24'>天空背景</text><line x1='100' y1='236' x2='106' y2='236' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='108' y='214' width='84' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='150' y='228' text-anchor='middle' font-size='12' fill='#1b1f24'>清空</text><text x='150' y='246' text-anchor='middle' font-size='12' fill='#3d4653'>可见性缓冲</text><line x1='192' y1='236' x2='198' y2='236' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='200' y='214' width='84' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='242' y='228' text-anchor='middle' font-size='12' fill='#1b1f24'>一条</text><text x='242' y='246' text-anchor='middle' font-size='12' fill='#3d4653'>间接绘制</text><line x1='284' y1='236' x2='290' y2='236' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='292' y='214' width='84' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='334' y='240' text-anchor='middle' font-size='12' fill='#1b1f24'>材质解析</text><line x1='376' y1='236' x2='382' y2='236' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='384' y='214' width='84' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='426' y='240' text-anchor='middle' font-size='12' fill='#1b1f24'>探针 GI</text><line x1='468' y1='236' x2='474' y2='236' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='476' y='214' width='84' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='518' y='240' text-anchor='middle' font-size='12' fill='#1b1f24'>SSR</text><line x1='560' y1='236' x2='566' y2='236' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='568' y='214' width='84' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='610' y='228' text-anchor='middle' font-size='12' fill='#1b1f24'>GTAO</text><text x='610' y='246' text-anchor='middle' font-size='12' fill='#3d4653'>体积雾</text><line x1='652' y1='236' x2='658' y2='236' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-frame-overview)'/><rect x='660' y='214' width='84' height='44' rx='6' fill='#fff1c9' stroke='#d9a400'/><text x='702' y='240' text-anchor='middle' font-size='12' fill='#1b1f24'>色调映射</text><text x='16' y='286' font-size='12' fill='#6b7482'>未标注的箭头省略；后三个光照类效果缺省关闭，开着才执行</text></svg><b>一、这一页讲什么</b><br>「一帧」是引擎把世界当前的状态算一次、画一次的全过程。本页是本书引擎这一帧的骨架图：分三段——CPU 侧的 viewer 主循环、后端固定注册的 12 个 pass、以及其中最重的「场景」pass 内部的 nanite deferred 链。其它词条讲的是每一步里面的概念和算法，本页负责告诉你它们在一帧里的位置和先后。<br><br><b>二、原理：为什么这样分层</b><br>· CPU 与 GPU 是两个节拍。CPU 一边准备下一帧的数据，GPU 一边执行上一帧录好的命令，两边靠围栏或信号量对齐（本书在途帧最多 2 帧，见 frame-in-flight 词条）。所以「一帧」在时间上并不是一条直线，而是 CPU 侧的准备工作和 GPU 侧的执行工作交叠进行。viewer 主循环跑的是 CPU 侧。<br>· 命令是录制的，不是立即执行的。CPU 侧在 renderFrame 里做的只是把「请 GPU 做这些事」一条条录进命令列表；真正的执行发生在提交之后。这样做的好处是录制顺序完全确定、可逐条插桩计时，也方便把整帧组织成一张图。本书把这张图做成了很薄的一层：每个 pass 无条件注册，原来的 if 条件挪进各自的任务体里，于是图结构跨帧恒定、执行顺序等于注册顺序，资源声明只用来表达依赖和方便调试（backend_dx12.cpp:690）。<br>· 逻辑帧和渲染帧分开。世界状态按固定步长推进（逻辑帧），画面每个渲染帧画一次；两者频率不同时，中间用快照和插值衔接。本书的场景模式把渲染帧的时间差也钉成固定值，这样同一个场景跑 240 帧恰好推进 240 个逻辑帧，回归基线才能逐字节复现（viewer_mode_scene.cpp:1513 的说明）。<br>· 开关决定分支。本书的很多效果缺省是关的（GTAO、SSR、体积雾、bloom、godrays、TAA、城市探针 GI），关着的时候对应那段代码一行都不执行，画面与不开时逐字节相同。这是为了让每条验收基线只受它要验收的那个开关影响。<br><br><b>三、在本项目里：一帧的真实顺序</b><br>viewer 的缺省模式是场景模式：命令行里写 --mode normal 会被改成 scene（main.cpp:472），分发给 runScene（main.cpp:200）；其它模式走 runNormal 的不同参数组合（main.cpp:180 起）。场景模式的主循环在 viewer_mode_scene.cpp:1452，每一圈做这些事：<br>① 轮询输入与热更。取窗口事件（viewer_mode_scene.cpp:1454）；开着热更时轮询资产变化（viewer_mode_scene.cpp:1458）并消费改过的场景 json，失败时保持旧场景（viewer_mode_scene.cpp:1463）；再处理拖拽进来的文件。<br>② 逻辑帧。渲染帧的时间差固定，逻辑帧由 GameClock 以双帧驱动推进（viewer_mode_scene.cpp:1535）；物理、脚本等子系统按 TickGroup 注册的回调依次执行（viewer_mode_scene.cpp:1538），音频跟着实体同步；推进前后各做一次快照，供渲染帧插值。<br>③ 相机。按输入驱动相机（轨道相机在鼠标拖动时转，viewer_mode_scene.cpp:1482；玩法相机在 viewer_mode_scene.cpp:1750 处每帧推进）；之后是 TAA 的抖动注入、镜像用的后向相机矩阵、屏幕拾取。<br>④ 上传对象和灯光。物体的位姿与实例属性经 updateEcsObjects 交给渲染器（viewer_mode_scene.cpp:1607）；灯数据经 updateEcsLights（viewer_mode_scene.cpp:1840），一天的时间曲线和手动调光通道在这之后改写同一批灯。<br>⑤ 填帧参数。开关层（r.* 那一组）必须挂在参数填充块的末尾（viewer_mode_scene.cpp:1976），它决定这一帧场景绘制里哪些分支会跑。然后填 HUD 的帧数据、界面与精灵的帧数据。<br>⑥ renderFrame（viewer_mode_scene.cpp:2083）。Renderer::renderFrame 把清屏色补进参数包（renderer.cpp:807），转给后端（renderer.cpp:822）。后端在帧命令列表上按注册顺序执行 12 个 pass：计时开始、加速结构、清屏、场景绘制、调试线、粒子、对照图、界面、镜像、画中画、二维精灵、HUD、截图拷贝、计时结束（backend_dx12.cpp:699 到 backend_dx12.cpp:794）。注意两个后端的后半段顺序不同：DX12 是界面 → 镜像 → 画中画 → 精灵 → HUD（backend_dx12.cpp:749 的注释），Vulkan 把镜像和画中画排在界面前面（backend_vulkan.cpp:650）；两边各自注册，不强行统一，因为统一就会让基线像素变化。<br>⑦ 场景绘制（backend_dx12.cpp:712 调 scene_.draw，函数在 scene.cpp:2524）。它按资产与旗标分三条链：<br>· 单模型直绘。没有簇资产时，顶点着色器和像素着色器直接画一个模型，带阴影贴图等传统效果。这是最老的一条链，也是很多早期基线用的。<br>· 簇链。资产是簇、但没开可见性缓冲时走这里：先用计算着色器做视锥剔除（scene.cpp:3433），或沿 DAG 遍历选层（scene.cpp:3458），或建 Hi-Z 金字塔做遮挡剔除（scene.cpp:3535）。注意遮挡剔除消费的是上一帧的金字塔，因为本帧的金字塔要等预通道画完才有（scene.cpp:3464）。然后用一条间接绘制画可见的簇。剔除、LOD、遮挡这几个子系统各自的演示模式走的是这条链。<br>· nanite deferred 链。用 --scene-nanite 指定簇资产时（viewer_options.cpp:238），初始化时打开可见性缓冲开关（scene_meshlet.cpp:1563），每帧走下面的顺序：<br>　a. 天空盒或天穹背景，画在几何之前。<br>　b. 把可见性缓冲整块清成「空」值（scene.cpp:3186）。<br>　c. 一条间接绘制把所有簇画出去（scene.cpp:3247）：这条链里视锥剔除是恒关的，全簇全画（scene.cpp:3141），每个像素靠硬件深度测试和 64 位原子最小值只留最近的一个（见 visibility-buffer 词条）。开 --mesh-raster 时换成硬件网格着色器路径。<br>　d. 材质解析（scene.cpp:3263 起的常量与全屏三角形）：每个像素从可见性缓冲取出簇号和三角号，重新取顶点、算属性、采样贴图、算光照，结果写进离屏 HDR 缓冲；开 GTAO 时同时写一张法线图（见 material-resolve 词条）。<br>　e. 探针 GI（scene.cpp:3313）：布点、缓存、ReSTIR 或 gather，按开关走其中一条（见 screen-probe 词条）。<br>　f. 屏幕空间反射（scene.cpp:3358）、GTAO（scene.cpp:3365）、体积雾（scene.cpp:3372）依次叠加，都直接读写同一张离屏 HDR。这三个的先后顺序是固定的：反射 → 遮蔽 → 雾。<br>　g. 色调映射（scene.cpp:3379，函数在 scene_postfx.cpp:134）：把 HDR 画面映射到交换链，bloom 也在这一步里做。本书的曝光和曲线只在整帧最后做一次。<br>场景绘制返回后，后端继续后面的 pass：调试线、粒子、对照图、界面、镜像与画中画、精灵、HUD，最后把画面拷进暂存缓冲供截图，计时结束。主循环再用 drainMessages 收回渲染线程发来的消息（viewer_mode_scene.cpp:2091）。<br><br><b>四、三处对照</b><br>UE：一帧的入口是延迟渲染的 Render 函数（DeferredShadingRenderer.cpp:1823）。骨架顺序相近但内容多得多：先更新光追几何（DeferredShadingRenderer.cpp:1871）、虚拟纹理、Lumen 场景的任务（DeferredShadingRenderer.cpp:1967）和 Nanite 的全局资源（DeferredShadingRenderer.cpp:2048）；然后初始化各视图的可见性（DeferredShadingRenderer.cpp:2219）；接着是深度预通道（DeferredShadingRenderer.cpp:2465）、Nanite 光栅（DeferredShadingRenderer.cpp:2486）、BasePass（DeferredShadingRenderer.cpp:2579）、半透明（DeferredShadingRenderer.cpp:2616）；之后才是 Lumen 场景光照（DeferredShadingRenderer.cpp:3042）、灯光（DeferredShadingRenderer.cpp:3468）、雾（DeferredShadingRenderer.cpp:3823）等光照与后处理，最后收尾（DeferredShadingRenderer.cpp:4371）。和本书相比最大的两点不同：UE 的视图初始化阶段就做了可见性剔除，本书的 deferred 链是全簇全画；UE 把间接光拆成 Lumen 场景光照、灯光、雾等多个独立阶段，本书是探针 GI、SSR、AO、雾四个可选开关串在材质解析之后。<br>bevy：一帧是一个按顺序执行的调度标签序列，默认只有 First 和 Render 两个，其余阶段用 insert_after 插进去（lib.rs:282、lib.rs:290）。Render 调度内部再把集合按固定顺序串起来（lib.rs:332）：抽取命令、准备网格、建视图、特化管线、准备视图、入队、相位排序、准备、渲染、清理（lib.rs:342）。本书没有「抽取」这一层——场景状态直接由 viewer 上传给渲染器；也没有相位排序，pass 顺序是注册时定死的。<br>Carrot：一帧由若干 pass 组成，名字集中列在 PassEnum.h 里：可见性缓冲预通道、可见性缓冲、不透明 GBuffer、透明 GBuffer、光照、无光照、界面、界面调试（PassEnum.h:37 到 PassEnum.h:41）；各模块用 addPass 往 RenderGraph 里登记任务（RenderGraph.h:112），图在执行前统一编译（RenderGraph.cpp:195）。它的可见性缓冲路线是「预通道 → 可见性缓冲 → GBuffer → 光照」四段，本书的「清空 → 一条间接绘制 → 材质解析 → 光照类效果」与之同源，但本书没有独立的 GBuffer，材质在解析时直接算完。<br><br><b>五、常见误区</b><br>①「一帧就是 scene.draw」：那只是 12 个 pass 里的一个。前面有逻辑帧、相机、数据上传，后面还有调试线、粒子、界面、HUD。<br>②「本书的 nanite 链每帧都在做剔除」：deferred 链里视锥剔除是恒关的，全簇全画；计算着色器剔除、DAG 遍历、Hi-Z 遮挡剔除是簇链里的事。看到「剔除」时要先问在哪条链上。<br>③「效果开关只是调参数」：本书的开关是整段执行或不执行，关着时逐字节不变；这既是回归基线的前提，也意味着读代码时要先看开关。<br>④「两个后端的 pass 顺序一样」：后半段顺序不同，各自注册；讨论画面差异时要看是在哪个后端、哪道 pass 之后。",
+    refs: [
+      {
+        file: "viewer/main.cpp",
+        line: 472,
+        note: "缺省模式：normal 改写为 scene",
+        has: "if (o.modeText == \"normal\") o.modeText = \"scene\";"
+      },
+      {
+        file: "viewer/main.cpp",
+        line: 200,
+        note: "场景模式分发到 runScene",
+        has: "return runScene(o);"
+      },
+      {
+        file: "viewer/main.cpp",
+        line: 180,
+        note: "其余模式走 runNormal 的不同参数组合",
+        has: "return runNormal(o);"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1452,
+        note: "场景模式主循环",
+        has: "while (!window.shouldClose()) {"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1454,
+        note: "轮询窗口事件",
+        has: "window.pollEvents();"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1458,
+        note: "资产热更轮询（--hot-reload）",
+        has: "renderer->hotReloadTick("
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1463,
+        note: "消费改过的场景 json（失败保旧）",
+        has: "if (renderer->consumeHotSceneReload()) {"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1482,
+        note: "轨道相机随鼠标拖动旋转",
+        has: "camera.orbit(dx, dy);"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1513,
+        note: "钉渲染帧 delta（对拍确定性）",
+        has: "钉渲染帧 delta"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1535,
+        note: "逻辑帧：固定步长、GameClock 双帧驱动",
+        has: "GameClock 双帧驱动"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1538,
+        note: "各子系统按 TickGroup 注册回调",
+        has: "TickGroup 组注册"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1607,
+        note: "上传对象位姿与实例属性",
+        has: "if (!renderer->updateEcsObjects(objects.data(),"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1750,
+        note: "相机每帧推进",
+        has: "camera.update(static_cast<float>(dtMs) * 0.001f);"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1840,
+        note: "上传灯数据",
+        has: "if (!renderer->updateEcsLights(lights.data(),"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 1976,
+        note: "开关层挂在参数填充块末尾",
+        has: "r.* 开关层"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 2083,
+        note: "调用 renderFrame",
+        has: "if (!renderer->renderFrame(o.clearColorSet ? nl::renderer::ClearColor{"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 2091,
+        note: "收回渲染线程消息",
+        has: "renderer->drainMessages();"
+      },
+      {
+        file: "renderer/src/renderer.cpp",
+        line: 807,
+        note: "renderFrame：一帧命令流的编排入口",
+        has: "bool Renderer::renderFrame(ClearColor color, const FrameParams& frame,"
+      },
+      {
+        file: "renderer/src/renderer.cpp",
+        line: 822,
+        note: "转给后端",
+        has: "ok = impl_->backend->renderFrame(color, resolved, screenshotPath, hud, rml,"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 690,
+        note: "声明式 pass 图：无条件注册、顺序 = 注册序",
+        has: "声明式 pass 图"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 699,
+        note: "pass：计时开始",
+        has: "\"timer.begin\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 700,
+        note: "pass：构建光追加速结构",
+        has: "\"tlas.build\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 701,
+        note: "pass：清颜色与深度",
+        has: "\"rt.clear\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 709,
+        note: "pass：场景绘制",
+        has: "\"scene.draw\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 712,
+        note: "调 Scene::draw",
+        has: "scene_.draw(cmd, framebuffers_[index], viewport, frame);"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 715,
+        note: "pass：调试线",
+        has: "\"scene.debugLines\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 720,
+        note: "pass：粒子",
+        has: "\"scene.particles\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 726,
+        note: "pass：对照图",
+        has: "\"scene.compare\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 733,
+        note: "pass：RmlUi 界面",
+        has: "\"ui.rml\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 749,
+        note: "DX12 后半段顺序与 Vulkan 不同",
+        has: "与 Vulkan 不同"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 752,
+        note: "pass：镜像",
+        has: "\"mirror.present\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 757,
+        note: "pass：画中画",
+        has: "\"pip.present\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 763,
+        note: "pass：二维精灵",
+        has: "\"sprite2d.draw\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 775,
+        note: "pass：HUD",
+        has: "\"hud.draw\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 780,
+        note: "pass：截图拷贝",
+        has: "\"screenshot.copy\""
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 794,
+        note: "pass：计时结束",
+        has: "\"timer.end\""
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 650,
+        note: "Vulkan：镜像排在界面之前",
+        has: "\"mirror.present\""
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2524,
+        note: "Scene::draw：场景绘制入口",
+        has: "void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3141,
+        note: "可见性缓冲链：视锥剔除恒关，全簇全画",
+        has: "frustum 恒关 = 全簇全画"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3186,
+        note: "清空可见性缓冲",
+        has: "cmd->clearBufferUInt(visBuffer_, 0xFFFFFFFFu);"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3247,
+        note: "一条间接绘制画全部簇",
+        has: "cmd->drawIndexedIndirect(0, 1);"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3263,
+        note: "材质解析前的常量写入",
+        has: "writeResolveConstants(cmd, params);"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3313,
+        note: "探针 GI 帧",
+        has: "if (probe_) drawProbeFrame(cmd, viewport, params);"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3358,
+        note: "屏幕空间反射",
+        has: "if (!drawSSR(cmd, viewport, params, sErr))"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3365,
+        note: "GTAO",
+        has: "if (!drawGtao(cmd, params, viewport, gErr))"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3372,
+        note: "体积雾",
+        has: "if (!drawFroxe(cmd, params, viewport, frErr))"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3379,
+        note: "色调映射呈现",
+        has: "if (!presentTonemap(cmd, framebuffer, viewport, tmErr))"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3433,
+        note: "簇链：计算着色器视锥剔除",
+        has: "剔除 compute pass"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3458,
+        note: "簇链：DAG 遍历选层",
+        has: "dag.slang csDag"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3464,
+        note: "遮挡剔除消费上一帧金字塔",
+        has: "上一帧**金字塔"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3535,
+        note: "簇链：Hi-Z 深度预通道 + 金字塔",
+        has: "Hi-Z 深度预通道 + 金字塔"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1563,
+        note: "初始化打开可见性缓冲开关",
+        has: "visbuf_ = true;"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 134,
+        note: "presentTonemap 函数",
+        has: "bool Scene::presentTonemap("
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 238,
+        note: "--scene-nanite：场景模式显式 nanite 链",
+        has: "--scene-nanite"
+      }
+    ],
+    see: ["basics-overview", "cluster-culling", "visibility-buffer", "material-resolve", "screen-probe", "frame-in-flight", "nvrhi"],
+    ext: {
+      ue: "Runtime/Renderer/Private/DeferredShadingRenderer.cpp",
+      bevy: "crates/bevy_render/src/lib.rs",
+      carrot: "engine/engine/render/RenderGraph.cpp"
+    }
+  },
     {
       id: "transform-pipeline",
       overview: true,
       term: "坐标变换管线（Model → View → Clip → NDC · 总览）",
-      aliases: ["坐标变换", "MVP 矩阵", "变换管线", "NDC", "裁剪空间", "viewProj", "world matrix"],
+      aliases: [
+      "坐标变换",
+      "MVP 矩阵",
+      "变换管线",
+      "NDC",
+      "裁剪空间",
+      "viewProj",
+      "world matrix",
+      "变换：世界 / 观察 / 投影",
+      "View",
+      "Projection Transform",
+      "变换（世界 / 观察 / 投影）",
+      "World transform",
+      "View transform",
+      "Projection transform",
+      "Transform overview",
+      "Model-View-Projection",
+      "模型视图投影矩阵"
+    ],
       category: "fund",
       brief: "顶点从建模软件到屏幕像素的五站旅程：局部空间→世界空间→相机空间→裁剪空间（投影）→NDC/视口。每站一个矩阵，连乘成一个 viewProj—— SceneConstants 里的核心载荷。",
       plain: "模型文件里的顶点坐标是「以模型自己为中心」的局部坐标（角色原点在脚底，楼的原点在地基）——直接画会全部叠在世界原点。变换管线就是五站接力，把每个顶点搬到「屏幕上该在的位置」：<b>①局部→世界</b>（model 矩阵：节点层级把楼摆到街区、手臂摆到肩上）；<b>②世界→相机</b>（view 矩阵：把整个世界搬到「相机在原点、看向 -Z」的视角——相机不动世界动）；<b>③相机→裁剪</b>（projection 矩阵：3D 压成带透视的 4D 齐次坐标，w 分量存「远近」）；<b>④透视除法</b>（x,y,z 除以 w——近大远小的时刻）；<b>⑤NDC→视口</b>（-1~1 映射到实际像素矩形）。<br><br>工程上 ①②③ 连乘成一个 <code>viewProj</code>（GPU 只做一次矩阵乘法）；光/阴影链用 <code>lightMvp</code>；把屏幕坐标反算回世界用 <code>invViewProj</code>（探针/velocity 反投都靠它）。<b>本项目大坐标坑</b>：城市 13km 级坐标浮点精度崩——naniteOrigin/cityCenter 偏移链就是为把数字搬回原点附近（见 nanite-origin 词条）；13km 帧错位事故（塔对城错位）根因正是「两个偏移量一处多减一处多加恰好相消」。法线在模型→世界这一站要用<b>逆转置矩阵</b>（普通矩阵对缩放会掰歪法线——transformNormal 事故实录）。",
-      detail:
-        "<svg viewBox='0 0 780 170' xmlns='http://www.w3.org/2000/svg'>" +
-        "<defs><marker id='tfA' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#6b7482'/></marker></defs>" +
-        "<rect x='12' y='30' width='130' height='52' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='77' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>① 局部空间</text><text x='77' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>模型自己的原点</text>" +
-        "<rect x='170' y='30' width='130' height='52' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='235' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>② 世界空间</text><text x='235' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>model 矩阵 · 节点层级</text>" +
-        "<rect x='328' y='30' width='130' height='52' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='393' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>③ 相机空间</text><text x='393' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>view 矩阵 · 相机在原点</text>" +
-        "<rect x='486' y='30' width='130' height='52' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='551' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>④ 裁剪空间</text><text x='551' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>proj 矩阵 · w=远近</text>" +
-        "<rect x='644' y='30' width='126' height='52' rx='8' fill='#fff3cd' stroke='#d9a400'/><text x='707' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#4a3b00'>⑤ NDC→屏幕</text><text x='707' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>÷w → 视口像素</text>" +
-        "<line x1='142' y1='56' x2='168' y2='56' stroke='#6b7482' stroke-width='2' marker-end='url(#tfA)'/>" +
-        "<line x1='300' y1='56' x2='326' y2='56' stroke='#6b7482' stroke-width='2' marker-end='url(#tfA)'/>" +
-        "<line x1='458' y1='56' x2='484' y2='56' stroke='#6b7482' stroke-width='2' marker-end='url(#tfA)'/>" +
-        "<line x1='616' y1='56' x2='642' y2='56' stroke='#6b7482' stroke-width='2' marker-end='url(#tfA)'/>" +
-        "<text x='390' y='112' text-anchor='middle' font-size='11.5' fill='#1b1f24'>工程合并：viewProj = view × proj（GPU 一次乘完）；逆变换 invViewProj 用于反投影（velocity/探针）</text>" +
-        "<text x='390' y='134' text-anchor='middle' font-size='11' fill='#b25e09'>法线走另一条路：world 的逆转置矩阵——普通矩阵会把法线掰歪（缩放越不均匀越歪）</text>" +
-        "<text x='390' y='156' text-anchor='middle' font-size='11' fill='#b25e09'>大坐标精度坑：13km 级世界坐标 float 精度崩 → 城市资产必须搬回原点附近（naniteOrigin 链）</text>" +
-        "</svg>" +
-        "<p class='svg-cap'>示意图 · 五站接力与两处工程陷阱（法线矩阵 / 大坐标精度）——本项目两次真实事故都出在这两处</p>" +
-        "<b>一、逐站详解</b>：①<b>局部→世界</b>：glTF 节点层级自带 TRS（平移/旋转/缩放），父节点影响子节点（楼旋转 → 里面的窗也转）；本项目 mesh_io 装载节点 world 链。②<b>世界→相机</b>：view = camera world 的逆——相机的 world 变换反着给世界；OrbitCamera 的 yaw/pitch/dist 就在造这个矩阵。③<b>相机→裁剪</b>：透视投影把视锥体压成 box，<b>w = -z 相机距离</b>（这就是「除以 w」出现透视的原因）；近远平面把范围压成 0~1（深度精度问题源头）。④<b>透视除法</b>：GPU 在光栅化前自动做（顶点着色器只管输出 4D）。⑤<b>视口变换</b>：NDC -1~1 → 像素矩形（含深度 0~1）。" +
-        "<b>二、本项目矩阵清单</b>：SceneConstants.viewProj[4][16]（最多 4 个视口槽，scene.hpp:159）；lightMvp[16]（列主序 mul(M,v)，阴影链，:171）；invViewProj[16]（probe 反投，:189）；velocityCB cur/prev viewProj（144B，重投影对位，:2157）；probePrevViewProj_（探针历史帧）。全部 160B SceneConstants 的一部分——改布局必全量重编铁律。" +
-        "<b>三、列主序 vs 行主序</b>：HLSL/Slang mul(M,v) 与 mul(v,M) 结果不同——本项目口径「列主序，mul(M, v)」（lightMvp 注释原文）。跨代码库对照（glTF 数学库/Carrot）先查主序约定， transpose 错 = 画面整体错位。<b>四、与剔除的关系</b>：视锥剔除拿 viewProj 的 6 平面在 CPU/GPU 测包围球——变换管线和剔除是同一套矩阵的两种用法。",
-      refs: [
-        { file: "renderer/src/scene.hpp", line: 159, note: "SceneConstants.viewProj[4][16]：4 视口槽" },
-        { file: "renderer/src/scene.hpp", line: 171, note: "lightMvp[16]：列主序 mul(M,v) 注释" },
-        { file: "renderer/src/scene.hpp", line: 189, note: "invViewProj：probe 反投" },
-        { file: "renderer/src/scene.hpp", line: 2157, note: "velocityCB：cur/prev viewProj 144B" },
-        { file: "core/src/mesh_io.cpp", line: 199, note: "transformNormal：法线逆转置（事故修复点）" },
-      ],
-      see: ["nanite-origin", "normal-transform", "velocity-buffer", "depth-buffer", "rasterization", "cluster-culling"],
-    },
+      detail: "<svg viewBox='0 0 780 170' xmlns='http://www.w3.org/2000/svg'><defs><marker id='tfA' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#6b7482'/></marker></defs><rect x='12' y='30' width='130' height='52' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='77' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>① 局部空间</text><text x='77' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>模型自己的原点</text><rect x='170' y='30' width='130' height='52' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='235' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>② 世界空间</text><text x='235' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>model 矩阵 · 节点层级</text><rect x='328' y='30' width='130' height='52' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='393' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>③ 相机空间</text><text x='393' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>view 矩阵 · 相机在原点</text><rect x='486' y='30' width='130' height='52' rx='8' fill='#eaf1ff' stroke='#2f6fed'/><text x='551' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#1b1f24'>④ 裁剪空间</text><text x='551' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>proj 矩阵 · w=远近</text><rect x='644' y='30' width='126' height='52' rx='8' fill='#fff3cd' stroke='#d9a400'/><text x='707' y='52' text-anchor='middle' font-size='12' font-weight='bold' fill='#4a3b00'>⑤ NDC→屏幕</text><text x='707' y='70' text-anchor='middle' font-size='10.5' fill='#6b7482'>÷w → 视口像素</text><line x1='142' y1='56' x2='168' y2='56' stroke='#6b7482' stroke-width='2' marker-end='url(#tfA)'/><line x1='300' y1='56' x2='326' y2='56' stroke='#6b7482' stroke-width='2' marker-end='url(#tfA)'/><line x1='458' y1='56' x2='484' y2='56' stroke='#6b7482' stroke-width='2' marker-end='url(#tfA)'/><line x1='616' y1='56' x2='642' y2='56' stroke='#6b7482' stroke-width='2' marker-end='url(#tfA)'/><text x='390' y='112' text-anchor='middle' font-size='11.5' fill='#1b1f24'>工程合并：viewProj = view × proj（GPU 一次乘完）；逆变换 invViewProj 用于反投影（velocity/探针）</text><text x='390' y='134' text-anchor='middle' font-size='11' fill='#b25e09'>法线走另一条路：world 的逆转置矩阵——普通矩阵会把法线掰歪（缩放越不均匀越歪）</text><text x='390' y='156' text-anchor='middle' font-size='11' fill='#b25e09'>大坐标精度坑：13km 级世界坐标 float 精度崩 → 城市资产必须搬回原点附近（naniteOrigin 链）</text></svg><p class='svg-cap'>示意图 · 五站接力与两处工程陷阱（法线矩阵 / 大坐标精度）——本项目两次真实事故都出在这两处</p><b>一、逐站详解</b>：①<b>局部→世界</b>：glTF 节点层级自带 TRS（平移/旋转/缩放），父节点影响子节点（楼旋转 → 里面的窗也转）；本项目 mesh_io 装载节点 world 链。②<b>世界→相机</b>：view = camera world 的逆——相机的 world 变换反着给世界；OrbitCamera 的 yaw/pitch/dist 就在造这个矩阵。③<b>相机→裁剪</b>：透视投影把视锥体压成 box，<b>w = -z 相机距离</b>（这就是「除以 w」出现透视的原因）；近远平面把范围压成 0~1（深度精度问题源头）。④<b>透视除法</b>：GPU 在光栅化前自动做（顶点着色器只管输出 4D）。⑤<b>视口变换</b>：NDC -1~1 → 像素矩形（含深度 0~1）。<br><br><b>二、三个矩阵的数学与本项目的相机口径</b><br><b>·原理</b>二、原理</b>① 列向量约定下 p_clip = P · V · M · p_local，从右往左读：先模型、再观察、后投影。存储分「行主序 / 列主序」，同一串 16 个数在两种约定下含义相反，是移植矩阵时最常见的 bug 来源。② 观察矩阵就是相机自身位姿的逆：相机在世界里先平移 t 再旋转 R，观察矩阵就做「先转 R 的逆、再平移 −t」。知道 eye、center、up 三个量即可构造出相机的右 / 上 / 后三根轴。③ 投影矩阵把「除以深度」藏进第四个分量：透视投影后 w 等于视空间深度的负值，GPU 在下一步统一做 x/w、y/w，于是近处的物体显得大。正交投影的 w 恒为 1，没有近大远小。④ 深度范围由图形 API 决定：D3D / Vulkan / Metal 的 NDC 深度是 0..1，OpenGL 是 −1..1，跨后端要么各造一套矩阵，要么选一套约定。另有「反向 Z」（近 = 1、远 = 0）把映射方向调换，用来改善远处的深度精度。⑤ 法线不能照搬模型矩阵：带非均匀缩放时要乘逆转置矩阵（见 normal-transform）。<br><b>·在本项目里</b>三、在本项目里</b>投影：<code>core/src/camera.cpp:29</code> 的 <code>perspectiveZO</code>，上方注释写明右手系、看向 −Z、深度范围 [0,1]，D3D12 与 Vulkan 共用一套矩阵，不用反向 Z。缺省竖直视场角 45°（可调 20°..120°）；近 / 远平面随取景距离自适应——远平面不小于取景距离的 3 倍，取景很远时近裁面也会抬高；加载 glTF 自带相机时直接采用它的视场角与近 / 远平面。观察与连乘：同一文件里的 <code>lookAt</code> 由 eye / center / up 构造；<code>core/src/camera.cpp:162</code> 的 <code>OrbitCamera::viewProjection()</code> 做 <code>multiply(perspectiveZO(…), lookAt(…))</code>，矩阵乘法按列主序 <code>mul(M, v)</code> 定义。上传：<code>renderer/src/scene.hpp:222</code> 的 <code>SceneConstants.viewProj[4][16]</code> 是 4 个视口槽的「观察 × 投影」；同一结构体里还有给阴影用的 <code>lightMvp</code> 与给探针反投用的 <code>invViewProj</code>，均为列主序。渲染器的帧参数 <code>FrameParams</code> 则直接提供 <code>mvp[16]</code> 与 <code>model[16]</code> 两个字段，由调用方算好传入。着色器：常量缓冲里没有独立的 V、P，只有 <code>g_mvp</code>（注释写明是 view-projection × model）和 <code>g_model</code>。<code>renderer/shaders/model.slang:273</code> 一行 <code>mul(g_mvp, float4(input.position, 1.0f))</code> 得到裁剪坐标；<code>renderer/shaders/model.slang:276</code> 再乘 <code>g_model</code> 得到世界坐标供着色使用。带实例变换的模型批次走这条路；Nanite 簇路径的节点变换在构建期已烘进顶点（顶点本来就是世界空间），法线在 CPU 侧由 <code>transformNormal</code> 做逆转置。消费端：剔除着色器直接从 <code>g_mvp</code> 的行抽视锥平面（见 viewport-clipping）；屏幕误差与 Hi-Z 球投影只取投影矩阵的 [1][1]，即 <code>projYScale</code> = 1/tan(fovY/2)。<br><b>·三处对照</b>四、三处对照</b>UE：矩阵按「从哪到哪」命名，<code>NaniteCullingCommon.ush:530</code> 的一次调用里能看到 <code>LocalToTranslatedWorld</code>、<code>TranslatedWorldToClip</code> 与 <code>ViewToClip</code>——最后一个就是投影矩阵；名字里的 TranslatedWorld 表示在世界与裁剪空间之间多了一层「平移后的世界」坐标（本次只核对了命名与调用参数，未追其实现）。投影用反向 Z 版本构造（<code>SceneCaptureRendering.cpp:605</code>）。bevy：<code>ViewUniform</code> 里是 <code>clip_from_world</code>、<code>world_from_clip</code> 等（<code>mod.rs:709</code>、<code>mod.rs:711</code>），命名统一成「A_from_B」；相机提供 <code>world_to_ndc</code>（<code>camera.rs:740</code>）与 <code>ndc_to_world</code>（<code>camera.rs:767</code>）。<code>PerspectiveProjection</code> 缺省视场角 45°、near 0.1、far 1000（<code>projection.rs:417</code>）。<code>ndc_to_world</code> 特意分两步相乘，注释说明是为了避免把仿射变换与投影变换预先合成所带来的精度损失。Carrot：<code>glm::perspective</code> 造出投影后把 [1][1] 取负以换到 Vulkan 坐标（<code>Camera.cpp:14</code>、<code>Camera.cpp:15</code>）；观察矩阵用 <code>glm::lookAt</code>（<code>Camera.cpp:38</code>）；模型矩阵 = 实例变换 × 节点变换（<code>ModelRenderer.cpp:446</code>）。<br><br><b>三、本项目矩阵清单</b>：SceneConstants.viewProj[4][16]（最多 4 个视口槽，scene.hpp:222）；lightMvp[16]（列主序 mul(M,v)，阴影链，:171）；invViewProj[16]（probe 反投，:189）；velocityCB cur/prev viewProj（144B，重投影对位，:2157）；probePrevViewProj_（探针历史帧）。全部 160B SceneConstants 的一部分——改布局必全量重编铁律。<b>四、列主序 vs 行主序</b>：HLSL/Slang mul(M,v) 与 mul(v,M) 结果不同——本项目口径「列主序，mul(M, v)」（lightMvp 注释原文）。跨代码库对照（glTF 数学库/Carrot）先查主序约定， transpose 错 = 画面整体错位。<b>五、与剔除的关系</b>：视锥剔除拿 viewProj 的 6 平面在 CPU/GPU 测包围球——变换管线和剔除是同一套矩阵的两种用法。",
+      refs:
+        [
+              { file: "renderer/src/scene.hpp", line: 222, note: "SceneConstants.viewProj[4][16]：4 视口槽", has: "float viewProj[4][16];     // 4 个 float4x4（未启用槽保持零矩阵 + enabled=0）" },
+              { file: "renderer/src/scene.hpp", line: 234, note: "lightMvp[16]：列主序 mul(M,v) 注释", has: "float lightMvp[16];        // float4x4（列主序，mul(M, v)）" },
+              { file: "renderer/src/scene.hpp", line: 252, note: "invViewProj：probe 反投", has: "float invViewProj[16];     // inverseMat4(params.viewProj)（probe 同款，nl" },
+              { file: "renderer/src/scene.hpp", line: 2407, note: "velocityCB：cur/prev viewProj 144B", has: "nvrhi::ShaderHandle          vsVelocity_, psVelocity_;" },
+              { file: "core/src/mesh_io.cpp", line: 199, note: "transformNormal：法线逆转置（事故修复点）" },
+              { file: "core/src/camera.cpp", line: 29, note: "perspectiveZO：右手系、看向 -Z、深度 0..1 的透视投影（D3D12 / Vulkan 共用）" },
+              { file: "core/src/camera.cpp", line: 162, note: "OrbitCamera::viewProjection() = 投影 × 观察（列主序连乘，近 / 远平面随距离自适应）" },
+              { file: "renderer/src/scene.hpp", line: 222, note: "SceneConstants.viewProj[4][16]：4 个视口槽的观察 × 投影矩阵" },
+              { file: "renderer/shaders/model.slang", line: 273, note: "顶点着色器一次 mul(g_mvp, pos) 得到裁剪空间坐标" },
+              { file: "renderer/shaders/model.slang", line: 276, note: "同一顶点再乘 g_model 得到世界坐标 worldPos" }
+            ],
+      see: [
+      "nanite-origin",
+      "normal-transform",
+      "velocity-buffer",
+      "depth-buffer",
+      "rasterization",
+      "cluster-culling",
+      "camera-system",
+      "coordinate-systems",
+      "screen-error"
+    ],
+    
+    cases: [
+      {
+        "ver": "s5-proj",
+        "note": "三机位下把簇的世界误差经投影换算成像素误差，验证 LOD 阈值"
+      }
+    ]
+  ,
+    ext: {
+      "ue": "Runtime/Renderer/Private/SceneCaptureRendering.cpp",
+      "ueshader": "Private/Nanite/NaniteCullingCommon.ush",
+      "bevy": "crates/bevy_camera/src/camera.rs",
+      "carrot": "engine/engine/render/Camera.cpp"
+    }
+  ,
+    stage: "相机与常量"
+  ,
+    biz: "投影矩阵在 core/src/camera.cpp（右手系、看向 −Z、深度 0..1，两个后端共用一套，不用反向 Z）；M·V·P 在 CPU 侧连乘成 viewProj 写进 SceneConstants，着色器一次 mul 得到裁剪坐标。"
+  },
     {
     id: "rasterization",
     term: "Rasterization（光栅化）",
-    aliases: ["光栅化", "rasterization", "三角形覆盖", "edge function", "重心坐标", "透视校正", "小三角形问题", "光栅化阶段", "光栅器", "Rasterizer", "Raster State", "光栅化状态"],
+    aliases: [
+      "光栅化",
+      "rasterization",
+      "三角形覆盖",
+      "edge function",
+      "重心坐标",
+      "透视校正",
+      "小三角形问题",
+      "光栅化阶段",
+      "光栅器",
+      "Rasterizer",
+      "Raster State",
+      "光栅化状态",
+      "光栅化规则",
+      "Rasterization Rules",
+      "rasterization rules",
+      "top-left rule",
+      "左上规则",
+      "左上填充约定",
+      "像素中心规则",
+      "菱形退出规则",
+      "diamond-exit rule"
+    ],
     category: "fund",
     brief: "把三角形变成像素的固定功能阶段：裁剪 → 透视除法与视口变换 → 覆盖判定 → 插值出片元。本项目正面 = 逆时针，几何 pass 剔背面；--cull 在两条预建管线间切换。",
     plain: "三角形三个顶点经过顶点着色器后有了裁剪空间坐标，「它到底盖住了屏幕上哪些像素」由光栅化回答——这一段是硬件焊死的，不用写代码，只能配置。它依次做四件事：把视野外的部分裁掉、做透视除法并把坐标换算到屏幕、判定每个像素的中心点是否落在三角形里、最后按三个顶点的比例把属性插值到每个被盖住的像素。判定覆盖的算法精巧又便宜：对三角形每条边算一个边缘函数（一次叉积，结果的正负说明点在边的哪一侧），三条边都在同一侧 = 盖住。本项目有两个配置点常打交道：一是「哪一面算正面」——约定逆时针为正面，画簇时剔掉背面；二是「小三角形」——一个三角形只占几个像素时，顶点处理的固定开销占比飙升，这正是 Nanite 要解决的根源。",
@@ -157,119 +567,62 @@ window.GLOSSARY = {
         d: "用重心坐标对 VS 输出做透视校正插值（按 1/w 加权），nointerpolation 的变量直接取整图元同一个值；每个被盖住的像素产出一个片元交给像素着色器。本工程几何 pass 的两个 varying 都是 nointerpolation。"
       }
     ],
-    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-rasterization' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='30' y='34' font-size='13' fill='#1b1f24'>三条边同侧 = 覆盖</text><rect x='30' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='158' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='190' y='50' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='158' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='190' y='82' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><text x='173' y='166' text-anchor='middle' font-size='13' fill='#1b1f24'>P</text><rect x='158' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='126' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='158' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='178' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='94' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='126' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='158' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='178' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><polygon points='46,208 214,62 214,208' fill='none' stroke='#1b1f24' stroke-width='1.5'/><rect x='290' y='50' width='300' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='440' y='72' text-anchor='middle' font-size='13' fill='#1b1f24'>① 裁剪：视野外丢弃</text><rect x='290' y='104' width='300' height='36' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='440' y='126' text-anchor='middle' font-size='13' fill='#1b1f24'>② 透视除法 + 视口变换</text><rect x='290' y='158' width='300' height='36' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='440' y='180' text-anchor='middle' font-size='13' fill='#1b1f24'>③ 覆盖判定 + 剔除</text><rect x='290' y='212' width='300' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='440' y='234' text-anchor='middle' font-size='13' fill='#1b1f24'>④ 插值 → 片元交给 PS</text><line x1='440' y1='88' x2='440' y2='102' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><line x1='440' y1='142' x2='440' y2='156' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><line x1='440' y1='196' x2='440' y2='210' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><text x='610' y='68' font-size='13' fill='#1b1f24'>本项目口径</text><text x='610' y='90' font-size='13' fill='#4a5b73'>正面 = CCW</text><text x='610' y='112' font-size='13' fill='#4a5b73'>几何 pass 剔背面</text><text x='610' y='134' font-size='13' fill='#4a5b73'>描边壳剔正面</text><text x='610' y='156' font-size='13' fill='#4a5b73'>全屏 pass 不剔除</text><text x='610' y='178' font-size='13' fill='#2f6fd0'>--cull = 换管线</text><text x='30' y='232' font-size='13' fill='#1b1f24'>蓝格 = 被覆盖</text><text x='30' y='252' font-size='13' fill='#1b1f24'>实线 = 屏幕空间三角形</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（Rasterizer stage）。光栅化阶段裁剪视野外的图元、为像素着色器准备图元、并决定怎样调用像素着色器；它把矢量信息（形状 / 图元）转换成栅格图像（像素）。进入该阶段的顶点 (x, y, z, w) 被假定已在齐次裁剪空间。Vulkan 同样把光栅化与其后的片元着色列为相邻的两个独立管线阶段，「片元」指由光栅化产生、带相关数据的矩形帧缓冲区域（出处：Khronos Vulkan Specification · Glossary「Pipeline Stage」「Fragment」）。<br><br><b>二、原理</b><br>①<b>边缘函数</b>：对三角形每条边算一次叉积，自变量是点到边的两个向量，符号给出点在有向边的哪一侧。三个边缘函数同号 = 内部；三者之和归一化后就是重心坐标。②<b>像素归属</b>：采样点取在像素中心；恰好压在共享边上的点由固定规则决定归属（D3D 的左上规则），保证相邻三角形不重不漏——见 rasterization-rules。③<b>透视校正</b>：屏幕空间直接线性插值对三维属性是错的，正确做法是插值「属性 / w」与「1 / w」再相除；声明为 flat（<code>nointerpolation</code>）的变量跳过这一步——见 perspective-interpolation。④<b>粒度成本</b>：主流 GPU 实现以 2×2 像素块为单位调用像素着色器（为了提供导数），三角形只碰到块的一个像素也要付四个的钱；微三角形则相反——每个三角形只占极少像素，却要付满 3 次顶点着色器。⑤<b>可配置项</b>：填充模式（实心 / 线框）、剔除模式（无 / 正 / 背）、正面绕序、深度偏移、采样数。<br><br><b>三、在本项目里</b><br><b>状态落点</b>：NVRHI 的 <code>RasterState</code>（<code>nvrhi.h:1149-1152</code>，缺省实心 + 剔背面），类型名不是 D3D 的 RasterizerState；剔除模式枚举只有背面 / 正面 / 无三档（<code>nvrhi.h:1142</code>）。<b>簇光栅管线</b>（<code>scene_meshlet.cpp:2207-2218</code>）：逆时针正面 + 实心 + 剔背面，深度测试与写入照旧；<code>cullBack</code> 缺省 true（<code>viewer/viewer_internal.hpp:85</code>）。<b>--cull back|none 的生效方式</b>：解析在 <code>viewer/viewer_options.cpp:601</code>，用法说明在 <code>viewer/main.cpp:308</code>；两种剔除模式各建一条管线（<code>scene_meshlet.cpp:2083-2088</code>），绘制时按 cullBack 挑一条。C 键与 HUD 复选框同源。剔除模式是管线状态的一部分，所以改它 = 换管线（见 pso）。<b>剔正面</b>：描边壳管线用 <code>RasterCullMode::Front</code>（<code>scene_meshlet.cpp:2150</code>），把背面壳画出来当轮廓。<b>不剔除</b>：全屏可视化（<code>scene_meshlet.cpp:2227-2230</code>）、材质解析（<code>scene_meshlet.cpp:2243-2246</code>）、天穹背景（<code>scene_meshlet.cpp:2129-2132</code>）。<b>mesh shader 分支</b>（<code>--mesh-raster</code>）同口径：逆时针正面 + 实心 + 剔背面（<code>scene_meshlet.cpp:2021-2024</code>）。<b>early-z</b>：几何 pass 的 <code>psVisRaster</code> 不丢弃像素、全库 <code>SV_Depth</code> 0 处，具备提前做深度测试的条件；深度测试本身属于输出合并阶段（见 output-merger）。<b>插值</b>：几何 pass 的簇号 / 三角号都是 <code>nointerpolation</code>（<code>visbuf.slang:64-69</code>）；材质解析时不靠硬件插值，手工算透视校正重心坐标（见 perspective-interpolation）。<b>软光栅</b>：UE Nanite 用 compute 自己算边缘函数来批处理微三角形；本项目主线走硬件光栅，软光栅是备选未落地（见 swr）。<br><br><b>四、三处对照</b><br>UE：光栅化状态是独立的初始化器 <code>FRasterizerStateInitializerRHI</code>（<code>RHI.h:267</code>），带填充模式、剔除模式、深度偏移与深度裁剪模式等字段；Nanite 另有 compute 软光栅路线（见 swr）。bevy：meshlet 管线图元状态取 wgpu 缺省（<code>pipelines.rs:428</code>）；普通网格管线显式剔背面（<code>mesh.rs:3776</code>）；微三角形走 compute 软光栅，每组 128 线程处理一个簇（<code>visibility_buffer_software_raster.wesl:30-31</code>）。Carrot：<code>cull</code> 开时剔除的是正面、正面定义为顺时针（<code>Pipeline.cpp:228-229</code>）——与本工程「逆时针正面、剔背面」的口径相反；对照两仓的绕序与剔除时必须先对齐这条约定。<br><br><b>五、常见误区</b><br>①「VS 输出的就是屏幕坐标」：是裁剪空间坐标，透视除法与视口变换在光栅化里做。②「所有 varying 都会被透视校正」：<code>nointerpolation</code>（flat）不插值；本工程几何 pass 的簇号 / 三角号就是 flat。③「剔除模式可以随时改」：它是管线状态的一部分，改 = 换 PSO（本项目 --cull 的实现就是换管线）。④「深度测试是光栅化的一部分」：深度测试在输出合并阶段；early-z 只是硬件把测试提前的优化。",
-    refs: [
-      {
-        file: "renderer/src/scene.cpp",
-        line: 692,
-        note: "背景通道 RasterCullMode::None（透明壳不剔背）",
-        has: "setCullMode(nvrhi::RasterCullMode::None)"
-      },
-      {
-        file: ".workbuddy/memory/MEMORY.md",
-        note: "架构不变量：正面=CCW setFrontCounterClockwise(true)；描边背面壳 CullMode::Front"
-      },
-      {
-        file: "renderer/shaders/visbuf.slang",
-        note: "VBL 第一遍：纯光栅化只写编号"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2083,
-        note: "ECS 场景管线：剔背面 / 不剔除各建一条，绘制时按 cullBack 挑选",
-        has: ".setCullMode(i == 0 ? nvrhi::RasterCullMode::Back"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2207,
-        note: "簇光栅管线的 GraphicsPipelineDesc",
-        has: "nvrhi::GraphicsPipelineDesc rDesc;"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2212,
-        note: "簇光栅管线光栅状态：逆时针正面 / 实心 / 剔背面",
-        has: "rDesc.renderState.rasterState"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2150,
-        note: "描边壳管线：剔正面",
-        has: ".setCullMode(nvrhi::RasterCullMode::Front);"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2227,
-        note: "全屏可视化管线：不剔除",
-        has: "vDesc.renderState.rasterState"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2243,
-        note: "材质解析管线：不剔除",
-        has: "mDesc.renderState.rasterState"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2129,
-        note: "天穹背景管线：不剔除",
-        has: "sDesc.renderState.rasterState"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2021,
-        note: "mesh shader 光栅管线：逆时针正面 / 实心 / 剔背面",
-        has: "mDesc.renderState.rasterState"
-      },
-      {
-        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
-        line: 1142,
-        note: "RasterCullMode：背面 / 正面 / 无 三档",
-        has: "enum class RasterCullMode"
-      },
-      {
-        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
-        line: 1149,
-        note: "RasterState：填充模式 + 剔除模式（类型名不是 RasterizerState）",
-        has: "struct RasterState"
-      },
-      {
-        file: "viewer/viewer_options.cpp",
-        line: 601,
-        note: "--cull 解析：none / off / 0 关闭背面剔除",
-        has: "o.cullBack = (v != "
-      },
-      {
-        file: "viewer/viewer_internal.hpp",
-        line: 85,
-        note: "cullBack 缺省 true：C 键 / --cull / HUD 复选框三处控制",
-        has: "C 键 / --cull / HUD 复选框控制"
-      },
-      {
-        file: "viewer/main.cpp",
-        line: 308,
-        note: "用法说明：--cull back|none，缺省 back",
-        has: "back-face culling (default back"
-      },
-      {
-        file: "renderer/shaders/visbuf.slang",
-        line: 76,
-        note: "越界 / padding 三角输出 NaN 位置，光栅化整三角丢弃",
-        has: "asfloat(0x7fc00000u).xxxx"
-      },
-      {
-        file: "renderer/shaders/visbuf.slang",
-        line: 64,
-        note: "VSVisOutput：簇号 / 三角号都是 nointerpolation",
-        has: "struct VSVisOutput"
-      }
+    detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-rasterization' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='30' y='34' font-size='13' fill='#1b1f24'>三条边同侧 = 覆盖</text><rect x='30' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='158' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='190' y='50' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='50' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='158' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='190' y='82' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='82' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='126' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><text x='173' y='166' text-anchor='middle' font-size='13' fill='#1b1f24'>P</text><rect x='158' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='114' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='114' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='94' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='126' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='158' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='146' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='146' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='30' y='178' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><rect x='62' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='94' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='126' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='158' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='190' y='178' width='30' height='30' rx='3' fill='#dbe7fb' stroke='#5b8def'/><rect x='222' y='178' width='30' height='30' rx='3' fill='#ffffff' stroke='#c5cfdd'/><polygon points='46,208 214,62 214,208' fill='none' stroke='#1b1f24' stroke-width='1.5'/><rect x='290' y='50' width='300' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='440' y='72' text-anchor='middle' font-size='13' fill='#1b1f24'>① 裁剪：视野外丢弃</text><rect x='290' y='104' width='300' height='36' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='440' y='126' text-anchor='middle' font-size='13' fill='#1b1f24'>② 透视除法 + 视口变换</text><rect x='290' y='158' width='300' height='36' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='440' y='180' text-anchor='middle' font-size='13' fill='#1b1f24'>③ 覆盖判定 + 剔除</text><rect x='290' y='212' width='300' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='440' y='234' text-anchor='middle' font-size='13' fill='#1b1f24'>④ 插值 → 片元交给 PS</text><line x1='440' y1='88' x2='440' y2='102' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><line x1='440' y1='142' x2='440' y2='156' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><line x1='440' y1='196' x2='440' y2='210' stroke='#5b8def' marker-end='url(#ar-rasterization)'/><text x='610' y='68' font-size='13' fill='#1b1f24'>本项目口径</text><text x='610' y='90' font-size='13' fill='#4a5b73'>正面 = CCW</text><text x='610' y='112' font-size='13' fill='#4a5b73'>几何 pass 剔背面</text><text x='610' y='134' font-size='13' fill='#4a5b73'>描边壳剔正面</text><text x='610' y='156' font-size='13' fill='#4a5b73'>全屏 pass 不剔除</text><text x='610' y='178' font-size='13' fill='#2f6fd0'>--cull = 换管线</text><text x='30' y='232' font-size='13' fill='#1b1f24'>蓝格 = 被覆盖</text><text x='30' y='252' font-size='13' fill='#1b1f24'>实线 = 屏幕空间三角形</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D graphics pipeline（Rasterizer stage）。光栅化阶段裁剪视野外的图元、为像素着色器准备图元、并决定怎样调用像素着色器；它把矢量信息（形状 / 图元）转换成栅格图像（像素）。进入该阶段的顶点 (x, y, z, w) 被假定已在齐次裁剪空间。Vulkan 同样把光栅化与其后的片元着色列为相邻的两个独立管线阶段，「片元」指由光栅化产生、带相关数据的矩形帧缓冲区域（出处：Khronos Vulkan Specification · Glossary「Pipeline Stage」「Fragment」）。<br><br><b>二、原理</b><br>①<b>边缘函数</b>：对三角形每条边算一次叉积，自变量是点到边的两个向量，符号给出点在有向边的哪一侧。三个边缘函数同号 = 内部；三者之和归一化后就是重心坐标。②<b>像素归属</b>：采样点取在像素中心；恰好压在共享边上的点由固定规则决定归属（D3D 的左上规则），保证相邻三角形不重不漏——细则见下一节「光栅化规则」。③<b>透视校正</b>：屏幕空间直接线性插值对三维属性是错的，正确做法是插值「属性 / w」与「1 / w」再相除；声明为 flat（<code>nointerpolation</code>）的变量跳过这一步——见 perspective-interpolation。④<b>粒度成本</b>：主流 GPU 实现以 2×2 像素块为单位调用像素着色器（为了提供导数），三角形只碰到块的一个像素也要付四个的钱；微三角形则相反——每个三角形只占极少像素，却要付满 3 次顶点着色器。⑤<b>可配置项</b>：填充模式（实心 / 线框）、剔除模式（无 / 正 / 背）、正面绕序、深度偏移、采样数。<br><br><b>三、光栅化规则：像素归谁、线与点怎么画</b><br><b>·官方口径</b>一、官方口径</b>官方定义（出处：Microsoft Learn · Rasterization rules、Introduction to rasterization rules）：光栅化规则规定<b>矢量数据如何映射成像素</b>——数据先吸附到整数位置再做剔除与裁剪（只画最少数量的像素），逐顶点属性再插值给每个像素；规则按图元类型（点 / 线 / 三角形）和是否多重采样分别制定，Win32 与 UWP 应用一视同仁。三角形：像素中心落在内部才算覆盖；中心压在边上时按<b>左上规则</b>——严格水平且在最上方的边是上边，不水平且在左侧的边是左边；上边、左边算内，下边、右边算外。线段：用菱形测试区，线段从起点走向终点时穿出菱形才画该像素。点：当成由两个三角形拼成的 1 像素方块，按三角形规则处理。<br><b>·原理</b>二、原理</b>① 共享边对两个相邻三角形必然「一个是左边、另一个是右边」或「一个上边、一个下边」，所以恰好一方认领，接缝不重不漏；② 裁剪后的顶点先吸附到定点数，使精度在渲染目标内均匀分布，背面剔除等判定在吸附后的坐标上做；③ 多重采样时覆盖改为逐样本点判定，但像素着色器仍至少按 2×2 像素块执行以支持导数计算。<br><b>·本项目里依赖这条规则的一处</b>：可见性缓冲的 padding 三角形把三个顶点写成 NaN 裁剪坐标，让光栅化阶段把整个三角形丢弃（<code>visbuf.slang:75</code>）。<br><br><b>四、在本项目里</b><br><b>状态落点</b>：NVRHI 的 <code>RasterState</code>（<code>nvrhi.h:1149-1152</code>，缺省实心 + 剔背面），类型名不是 D3D 的 RasterizerState；剔除模式枚举只有背面 / 正面 / 无三档（<code>nvrhi.h:1142</code>）。<b>簇光栅管线</b>（<code>scene_meshlet.cpp:2207-2218</code>）：逆时针正面 + 实心 + 剔背面，深度测试与写入照旧；<code>cullBack</code> 缺省 true（<code>viewer/viewer_internal.hpp:85</code>）。<b>绕序与剔除</b>：本项目约定逆时针为正面、实心管线剔背面。--cull 开关怎么生效、按剔除模式预建的几条管线、描边壳管线剔正面、哪些 pass 不剔除、mesh shader 分支的口径——这些在 back-face-culling 词条里展开，这里不重复；只需记住剔除模式是光栅化状态的一部分，改它 = 换管线（见 pso）。<b>early-z</b>：几何 pass 的 <code>psVisRaster</code> 不丢弃像素、全库 <code>SV_Depth</code> 0 处，具备提前做深度测试的条件；深度测试本身属于输出合并阶段（见 output-merger）。<b>插值</b>：几何 pass 的簇号 / 三角号都是 <code>nointerpolation</code>（<code>visbuf.slang:64-69</code>）；材质解析时不靠硬件插值，手工算透视校正重心坐标（见 perspective-interpolation）。<b>软光栅</b>：UE Nanite 用 compute 自己算边缘函数来批处理微三角形；本项目主线走硬件光栅，软光栅是备选未落地（见 swr）。<br><br><b>五、三处对照</b><br>UE：光栅化状态是独立的初始化器 <code>FRasterizerStateInitializerRHI</code>（<code>RHI.h:267</code>），带填充模式、剔除模式、深度偏移与深度裁剪模式等字段；Nanite 另有 compute 软光栅路线（见 swr）。bevy：meshlet 管线图元状态取 wgpu 缺省（<code>pipelines.rs:428</code>）；普通网格管线显式剔背面（<code>mesh.rs:3776</code>）；微三角形走 compute 软光栅，每组 128 线程处理一个簇（<code>visibility_buffer_software_raster.wesl:30-31</code>）。Carrot：<code>cull</code> 开时剔除的是正面、正面定义为顺时针（<code>Pipeline.cpp:228-229</code>）——与本工程「逆时针正面、剔背面」的口径相反；对照两仓的绕序与剔除时必须先对齐这条约定。<br><br><b>六、常见误区</b><br>①「VS 输出的就是屏幕坐标」：是裁剪空间坐标，透视除法与视口变换在光栅化里做。②「所有 varying 都会被透视校正」：<code>nointerpolation</code>（flat）不插值；本工程几何 pass 的簇号 / 三角号就是 flat。③「剔除模式可以随时改」：它是管线状态的一部分，改 = 换 PSO（本项目 --cull 的实现就是换管线）。④「深度测试是光栅化的一部分」：深度测试在输出合并阶段；early-z 只是硬件把测试提前的优化。⑤「像素与三角形有交集就画」：不做多重采样时只看像素中心，比一个像素中心还窄的三角形可以一个像素都不出。⑥「相邻三角形的接缝亮线是精度问题」：多数是两个三角形都认领了同一个像素，左上规则正是为防它而设。",
+    refs:
+        [
+              { file: "renderer/src/scene.cpp", line: 692, note: "背景通道 RasterCullMode::None（透明壳不剔背）", has: "setCullMode(nvrhi::RasterCullMode::None)" },
+              { file: ".workbuddy/memory/MEMORY.md", note: "架构不变量：正面=CCW setFrontCounterClockwise(true)；描边背面壳 CullMode::Front" },
+              { file: "renderer/shaders/visbuf.slang", note: "VBL 第一遍：纯光栅化只写编号" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2083, note: "ECS 场景管线：剔背面 / 不剔除各建一条，绘制时按 cullBack 挑选", has: ".setCullMode(i == 0 ? nvrhi::RasterCullMode::Back" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2207, note: "簇光栅管线的 GraphicsPipelineDesc", has: "nvrhi::GraphicsPipelineDesc rDesc;" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2212, note: "簇光栅管线光栅状态：逆时针正面 / 实心 / 剔背面", has: "rDesc.renderState.rasterState" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2150, note: "描边壳管线：剔正面", has: ".setCullMode(nvrhi::RasterCullMode::Front);" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2227, note: "全屏可视化管线：不剔除", has: "vDesc.renderState.rasterState" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2243, note: "材质解析管线：不剔除", has: "mDesc.renderState.rasterState" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2129, note: "天穹背景管线：不剔除", has: "sDesc.renderState.rasterState" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2021, note: "mesh shader 光栅管线：逆时针正面 / 实心 / 剔背面", has: "mDesc.renderState.rasterState" },
+              { file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h", line: 1142, note: "RasterCullMode：背面 / 正面 / 无 三档", has: "enum class RasterCullMode" },
+              { file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h", line: 1149, note: "RasterState：填充模式 + 剔除模式（类型名不是 RasterizerState）", has: "struct RasterState" },
+              { file: "viewer/viewer_options.cpp", line: 601, note: "--cull 解析：none / off / 0 关闭背面剔除", has: "o.cullBack = (v != " },
+              { file: "viewer/viewer_internal.hpp", line: 85, note: "cullBack 缺省 true：C 键 / --cull / HUD 复选框三处控制", has: "C 键 / --cull / HUD 复选框控制" },
+              { file: "viewer/main.cpp", line: 308, note: "用法说明：--cull back|none，缺省 back", has: "back-face culling (default back" },
+              { file: "renderer/shaders/visbuf.slang", line: 76, note: "越界 / padding 三角输出 NaN 位置，光栅化整三角丢弃", has: "asfloat(0x7fc00000u).xxxx" },
+              { file: "renderer/shaders/visbuf.slang", line: 64, note: "VSVisOutput：簇号 / 三角号都是 nointerpolation", has: "struct VSVisOutput" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2022, note: "mesh 光栅管线：正面 = 逆时针（setFrontCounterClockwise）" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2024, note: "同一条管线：剔除背面" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2175, note: "Hi-Z 预通道管线：同一套 CCW + Back 口径" },
+              { file: "viewer/viewer_options.cpp", line: 599, note: "--cull back|none：背面剔除开关（none 看内壁）" },
+              { file: "renderer/shaders/visbuf.slang", line: 75, note: "padding 三角形写 NaN 裁剪坐标，光栅化阶段整三角丢弃" }
+            ],
+    see: [
+      "transform-pipeline",
+      "depth-buffer",
+      "visibility-buffer",
+      "swr",
+      "vertex-pulling",
+      "pbr-metal-rough",
+      "back-face-culling",
+      "graphics-pipeline",
+      "pixel-shader",
+      "output-merger",
+      "msaa"
     ],
-    see: ["transform-pipeline", "depth-buffer", "visibility-buffer", "swr", "vertex-pulling", "pbr-metal-rough", "rasterization-rules", "back-face-culling", "graphics-pipeline", "pixel-shader", "output-merger"],
     ext: {
       ue: "Runtime/RHI/Public/RHI.h",
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_software_raster.wesl",
       carrot: "engine/engine/render/resources/Pipeline.cpp"
     }
+  ,
+    cases: [
+      {
+        "ver": "m0.4",
+        "note": "inner / inner-cullback：--cull none 看到内壁、--cull back 只剩背景——背面剔除的直观对照"
+      }
+    ]
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "簇光栅管线按「逆时针正面 + 实心 + 剔背面」建光栅化状态，把可见性缓冲要的三角形盖住的像素找出来；光栅化规则保证相邻三角形不重不漏。"
   },
     {
     id: "gpu-warp",
@@ -338,6 +691,11 @@ window.GLOSSARY = {
       ueshader: "Private/bend_sss_gpu.ush",
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_software_raster.wesl"
     }
+  ,
+    stage: "着色器与 compute"
+  ,
+    unused: true,
+    biz: "束内建函数全库 0 命中，本项目不用；需要组内协作时用共享内存加组屏障（VSM 剔除扫描、网格着色器入口）。"
   },
     {
       id: "radiometry",
@@ -346,14 +704,22 @@ window.GLOSSARY = {
       category: "fund",
       brief: "光照计算的单位语言：radiance（辐亮度，某方向单位立体角的功率密度，渲染器里「颜色」的真身）、irradiance（辐照度，表面收到的总功率密度）。GI/IBL/BRDF 词条里的物理量全部出自这套语言。",
       plain: "图形学光照公式的每个字母都有物理单位，不懂单位就永远在「调数字碰运气」。核心就两个量：<b>radiance（辐亮度 L）</b>——「沿着某个方向看过来，每单位立体角、每单位投影面积有多少功率」，单位 W/(sr·m²)。渲染器里颜色 buffer 存的就是它：你眼睛接收的、屏幕显示的、HDR 文件记录的全是 radiance。<b>irradiance（辐照度 E）</b>——「表面这个点从半球<b>所有方向</b>收到的总功率密度」，单位 W/m²。探针缓存的世界光照（surface cache 便签、irradAtlas）就是它。<br><br>两者的桥是半球积分：E = ∫ L·cosθ dω（把每个方向的 radiance 按投影角加权加起来）。cosθ 就是 Lambert 余弦定律——「斜着照打折扣」的物理出处，也是渲染方程里那个 cosθi 的身份。BRDF（词条）为什么单位是 1/sr？因为它的定义就是「出射 radiance ÷ 入射 irradiance」——三个量在一条定义链上。<br><br>工程直觉：HDR 里太阳附近 radiance 可以到几万，屏幕只有 1.0——这就是为什么需要 HDR 管线 + tonemap（词条）；irradiance 把半球压成一个数所以能存进小贴图——这就是为什么世界缓存可行。",
-      detail: "<b>单位速查</b>：radiant flux Φ（W，总功率）；irradiance E（W/m²，表面收到）；radiance L（W/(sr·m²)，方向性且沿传播守恒——真空里一条视线两端 L 相等，这是「颜色不随距离变」的原因，也是雾/吸收为什么用衰减系数建模）；BRDF f_r（1/sr）。<b>本项目落点</b>：探针图集与便签缓存的是 irradiance（irradAtlas RGBA16F，scene.cpp:7134）；gather 输出的是 radiance 间接分量进 scene color；IBL 的 diffuse 查表 = cos 加权半球积分预烘焙（PMREM 低频档）；g_babylonLut（RGBA32F，model.slang:130）存的是镜面 BRDF×菲涅尔预积分——量纲口径与官方逐字节对齐（M-IBL2 的 LUT rowPitch 事故就在这层）。<b>透射率 transmittance</b>：光穿过一段介质后「还剩几成」，T = exp(−τ)，τ 是沿路径的消光积分（光学厚度）——雾、体积吸收、云透射说的都是它（见 fog 与 attenuation 词条）。<b>常见误区</b>：①「颜色值就是亮度」——RGB 是 radiance 的三个波段采样，比较亮度要加权（luma 系数）；②「irradiance 贴图可以直接采颜色」——差一个 cos 加权与半球积分，拿 radiance 图当 irradiance 用会偏亮且无投影折损；③「立体角玄学」——球面面积/半径²，整球 4π，半球 2π，积分域就这么大。",
+      detail: "<b>单位速查</b>：radiant flux Φ（W，总功率）；irradiance E（W/m²，表面收到）；radiance L（W/(sr·m²)，方向性且沿传播守恒——真空里一条视线两端 L 相等，这是「颜色不随距离变」的原因，也是雾/吸收为什么用衰减系数建模）；BRDF f_r（1/sr）。<b>本项目落点</b>：探针图集与便签缓存的是 irradiance（irradAtlas RGBA16F，scene_probe.cpp:647）；gather 输出的是 radiance 间接分量进 scene color；IBL 的 diffuse 查表 = cos 加权半球积分预烘焙（PMREM 低频档）；g_babylonLut（RGBA32F，model.slang:205）存的是镜面 BRDF×菲涅尔预积分——量纲口径与官方逐字节对齐（M-IBL2 的 LUT rowPitch 事故就在这层）。<b>透射率 transmittance</b>：光穿过一段介质后「还剩几成」，T = exp(−τ)，τ 是沿路径的消光积分（光学厚度）——雾、体积吸收、云透射说的都是它（见 fog 与 attenuation 词条）。<b>常见误区</b>：①「颜色值就是亮度」——RGB 是 radiance 的三个波段采样，比较亮度要加权（luma 系数）；②「irradiance 贴图可以直接采颜色」——差一个 cos 加权与半球积分，拿 radiance 图当 irradiance 用会偏亮且无投影折损；③「立体角玄学」——球面面积/半径²，整球 4π，半球 2π，积分域就这么大。",
       refs: [
-        { file: "renderer/src/scene.cpp", line: 7134, note: "irradAtlas：RGBA16F 探针辐照图集（irradiance 落点）" },
-        { file: "renderer/shaders/model.slang", line: 130, note: "g_babylonLut RGBA32F：镜面 BRDF 预积分 LUT" },
+        { file: "renderer/src/scene_probe.cpp", line: 647, note: "irradAtlas：RGBA16F 探针辐照图集（irradiance 落点）" ,
+          has: "irradAtlas_[level] = device->createTexture(iDesc);"
+        },
+        { file: "renderer/shaders/model.slang", line: 205, note: "g_babylonLut RGBA32F：镜面 BRDF 预积分 LUT" ,
+          has: "// （官方 GGX PMREM：mip0..5，"
+        },
         { file: "renderer/shaders/octahedral.slangh", note: "八面体编码：半球方向的参数化载体" },
       ],
       see: ["rendering-equation", "brdf", "irradiance", "hdr", "pmrem", "surface-cache", "gamma-srgb"],
-    },
+    
+    stage: "全局光照"
+  ,
+    biz: "探针 GI 的辐照度图集、直光与 IBL 的能量比较都用这套单位（辐亮度 / 辐照度）。"
+  },
     {
       id: "path-tracing",
       term: "Path Tracing（路径追踪 / reference 模式）",
@@ -369,16 +735,26 @@ window.GLOSSARY = {
         { t: "逐跳循环", d: "弹 N 跳直到逃逸/达到深度上限——多次反弹的间接光就是这条循环天然给出的（探针管线要靠便签接力才有的能力）。" },
         { t: "多样本平均 + 输出", d: "spp 条路径平均后写 HDR 真值；作为 reference 与实时链输出对拍（--filter-gi-dump 复用 drawGiDump 的对拍口径）。" },
       ],
-      detail: "<b>降噪的对照意义</b>：SVGF 词条的「噪点」在 reference 模式里同样存在（spp 有限时）——区别是 reference 的噪点是「诚实的统计噪声」（平均值仍无偏），实时链的近似误差是「系统偏差」（收敛了也偏）。对拍时知道这层，才分得清差异来源。<b>本项目锚点</b>：viewer/main.cpp:354 pathtraceSpp + :592 --pathtrace 解析（>=1 隐含 --mode reference）；referenceMode 走 initDag 资产路径（renderer.cpp:414~418——BLAS/TLAS 挂 initDag 链吃 .nmesh）。<b>与实时管线的共享</b>：加速结构、材质回解、BRDF 函数（D/V/F 三式）全复用——reference 不是独立代码路径，是同一套积木的另一种拼法。",
+      detail: "<b>降噪的对照意义</b>：SVGF 词条的「噪点」在 reference 模式里同样存在（spp 有限时）——区别是 reference 的噪点是「诚实的统计噪声」（平均值仍无偏），实时链的近似误差是「系统偏差」（收敛了也偏）。对拍时知道这层，才分得清差异来源。<b>本项目锚点</b>：viewer/viewer_internal.hpp:136 pathtraceSpp + :592 --pathtrace 解析（>=1 隐含 --mode reference）；referenceMode 走 initDag 资产路径（renderer.cpp:722~418——BLAS/TLAS 挂 initDag 链吃 .nmesh）。<b>与实时管线的共享</b>：加速结构、材质回解、BRDF 函数（D/V/F 三式）全复用——reference 不是独立代码路径，是同一套积木的另一种拼法。",
       refs: [
-        { file: "viewer/main.cpp", line: 354, note: "pathtraceSpp：--pathtrace <spp> 总样本数（0=关）" },
-        { file: "viewer/main.cpp", line: 592, note: "--pathtrace 解析：>=1 隐含 --mode reference" },
-        { file: "renderer/src/renderer.cpp", line: 414, note: "referenceMode 走 initDag 资产路径" },
+        { file: "viewer/viewer_internal.hpp", line: 136, note: "pathtraceSpp：--pathtrace <spp> 总样本数（0=关）" ,
+          has: "int  pathtraceSpp = 0;    // M-PTR0：--pathtrace <spp>（路径追踪参考图总样本数，0=关）"
+        },
+        { file: "viewer/viewer_options.cpp", line: 89, note: "--pathtrace 解析：>=1 隐含 --mode reference" ,
+          has: "if (std::strcmp(argv[i], \"--pathtrace\") == 0 && i + 1 < argc)"
+        },
+        { file: "renderer/src/renderer.cpp", line: 722, note: "referenceMode 走 initDag 资产路径" ,
+          has: "// M8.2：rt 模式走 initDag 资产路径（BLAS/TLAS 挂在 initDag 链上），同样吃 .nmesh。"
+        },
         { file: "renderer/shaders/rt.slang", line: 73, note: "inline RayQuery：与实时链共享求交" },
       ],
       see: ["ray-tracing", "rendering-equation", "brdf", "blas-tlas", "rt-pipeline", "svgf", "maer-metric", "screen-probe", "surface-cache"],
       cases: [{"ver": "s9-reference", "note": "reference 真值模式", "img": "example/s9-reference/reference-dx12.png"}],
-    },
+    
+    stage: "全局光照"
+  ,
+    biz: "reference 模式：--pathtrace 走路径追踪出参考图，用来给实时链路对拍。"
+  },
     {
       id: "nanite",
       overview: true,
@@ -643,7 +1019,7 @@ window.GLOSSARY = {
     id: "compute-shader",
     term: "Compute Shader（计算着色器）",
     aliases: ["compute shader", "compute", "计算着色器", "cs 入口", "GPGPU"],
-    category: "arch",
+    category: "fund",
     brief: "不画三角形、纯并行计算的着色器：按线程组分派读写缓冲与纹理。本项目 GPU-driven 管线大半工序是 compute，每个入口都要登记 kArtifacts（双目标各一份）。",
     plain: "画三角形只是 GPU 的一种用法。它本质上是几千个小核心组成的并行机器，计算着色器就是不限定它干什么、只给一段程序和一堆数据的用法：按线程组铺开，每个线程处理一份，输入输出全是缓冲和纹理。本项目的 GPU-driven 管线大量依赖它——视锥剔除、DAG 选级、Hi-Z 金字塔、材质解析、探针追踪与收集、时域滤波、ReSTIR、SSR、froxel 体积雾。和图形管线的区别在于没有「像素」这个天然单位，所以每个入口都要自己声明一组多少线程，CPU 侧再按数据量算要铺多少组。",
     flow: [
@@ -717,12 +1093,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_solari/src/realtime/restir.wesl",
       carrot: "engine/resources/shaders/compute/skeleton-skinning.compute.glsl"
     }
+  ,
+    stage: "着色器与 compute"
+  ,
+    biz: "GPU-driven 管线大半工序是 compute（剔除、Hi-Z、GI、后处理）；每个入口都要在 kArtifacts 登记双目标产物。"
   },
     {
     id: "indirect-draw",
     term: "Indirect Draw（间接绘制）",
     aliases: ["drawIndexedIndirect", "indirect", "间接绘制", "间接绘制命令 indirect drawing", "drawIndirect", "间接绘制参数 indirect args", "GPU-driven 绘制"],
-    category: "nanite",
+    category: "fund",
     brief: "GPU 自己写绘制参数（compute 剔除后原子加计数），CPU 一条命令画完可见簇、不回读。本项目用 drawIndexedIndirect / drawIndirect。",
     plain: "平时「画几个」是 CPU 数好了告诉显卡；间接绘制是让显卡自己把数写进一张「参数单」，CPU 只喊一句「照单全画」。这样剔除在 GPU 上算完，结果直接变成绘制参数，不用拷回 CPU 再重新下发——CPU 全程不用等。本项目剔除 compute 对每个簇做视锥测试，通过的就往可见列表里追加一笔、同时给计数加一；这个计数正是绘制参数里的「实例数」，所以随后一条间接绘制命令画出来的恰好是可见的簇。",
     flow: [
@@ -754,7 +1134,7 @@ window.GLOSSARY = {
         img: "example/s4-indirect/cluster-back-dx12.png"
       }
     ],
-    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-indirect-draw' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>GPU 写清单，CPU 只喊一声</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>CPU：参数清零</text><text x='26' y='91' font-size='13' fill='#4a5b73'>instanceCount = 0</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-indirect-draw)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>compute 剔除：原子加</text><text x='284' y='91' font-size='13' fill='#4a5b73'>计数 +1，簇号进可见表</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-indirect-draw)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>图形：一条 indirect</text><text x='542' y='91' font-size='13' fill='#4a5b73'>drawIndexedIndirect(0, 1)</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>CPU 全程不回读结果</text><text x='26' y='206' font-size='13' fill='#4a5b73'>统计走延迟两帧的回读环形</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>VSM 阴影：逐页参数</text><text x='414' y='206' font-size='13' fill='#4a5b73'>drawIndirect(args[slot])</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan 规范术语表（转述）。<b>间接绘制命令</b>（Indirect Drawing Commands）：部分参数取自缓冲内存里的结构的绘制命令。与之相对，<b>直接绘制命令</b>的全部参数都作为命令的直接实参给出。带索引的间接变体同时属于<b>索引绘制命令</b>（用索引缓冲作为索引值来源）。规范还列了带计数上限的间接变体，本词条不展开。<br><br><b>二、原理</b><br>①<b>参数就是几个整数</b>。索引间接绘制的参数是索引数、实例数、起始索引、基顶点、起始实例五个数；非索引间接绘制少一个索引相关项。本项目按 NVRHI 的参数结构分配缓冲（`scene_meshlet.cpp:547`），compute 以每个元素 4 字节的结构化缓冲视角访问（`scene_meshlet.cpp:549`），其中 1 号元素就是实例数（`cull.slang:19`）。<br>②<b>为什么值得</b>。剔除在 GPU 上算完后，结果已经在显存里；如果绘制参数还要 CPU 给，就得把「可见几个」读回 CPU——这一等就是一次 CPU 与 GPU 的同步停顿。间接绘制让 GPU 自己把结果接到绘制命令上，形成闭环。<br>③<b>原子追加模式</b>。每个通过测试的线程对计数做原子加一，原子加的返回值就是它该写的槽位号；于是「计数」天然等于可见数，「可见列表」天然装好了可见对象。顺序不确定没关系，只要结果与顺序无关。<br>④<b>状态转换</b>。参数缓冲刚被 compute 以可写身份访问，紧接着要被绘制命令当参数读——中间需要屏障，本项目由 NVRHI 的状态跟踪自动插入（`scene.cpp:3155`）。<br>⑤<b>一条命令多条参数</b>。间接绘制接口通常允许一块缓冲里放多条参数、一条命令连发；本项目每条命令只发 1 条（第二个参数恒为 1）。<br><br><b>三、在本项目里</b><br>接口是 NVRHI 的 <code>drawIndexedIndirect</code> 与 <code>drawIndirect</code>。本工程没有 D3D12 原生 <code>ExecuteIndirect</code> 式的用法（NVRHI 没有命令签名对象，参数缓冲用 <code>isDrawIndirectArgs</code> 标记，`scene_meshlet.cpp:548`）；<code>dispatchIndirect</code> 也未使用——compute 一律直接给线程组数。<br>· <b>主剔除链</b>（M4.1，四步注释在 `scene.cpp:3149` 起）：① CPU 每帧整体重写参数，实例数清零、静态字段不变；② 静态分派（簇数除以 128 向上取整），每线程测一个簇，通过者原子加计数并把簇号追加进可见列表（`cull.slang:76`、`cull.slang:77`）；③ 把计数拷进回读环形，延迟两帧供统计用；④ 图形侧读参数和可见列表，一条 <code>drawIndexedIndirect(0, 1)</code>（`scene.cpp:2963`）。同一份参数还被 Hi-Z 预通道消费（`scene.cpp:3309`、`scene.cpp:3312`）。<br>· <b>顺序无关</b>：可见列表里的槽顺序跨线程不确定，没关系——绘制是不透明加深度测试，并且按簇号而不是槽号决定颜色，像素结果与顺序无关（`cull.slang:73`）。<br>· <b>其他调用点</b>：`scene.cpp:2237`、`scene.cpp:3372`、`scene_probe.cpp:1070`；DAG 链有自己的参数缓冲（`scene_meshlet.cpp:1130`）；无剔除的 pulling 全簇路径也走间接，此时实例数恒等于总簇数（`scene.cpp:2854`、`scene_meshlet.cpp:542`）。<br>· <b>VSM 阴影的逐页间接</b>：每页一份非索引参数（`scene_shadow.cpp:505`，标记见 `scene_shadow.cpp:512`，1024 × 16 字节见 `scene.hpp:2115`）；每帧「深度金字塔 → 三个 compute（计数 / 扫描 / 填充）→ 逐页 <code>drawIndirect</code>」（`scene_shadow.cpp:1037`、`scene_shadow.cpp:1181`）。这条链无顶点输入，顶点着色器靠顶点号和实例号拉取（`scene_shadow.cpp:678`），并且起始实例号恒为 0（`scene_shadow.cpp:1040`）。<br>· <b>CPU 侧不等待</b>：需要显示「可见簇数」时读的是两帧前的拷贝。<br><br><b>四、三处对照</b><br>UE：RHI 有索引间接绘制入口（`RHICommandList.h:3921`，参数缓冲加偏移），计算侧有间接分派（`RHICommandList.h:2709`）；Nanite 的剔除 / 光栅 pass 用间接参数访问标志声明参数缓冲（`NaniteCullRaster.cpp:665`），层级遍历时参数缓冲按「当前层 / 下一层」成对声明（`NaniteCullRaster.cpp:957`、`NaniteCullRaster.cpp:958`）。<br>bevy：封装层有索引间接绘制（`draw_state.rs:451`）和网格任务网格的间接版（`draw_state.rs:314`）；meshlet 硬件光栅化路径用一条间接绘制提交（`visibility_buffer_raster_node.rs:592`）。<br>Carrot：把多条 CPU 预先填好的 <code>DrawIndexedIndirectCommand</code> 拼进一块单帧缓冲，一条 <code>drawIndexedIndirect</code> 发完（`RenderPacket.cpp:249`，逐网格填参数见 `ModelRenderer.cpp:443`）；非索引同理（`RenderPacket.cpp:262`）。也就是说 Carrot 用间接接口做的是「CPU 批量提交」，不是「GPU 自写参数」。<br><br><b>五、常见误区</b><br>①<b>以为用了间接绘制 CPU 就一定不等待</b>。只要有一处把参数读回 CPU 并当场用，同步停顿就回来了；本项目的统计读的是两帧前的拷贝，不阻塞渲染。<br>②<b>以为可见列表的顺序稳定</b>。原子追加的槽顺序不确定（`cull.slang:73`），任何依赖顺序的后续处理都会出错。<br>③<b>忘记状态转换</b>。参数缓冲刚被 compute 写过，绘制时要能当参数读；本项目靠 NVRHI 状态跟踪自动插屏障（`scene.cpp:3155`），换抽象层时这是要自己负责的事。<br>④<b>以为间接绘制必须配 GPU 剔除</b>。本项目无剔除的全簇路径同样走间接（`scene.cpp:2854`），两种用法共用一条接口。",
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-indirect-draw' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>GPU 写清单，CPU 只喊一声</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>CPU：参数清零</text><text x='26' y='91' font-size='13' fill='#4a5b73'>instanceCount = 0</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-indirect-draw)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>compute 剔除：原子加</text><text x='284' y='91' font-size='13' fill='#4a5b73'>计数 +1，簇号进可见表</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-indirect-draw)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>图形：一条 indirect</text><text x='542' y='91' font-size='13' fill='#4a5b73'>drawIndexedIndirect(0, 1)</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>CPU 全程不回读结果</text><text x='26' y='206' font-size='13' fill='#4a5b73'>统计走延迟两帧的回读环形</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>VSM 阴影：逐页参数</text><text x='414' y='206' font-size='13' fill='#4a5b73'>drawIndirect(args[slot])</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan 规范术语表（转述）。<b>间接绘制命令</b>（Indirect Drawing Commands）：部分参数取自缓冲内存里的结构的绘制命令。与之相对，<b>直接绘制命令</b>的全部参数都作为命令的直接实参给出。带索引的间接变体同时属于<b>索引绘制命令</b>（用索引缓冲作为索引值来源）。规范还列了带计数上限的间接变体，本词条不展开。<br><br><b>二、原理</b><br>①<b>参数就是几个整数</b>。索引间接绘制的参数是索引数、实例数、起始索引、基顶点、起始实例五个数；非索引间接绘制少一个索引相关项。本项目按 NVRHI 的参数结构分配缓冲（`scene_meshlet.cpp:547`），compute 以每个元素 4 字节的结构化缓冲视角访问（`scene_meshlet.cpp:549`），其中 1 号元素就是实例数（`cull.slang:19`）。<br>②<b>为什么值得</b>。剔除在 GPU 上算完后，结果已经在显存里；如果绘制参数还要 CPU 给，就得把「可见几个」读回 CPU——这一等就是一次 CPU 与 GPU 的同步停顿。间接绘制让 GPU 自己把结果接到绘制命令上，形成闭环。<br>③<b>原子追加模式</b>。每个通过测试的线程对计数做原子加一，原子加的返回值就是它该写的槽位号；于是「计数」天然等于可见数，「可见列表」天然装好了可见对象。顺序不确定没关系，只要结果与顺序无关。<br>④<b>状态转换</b>。参数缓冲刚被 compute 以可写身份访问，紧接着要被绘制命令当参数读——中间需要屏障，本项目由 NVRHI 的状态跟踪自动插入（`scene.cpp:3436`）。<br>⑤<b>一条命令多条参数</b>。间接绘制接口通常允许一块缓冲里放多条参数、一条命令连发；本项目每条命令只发 1 条（第二个参数恒为 1）。<br><br><b>三、在本项目里</b><br>接口是 NVRHI 的 <code>drawIndexedIndirect</code> 与 <code>drawIndirect</code>。本工程没有 D3D12 原生 <code>ExecuteIndirect</code> 式的用法（NVRHI 没有命令签名对象，参数缓冲用 <code>isDrawIndirectArgs</code> 标记，`scene_meshlet.cpp:548`）；<code>dispatchIndirect</code> 也未使用——compute 一律直接给线程组数。<br>· <b>主剔除链</b>（M4.1，四步注释在 `scene.cpp:3149` 起）：① CPU 每帧整体重写参数，实例数清零、静态字段不变；② 静态分派（簇数除以 128 向上取整），每线程测一个簇，通过者原子加计数并把簇号追加进可见列表（`cull.slang:76`、`cull.slang:77`）；③ 把计数拷进回读环形，延迟两帧供统计用；④ 图形侧读参数和可见列表，一条 <code>drawIndexedIndirect(0, 1)</code>（`scene.cpp:3243`）。同一份参数还被 Hi-Z 预通道消费（`scene.cpp:3590`、`scene.cpp:3593`）。<br>· <b>顺序无关</b>：可见列表里的槽顺序跨线程不确定，没关系——绘制是不透明加深度测试，并且按簇号而不是槽号决定颜色，像素结果与顺序无关（`cull.slang:73`）。<br>· <b>其他调用点</b>：`scene.cpp:2479`、`scene.cpp:3653`、`scene_probe.cpp:1070`；DAG 链有自己的参数缓冲（`scene_meshlet.cpp:1130`）；无剔除的 pulling 全簇路径也走间接，此时实例数恒等于总簇数（`scene.cpp:3134`、`scene_meshlet.cpp:542`）。<br>· <b>VSM 阴影的逐页间接</b>：每页一份非索引参数（`scene_shadow.cpp:505`，标记见 `scene_shadow.cpp:512`，1024 × 16 字节见 `scene.hpp:2115`）；每帧「深度金字塔 → 三个 compute（计数 / 扫描 / 填充）→ 逐页 <code>drawIndirect</code>」（`scene_shadow.cpp:1037`、`scene_shadow.cpp:1181`）。这条链无顶点输入，顶点着色器靠顶点号和实例号拉取（`scene_shadow.cpp:678`），并且起始实例号恒为 0（`scene_shadow.cpp:1040`）。<br>· <b>CPU 侧不等待</b>：需要显示「可见簇数」时读的是两帧前的拷贝。<br><br><b>四、三处对照</b><br>UE：RHI 有索引间接绘制入口（`RHICommandList.h:3921`，参数缓冲加偏移），计算侧有间接分派（`RHICommandList.h:2709`）；Nanite 的剔除 / 光栅 pass 用间接参数访问标志声明参数缓冲（`NaniteCullRaster.cpp:665`），层级遍历时参数缓冲按「当前层 / 下一层」成对声明（`NaniteCullRaster.cpp:957`、`NaniteCullRaster.cpp:958`）。<br>bevy：封装层有索引间接绘制（`draw_state.rs:451`）和网格任务网格的间接版（`draw_state.rs:314`）；meshlet 硬件光栅化路径用一条间接绘制提交（`visibility_buffer_raster_node.rs:592`）。<br>Carrot：把多条 CPU 预先填好的 <code>DrawIndexedIndirectCommand</code> 拼进一块单帧缓冲，一条 <code>drawIndexedIndirect</code> 发完（`RenderPacket.cpp:249`，逐网格填参数见 `ModelRenderer.cpp:443`）；非索引同理（`RenderPacket.cpp:262`）。也就是说 Carrot 用间接接口做的是「CPU 批量提交」，不是「GPU 自写参数」。<br><br><b>五、常见误区</b><br>①<b>以为用了间接绘制 CPU 就一定不等待</b>。只要有一处把参数读回 CPU 并当场用，同步停顿就回来了；本项目的统计读的是两帧前的拷贝，不阻塞渲染。<br>②<b>以为可见列表的顺序稳定</b>。原子追加的槽顺序不确定（`cull.slang:73`），任何依赖顺序的后续处理都会出错。<br>③<b>忘记状态转换</b>。参数缓冲刚被 compute 写过，绘制时要能当参数读；本项目靠 NVRHI 状态跟踪自动插屏障（`scene.cpp:3436`），换抽象层时这是要自己负责的事。<br>④<b>以为间接绘制必须配 GPU 剔除</b>。本项目无剔除的全簇路径同样走间接（`scene.cpp:3134`），两种用法共用一条接口。",
     refs: [
       {
         file: "renderer/shaders/cull.slang",
@@ -771,7 +1151,7 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene.cpp",
-        line: 2963,
+        line: 3243,
         note: "drawIndexedIndirect(0, 1)：剔除后一条命令画可见簇"
       ,
           has: "cmd->drawIndexedIndirect(0, 1);"
@@ -798,12 +1178,16 @@ window.GLOSSARY = {
       ue: "Runtime/RHI/Public/RHICommandList.h",
       carrot: "engine/engine/render/RenderPacket.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "主剔除链：compute 剔除后 GPU 自写绘制参数，一条 drawIndexedIndirect 画完可见簇，CPU 不回读；VSM 阴影逐页 drawIndirect。"
   },
     {
     id: "gpu-instancing",
     term: "GPU Instancing（实例化绘制）",
     aliases: ["gpu instancing", "实例化", "instance matrix", "ECS 实例", "一份数据画 N 个", "实例化绘制 instanced draw", "SV_InstanceID", "实例缓冲 instance buffer", "SceneMeshBatch"],
-    category: "track",
+    category: "fund",
     brief: "同一份几何画 N 份：一条 drawIndexed 带实例数画完，顶点着色器按 SV_InstanceID 取各自的实例数据。本项目 ECS 场景按 mesh 归批实例化。",
     plain: "场景里 500 棵同一款树，模型数据其实只有一份，不同的只是位置、朝向、大小。如果一棵一条绘制命令，命令开销就是 500 份；实例化只画一次——命令里带一个「实例数 = 500」，再把 500 份数据放进一块缓冲，顶点着色器每跑一遍凭「我是第几号实例」去缓冲里取自己的那份。于是几何只传一份、命令只有一条。本项目 ECS 场景就这么做：同一个 mesh 的所有物件归成一个批次，一次画完；粒子、精灵，以及「每个簇当一个实例」的簇绘制，也是同一招。",
     flow: [
@@ -828,11 +1212,11 @@ window.GLOSSARY = {
         d: "起始实例号在两个后端含义相反：DX12 不把它计入实例号，Vulkan 计入。本项目统一不用起始实例号，实例号恒从 0 起，一份着色器双后端一致。"
       }
     ],
-    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-instancing' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>一份几何 + N 份实例数据，一条画完</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>CPU：同 mesh 归一批</text><text x='26' y='91' font-size='13' fill='#4a5b73'>实例数据进 t5 缓冲</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gpu-instancing)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>一条 drawIndexed</text><text x='284' y='91' font-size='13' fill='#4a5b73'>instanceCount = N</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gpu-instancing)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>VS：SV_InstanceID</text><text x='542' y='91' font-size='13' fill='#4a5b73'>按实例号取自己的变换</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>坑：实例号起始语义</text><text x='26' y='206' font-size='13' fill='#4a5b73'>DX12 与 Vulkan 相反</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>本项目：ECS 动态物件</text><text x='414' y='206' font-size='13' fill='#4a5b73'>静态城走 nanite 簇</text></svg><b>一、官方口径</b><br>实例化不是一条单独的命令，而是绘制命令的固有参数（出处：Khronos Vulkan 规范 · Drawing Commands，转述）：绘制命令带一个实例数，执行时按实例索引逐个各画一遍，每个实例的索引可被顶点着色器读取。Direct3D 侧对应绘制参数里的实例数（InstanceCount）与起始实例位置（StartInstanceLocation）。<br><br><b>二、原理</b><br>①<b>省的是什么</b>。N 个相同的物体，几何只有一份，变的只是每份的变换和少量属性。实例化把「N 条命令」压成「1 条命令 + 1 块实例数据」，省的是命令条数和重复上传的几何。<br>②<b>实例数据怎么给</b>。两种做法：一是把实例属性接进顶点输入布局，按实例频率步进；二是把实例数据放进结构化缓冲，顶点着色器用实例号去寻址。本项目全部是第二种，不设按实例的输入布局。<br>③<b>实例号是「本条绘制内」的</b>。实例号从每次绘制的第 0 个实例开始数，不跨命令累积。<br>④<b>跨后端差异</b>。起始实例号是否计入实例号，两个后端相反：DX12 不把它计入，Vulkan 计入。同一份着色器若依赖起始实例号做偏移，两个后端会读到不同的实例——规避办法是不用起始实例号、恒从 0 起，把偏移放进常量。<br>⑤<b>变体：把别的东西当实例</b>。实例不必是「一个物体」：把每个簇当成一个实例，顶点着色器用实例号经可见列表取簇号，就能用同一条间接绘制画完所有可见簇。<br><br><b>三、在本项目里</b><br>· <b>ECS 场景</b>（M-E1b）：按 mesh 归批——同一个 mesh 的所有实例共享顶点缓冲、索引缓冲、贴图和绑定集，合成一个批次（`scene.hpp:1519`）；每批一块自己的实例缓冲（`scene.hpp:1526`，每实例 7 个 float4），实例数记在批次上（`scene.hpp:1537`）。绘制时一条 <code>drawIndexed</code>，实例数取批次实例数（`scene.cpp:2560`、`scene.cpp:2562`）。<br>· <b>着色器侧</b>：实例数据在 t5（`model.slang:455`），顶点着色器用实例号乘 7 得到基址（`model.slang:520`），再按基址取变换、颜色和材质参数（`model.slang:538` 是最后一项）。<br>· <b>每帧更新</b>：门面是 <code>Renderer::loadEcsScene</code>（`renderer.cpp:882`）和 <code>Renderer::updateEcsObjects</code>（`renderer.cpp:893`），后者每帧重写实例缓冲、几何不动。<br>· <b>跨后端规避</b>：不设起始实例号，实例号恒从 0 起（`scene.cpp:2368`；其上一行注释 `scene.cpp:2367` 里的「id*5」是早期 5 个 float4 的旧口径，实际步长以 `model.slang:520` 为准）。精灵模块用的是同一招的变体——把桶起点写进常量、实例号仍从 0 起（`sprite2d.hpp:20`）。<br>· <b>其他实例化</b>：粒子——顶点着色器收顶点号和实例号（`particles.slang:64`），实例数据在 t0（`scene_particles.cpp:204`），一条 <code>draw</code> 画完（`scene_particles.cpp:604`）；簇当实例——单条间接绘制画完所有可见簇，顶点着色器经可见列表取簇号（`scene.hpp:580`）；VSM 阴影同理，起始实例号恒为 0（`scene_shadow.cpp:1040`）。<br>· <b>与 nanite 的分工</b>：场景模式下 ECS 实例化管理会动的物件，静态城走 nanite 簇绘制（`scene.cpp:2164`）。ECS 物件走 deferred 链的实证在 football-field 模块。<br><br><b>四、三处对照</b><br>UE：直接绘制命令的签名里带实例数与起始实例（`RHICommandList.h:3756` 的索引直接绘制、`RHICommandList.h:3745` 的非索引直接绘制）——实例化是绘制命令的固有参数，没有单独的「实例化命令」。<br>bevy：前向管线的顶点输入把实例索引作为内建输入（`forward_io.wesl:2`），meshlet 硬件光栅化的顶点函数同样收实例索引（`visibility_buffer_hardware_raster.wesl:29`）；<code>draw_indexed</code> 的第三个参数就是实例区间（`draw_state.rs:398`）。<br>Carrot：实例数据是每实例一份的结构（颜色、UUID、变换、上一帧变换，`InstanceData.h:10` 起）；绘制包带实例数（`RenderPacket.h:47`、`RenderPacket.h:114`，后者注释说明合并包时用它偏移起始实例）；簇管理器按「起始实例 + 实例数」区间管理实例（`ClusterManager.cpp:65`）。<br><br><b>五、常见误区</b><br>①<b>以为实例化要单独一条命令</b>。它只是绘制命令的实例数参数（`scene.cpp:2560`）；真正的改动在「实例数据怎么传」和「着色器怎么取」。<br>②<b>依赖起始实例号</b>。DX12 与 Vulkan 对它是否计入实例号的语义相反（`scene_shadow.cpp:1040`），跨后端代码应避免使用。<br>③<b>以为只有「同一物体的多个拷贝」才能实例化</b>：簇、粒子、精灵都可以当作实例（`scene.hpp:580`、`particles.slang:64`）。<br>④<b>以为实例化省了顶点着色</b>。每个实例的每个顶点仍然要跑一遍顶点着色器；省的是命令条数和几何上传。",
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-instancing' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>一份几何 + N 份实例数据，一条画完</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>CPU：同 mesh 归一批</text><text x='26' y='91' font-size='13' fill='#4a5b73'>实例数据进 t5 缓冲</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gpu-instancing)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>一条 drawIndexed</text><text x='284' y='91' font-size='13' fill='#4a5b73'>instanceCount = N</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gpu-instancing)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>VS：SV_InstanceID</text><text x='542' y='91' font-size='13' fill='#4a5b73'>按实例号取自己的变换</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>坑：实例号起始语义</text><text x='26' y='206' font-size='13' fill='#4a5b73'>DX12 与 Vulkan 相反</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>本项目：ECS 动态物件</text><text x='414' y='206' font-size='13' fill='#4a5b73'>静态城走 nanite 簇</text></svg><b>一、官方口径</b><br>实例化不是一条单独的命令，而是绘制命令的固有参数（出处：Khronos Vulkan 规范 · Drawing Commands，转述）：绘制命令带一个实例数，执行时按实例索引逐个各画一遍，每个实例的索引可被顶点着色器读取。Direct3D 侧对应绘制参数里的实例数（InstanceCount）与起始实例位置（StartInstanceLocation）。<br><br><b>二、原理</b><br>①<b>省的是什么</b>。N 个相同的物体，几何只有一份，变的只是每份的变换和少量属性。实例化把「N 条命令」压成「1 条命令 + 1 块实例数据」，省的是命令条数和重复上传的几何。<br>②<b>实例数据怎么给</b>。两种做法：一是把实例属性接进顶点输入布局，按实例频率步进；二是把实例数据放进结构化缓冲，顶点着色器用实例号去寻址。本项目全部是第二种，不设按实例的输入布局。<br>③<b>实例号是「本条绘制内」的</b>。实例号从每次绘制的第 0 个实例开始数，不跨命令累积。<br>④<b>跨后端差异</b>。起始实例号是否计入实例号，两个后端相反：DX12 不把它计入，Vulkan 计入。同一份着色器若依赖起始实例号做偏移，两个后端会读到不同的实例——规避办法是不用起始实例号、恒从 0 起，把偏移放进常量。<br>⑤<b>变体：把别的东西当实例</b>。实例不必是「一个物体」：把每个簇当成一个实例，顶点着色器用实例号经可见列表取簇号，就能用同一条间接绘制画完所有可见簇。<br><br><b>三、在本项目里</b><br>· <b>ECS 场景</b>（M-E1b）：按 mesh 归批——同一个 mesh 的所有实例共享顶点缓冲、索引缓冲、贴图和绑定集，合成一个批次（`scene.hpp:1527`）；每批一块自己的实例缓冲（`scene.hpp:1534`，每实例 7 个 float4），实例数记在批次上（`scene.hpp:1550`）。绘制时一条 <code>drawIndexed</code>，实例数取批次实例数（`scene.cpp:2281`、`scene.cpp:2283`）。<br>· <b>着色器侧</b>：实例数据在 t5（`model.slang:455`），顶点着色器用实例号乘 7 得到基址（`model.slang:520`），再按基址取变换、颜色和材质参数（`model.slang:538` 是最后一项）。<br>· <b>每帧更新</b>：门面是 <code>Renderer::loadEcsScene</code>（`renderer.cpp:888`）和 <code>Renderer::updateEcsObjects</code>（`renderer.cpp:899`），后者每帧重写实例缓冲、几何不动。<br>· <b>跨后端规避</b>：不设起始实例号，实例号恒从 0 起（`scene.cpp:2629`；其上一行注释 `scene.cpp:2628` 里的「id*5」是早期 5 个 float4 的旧口径，实际步长以 `model.slang:520` 为准）。精灵模块用的是同一招的变体——把桶起点写进常量、实例号仍从 0 起（`sprite2d.hpp:20`）。<br>· <b>其他实例化</b>：粒子——顶点着色器收顶点号和实例号（`particles.slang:64`），实例数据在 t0（`scene_particles.cpp:204`），一条 <code>draw</code> 画完（`scene_particles.cpp:604`）；簇当实例——单条间接绘制画完所有可见簇，顶点着色器经可见列表取簇号（`scene.hpp:580`）；VSM 阴影同理，起始实例号恒为 0（`scene_shadow.cpp:1040`）。<br>· <b>与 nanite 的分工</b>：场景模式下 ECS 实例化管理会动的物件，静态城走 nanite 簇绘制（`scene.cpp:2164`）。ECS 物件走 deferred 链的实证在 football-field 模块。<br><br><b>四、三处对照</b><br>UE：直接绘制命令的签名里带实例数与起始实例（`RHICommandList.h:3756` 的索引直接绘制、`RHICommandList.h:3745` 的非索引直接绘制）——实例化是绘制命令的固有参数，没有单独的「实例化命令」。<br>bevy：前向管线的顶点输入把实例索引作为内建输入（`forward_io.wesl:2`），meshlet 硬件光栅化的顶点函数同样收实例索引（`visibility_buffer_hardware_raster.wesl:29`）；<code>draw_indexed</code> 的第三个参数就是实例区间（`draw_state.rs:398`）。<br>Carrot：实例数据是每实例一份的结构（颜色、UUID、变换、上一帧变换，`InstanceData.h:10` 起）；绘制包带实例数（`RenderPacket.h:47`、`RenderPacket.h:114`，后者注释说明合并包时用它偏移起始实例）；簇管理器按「起始实例 + 实例数」区间管理实例（`ClusterManager.cpp:65`）。<br><br><b>五、常见误区</b><br>①<b>以为实例化要单独一条命令</b>。它只是绘制命令的实例数参数（`scene.cpp:2281`）；真正的改动在「实例数据怎么传」和「着色器怎么取」。<br>②<b>依赖起始实例号</b>。DX12 与 Vulkan 对它是否计入实例号的语义相反（`scene_shadow.cpp:1040`），跨后端代码应避免使用。<br>③<b>以为只有「同一物体的多个拷贝」才能实例化</b>：簇、粒子、精灵都可以当作实例（`scene.hpp:580`、`particles.slang:64`）。<br>④<b>以为实例化省了顶点着色</b>。每个实例的每个顶点仍然要跑一遍顶点着色器；省的是命令条数和几何上传。",
     refs: [
       {
         file: "renderer/src/renderer.cpp",
-        line: 893,
+        line: 899,
         note: "updateEcsObjects：ECS 动态物件每帧更新门面"
       },
       {
@@ -846,12 +1230,12 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene.hpp",
-        line: 1526,
+        line: 1534,
         note: "SceneMeshBatch::instances：每批一块实例缓冲"
       },
       {
         file: "renderer/src/scene.cpp",
-        line: 2560,
+        line: 2281,
         note: "setInstanceCount(b.instanceCount)：一条 drawIndexed 画整批"
       ,
           has: ".setInstanceCount(b.instanceCount);"
@@ -863,12 +1247,14 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene.cpp",
-        line: 2368,
+        line: 2629,
         note: "不设 startInstanceLocation 的跨后端原因"
-      },
+      ,
+          has: "// 不设 startInstanceLocation：DX12 不把 StartInstanceLocation 计入 SV_Instan"
+        },
       {
         file: "renderer/src/renderer.cpp",
-        line: 882,
+        line: 888,
         note: "Renderer::loadEcsScene：ECS 场景加载门面"
       }
     ],
@@ -878,6 +1264,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/render/forward_io.wesl",
       carrot: "engine/engine/render/InstanceData.h"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "ECS 场景按 mesh 归批实例化：一条 drawIndexed 带实例数画完，每批一块实例缓冲（每实例 7 个 float4）。"
   },
     {
       id: "cluster-culling",
@@ -901,7 +1291,7 @@ window.GLOSSARY = {
     id: "depth-buffer",
     term: "Depth Buffer（深度缓冲）",
     aliases: ["深度缓冲", "depth buffer", "z-buffer", "深度测试", "D32", "early-z", "深度附件", "depth attachment", "DepthStencilState", "深度比较函数", "反向 Z", "reversed-Z"],
-    category: "vis",
+    category: "fund",
     brief: "每像素存「离相机最近」的深度值，比大小决定谁留下——遮挡判断的硬件基础。本项目全链 D32 浮点深度、正向 Z（清 1.0、Less），Hi-Z / SSR / 探针都消费它。",
     plain: "画 3D 场景最朴素的问题是：三角形谁画谁不画、重叠处谁盖谁？深度缓冲的答案很直接：给屏幕每个像素配一个记事本，记「到目前为止离相机最近的深度」；每画一个像素就比一比——新来的更近就覆盖（颜色和深度一起更新），更远就丢弃。有了它，三角形按什么顺序画都无所谓。<br><br>这个记事本还能反过来用：把深度缩成金字塔就是 Hi-Z 遮挡剔除；拿它反投影回世界空间就能做 SSR、GTAO 和速度矢量；深度还能当纹理被采样。本项目用 32 位浮点深度（D32）、「0 近 1 远」的正向约定，每帧开头清成 1.0（最远），只让更近的片元通过。",
     flow: [
@@ -982,6 +1372,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_core_pipeline/src/prepass/background_motion_vectors.wesl",
       carrot: "engine/engine/render/GBuffer.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "全链 D32 浮点深度、正向 Z（清 1.0、Less），没有模板平面；Hi-Z、SSR、探针都消费这张深度。"
   },
     {
       id: "hiz-occlusion",
@@ -1470,7 +1864,18 @@ window.GLOSSARY = {
         { ver: "giv-m1", note: "阴影阶梯：froxe-sh-off / froxe-sh-on，断言 sh-on ≠ sh-off", img: "example/giv-m1/froxe-sh-on-dx12.png" },
         { ver: "ft-m1", note: "r.froxel 开关 ON / OFF / base 三连（ON ≠ base，OFF = base）", img: "example/ft-m1/froxel-on-dx12.png" }
       ],
-      see: ["fog", "height-fog", "froxel", "light-shaft", "shadow-map", "compute-shader", "resource-lifetime", "gi-vol-track", "ping-pong", "radiometry"],
+      see: [
+      "fog",
+      "height-fog",
+      "froxel",
+      "light-shaft",
+      "shadow-map",
+      "compute-shader",
+      "gpu-resource",
+      "gi-vol-track",
+      "ping-pong",
+      "radiometry"
+    ],
       ext: { ue: "Runtime/Renderer/Private/VolumetricFog.cpp", ueshader: "Private/VolumetricFog.usf", bevy: "crates/bevy_pbr/src/volumetric_fog/volumetric_fog.wesl" }
     },
     {
@@ -1763,21 +2168,7 @@ window.GLOSSARY = {
       refs: [{ file: "renderer/shaders/model.slang", note: "F0/f90 组合" }],
       see: ["fresnel", "ggx-ndf"],
     },
-    {
-      id: "punctual-light",
-      term: "Punctual Light（点射灯：点光/聚光/方向光）",
-      aliases: ["punctual light", "点光源", "聚光灯", "方向光", "KHR_lights_punctual", "点射灯"],
-      category: "material",
-      brief: "KHR_lights_punctual 定义的「位置型灯」三件套：方向光（太阳）、点光（灯泡）、聚光（手电）——与 IBL 环境光互补的直射光源。官方 Sample-Viewer 缺省无 punctual 灯，所以对齐拍图必须 --sun 0。",
-      plain: "punctual light 直译「点射灯」，指有明确位置/方向的理想化光源，glTF 标准里三件套：方向光（directional，只有方向没有位置——太阳）、点光（point，一个点向四周）、聚光（spot，点光加锥形限制——手电筒）。它们与 IBL（环境贴图当光源）互补：IBL 管「四面八方的环境亮度」，punctual 管「明确的几盏主灯」——直射光计算就是「对每盏 punctual 灯跑一遍 Cook-Torrance」。<br><br>本项目的一个重要口径来自对齐实践：官方 glTF-Sample-Viewer <b>缺省不加任何 punctual 灯</b>（纯 IBL 出图），而引擎缺省挂了 2.5 强度的太阳——「红布硬斑/油画感」根因之一就是太阳 GGX 斑混进了官方纯 IBL 对比图。所以对齐拍图三件套之一是 <code>--sun 0</code>。sheen 的 SheenELUT 也只在 punctual 灯路径生效（albedoSheenScaling official 分支恒 1.0）。ECS 侧的 updateEcsLights 门面（带 shadow=true 的灯走 froxel 光柱）是动态灯的接线处。",
-      detail: "<b>本项目锚点</b>：model.slang:522 注释标注 Babylon 权威对照文件集 {pbr,brdf,punctual,ibl,material_info,tonemapping}；:828 修正历史误读（「只在 punctual 灯循环压暗」→ pbr.frag:563-564 实为另一处）；--sun 缺省 2.5 与 --sun 0 对齐口径（M-IBL2 根因链）；ECS 灯 updateEcsLights（renderer.cpp:601 族）+ shadow=true 灯喂 froxel 光柱（gi-vol 轨验收场景）。<b>物理口径</b>：方向光无衰减；点光平方反比衰减；聚光加锥形角衰减——衰减曲线参数（range/intensity/candela 单位）跟 KHR_lights_punctual 规范走。",
-      refs: [
-        { file: "renderer/shaders/model.slang", line: 522, note: "Babylon 权威对照集注释（含 punctual）" },
-        { file: "renderer/src/renderer.cpp", line: 601, note: "updateEcsLights：动态灯门面" },
-        { file: ".workbuddy/memory/MEMORY.md", note: "M-IBL2 节：太阳 2.5 缺省 vs 官方无灯的对齐口径" },
-      ],
-      see: ["ggx-ndf", "charlie-sheen", "ibl", "aces", "official-ibl", "rendering-equation"],
-    },
+
     {
       id: "charlie-sheen",
       term: "Charlie Sheen（布料高光分布）",
@@ -1876,27 +2267,213 @@ window.GLOSSARY = {
       cases: [{"ver": "pbr-direct", "note": "IBL 对齐拍图三件套", "img": "example/pbr-direct/hud-dx12.png"}],
     },
     {
-      id: "hdr",
-      term: "HDR / LDR（高动态范围）",
-      aliases: ["HDR", "LDR", "高动态范围", "RGBA16F", "浮点渲染目标", "hdrSceneColor", ".hdr"],
-      category: "material",
-      brief: "亮度不受 0~255 封顶的浮点表示；项目两个实体：assets/env/ 的 .hdr 环境图（IBL 光源）+ RGBA16F 浮点画布（泛光/SSR/探针中间产物），tonemap 才压回屏幕色。",
-      plain: "人眼能同时看见太阳和阴影里的东西，因为宽容度高；HDR 就是让渲染中间结果也这么宽容——用浮点数存亮度，太阳可以是 1000，暗部可以是 0.001，信息都不丢，直到最后一刻才压缩成屏幕的 0~255。引擎里它有两个实体：①assets/env/ 里那张 .hdr 全景图（IBL 的光源）；②渲染中途用的浮点画布（RGBA16F 格式），泛光、反射、探针都在浮点画布上干活，tonemap 一压才变成普通图片。",
-      detail: "两个实体：<br>① <b>环境贴图</b>：<code>assets/env/*.hdr</code>（Radiance RGBE，6 张）由 " +
-        "<code>initEnvironment</code> 装载，作 IBL/PMREM 烘焙源；ktx2 cube 链（zstd+BC7）源也是 RGBA16F。" +
-        "<br>② <b>离屏 HDR RT</b>：<code>hdrSceneColor_</code>（RGBA16F 全屏）承载场景色，喂 post-chain（bloom→tonemap）压回 LDR；" +
-        "探针链 <code>gatherLinear_</code>/<code>irradAtlas_</code>、radial 累积同规格。TSR 预研说的「共享前置=离屏 HDR RT + post-chain」就是这套画布。" +
-        "<br>离线对拍用 placeReadback：HDR 数值原样落 <code>&lt;path&gt;.hdr</code> 文件，不经过 tonemap 损失。",
-      refs: [
-        { file: "renderer/src/scene.cpp", line: 4280, note: "hdrSceneColor_ 段：RGBA16F 全屏场景色 RT" },
-        { file: "renderer/src/scene.cpp", line: 4290, note: "placeReadback：HDR 数值落 <path>.hdr 文件" },
-        { file: "renderer/src/scene.cpp", line: 338, note: "initEnvironment：.hdr 环境图装载" },
-        { file: "renderer/src/scene.cpp", line: 7134, note: "irradAtlas：RGBA16F 探针辐照图集" },
-        { file: "assets/env/", note: "6 张 .hdr 环境图（babylon/studio/wide_street…）" },
-      ],
-      see: ["hdri", "ibl", "tonemap", "pmrem", "bloom", "ssr", "screen-probe"],
-      cases: [{"ver": "tool2-m0", "note": "KTX2 cube HDR 热更五闸", "img": "example/tool2-m0/ktx2-2d-dx12.png"}],
-    },
+    id: "hdr",
+    term: "高动态范围（HDR · High Dynamic Range）",
+    aliases: ["高动态范围", "High Dynamic Range", "低动态范围", "HDR 场景色", "hdrSceneColor_", "RGBE"],
+    category: "material",
+    stage: "后处理与呈现",
+    biz: "本书主帧画进离屏缓冲 hdrSceneColor_（RGBA32_FLOAT，线性、可大于 1），后处理都在它上面做，最后由 psTonemap 压回 8 位；.hdr 环境图走 RGBE 整数编码。",
+    brief: "亮度不封顶在 1 的线性表示：浮点缓冲存任意大的值，直到色调映射才压回屏幕。本书离屏缓冲是 RGBA32_FLOAT（不是旧词条说的 RGBA16F），.hdr 环境图是 RGBE 整数编码。",
+    plain: "真实世界里，太阳、灯泡和阴影里的东西亮度能差出成千上万倍，普通图片每个通道只有 0~255，装不下这个差别。普通的 8 位图片叫 LDR（低动态范围）：最亮就是 255，灯泡中心比天空亮十倍还是一万倍，在图片里看起来都一样是白的。<b>高动态范围</b>（HDR）就是把这层封顶拿掉——用浮点数记亮度，灯泡可以是几十、太阳可以再高上万倍，差别被原样保留下来。好比记账：LDR 像「最多记到 999 元」的账本，大额全写成 999；HDR 是带数量级的账本，一块钱和一亿元都记得下。<br><br>在渲染里 HDR 有两层意思，别混：一是渲染过程中的中间结果用浮点缓冲存，这是本书一直在做的；二是 HDR 显示器输出，那是另一回事，本书没做。本书把整帧画进一张叫 hdrSceneColor_ 的浮点图，泛光、反射、环境光遮蔽都在这张图上算，最后一道 psTonemap 才把它压回屏幕能显示的 0~255。另外 assets/env 里那些 .hdr 环境图用的是另一种记法：每个通道 8 位尾数，三个通道共用一个指数，叫 RGBE，不是浮点。",
+    flow: [
+      {
+        t: "产生 HDR 值",
+        d: "光照按物理量累加：自发光乘上强度之后可以大于 1（KHR_materials_emissive_strength），环境图里的太阳纹素解码后也非常大。这些值在线性空间里相加，不封顶。"
+      },
+      {
+        t: "存进浮点缓冲",
+        d: "主帧不直接画到交换链，而是画进离屏缓冲 hdrSceneColor_。本书选 RGBA32_FLOAT：注释写明只有 FP32 中间格式才能让往返逐字节精确，16F 曾在 8 位半步边界翻转。"
+      },
+      {
+        t: "在 HDR 上做后处理",
+        d: "bloom 的亮部提取、SSR 的反射合成、GTAO 的相乘、TAA 的历史累积都读写这张缓冲。它们需要真实的亮度比例，一旦先把值压到 0~1 就没法做。"
+      },
+      {
+        t: "压回显示范围",
+        d: "psTonemap 乘曝光、过曲线、钳到 0~1 再编码，HDR 到这里结束，中间值高于 1 的部分被曲线或钳位收掉。这一步的细节见 tonemap 词条。"
+      },
+      {
+        t: "环境图的另一条路",
+        d: ".hdr 文件是 RGBE：每个通道 8 位尾数加一个共享的 8 位指数。解码成浮点后上传 RGBA16F，不小于 65504 的纹素被钳到 65504，防止变成 inf。"
+      }
+    ],
+    cases: [
+      {
+        ver: "example/night-demo",
+        note: "nd-bloom / nd-night 对照：亮部提取作用在离屏 HDR 的线性值上（该卡用阈值 0.4），开 --bloom 后灯球与车灯高光溢出辉光"
+      },
+      {
+        ver: "example/cs-calib",
+        note: "k3：常数 25% 灰环境照白体，线性漫反射 0.25 经出口编码为 136（我用 PIL 量两端基线的锚点，均为 136）"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 290' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-hdr' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='22' font-size='13' fill='#1b1f24'>亮度轴（对数）：三种存法的量程</text><line x1='40' y1='70' x2='752' y2='70' stroke='#8a96a8' stroke-width='1.5' marker-end='url(#ar-hdr)'/><line x1='40' y1='66' x2='40' y2='74' stroke='#8a96a8'/><line x1='104' y1='66' x2='104' y2='74' stroke='#8a96a8'/><line x1='167' y1='66' x2='167' y2='74' stroke='#8a96a8'/><line x1='231' y1='66' x2='231' y2='74' stroke='#8a96a8'/><line x1='295' y1='66' x2='295' y2='74' stroke='#8a96a8'/><line x1='358' y1='66' x2='358' y2='74' stroke='#8a96a8'/><line x1='422' y1='66' x2='422' y2='74' stroke='#8a96a8'/><line x1='486' y1='66' x2='486' y2='74' stroke='#8a96a8'/><line x1='549' y1='66' x2='549' y2='74' stroke='#8a96a8'/><line x1='613' y1='66' x2='613' y2='74' stroke='#8a96a8'/><line x1='676' y1='66' x2='676' y2='74' stroke='#8a96a8'/><line x1='740' y1='66' x2='740' y2='74' stroke='#8a96a8'/><text x='40' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>0.001</text><text x='104' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>0.01</text><text x='167' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>0.1</text><text x='231' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>1</text><text x='295' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>10</text><text x='358' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>100</text><text x='422' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>1e3</text><text x='486' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>1e4</text><text x='549' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>1e5</text><text x='613' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>1e6</text><text x='676' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>1e7</text><text x='740' y='58' text-anchor='middle' font-size='12' fill='#6b7482'>1e8</text><rect x='40' y='88' width='191' height='24' rx='4' fill='#f1f3f6' stroke='#8a96a8'/><text x='48' y='105' font-size='12' fill='#1b1f24'>8 位 UNORM：0 到 1</text><rect x='40' y='124' width='497' height='24' rx='4' fill='#eef3ff' stroke='#5b8def'/><text x='48' y='141' font-size='12' fill='#1b1f24'>RGBA16F 浮点：上限 65504</text><rect x='40' y='160' width='700' height='24' rx='4' fill='#fff8e6' stroke='#d9a400'/><text x='48' y='177' font-size='12' fill='#1b1f24'>RGBE（.hdr 文件）：共享指数缩放，太阳纹素约 1e8</text><rect x='16' y='200' width='748' height='76' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><text x='32' y='222' font-size='13' fill='#1b1f24'>本书离屏场景色 hdrSceneColor_：RGBA32_FLOAT（线性，可大于 1）</text><text x='32' y='244' font-size='12' fill='#3d4653'>泛光 / SSR / GTAO / TAA 都在它上面做</text><text x='32' y='266' font-size='12' fill='#3d4653'>需要真实亮度比例；最后由 psTonemap 压回 8 位</text></svg><b>一、口径来源</b><br>动态范围指最亮与最暗可用亮度之比，高 / 低动态范围（HDR / LDR）是一对相对的概念，没有统一的数字门槛。实时渲染里「HDR」通常指两件不同的事：①渲染中间值不封顶——场景色用浮点或宽范围的整数格式存，数值与线性辐亮度成正比，可以远大于 1；②HDR 显示输出——把更大的亮度范围直接送到支持它的显示器。UE 的输出设备表里有 PQ（ST2084）和 scRGB 两种 HDR 目标（TonemapCommon.ush:30、TonemapCommon.ush:32），并把「1.0 像素值对应 100 nit」当作无曲线时的显示器亮度参照（TonemapCommon.ush:54）。本书只做第一件。bevy 在文档里也把两件事分开：Hdr 组件只影响中间纹理，HDR 显示输出要另设（components.rs:84）。<br><br><b>二、原理</b><br>· 线性且不封顶。HDR 缓冲里的数是辐亮度的比例值，加法、乘法、平均都有物理意义：亮度 50 的灯和亮度 0.5 的墙是 100 倍关系。LDR 在 1 处把这个关系截断，之后任何算法都无法区分「略亮」和「亮一万倍」。<br>· 浮点格式。半精度浮点（16 位）量程大但尾数位少，数值越大，相邻两个可表示数的间隔也越大。本书的注释记录过一次实测：16F 在 8 位半步边界翻转，造成 5346 个像素 ±1 的差异，只有 FP32 中间格式才逐字节精确（scene.cpp:1523）；half 能表示的最大值是 65504（env_hdr.cpp:46）。<br>· 整数 HDR。不一定非用浮点。Radiance .hdr 用的是 RGBE：R、G、B 各 1 字节尾数，三个通道共用 1 字节指数。本书的解码是「尾数字节 × 2 的 (e − 136) 次方」，e 为 0 时走一个特殊的小值分支（env_hdr.cpp:38）。代价是每个指数档内只有 256 级，平滑渐变可能出现色带；好处是一个纹素只有 4 字节。本书注释记录 HDRI 的太阳纹素亮度可达 1e8（env_hdr.cpp:41）。<br>· 中间缓冲不等于显示输出。中间缓冲是 HDR，不代表输出就是 HDR：本书最后仍然压到 8 位交换链（rt.slang:177）。<br>· 量程与精度的取舍。缓冲越宽越准，也越费带宽；本书选 FP32 是为了让回归基线逐字节可比，这是工程口径，不是画质必需。<br><br><b>三、在本项目里</b><br>① 离屏场景色。主帧渲到 hdrSceneColor_，格式 RGBA32_FLOAT（scene.cpp:1523），同时允许 UAV 写（scene.cpp:1528），对应的 framebuffer 也是 RGBA32F（scene.cpp:695）。选 FP32 的理由写在同一行注释里。台账 T0 记的格式就是 RGBA32_FLOAT，并注明落码期勘误过格式（MILESTONES.md:2756）。<br>② 注释与代码不一致，读注释会被带偏。scene.hpp:1969 和 rt.slang:159 的注释写 R11G11B10_FLOAT，scene_postfx.cpp:85 的注释写 RGBA16_FLOAT，三处都与代码里的 RGBA32_FLOAT 不符。旧词条说本书离屏画布是「RGBA16F」，就是照着陈旧注释写的。<br>③ 与官方对照。对齐用的 Khronos 官方 viewer 主帧缓冲是 RGBA16F，本书是 RGBA32F；差异表把它登记为有意偏离 D8——规范不规定中间缓冲格式，升级条件是需要与官方字节级一致或显存带宽成为瓶颈（EXT1-ANISOTROPY-DIFFS.md:243）。<br>④ 其他浮点缓冲。环境图的等距柱状投影纹理是 RGBA16F（scene.cpp:61）；bloom 的半分辨率 ping-pong 也是 RGBA16F，注释说明它只是模糊中间值、不要求 FP32 往返（scene.cpp:1725、scene.cpp:1734）；时间累积的 history 是 RGBA32F（scene.cpp:1632）；BRDF LUT 是 RGBA32F（scene.cpp:108）。<br>⑤ 8 位的例外。透射采样源 transmissionBg_ 是 1024² 的 RGBA8_UNORM（scene.cpp:1549）：线性值直接写进去、天然被钳到 0~1，这是照官方 viewer 的结构有意为之（scene.cpp:1543）。它不是 HDR 缓冲，只给玻璃后面的折射采样用。<br>⑥ .hdr 环境图。assets/env 下入库 6 张 .hdr（artist_workshop_2k、babylon_default、const25、neutral、neutral_lowres、studio_01_2k），由 Scene::initEnvironment（scene.cpp:234）调用 decodeHdrRGBE 解码（scene.cpp:242、env_hdr.cpp:63）。解码时把不小于 65504 的值钳到 65504：后面要上传 RGBA16F，inf 会在后续链路里变成 NaN、最后成黑点，注释记录这次排查用了两天（env_hdr.cpp:41）。<br>⑦ HDR 值从哪来。自发光乘上 emissive strength 之后可以大于 1，注释写明「大于 1 才参与 bloom / tonemap」（pbr_shade.slangh:1142）；bloom 的亮部阈值缺省 0.7（scene.hpp:2037），作用在这张缓冲的线性值上。<br>⑧ 本项目未实现。HDR 显示输出（交换链是 8 位 UNORM，rt.slang:177）；自动曝光；整数格式的场景色——R11G11B10 只出现在注释里。旧词条说 placeReadback 会把 HDR 数值落成 .hdr 文件，实际 Scene::pollPlaceReadback 落的是探针放置图集的原始 RGBA32F 二进制和 gather 缓冲的 half 数据，供离线对拍脚本使用（scene_probe.cpp:59），与场景色无关。<br><br><b>四、三处对照</b><br>UE：场景色是浮点格式，并带「预曝光」——渲染时先把场景色乘一个预曝光系数存起来，tonemap 时再乘回来：着色器读 View 的预曝光倒数（PostProcessTonemap.usf:311），最终线性色那一行把它和全局曝光乘在一起（PostProcessTonemap.usf:523）。同一个 tonemap pass 通过输出设备枚举同时支持 SDR 和 HDR 显示，HDR 走 PQ 或 scRGB，像素值要换算成 nit（TonemapCommon.ush:54）。本书没有预曝光，也没有 HDR 输出。<br>bevy：给相机加 Hdr 组件，主纹理就用 Rgba16Float；不加则是 8 位 UNORM 或 sRGB 格式（bevy_render 的 view/mod.rs:999、view/mod.rs:1000）；文档明确说它只影响这张中间纹理，不影响显示输出（components.rs:84）。另有一个 TonemappingPass 组件，把色调映射从材质着色器里挪到单独的 pass，并让读主纹理的后处理拿到未映射的值（components.rs:93）——和本书 M-TM0 的「归位」是同一个思路。本书与它的差别：本书无条件使用 FP32 离屏缓冲，bevy 的 HDR 是可选项，且为半精度。<br>Carrot：光照链的多个中间目标（直接光、反射、GI、积分后的颜色）都用驱动的 HDR 格式创建（LightingPasses.cpp:350）；色调映射的输出目标也用 HDR 格式，旁边留着一条注释，说不清楚为什么换成 RGBA8_UNORM 会让 TAA 的时间混合出问题（CarrotRenderingPipeline.cpp:223）。具体是哪种格式，本轮未核实。<br><br><b>五、常见误区</b><br>①「HDR 就是更亮的画面」：HDR 只是中间值不封顶。画面亮不亮取决于曝光和曲线；本书的场景色是 HDR 的，输出仍然是 8 位 SDR。<br>②「用了浮点格式就不必有精度问题」：16F 的尾数有限。本书的离屏缓冲选 FP32 正是为了让基线逐字节可比；环境图上传 RGBA16F 时还要钳到 65504 防 inf。<br>③「.hdr 文件是高精度浮点」：Radiance .hdr 是 RGBE 整数编码，每通道只有 8 位尾数，靠共享指数换量程。<br>④「本书离屏缓冲是 RGBA16F」：旧词条这么写，代码是 RGBA32_FLOAT；R11G11B10 和 RGBA16F 只出现在过期注释里。<br>⑤「HDR 缓冲里的值可以直接显示」：大于 1 的值在 8 位交换链上只能被钳成白，必须先过 tonemap（见 tonemap 词条）。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1523,
+        note: "离屏 HDR 场景色：RGBA32_FLOAT，FP32 往返零量化的理由",
+        has: "离屏 HDR 场景色：FP32 往返零量化"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1528,
+        note: "hdrSceneColor_ 允许 UAV 写",
+        has: "d.isUAV = true;"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 695,
+        note: "场景 framebuffer 颜色格式 RGBA32F",
+        has: "t0 离屏 HDR 同格式"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 61,
+        note: "环境图等距柱状投影纹理 RGBA16F",
+        has: "RGBA16_FLOAT"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 108,
+        note: "BRDF LUT RGBA32F",
+        has: "IblBrdfLut"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1632,
+        note: "history ping-pong RGBA32F",
+        has: "history ping-pong（FP32 同款"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1725,
+        note: "bloom ping-pong：模糊中间值，无 FP32 往返",
+        has: "模糊中间值，无 FP32 往返"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1734,
+        note: "bloom ping-pong RGBA16F",
+        has: "RGBA16_FLOAT"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1543,
+        note: "RGBA8 天然把线性写值钳到 0~1",
+        has: "RGBA8 天然把线性写值钳到 [0,1]"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1549,
+        note: "透射采样源 transmissionBg_ RGBA8_UNORM",
+        has: "d.format = nvrhi::Format::RGBA8_UNORM;"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 234,
+        note: "Scene::initEnvironment：装载 .hdr 环境图",
+        has: "bool Scene::initEnvironment("
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 242,
+        note: "initEnvironment 调用 decodeHdrRGBE",
+        has: "decodeHdrRGBE(hdrFile, hdr, hdrErr)"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 1969,
+        note: "过期注释：还写 R11G11B10_FLOAT",
+        has: "hdrSceneColor_;"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 2037,
+        note: "bloom 亮部阈值缺省 0.7",
+        has: "bloomThreshold_ = 0.7f"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 85,
+        note: "过期注释：还写 hdrSceneColor_(RGBA16_FLOAT)",
+        has: "hdrSceneColor_(RGBA16_FLOAT)"
+      },
+      {
+        file: "renderer/src/scene_probe.cpp",
+        line: 59,
+        note: "Scene::pollPlaceReadback：落探针图集原始二进制，不是 .hdr",
+        has: "void Scene::pollPlaceReadback("
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 159,
+        note: "过期注释：还写 R11G11B10_FLOAT",
+        has: "R11G11B10_FLOAT"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 177,
+        note: "注释：交换链是 RGBA8_UNORM",
+        has: "RGBA8_UNORM"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1142,
+        note: "emissive strength 大于 1 才参与 bloom / tonemap",
+        has: ">1 参与 bloom/tonemap"
+      },
+      {
+        file: "core/src/env_hdr.cpp",
+        line: 38,
+        note: "RGBE 解码：ldexp(1, e - 136) 乘尾数字节",
+        has: "std::ldexp(1.0f, e - 136)"
+      },
+      {
+        file: "core/src/env_hdr.cpp",
+        line: 41,
+        note: "太阳纹素可达 1e8；inf 导致黑散点的排查记录",
+        has: "HDRI 太阳像素亮度可达 1e8"
+      },
+      {
+        file: "core/src/env_hdr.cpp",
+        line: 46,
+        note: "half 上限 65504",
+        has: "kHalfMax = 65504.0f"
+      },
+      {
+        file: "core/src/env_hdr.cpp",
+        line: 63,
+        note: "decodeHdrRGBE",
+        has: "bool decodeHdrRGBE("
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 2756,
+        note: "T0 台账：hdrSceneColor_ RGBA32_FLOAT，落码期勘误格式",
+        has: "hdrSceneColor_`（RGBA32_FLOAT）"
+      },
+      {
+        file: "docs/EXT1-ANISOTROPY-DIFFS.md",
+        line: 243,
+        note: "D8：官方主帧缓冲 RGBA16F，本书 RGBA32F，有意偏离",
+        has: "主帧缓冲格式（A16）"
+      },
+      {
+        file: "modules/test-framework/cases.json",
+        line: 12506,
+        note: "night-demo nd-bloom 用例说明：阈值 0.4",
+        has: "threshold 0.7 夜态无感的教训"
+      }
+    ],
+    see: ["tonemap", "hdri", "bloom", "post-chain", "floating-point-rules", "ibl"],
+    ext: {
+      ue: "Runtime/Renderer/Private/PostProcess/PostProcessTonemap.cpp",
+      ueshader: "Private/TonemapCommon.ush",
+      bevy: "crates/bevy_render/src/view/mod.rs",
+      carrot: "engine/engine/CarrotRenderingPipeline.cpp"
+    }
+  },
     {
       id: "lut",
       term: "LUT（Look-Up Table 查找表）",
@@ -1947,78 +2524,825 @@ window.GLOSSARY = {
       cases: [{"ver": "pbr-direct", "note": "PMREM + LUT 链", "img": "example/pbr-direct/hud-dx12.png"}],
     },
     {
-      id: "gamma-srgb",
-      term: "Gamma / sRGB（线性工作流）",
-      aliases: ["gamma", "sRGB", "伽马", "线性空间", "linear workflow", "pow 2.2", "色彩空间"],
-      category: "material",
-      brief: "显示器对亮度的非线性响应（≈2.2 次幂）与 sRGB 编码：贴图必须先「去伽马」转线性才能算光照，输出前再「加伽马」回来——两头不做或只做一头，PBR 的物理计算全错。",
-      plain: "人眼对暗部变化比对亮部敏感，所以历史上显示器被设计成「非线性」响应亮度（约等于把亮度做 2.2 次幂再显示，这条曲线叫伽马）。sRGB 是把这条曲线标准化了的格式约定：JPEG/PNG 里的像素值不是真实亮度，是「被伽马压过的编码值」。<br><br>这对渲染的含义是铁律：物理计算（光照、混合、守恒）必须在线性空间做——所以 baseColor 贴图采样后要立刻「去伽马」（sRGB→线性），所有光照算完、tonemap 之后要「加回伽马」（本项目 pow 1/2.2）再输出。少做一头：图像发灰发亮、光衰减不对；错做两头：过暗、高光形状不对。<br><br>哪些贴图是 sRGB、哪些是 linear 数据？记忆口诀：颜色类（baseColor/emissive）是 sRGB；数据类（normal/metallicRoughness/roughness/AO）是 linear——给数据类套 sRGB 解码是最常见的新手坑。本项目实测口径：输出用 pow 1/2.2 幂近似（不是精确 sRGB 分段曲线，历史基线决定，是已知有意选择）；t0 贴图 _SRGB 硬件解码方案曾被基线否决。色彩空间的系统性治理（哪些转换漏了/多了）已有专项调研挂账待拍板。",
-      detail: "<b>为什么存在伽马</b>：CRT 电子枪的物理响应天然非线性 + 人眼暗部敏感——两者一拍即合，sRGB 编码至今沿用。数值上 sRGB ≈ gamma 2.2 幂（精确曲线是分段：线性段 + 幂段，工程上幂近似够用）。" +
-        "<b>线性工作流三步</b>：①输入解码：sRGB 贴图采样后转线性（pow 2.2 或硬件 sRGB 采样视图）；②全部光照/混合/守恒在线性域；③输出编码：tonemap 后 pow 1/2.2 回 sRGB。" +
-        "<b>本项目口径</b>：合成链 pow 1/2.2 幂近似（model.slang 合成段注释 939~943）；t0 纹理 _SRGB 硬件解码曾被基线逐字节否决（有意选择留痕）；多转/漏转的系统性治理（lint 闸/Slang 强类型/scene color 改线性）已调研、待拍板排期——现状是「逐处自查」而非闸兜底。" +
-        "<b>自检方法</b>：中灰 0.5 的 baseColor 在无光照直出下应显示为偏亮的 188 左右（sRGB(0.5)≈0.73→188/255）；如果显示 128，说明少了输出编码；如果对比惨白，说明两头都做了或数据类贴图被误解码。",
-      refs: [
-        { file: "renderer/shaders/model.slang", line: 939, note: "合成链注释：linearTosRGB（pow 1/2.2）输出编码" },
-        { file: "docs/IBL-ALIGN-POSTMORTEM.md", note: "对齐轮的色彩空间口径结论" },
-        { file: ".workbuddy/memory/MEMORY.md", note: "色彩空间治理挂账（t0 _SRGB 否决 / 2.2 幂非 bug）" },
-      ],
-      see: ["pbr-metal-rough", "aces", "tonemap", "hdr", "khr-extensions"],
-      cases: [{"ver": "pbr-direct", "note": "输出编码口径", "img": "example/pbr-direct/hud-dx12.png"}],
-    },
+    id: "gamma-srgb",
+    term: "伽马与 sRGB 编码（Gamma / sRGB Transfer Function）",
+    aliases: ["sRGB", "gamma", "伽马编码", "线性工作流", "Linear Workflow", "sRGB 传递函数", "Gamma 校正"],
+    category: "material",
+    stage: "材质解析与着色",
+    biz: "基色贴图按 UNORM 上传、在着色器里用 csSrgbToLinear 精确解码，场景色全程线性，出口用 csGamma22Encode（pow 1/2.2）编码一次；函数单源在 colorspace.slangh。",
+    brief: "8 位图像存的是非线性编码值：sRGB 用「线性段 + 2.4 幂」的分段曲线，约等于 2.2 伽马。本书贴图在着色器里精确解码，场景色全程线性，出口用 2.2 幂编码一次。",
+    plain: "人眼分辨暗部的细微差别很灵敏，分辨亮部却比较迟钝。如果用 8 位（0~255）直接记「真实亮度」，一半的数值都花在很亮的那一半上，暗部只剩很少几级，阴影里就会出现一圈一圈的色带。<b>伽马编码</b>的办法是把亮度先做一次「开方」再存：暗部被拉开、亮部被压紧，同样 256 级，看起来平滑得多。<b>sRGB</b> 是把这条曲线写成标准的结果：接近黑的一小段是直线，其余是 2.4 次幂，整体效果约等于 2.2 次幂。好比一把刻度不均匀的尺子，下密上疏，专门照顾人眼看得最清楚的那一段。<br><br>麻烦在于：光照计算（相加、相乘、衰减）只在「真实亮度」上才成立，拿编码值直接算会得到错的结果。所以渲染有一条铁律：贴图采样后先解码回线性，算完所有光照，输出前再编码回去。颜色类贴图（基色、自发光）存的是编码值，要解码；数据类贴图（法线、粗糙度、金属度）存的本来就是数据，解码反而会算错。本书的转换函数都收在一个文件里：csSrgbToLinear 负责精确解码，出口用 csGamma22Encode（1/2.2 次幂）负责编码。两头各做一次、且只做一次。",
+    flow: [
+      {
+        t: "贴图解码",
+        d: "基色贴图以 8 位 UNORM 格式上传，采样后在着色器里调用 csSrgbToLinear 变成线性值。法线、金属度粗糙度这类数据贴图不上 sRGB 格式，也不解码。"
+      },
+      {
+        t: "线性计算",
+        d: "所有光照、反射、混合都在线性域做。本书给颜色加了 LinRGB 类型，跨色域的运算会直接编译失败，防止忘了转换或者转了两次。"
+      },
+      {
+        t: "线性写进场景色",
+        d: "着色出口把线性值直接写进离屏 HDR 缓冲，不在各个 pass 里各自编码；这样泛光、玻璃透射采样拿到的都是线性值。"
+      },
+      {
+        t: "出口编码一次",
+        d: "最后一个全屏 pass 调用 csGamma22Encode（1/2.2 次幂）再写交换链。交换链是 8 位 UNORM、不是 sRGB 格式，所以编码必须由着色器自己做。"
+      },
+      {
+        t: "标定卡校验",
+        d: "K1 卡让模型直出 50% 灰：解码一次、线性直写、出口编码一次，期望回到 128 附近。少解或多解一次，像素会跳到 187 或 58，一眼就能看出来。"
+      }
+    ],
+    img: [
+      {
+        src: "../../example/cs-calib/k1-albedo-dx12.png",
+        note: "K1 标定卡基线（DX12）：灰色 Suzanne 模型区像素 127——我用 PIL 量锚点 (448,184) 的结果，Vulkan 基线同值；背景为蓝灰色。解码一次、编码一次的往返结果"
+      },
+      {
+        src: "../../example/cs-calib/k3-white-dx12.png",
+        note: "K3 标定卡基线（DX12）：浅灰背景上一个灰色模型；常量 25% 灰环境照白体，锚点 (504,348) 像素 136，等于线性 0.25 做 1/2.2 幂再乘 255 取整（我量得两端基线均为 136）"
+      }
+    ],
+    cases: [
+      {
+        ver: "example/cs-calib",
+        note: "k1-albedo：50% 灰解码→线性直写→出口编码，锚点 (448,184) 期望 128±2（我量得两端基线均为 127）；k3-white：线性 0.25 编码为 136（量得 136）；k2-ibl：--tonemap none 线性域锚点"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gamma-srgb' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='22' font-size='13' fill='#1b1f24'>正确路径：解码一次，编码一次</text><rect x='16' y='34' width='168' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='100' y='56' text-anchor='middle' font-size='13' fill='#1b1f24'>贴图里的 8 位编码值</text><text x='100' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>128，即约 0.502</text><line x1='184' y1='62' x2='210' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gamma-srgb)'/><rect x='212' y='34' width='168' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='296' y='56' text-anchor='middle' font-size='13' fill='#1b1f24'>解码：csSrgbToLinear</text><text x='296' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>线性亮度约 0.216</text><line x1='380' y1='62' x2='406' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gamma-srgb)'/><rect x='408' y='34' width='168' height='56' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='492' y='56' text-anchor='middle' font-size='13' fill='#1b1f24'>线性光照与 HDR 合成</text><text x='492' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>全程不编码</text><line x1='576' y1='62' x2='602' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gamma-srgb)'/><rect x='604' y='34' width='168' height='56' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='688' y='56' text-anchor='middle' font-size='13' fill='#1b1f24'>编码：pow(c, 1/2.2)</text><text x='688' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>屏幕像素 127</text><rect x='16' y='112' width='368' height='60' rx='6' fill='#fdf0ef' stroke='#d9534f'/><text x='200' y='134' text-anchor='middle' font-size='13' fill='#1b1f24'>少解码一次：把 128 当线性值</text><text x='200' y='156' text-anchor='middle' font-size='12' fill='#3d4653'>0.502 → 编码 → 约 187（画面发白）</text><rect x='396' y='112' width='368' height='60' rx='6' fill='#fdf0ef' stroke='#d9534f'/><text x='580' y='134' text-anchor='middle' font-size='13' fill='#1b1f24'>多解码一次</text><text x='580' y='156' text-anchor='middle' font-size='12' fill='#3d4653'>0.216 再解码 → 编码 → 约 58（画面发暗）</text><text x='16' y='194' font-size='12' fill='#6b7482'>K1 标定卡实测：锚点 127（判据 128±2）</text><text x='16' y='216' font-size='12' fill='#6b7482'>出口是 2.2 幂而非精确 sRGB 曲线，故回不到 128</text><text x='16' y='238' font-size='12' fill='#6b7482'>187 与 58：用例卡给的另外两档判据</text></svg><b>一、口径来源</b><br>「伽马」原指显示设备的亮度响应近似一个幂函数，2.2 是通行的参照值——UE 的注释直接把它叫作「2.2 标准伽马」（GammaCorrectionCommon.ush:63），反伽马「通常是 1/2.2」（TonemapCommon.ush:46）。伽马来自 CRT 的物理响应、非线性编码更贴合人眼这类来历，本轮没有读原始出处，按通行说法理解即可。sRGB 是 IEC 61966-2-1 定义的 RGB 颜色空间，它的传递函数是一条分段曲线：解码时，编码值不高于 0.04045 就除以 12.92，否则先加 0.055 再除以 1.055、取 2.4 次幂；编码是它的逆。本书 colorspace.slangh 里这两个函数的注释标明出处是 IEC 61966-2-1（colorspace.slangh:11），实现见 csSrgbToLinear（colorspace.slangh:17）和 csLinearToSrgb（colorspace.slangh:23）。三处对照用的也是同一组分段常数：UE（GammaCorrectionCommon.ush:18、GammaCorrectionCommon.ush:59）、bevy（color_operations.wesl:10、color_operations.wesl:23）。<br><br><b>二、原理</b><br>· 为什么 8 位要存非线性值。按 sRGB 公式计算：编码值 128（即约 0.502）对应的线性亮度只有约 0.216，也就是说 256 个码里有一半用来表示 0~0.216 这段暗部；最暗的一级（编码 1/255）对应线性约 0.0003，比 8 位线性存储的最小一级 0.0039 细约 13 倍，这个倍数就是线性段的斜率 12.92。如果直接存线性值，暗部只剩很少几级，平滑的阴影会出现一圈圈的色带。<br>· 解码与编码必须成对。进入渲染管线时解码一次，离开时编码一次。只编码不解码，画面整体发白（128 会变成约 187）；解码两次，画面发暗（约 58）。这两个数是本书 K1 标定卡的三档判据（cases.json:19984）。<br>· 过滤与混合也要在线性域。相邻两个纹素的编码值是 0 和 1，线性亮度各取一半应得 0.5；如果在编码值上取平均，得到的是编码值的中间值 0.5，解码回来只剩约 0.214，比正确结果暗一倍多（按公式计算）。<br>· 两条曲线并不互逆。本书解码用精确分段曲线，出口编码却用 2.2 幂（colorspace.slangh:34）。所以 128 解码再编码回来是 127 而不是 128。文件头的注释把「两条曲线并存」记为已知状态：函数库只负责给存量写法命名，不统一曲线（colorspace.slangh:27）。<br>· 交换链格式决定谁来编码。交换链若是 sRGB 格式，GPU 在写出时会自动编码，着色器交线性值即可；本书交换链是 8 位 UNORM（rt.slang:177 的注释；Vulkan 后端选 RGBA8 或 BGRA8，backend_vulkan.cpp:1167），编码由着色器自己做。bevy 的着色器注释讲的是前一种情况：抖动要先变到 2.2 幂域、加完抖动再变回线性，因为输出纹理是 sRGB 格式，GPU 会再做一次转换（tonemapping_frag.wesl:36）。<br><br><b>三、在本项目里</b><br>① 单源函数库。所有转换都在 colorspace.slangh（M-CS1 收口）：csSrgbToLinear 解码（colorspace.slangh:15）、csLinearToSrgb 精确编码（colorspace.slangh:21）、csGamma22Decode 与 csGamma22Encode 两条 2.2 幂曲线（colorspace.slangh:29、colorspace.slangh:34）、csLegacyBrighten22（乘 2.2 的旧亮度补偿，不是色彩转换，colorspace.slangh:41）。文件头写明新增转换一律走这些函数，手写曲线会被 check-colorspace.py --strict 拦下（colorspace.slangh:5）；脚本实际在 modules/test-framework 下，tools 里的 .bat 只是包装（check-colorspace.bat:4）。<br>② 类型层。M-CS2 加了 LinRGB 和 SrgbRGB 两个结构，跨域只能通过 toLinear / toSrgb 转换（colorspace.slangh:55、colorspace.slangh:63）；台账记有三个反例的负向编译闸（MILESTONES.md:5166）。<br>③ 贴图输入。基色贴图以 RGBA8_UNORM 创建，不用 sRGB 视图，解码在着色器里（scene_meshlet.cpp:1775、scene_meshlet.cpp:1782、pbr_shade.slangh:526）。金属度粗糙度贴图是线性数据，注释专门提醒不要上 sRGB 格式（scene_material.cpp:549）。自发光贴图是否解码取决于参数集（pbr_shade.slangh:1139）。渲染器里使用 sRGB 格式变体的只有 --ktx2 对照图这一处：文件的 vkFormat 是 146 时建 BC7_UNORM_SRGB（scene_demo.cpp:377）；另有离线工具 bake-bc7 可以按 sRGB 写 KTX2（bake-bc7 的 main.cpp:361）。不走硬件解码在差异表里登记为有意简化，升级条件是 M0.4 基线解冻（UE-DIFFS.md:359）。<br>④ 顺序上的一个差别。本书是先采样（硬件在编码值上做双线性过滤和 mip 采样）、后在着色器里解码；对齐的 Khronos 官方 viewer 是基色贴图由硬件做 sRGB 解码（EXT1-ANISOTROPY-DIFFS.md:214）。按通行口径，硬件 sRGB 采样是先解码再过滤；两者的差别有多大，未实测。<br>⑤ 场景色与出口。M-CS3 之后各生产者直接写线性值（material.slang:221、scene_shade.slangh:130），编码统一放到出口：主链是 psTonemap（rt.slang:219），另有两条只编码、不过曲线的出口 psRtPresent 和 psRefPresent（rt.slang:130、rt.slang:155）。<br>⑥ 标定卡。cs-calib 的 K1 让模型直出常量 50% 灰：先解码、线性直写、出口编码一次（material.slang:236、material.slang:237）。我用 PIL 量了现行基线：判据锚点 (448,184) 处 DX12 和 Vulkan 都是 (127,127,127)，期望值 128、容差 2（cases.json:19991）。K3 是常量 25% 灰环境照白体，线性 0.25 经出口编码为 136，锚点 (504,348) 两端基线量得也都是 (136,136,136)（cases.json:20078）。<br>⑦ 与台账 / 用例说明不一致的地方。(a) 台账写 K1「双后端像素精确 128」（MILESTONES.md:5157）、「K1 128 不变量保持」（MILESTONES.md:5208），而现行基线是 127——按公式，2.2 幂编码本来就回不到 128，判据 128±1 仍然通过。(b) K1 的用例说明还写着「csSrgbToLinear→csLinearToSrgb」的精确往返（cases.json:19991），实际出口是 2.2 幂。(c) K3 的用例说明在同一句里先写「约 144」又写「135.8」（cases.json:20078），后者才对（0.25 的 1/2.2 次方乘 255 约为 135.8）。<br>⑧ 本项目未实现 / 未实测。基色贴图的硬件 sRGB 解码；线性域的贴图过滤；精确 sRGB 出口编码。旧词条说色彩空间治理「已调研、待拍板排期，现状是逐处自查」已经过时：lint 闸、类型层、场景色线性化三步都已落地（MILESTONES.md:5153、MILESTONES.md:5204）。<br><br><b>四、三处对照</b><br>UE：有一组精确的 sRGB 编解码函数（GammaCorrectionCommon.ush:45、GammaCorrectionCommon.ush:56），并按平台选择「分支版」还是「无分支版」实现，注释说在 PC 的 AMD 显卡上分支版更快（GammaCorrectionCommon.ush:48）。色调映射出口的通用做法是先按「显示伽马与 2.2 的比值」做一次幂（GammaCorrectionCommon.ush:68），再转 sRGB 或 709；C++ 侧把 2.2 除以显示伽马写进反伽马参数（PostProcessTonemap.cpp:281）。贴图侧按本书差异表的记录是资产级 sRGB 开关 → sRGB 格式变体 → 硬件解码（UE-DIFFS.md:358），UE 的纹理代码本轮没有直接读。和本书的差别：UE 出口用精确分段曲线，本书出口用 2.2 幂；UE 贴图走硬件解码，本书在着色器里解码。<br>bevy：着色器里的转换在 color_operations.wesl，常数与本书相同（color_operations.wesl:13、color_operations.wesl:26）。它的 tonemap pass 出口按合成色彩空间决定是否做 linear_to_srgb（tonemapping_frag.wesl:42）；开启抖动时有一段来回复换，注释说明原因是输出纹理格式为 sRGB、GPU 会再转换一次（tonemapping_frag.wesl:36）。主纹理在 LDR 下可以是 8 位 UNORM 或 sRGB 格式两种（bevy_render 的 view/mod.rs:1000）。<br>Carrot：在它的着色器目录（.slang / .glsl / .hlsl）里没有搜到 sRGB 字样或分段常数，出口统一是 2.2 幂：色调映射出口（tone-mapping.slang:116）和 blit 着色器的 gammaCorrect 分支（blit.slang:11）。它的贴图是否使用 sRGB 格式变体，本轮未核实。<br><br><b>五、常见误区</b><br>①「伽马 2.2 就是 sRGB」：sRGB 是分段曲线，2.2 幂只是近似。本书两者并存：解码用前者，出口用后者，所以 128 往返会变 127。<br>②「所有贴图都要解码」：只有「颜色」类贴图存的是编码值。法线、粗糙度、金属度、AO 这类数据贴图是线性数据，解码会让它们变错——本书的金属度粗糙度贴图明确保持 UNORM（scene_material.cpp:549）。<br>③「50% 灰应该显示成 188，显示 128 就是少做了编码」：旧词条这么写，方向反了。贴图里的 128 是编码值，解码再编码后仍应是 128 附近；出现 187 恰恰是漏了一次解码（cases.json:19984）。<br>④「色调映射做完就可以直接写屏幕」：曲线输出的是显示线性值，还要编码一次。UE、bevy、本书都在色调映射之后另有编码步骤。<br>⑤「sRGB 格式只是换个标签」：带 sRGB 的格式会让硬件在采样或写出时自动转换。本书的交换链和基色贴图都不用它，所以两头都得在着色器里自己做，漏一头就错。<br>",
+    refs: [
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 5,
+        note: "手写曲线由 check-colorspace.py --strict 拦截",
+        has: "check-colorspace.py --strict"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 11,
+        note: "精确分段 sRGB 解码，出处 IEC 61966-2-1",
+        has: "精确分段 sRGB 解码（IEC 61966-2-1）"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 15,
+        note: "csSrgbToLinear：解码函数",
+        has: "float3 csSrgbToLinear"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 17,
+        note: "解码的分段常数 0.04045 / 12.92 / 2.4",
+        has: "c <= 0.04045f"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 21,
+        note: "csLinearToSrgb：精确编码函数",
+        has: "float3 csLinearToSrgb"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 23,
+        note: "编码的分段常数 0.0031308",
+        has: "c <= 0.0031308f"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 27,
+        note: "注释：两条曲线并存，函数库不统一曲线",
+        has: "两条曲线并存"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 29,
+        note: "csGamma22Decode",
+        has: "float3 csGamma22Decode"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 34,
+        note: "csGamma22Encode：出口用的 2.2 幂编码",
+        has: "float3 csGamma22Encode"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 41,
+        note: "csLegacyBrighten22：乘 2.2 的旧亮度补偿，不是色彩转换",
+        has: "float3 csLegacyBrighten22"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 55,
+        note: "LinRGB / SrgbRGB 类型",
+        has: "struct LinRGB"
+      },
+      {
+        file: "renderer/shaders/colorspace.slangh",
+        line: 63,
+        note: "toLinear：唯一的跨域转换通道",
+        has: "LinRGB toLinear(SrgbRGB c)"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1775,
+        note: "基色贴图无 SRGB 视图，解码在 shader 内",
+        has: "无 SRGB 视图"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 1782,
+        note: "基色贴图格式 RGBA8_UNORM",
+        has: "texDesc.format = nvrhi::Format::RGBA8_UNORM;"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 526,
+        note: "shadePbr 里对基色贴图做 csSrgbToLinear",
+        has: "csSrgbToLinear(baseTex.rgb)"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1139,
+        note: "自发光贴图按参数集决定是否解码",
+        has: "csSrgbToLinear(emissiveTexRaw)"
+      },
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 549,
+        note: "金属度粗糙度贴图是线性数据，不上 sRGB 格式",
+        has: "MR 是线性数据"
+      },
+      {
+        file: "renderer/src/scene_demo.cpp",
+        line: 377,
+        note: "--ktx2 对照图：vkFormat 146 时用 BC7_UNORM_SRGB",
+        has: "BC7_UNORM_SRGB"
+      },
+      {
+        file: "modules/bake-bc7/main.cpp",
+        line: 361,
+        note: "离线烘焙工具：按 srgb 标志写 BC7_SRGB",
+        has: "BC7_SRGB"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 221,
+        note: "M-CS3：材质解析写线性，出口编码一次",
+        has: "scene color 线性化"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 236,
+        note: "K1 标定：常量 50% 灰的编码值",
+        has: "0.50196078f"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 237,
+        note: "K1 标定：解码后线性直写",
+        has: "csSrgbToLinear(srgb)"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 130,
+        note: "M-CS3：场景着色线性直写",
+        has: "M-CS3：线性直写"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 219,
+        note: "psTonemap 出口编码",
+        has: "csGamma22Encode(clamp(c, 0.0f, 1.0f))"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 130,
+        note: "psRtPresent：只编码不过曲线的出口",
+        has: "csGamma22Encode(rt.rgb)"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 155,
+        note: "psRefPresent：参考图呈现出口编码",
+        has: "csGamma22Encode(sum * inv)"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 177,
+        note: "注释：交换链是 RGBA8_UNORM",
+        has: "RGBA8_UNORM"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1167,
+        note: "Vulkan 交换链格式 RGBA8 或 BGRA8",
+        has: "vulkanSwapFormat_ = (chosen == VK_FORMAT_R8G8B8A8_UNORM)"
+      },
+      {
+        file: "tools/check-colorspace.bat",
+        line: 4,
+        note: "lint 闸的包装脚本，调用 modules/test-framework 下的 check-colorspace.py",
+        has: "check-colorspace.py"
+      },
+      {
+        file: "docs/s5/UE-DIFFS.md",
+        line: 358,
+        note: "D-CS1：UE 做法是资产级 SRGB 位到硬件解码",
+        has: "资产级 SRGB 位"
+      },
+      {
+        file: "docs/s5/UE-DIFFS.md",
+        line: 359,
+        note: "D-CS1：本书 UNORM 直读加 shader 解码，有意简化",
+        has: "M0.4 冻结基线硬闸"
+      },
+      {
+        file: "docs/EXT1-ANISOTROPY-DIFFS.md",
+        line: 214,
+        note: "B9：官方 baseColor 由硬件 sRGB 解码，本书在 shader 内解码",
+        has: "baseColor 由硬件 sRGB 解码"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5153,
+        note: "M-CS1：单源函数库与 lint 闸转强制",
+        has: "colorspace.slangh 五函数"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5157,
+        note: "M-CS1 完成情况：K1 双后端像素精确 128（与现行基线 127 不符）",
+        has: "双后端像素精确 128"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5166,
+        note: "M-CS2：类型层与三个反例的负向编译闸",
+        has: "三违例入口"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5204,
+        note: "M-CS3：scene color 线性化，出口编码 2 处",
+        has: "出口编码 2 处"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5208,
+        note: "M-CS3 完成情况：K1 128 / K3 136 不变量保持（K1 与现行基线 127 不符）",
+        has: "K1 128 / K3 136 不变量保持"
+      },
+      {
+        file: "modules/test-framework/cases.json",
+        line: 19984,
+        note: "cs-calib 卡说明：三档判据 128±1 / 漏解 187 / 多解 58",
+        has: "漏解≈187 / 多解≈58"
+      },
+      {
+        file: "modules/test-framework/cases.json",
+        line: 19991,
+        note: "K1 用例说明：仍写 csSrgbToLinear→csLinearToSrgb 精确往返（已过时）",
+        has: "csSrgbToLinear→csLinearToSrgb"
+      },
+      {
+        file: "modules/test-framework/cases.json",
+        line: 20078,
+        note: "K3 用例说明：同句里既有「约 144」又有「135.8」",
+        has: "135.8 理论精确值"
+      }
+    ],
+    see: ["tonemap", "aces", "texture", "texture-filtering", "blending", "pbr-metal-rough"],
+    ext: {
+      ue: "Runtime/Renderer/Private/PostProcess/PostProcessTonemap.cpp",
+      ueshader: "Private/GammaCorrectionCommon.ush",
+      bevy: "crates/bevy_render/src/color_operations.wesl",
+      carrot: "engine/resources/shaders/blit.slang"
+    }
+  },
     {
-      id: "tonemap",
-      term: "Tonemap（色调映射）",
-      aliases: ["tonemap", "ACES", "--tonemap", "setTonemap", "曝光"],
-      category: "material",
-      brief: "HDR→LDR 映射（ACES/NONE/Reinhard 等）；与 officialIbl 联动——mode 0 自动切官方 1:1 分支。",
-      plain: "把「物理亮度」压缩成「屏幕能显示的 0~255」的最后一道工序（ACES 是常用的电影级曲线）。重要坑：这个开关跟官方 IBL 分支联动，启动时被默认值覆盖过一次，导致官方对齐分支三轮没跑过——对齐拍图必须 --tonemap none。",
-      detail: "<b>M-IBL2 终极根因</b>：viewer/main.cpp 无条件 <code>setTonemap(-1→1 ACES)</code>，" +
-        "启动即把缺省 officialIbl=1 覆盖成 0 → 官方 1:1 IBL 分支三轮从未运行。" +
-        "对齐拍图用 <code>--tonemap none</code>（mode0→官方 NONE+officialIbl 自动开+rot90°）。" +
-        "<b>遗留拍板</b>：全局缺省要不要 -1→0（影响全部 example 基线 + kStage bump，未动）。" +
-        "grep setter 教训：要 <code>-i</code>，大小写漏过一次。",
-      refs: [
-        { file: "renderer/src/scene.hpp", line: 473, note: "setTonemap —— officialIbl/envRot 联动" },
-        { file: "renderer/include/nl/renderer/renderer.hpp", line: 485, note: "setTonemap 门面" },
-        { file: "viewer/main.cpp", line: 3442, note: "setTonemap(-1→1)：启动覆盖事故点（实测行号）" },
-      ],
-      see: ["official-ibl", "aces", "ibl"],
-      cases: [{"ver": "pbr-direct", "note": "--tonemap 口径", "img": "example/pbr-direct/hud-dx12.png"}],
-    },
+    id: "tonemap",
+    term: "色调映射（Tone Mapping · tonemap）",
+    aliases: ["色调映射", "tone mapping", "psTonemap", "presentTonemap", "色调映射曲线"],
+    category: "material",
+    stage: "后处理与呈现",
+    biz: "本书在 psTonemap 出口对整帧做一次：线性 HDR 乘 --exposure，按 --tonemap none|aces|narkowicz 过曲线，钳位后 2.2 幂编码；pbr 着色路径缺省 ACES。",
+    brief: "把线性 HDR 压进显示范围的最后一步：曝光 → 曲线 → 钳位。本书在 psTonemap 里对整帧做一次，--tonemap 选 none / aces / narkowicz 三档，--exposure 缺省 1，没有自动曝光。",
+    plain: "渲染算出来的亮度是「物理值」：灯丝可能是几十，而屏幕最亮只能显示到 1。直接把超过 1 的部分砍掉，灯泡就是一团死白，看不出里面的任何细节。<b>色调映射</b>就是把这串很宽的亮度，按一把弯曲的尺子重新刻度，压进屏幕能显示的范围：暗部尽量保持原来的比例，越亮的部分压得越狠，于是灯泡里还能看出灯丝、天空不过曝。它有点像照片的曝光和胶片的「肩部」：进光太多时胶片不会突然全白，而是高光先慢慢变淡、最后才到顶，那条慢慢变淡的曲线就是色调映射曲线。<br><br>本书把这一步放在整帧的最后一道：所有东西按线性亮度画进一张浮点离屏图，泛光、体积光也在亮度上叠加完，最后一个叫 psTonemap 的全屏 pass 统一乘曝光、过曲线、再编码给屏幕。它一帧只做一次。以前是每个着色器自己各做一遍，结果玻璃泡把「已经压过的背景」又压了一次，变成乳白色。用 <code>--tonemap aces</code> 或 <code>--tonemap narkowicz</code> 选曲线，<code>--tonemap none</code> 只裁不压，<code>--exposure</code> 调整体亮度。",
+    flow: [
+      {
+        t: "生产者只写线性色",
+        d: "材质解析、PBR 着色、环境背景都把线性亮度写进离屏 HDR 图 hdrSceneColor_，这一步不做曝光、不做曲线、也不做 gamma；这样透明混合和玻璃透射采样都在线性空间完成。"
+      },
+      {
+        t: "tonemap 之前先叠后处理",
+        d: "presentTonemap 开头把场景色切回着色资源，按需做 TAA，然后跑泛光与体积光；它们的输出在着色器里按权重加到场景色上，发生在曝光之前，所以参加相加的仍然是 HDR 值。"
+      },
+      {
+        t: "乘曝光",
+        d: "psTonemap 读常量 g_tm.y：大于 0 就用它，否则用 1。曝光是纯乘法，相当于把整幅画面沿曲线左右平移；本书是固定值（--exposure），不做自动曝光。"
+      },
+      {
+        t: "过曲线",
+        d: "模式 1 走 ACES Hill 拟合（矩阵 + 有理函数 + 矩阵），模式 2 走 Narkowicz 曲线，模式 0 不过曲线。曲线逐通道计算，高光被压向 1 的同时带一点色相变化。"
+      },
+      {
+        t: "钳位与显示编码",
+        d: "结果钳到 0~1，再做 2.2 幂编码写交换链。交换链是 8 位 UNORM、不是 sRGB 格式，所以编码必须由着色器自己做；alpha 原样透传。"
+      },
+      {
+        t: "之后的叠加层",
+        d: "探针点、调试线框、粒子这类叠加层画在 tonemap 之后的交换链上，它们的颜色不再经过这条曲线，也不参与泛光。"
+      }
+    ],
+    img: [
+      {
+        src: "../screenshots/ext1-barnlamp-compare.png",
+        note: "M-EXT1 BarnLamp：上排是官方活基准 / 我方 DX12 / 我方 Vulkan，图内文字注明 ACES Hill 同口径、env 同一份字节；下排是官方与我方 DX12 的灯泡放大对切，玻璃泡是透明的——这是 M-TM0 把 tonemap 归位之后的状态，不再出现乳白"
+      }
+    ],
+    cases: [
+      {
+        ver: "example/ref-m0",
+        note: "anisotropybarnlamp：--shading pbr --tonemap aces，对官方 ACES Filmic（Hill）活基准；iridescencesuzanne / speculartest 两卡用 --tonemap none 对官方 None 档"
+      },
+      {
+        ver: "example/ibl-done",
+        note: "toycar-align：三旗标口径之一是 --tonemap none（另两个是 --shading pbr / --sun 0），不过曲线"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 280' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-tonemap' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='24' font-size='13' fill='#1b1f24'>一帧里的位置：线性合成做完才做</text><rect x='16' y='36' width='132' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='82' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>场景着色</text><text x='82' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>线性写入场景色</text><line x1='148' y1='62' x2='160' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tonemap)'/><rect x='172' y='36' width='132' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='238' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>TAA（可选）</text><text x='238' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>HDR 域内重投影</text><line x1='304' y1='62' x2='316' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tonemap)'/><rect x='328' y='36' width='132' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='394' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>泛光 / 体积光</text><text x='394' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>在线性值上相加</text><line x1='460' y1='62' x2='472' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tonemap)'/><rect x='484' y='36' width='132' height='52' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='550' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>psTonemap</text><text x='550' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>整帧只做一次</text><line x1='616' y1='62' x2='628' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tonemap)'/><rect x='640' y='36' width='124' height='52' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='702' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>交换链</text><text x='702' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>8 位 UNORM</text><line x1='550' y1='88' x2='550' y2='118' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tonemap)'/><text x='16' y='122' font-size='13' fill='#1b1f24'>psTonemap 内部四步</text><rect x='16' y='130' width='172' height='66' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='102' y='150' text-anchor='middle' font-size='13' fill='#1b1f24'>① 合成 + 乘曝光</text><text x='102' y='170' text-anchor='middle' font-size='12' fill='#3d4653'>场景色加泛光和体积光</text><text x='102' y='188' text-anchor='middle' font-size='12' fill='#3d4653'>再乘 --exposure</text><line x1='188' y1='163' x2='196' y2='163' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tonemap)'/><rect x='204' y='130' width='172' height='66' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='290' y='150' text-anchor='middle' font-size='13' fill='#1b1f24'>② 过曲线</text><text x='290' y='170' text-anchor='middle' font-size='12' fill='#3d4653'>0 不压 / 1 ACES Hill</text><text x='290' y='188' text-anchor='middle' font-size='12' fill='#3d4653'>2 Narkowicz</text><line x1='376' y1='163' x2='384' y2='163' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tonemap)'/><rect x='392' y='130' width='172' height='66' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='478' y='150' text-anchor='middle' font-size='13' fill='#1b1f24'>③ 钳到 0 ~ 1</text><text x='478' y='170' text-anchor='middle' font-size='12' fill='#3d4653'>alpha 原样透传</text><line x1='564' y1='163' x2='572' y2='163' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-tonemap)'/><rect x='580' y='130' width='184' height='66' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='672' y='150' text-anchor='middle' font-size='13' fill='#1b1f24'>④ 显示编码</text><text x='672' y='170' text-anchor='middle' font-size='12' fill='#3d4653'>2.2 幂（非 sRGB 曲线）</text><text x='16' y='224' font-size='12' fill='#6b7482'>mode 0（none）只跳过第 ② 步，其余三步照做</text><text x='16' y='246' font-size='12' fill='#6b7482'>曝光系数不大于 0 时按 1 处理</text><text x='16' y='268' font-size='12' fill='#6b7482'>本书没有自动曝光，曲线只有 aces / narkowicz 两条</text></svg><b>一、口径来源</b><br>「tone mapping」这个词借自摄影与电影后期：场景里的亮度范围远大于相纸或屏幕能显示的范围，要按一条曲线重新分配（这段来历本轮没有读原始出处，按通行说法转述）。实时渲染里它指同一件事：把场景线性值（可以远大于 1）映射成显示参考值（0~1）。bevy 对这一步的说明是「把线性输入刺激映射成感知上均匀的图像」（bevy_render 的 view/mod.rs:281）。<br>边界要划清。它不是某一条固定曲线——本书、UE、bevy、Carrot 各自接了不同的曲线，曲线本身见 aces 词条；它也不是 API 对象。曲线之前的「乘曝光」是 tonemap pass 的一部分，但只是线性乘法；曲线之后还必须做一次显示编码，那一步属于 gamma-srgb 词条，不计入 tonemap。本书着色器对这一步的注释写得很直白：曝光 → 色调映射 → 钳位 → 伽马，四件事在出口对整帧做一次（rt.slang:193）。<br><br><b>二、原理</b><br>· 输入是线性 HDR。场景色必须在没有钳位的浮点缓冲里（见 hdr 词条）；如果输入已经被钳到 0~1，高光信息已经丢了，任何曲线都救不回来。<br>· 曝光。先乘一个系数：c′ = c × e。e 通常写成 2 的 EV 次方——bevy 用 2 的「曝光档」次方（tonemapping.wesl:399），UE 用自动曝光算出的全局曝光乘上预曝光的倒数（PostProcessTonemap.usf:523）。曝光只负责把画面沿曲线左右平移，不改变曲线形状。<br>· 曲线。三类形状：①直接裁剪——c′ 大于 1 的部分削平，灯泡变死白；②Reinhard——y = x ÷ (1 + x)，公式简单、永远到不了 1，但中间调被压暗；bevy 有「逐通道」和「只压亮度」两个版本（tonemapping.wesl:230、tonemapping.wesl:245），Carrot 两种都带（tone-mapping.slang:47、tone-mapping.slang:54）；③带「趾部」和「肩部」的 S 形胶片曲线——趾部把接近黑的区域再压低一点，肩部让高光慢慢逼近 1。UE 的 FilmToneMap 是在以 10 为底的对数域里用斜率、趾部、肩部三个参数拼出来的，并规定 0.18 的中灰映射到 0.18（TonemapCommon.ush:185、TonemapCommon.ush:206）。<br>· 逐通道与偏色。曲线对 R、G、B 各做一遍，三个通道被压的比例不一样，高光就会偏向白色（去饱和）甚至偏色。ACES 拟合属于这一类，bevy 在 AcesFitted 的说明里直接写「亮绿和亮红变橙、亮蓝变品红」（bevy_render 的 view/mod.rs:305）。<br>· 钳位与编码。曲线输出钳到 0~1，再做一次显示编码（本书是 2.2 幂，见 gamma-srgb 词条）。UE 把这两步放在同一个函数里：先钳负值、再做幂、最后饱和（TonemapCommon.ush:57）。<br>· 可逆与反函数。如果下游还要「回到线性」，曲线就得能反着算：bevy 的 TAA 把输入压进一个可逆的 tonemap 域做滤波、算完再逆变换回 HDR（taa.wesl:27）；本书 TAA 用的也是这一对函数（env.slang:718）。反函数的几种真实用途见 aces 词条。<br><br><b>三、在本项目里</b><br>这是 M-TM0（2026-12-11 落码）之后的现状：色调映射从各个着色器里搬出来，集中到出口 psTonemap（rt.slang:182）对整帧做一次。<br>① 输入。场景按线性色画进离屏缓冲 hdrSceneColor_（格式与来历见 hdr 词条）；PBR 着色出口只交线性色（pbr_shade.slangh:1165），环境背景也只写线性色（env.slang:541）。<br>② 帧内位置。Scene::presentTonemap（scene_postfx.cpp:134）是 scene 链的呈现出口：SSR 的合成在它之前（scene_gi.cpp:31），GTAO 在它之前完成（scene_gi.cpp:787）。函数开头把 hdrSceneColor_ 切回着色资源（scene_postfx.cpp:139），接着按需做 TAA、泛光、体积光；TAA 的 resolve 明确排在 tonemap 之前、泛光复合之前（scene_postfx.cpp:140）。<br>③ 常量。每帧往 BloomConstants 写 48 字节，最后 16 字节是 {toneMapMode, exposure, 0, 0}（scene_postfx.cpp:228、scene_postfx.cpp:237），着色器里对应 g_tm（rt.slang:238）。泛光和体积光的权重为 0 时相加是精确恒等，所以关掉它们画面逐字节不变（rt.slang:188）。<br>④ 着色器四步。先合成：场景色 + 泛光 × 权重 + 体积光 × 权重（rt.slang:195）；再乘曝光，g_tm.y 不大于 0 时按 1（rt.slang:197）；然后按 g_tm.x 选曲线——1 是 ACES Hill 拟合（rt.slang:199），2 是 Narkowicz 曲线（rt.slang:214），其余不过曲线；最后钳到 0~1 并做 2.2 幂编码，alpha 原样透传（rt.slang:219）。<br>⑤ 参数与缺省。viewer 的旗标是 --tonemap none|aces|narkowicz（对应 0 / 1 / 2，viewer_options.cpp:95）和 --exposure（viewer_options.cpp:101）。缺省值分两层：Scene 自己是模式 0、曝光 1（scene.hpp:1371）；viewer 启动时只有 --shading pbr 这条路径在没给 --tonemap 的情况下传 1（ACES），其余着色路径一律传 0 和曝光 1（viewer_mode_normal.cpp:215）。曝光的合法范围是大于 0 且小于 1e6，超出按 1 处理（scene.hpp:554）。<br>⑥ 为什么放在最后、只做一次。旧口径在 shadePbr 和背景着色器内部各跑一遍 ACES，透射采样用的缓冲里存的是「已经映射过」的值，玻璃再映射一次——这就是 Lamp Glass 灯泡乳白的根因（pbr_shade.slangh:1152、env.slang:539）；同类问题还有背景曝光被连乘两次（env.slang:533）。M-TM0 之后生产者只写线性，曝光、曲线、钳位、编码在出口做一次；随后 M-TM1 把透射采样源换成官方结构的 1024² RGBA8 缓冲（M-TM1-PLAN.md:4、MILESTONES.md:5248）。验收证据是 BarnLamp 的官方对切图（见上方图注）。<br>⑦ 落地踩过的坑（台账）。M-TM0 收口时只重拍了一张基线，之后 12 张卡的旧基线在全量闸里整帧漂移，到 M-TM1 收口才补拍（MILESTONES.md:5254）。更早在 M-IBL0 时期，viewer 启动时无条件把 tonemap 设成 ACES，连带把官方 IBL 分支的开关盖掉，导致官方 1:1 分支从未运行，修法是对齐拍图统一 --tonemap none（MILESTONES.md:4999）；11-30 又把 setTonemap 里兼管的 IBL 开关和环境旋转拆掉（scene.hpp:555）。<br>⑧ 已知问题与不一致。(a) 没有自动曝光，曝光是常数；也没有抖动，渐变处可能出现量化断层（未实测）。(b) 只有两条曲线，没有 Reinhard、AgX、PBR Neutral——着色器注释里还留着 KhronosPbrNeutral 的字样（pbr_shade.slangh:576），现行代码里没有它的实现。(c) 常量块 g_tonemapP 的 x、y 两个槽还在写模式和曝光（scene_material.cpp:1213），但已经没有任何着色器读它们，真正被读的只剩 w，即环境旋转（pbr_shade.slangh:724）。(d) 注释陈旧：rt.slang:160 还写「gamma 已在 producer 端烤进 scene color」，scene_postfx.cpp:131 还写「无 gamma」，都与现行代码相反。(e) tonemap 之后画在交换链上的叠加层不再过这条曲线，例如探针点（scene_gi.cpp:570）和调试线框、粒子（scene.cpp:1710）。<br><br><b>四、三处对照</b><br>UE：色调映射是一个独立的后处理 pass，有计算着色器和像素着色器两种入口（PostProcessTonemap.cpp:1094）。主路径的顺序是：场景色乘「预曝光倒数 × 全局曝光 × 暗角 × 局部曝光」（PostProcessTonemap.usf:523）→ 加泛光（PostProcessTonemap.usf:526）→ 过一张三维调色 LUT（PostProcessTonemap.usf:545）→ 加抖动防止量化断层（PostProcessTonemap.usf:600）。曝光来自眼睛适应（自动曝光）：着色器从 EyeAdaptationBuffer 读全局曝光（PostProcessTonemap.usf:313），本书没有这一环。UE 内建两套方法名——Filmic 和 ACES（TonemapCommon.ush:23、TonemapCommon.ush:24），输出设备有 sRGB、PQ（ST2084）和 scRGB 等（TonemapCommon.ush:27、TonemapCommon.ush:30），所以同一个 pass 同时承担 SDR 和 HDR 显示输出。和本书的差别：UE 有自动曝光、局部曝光、调色 LUT、胶片颗粒、暗角和抖动，这些本书都未实现；本书的曲线是逐像素现算的，没有 LUT。<br>bevy：也是独立 pass，读 HDR 主纹理（tonemapping_frag.wesl:16），调用 tone_mapping（tonemapping_frag.wesl:31）。顺序是色相旋转、白平衡、分段调色（含曝光）→ 曲线 → 后饱和度（tonemapping.wesl:373）；模式是枚举，共十种，缺省是 TonyMcMapface（bevy_render 的 view/mod.rs:332）。它和本书最大的结构差别是 3D 相机默认开启抖动（bevy_core_pipeline 的 core_3d/mod.rs:104），本书没有抖动。<br>Carrot：渲染图里在「画 unlit」之后加一个名为 tone-mapping 的后处理 pass（CarrotRenderingPipeline.cpp:216），读光照合并后的结果，写进一个叫 Tone mapped 的渲染目标，格式取驱动的 HDR 格式（CarrotRenderingPipeline.cpp:222）；选项通过推送常量传入，缺省 Aces（Settings.h:19）。它只有四档：None、Reinhard、带白点的 Reinhard、Aces（tone-mapping.slang:7），没有曝光这一步；出口直接做 2.2 幂（tone-mapping.slang:116）。Carrot 把 tonemap 之后的结果再交给一步叫 final 的 TAA（CarrotRenderingPipeline.cpp:249），本书的 TAA 则排在 tonemap 之前。<br><br><b>五、常见误区</b><br>①「tonemap 就是 ACES」：ACES 只是可选的一条曲线。tonemap 是「曝光 → 曲线 → 钳位」这道工序，本书还可以选 narkowicz，或者选 none 不过曲线。<br>②「先 tonemap，再叠泛光或做玻璃透射」：映射过的值不能再当线性值参与相加或折射采样，否则等于映射两次。本书旧口径正是这样让 Lamp Glass 的玻璃发白的；正确顺序是所有线性合成做完再映射一次。<br>③「--tonemap 在任何模式下都生效」：viewer 只在 --shading pbr 路径消费这两个旗标，textured、cluster、toon 等路径固定传 0 和曝光 1（viewer_mode_normal.cpp:215）。<br>④「--tonemap none 等于什么都不做」：none 只是不过曲线，曝光和钳位仍然做，2.2 幂编码也照做（rt.slang:219）；它用来对官方 viewer 的 None 档（cases.json:17475）。<br>⑤「TAA 里的 tonemap 和这道 tonemap 是一回事」：TAA 用的 taaTonemap 与 taaReverseTonemap 是一对可逆的压缩函数，进出的两端都还是线性 HDR（env.slang:718、env.slang:719），不产生显示画面。",
+    refs: [
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 182,
+        note: "psTonemap：读离屏 HDR 写交换链的像素着色器入口",
+        has: "void psTonemap("
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 188,
+        note: "泛光关时权重为 0，相加精确恒等",
+        has: "rgb + bloom*0 = rgb"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 193,
+        note: "M-TM0 注释：整帧一次——曝光 → 色调映射 → clamp → gamma",
+        has: "clamp → gamma"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 195,
+        note: "合成：场景色 + 泛光 × 权重 + 体积光 × 权重",
+        has: "hdr.rgb + bloom * g_bloom.y + gr * g_gr.x"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 197,
+        note: "曝光：g_tm.y 不大于 0 时按 1",
+        has: "g_tm.y > 0.0f ? g_tm.y : 1.0f"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 199,
+        note: "模式 1 分支：ACES Hill 拟合",
+        has: "if (tmode == 1) {"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 214,
+        note: "模式 2 分支：ACES Narkowicz",
+        has: "else if (tmode == 2) {"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 219,
+        note: "钳到 0~1 后做 2.2 幂显示编码，alpha 透传",
+        has: "csGamma22Encode(clamp(c, 0.0f, 1.0f))"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 238,
+        note: "g_tm：{模式, 曝光, 0, 0}",
+        has: "float4 g_tm;"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 177,
+        note: "注释：交换链是 RGBA8_UNORM",
+        has: "RGBA8_UNORM"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 160,
+        note: "过期注释：还写 gamma 已在 producer 端烤进 scene color",
+        has: "gamma 已在 producer 端烤进"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 134,
+        note: "Scene::presentTonemap：主链呈现出口",
+        has: "bool Scene::presentTonemap("
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 131,
+        note: "过期注释：还写「无 gamma」",
+        has: "无 gamma"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 139,
+        note: "读之前把 hdrSceneColor_ 切回 ShaderResource",
+        has: "setTextureState(hdrSceneColor_, allSub, nvrhi::ResourceState"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 140,
+        note: "TAA resolve 排在 tonemap 前、泛光与体积光复合前",
+        has: "bloom/godrays"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 228,
+        note: "常量块末 16 字节 = {toneMapMode, exposure, 0, 0}",
+        has: "{toneMapMode, exposure, 0, 0}"
+      },
+      {
+        file: "renderer/src/scene_postfx.cpp",
+        line: 237,
+        note: "每帧写入 toneMapMode_ 与 exposure_",
+        has: "static_cast<float>(toneMapMode_), exposure_"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 31,
+        note: "SSR 合成排在 tonemap 前",
+        has: "合成（tonemap 前）"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 787,
+        note: "GTAO 在 presentTonemap 之前完成",
+        has: "presentTonemap 之前"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 570,
+        note: "探针点可视化画在 tonemap 之后、swapchain 上",
+        has: "tonemap 之后、swapchain 上"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 1710,
+        note: "调试线框 / 粒子 overlay 在 tonemap 之后画",
+        has: "overlay（dbgLines/particles）在 tonemap 后仍对"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 552,
+        note: "Scene::setTonemap",
+        has: "void setTonemap(int mode, float exposure)"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 553,
+        note: "模式只接受 0~2，其余按 0",
+        has: "(mode >= 0 && mode <= 2) ? mode : 0"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 554,
+        note: "曝光合法范围 (0, 1e6)，否则按 1",
+        has: "(exposure > 0.0f && exposure < 1e6f)"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 555,
+        note: "C3：tonemap 不再兼任 IBL 合成 / 环境旋转开关",
+        has: "C3（2026-11-30 拍板）"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 1371,
+        note: "Scene 缺省：模式 0",
+        has: "toneMapMode_ = 0;"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 95,
+        note: "--tonemap 旗标解析",
+        has: "strcmp(argv[i], \"--tonemap\")"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 101,
+        note: "--exposure 旗标解析",
+        has: "strcmp(argv[i], \"--exposure\")"
+      },
+      {
+        file: "viewer/viewer_mode_normal.cpp",
+        line: 215,
+        note: "只有 pbr 着色路径消费旗标；未指定时传 1",
+        has: "(o.toneMapMode < 0 ? 1 : o.toneMapMode)"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1165,
+        note: "shadePbr 出口只交线性色",
+        has: "return float4(tc, alpha);"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 1152,
+        note: "注释：双重 tonemap = Lamp Glass 灯泡发白根因",
+        has: "双重 tonemap"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 576,
+        note: "陈旧注释：还提 Khronos PBR Neutral，现行代码无此实现",
+        has: "Khronos PBR Neutral"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 724,
+        note: "g_tonemapP 只有 .w（环境旋转）仍被读",
+        has: "const float envAng = g_tonemapP.w;"
+      },
+      {
+        file: "renderer/src/scene_material.cpp",
+        line: 1213,
+        note: "g_tonemapP.x 仍在写模式，但已无着色器读取",
+        has: "lc.tonemapP[0] = static_cast<float>(toneMapMode_);"
+      },
+      {
+        file: "renderer/shaders/env.slang",
+        line: 541,
+        note: "psEnvBg 出口只写线性色",
+        has: "return float4(env, 1.0f);"
+      },
+      {
+        file: "renderer/shaders/env.slang",
+        line: 533,
+        note: "背景曝光移到 psTonemap 整帧乘一次",
+        has: "已移到 psTonemap 对整帧乘一次"
+      },
+      {
+        file: "renderer/shaders/env.slang",
+        line: 539,
+        note: "注释：旧口径背景内跑 ACES 导致玻璃双重 tonemap",
+        has: "玻璃双重 tonemap 根因"
+      },
+      {
+        file: "renderer/shaders/env.slang",
+        line: 718,
+        note: "TAA 用的可逆 tonemap（与显示用的 tonemap 不是一回事）",
+        has: "float3 taaTonemap(float3 c)"
+      },
+      {
+        file: "renderer/shaders/env.slang",
+        line: 719,
+        note: "它的逆函数",
+        has: "float3 taaReverseTonemap(float3 c)"
+      },
+      {
+        file: "docs/M-TM1-PLAN.md",
+        line: 4,
+        note: "M-TM0（色调映射阶段归位）的前置说明",
+        has: "M-TM0（色调映射阶段归位"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 4999,
+        note: "M-IBL0：启动时 setTonemap 覆盖导致官方分支从未运行，修法统一 --tonemap none",
+        has: "官方 1:1 分支从未运行"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5204,
+        note: "M-CS3：psTonemap 是 scene 链唯一出口",
+        has: "出口编码 2 处"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5248,
+        note: "M-TM1：透射采样缓冲换官方结构",
+        has: "M-TM1 路线 A"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5254,
+        note: "踩坑：TM0 收口只重拍一张基线",
+        has: "TM0 收口只重拍 ft-m2 一张"
+      },
+      {
+        file: "modules/test-framework/cases.json",
+        line: 17475,
+        note: "ref-m0 用例说明：对官方 None 档用 --tonemap none",
+        has: "tonemap=None（官方 None linear clamp）"
+      }
+    ],
+    see: ["aces", "hdr", "gamma-srgb", "post-chain", "bloom", "official-ibl"],
+    ext: {
+      ue: "Runtime/Renderer/Private/PostProcess/PostProcessTonemap.cpp",
+      ueshader: "Private/PostProcessTonemap.usf",
+      bevy: "crates/bevy_core_pipeline/src/tonemapping.wesl",
+      carrot: "engine/resources/shaders/post-process/tone-mapping.slang"
+    }
+  },
     {
-      id: "aces",
-      term: "ACES（学院色彩编码系统 / 电影级 tonemap）",
-      aliases: ["ACES", "ACES_HILL", "NARKOWICZ", "学院色彩编码系统", "Academy Color Encoding System", "电影级色调映射"],
-      category: "material",
-      brief: "美国电影艺术与科学学院制定的色彩管理标准；引擎里的「ACES tonemap」是它的近似曲线：HDR→屏幕色的压缩，高光柔和滚降不死白、整体有电影感。本项目两版实现：ACES_HILL（含矩阵的完整拟合）与 NARKOWICZ（单行近似）。",
-      plain: "ACES 是奥斯卡主办方（美国电影艺术与科学学院）为电影工业定的一套色彩标准，全名 Academy Color Encoding System。游戏里说的「ACES tonemap」是它的近似曲线，负责把渲染出来的高动态颜色（太阳亮度可以到上千）压进屏幕能显示的 0~1——压的手法有讲究：高光像胶片一样柔和地「滚降」下去，而不是像线性裁剪那样直接削平成死白；暗部压得沉稳、中间调对比舒服，整体就是「电影感」的来源。代价是饱和度和色相会有点偏移——这是特性不是 bug。本项目实现两版：ACES_HILL（学院完整拟合，含色彩空间变换矩阵）和 NARKOWICZ（一行公式的快速近似）。拍图注意：对齐官方渲染器必须关它（--tonemap none），因为官方缺省不做 tonemap。",
-      detail:
-        "<svg viewBox='0 0 220 150' xmlns='http://www.w3.org/2000/svg'>" +
-        "<line x1='14' y1='10' x2='14' y2='112' stroke='#c8cdd5' stroke-width='1.5'/><line x1='14' y1='112' x2='200' y2='112' stroke='#c8cdd5' stroke-width='1.5'/>" +
-        "<text x='8' y='16' font-size='8' fill='#6b7482'>1.0</text><text x='8' y='114' font-size='8' fill='#6b7482'>0</text>" +
-        "<text x='53' y='124' font-size='8' fill='#6b7482'>1</text><text x='135' y='124' font-size='8' fill='#6b7482'>3</text><text x='186' y='124' font-size='8' fill='#6b7482'>4+</text>" +
-        "<text x='14' y='138' font-size='8' fill='#6b7482'>← 输入亮度（HDR）        输出 0~1 →</text>" +
-        "<polyline points='14,112 55,10 196,10' fill='none' stroke='#c23a3a' stroke-width='2'/>" +
-        "<polyline points='14,112 31,77 53,60 96,43 180,32' fill='none' stroke='#6b7482' stroke-width='2'/>" +
-        "<polyline points='14,112 19,101 31,76 53,48 96,30 180,20' fill='none' stroke='#1a7f4b' stroke-width='2.5'/>" +
-        "<rect x='120' y='14' width='76' height='40' rx='5' fill='#f6f7f9' stroke='#e4e8ee'/>" +
-        "<line x1='126' y1='24' x2='140' y2='24' stroke='#c23a3a' stroke-width='2'/><text x='144' y='27' font-size='8' fill='#1b1f24'>线性裁剪（削平）</text>" +
-        "<line x1='126' y1='38' x2='140' y2='38' stroke='#6b7482' stroke-width='2'/><text x='144' y='41' font-size='8' fill='#1b1f24'>Reinhard（发灰）</text>" +
-        "<line x1='126' y1='50' x2='140' y2='50' stroke='#1a7f4b' stroke-width='2.5'/><text x='144' y='53' font-size='8' fill='#1b1f24'>ACES（电影感）</text>" +
-        "</svg>" +
-        "<p class='svg-cap'>示意图 · 三种色调映射的形状：线性裁剪把高光直接削成死白；Reinhard 简单但整体发灰；ACES 的 S 形暗部沉稳、高光柔和滚降——「电影感」的来源</p>" +
-        "<b>标准本体</b>：学院版的完整管线是三段式——IDT（输入变换：相机/渲染器色彩 → ACES 线性空间）、RRT（参考渲染变换：场景线性 → 中间表示）、ODT（输出变换：按目标设备适配）。游戏引擎说的「ACES」几乎都是 RRT+ODT 合一步的<b>拟合近似</b>——本项目两版：<b>ACES_HILL</b>（Stephen Hill 拟合，含 ACESInputMat 线性→AP1 色彩空间矩阵，形状最接近学院原版）与 <b>NARKOWICZ</b>（Krzysztof Narkowicz 的一行多项式近似，快但高光色相偏移更明显）。" +
-        "<b>本项目实现与合成链</b>：像素合成顺序 = color × exposure → [可选 ACES] → linearTosRGB（pow 1/2.2）。mode 1=ACES_HILL（旧行为保形）、2=NARKOWICZ、缺省 0=None 由 CPU 传——历史上引擎曾「无条件 ACES Hill」，为对齐官方改成显式选择（model.slang 合成链注释 939~943）。" +
-        "<b>与 officialIbl 的联动事故</b>：setTonemap 里 mode 0 自动开官方 1:1 IBL 分支、非 0 自动关（scene.hpp:473）；而 viewer 启动时 <code>setTonemap(缺省 -1 → 1)</code>（main.cpp:3442）把官方分支盖死——M-IBL2 三轮「对齐从未运行」的终极根因。对齐拍图三件套之一：<code>--tonemap none</code>。",
-      refs: [
-        { file: "renderer/shaders/model.slang", line: 75, note: "mode 注释：1=ACES_HILL 旧行为、2=NARKOWICZ" },
-        { file: "renderer/shaders/model.slang", line: 949, note: "ACESInputMat：线性→AP1 空间变换矩阵（Hill 拟合）" },
-        { file: "viewer/main.cpp", line: 3442, note: "setTonemap(-1→1)：启动覆盖事故点（M-IBL2 根因）" },
-        { file: "renderer/src/scene.hpp", line: 473, note: "setTonemap：mode 与 officialIbl/envRot 联动" },
-      ],
-      see: ["tonemap", "official-ibl", "hdr", "pbr-metal-rough"],
-      cases: [{"ver": "pbr-direct", "note": "ACES vs None 对比", "img": "example/pbr-direct/hud-dx12.png"}],
-    },
+    id: "aces",
+    term: "ACES 曲线（ACES · Academy Color Encoding System）",
+    aliases: ["ACES", "Academy Color Encoding System", "学院色彩编码系统", "ACES Fitted", "ACES Filmic", "ACES Hill", "Narkowicz 曲线"],
+    category: "material",
+    stage: "后处理与呈现",
+    biz: "--tonemap aces 走 Hill 的 RRT+ODT 拟合（pbr 路径缺省），--tonemap narkowicz 走 Narkowicz 简化拟合；学院参考变换与 ACES 2 本书未实现。",
+    brief: "美国电影艺术与科学学院制定的色彩管理框架；引擎里说的「ACES tonemap」是对它 RRT+ODT 两段的拟合。本书实现 Hill 拟合（--tonemap aces）与 Narkowicz 拟合（--tonemap narkowicz）两档。",
+    plain: "ACES 是美国电影艺术与科学学院为电影工业定的一套颜色标准，全名「学院色彩编码系统」。它管的是：摄影机拍到的颜色怎么统一成一种中间色彩，再怎么变成电影院、电视、屏幕各自该显示的颜色。<br><br>游戏引擎说的「ACES 曲线」只是借用其中一小段：把「场景线性亮度」变成「屏幕显示亮度」的那条曲线。学院的原版不是一条公式，而是一整套变换，实时算太贵；Stephen Hill 给出过一条很省的近似公式（两次矩阵乘法夹一个分式），Krzysztof Narkowicz 又给了一条更省的。这类曲线的共同特点是：中间调对比强，高光不是突然变白，而是先「褪色」再慢慢到顶，于是亮红的灯泡会先变橙、变粉、最后才白——看起来像胶片，所以大家说它有「电影感」。<br><br>本书用 <code>--tonemap aces</code> 选 Hill 的拟合，它也是 pbr 着色路径的缺省；<code>--tonemap narkowicz</code> 选更简单的那条。两条只是形状相似，中灰亮度差两倍多。本书没有学院的完整原版，也没有后来的新一代输出变换。",
+    flow: [
+      {
+        t: "乘曝光",
+        d: "和其它曲线一样，先在 psTonemap 里把线性 HDR 乘上 --exposure（缺省 1）。本书这两条拟合都没有额外的预曝光系数，画面偏暗时要靠曝光往回拉。"
+      },
+      {
+        t: "输入矩阵",
+        d: "Hill 拟合第一步用 3×3 矩阵把 sRGB 的 RGB 变换到 ACES 的工作色域 AP1，相当于把输入变换和 RRT 的前半段一次性烤进一个矩阵。Narkowicz 曲线没有这一步。"
+      },
+      {
+        t: "逐通道有理函数",
+        d: "对 R、G、B 各算一次同一个分式：分子是 x × (x + 0.0245786) − 0.000090537，分母是 x × (0.983729 × x + 0.4329510) + 0.238081。它同时逼近 RRT 和 ODT 两段的合并形状。"
+      },
+      {
+        t: "输出矩阵",
+        d: "第二个矩阵把结果从 AP1 变回 sRGB，再钳到 0~1。本书的矩阵在 Slang 里按行主序写，等于 GLSL 列主序写法的转置，算出来的矩阵与 bevy 相同。"
+      },
+      {
+        t: "显示编码",
+        d: "曲线输出的是显示线性值，本书随后做 2.2 幂编码写交换链。Narkowicz 曲线没有矩阵，只有一个五系数分式，算完直接饱和。"
+      }
+    ],
+    cases: [
+      {
+        ver: "example/ref-m0",
+        note: "anisotropybarnlamp：--shading pbr --tonemap aces，对官方 ACES Filmic（Hill）活基准；差异表 B6 行记本书与官方同常数"
+      },
+      {
+        ver: "example/ibl-done",
+        note: "toycar-align：--tonemap none，不过 ACES 曲线（M-IBL0 时期定下的对齐拍图口径）"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 290' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-aces' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='80' y='20' font-size='13' fill='#1b1f24'>两条拟合的分式形状（不含矩阵）</text><line x1='80' y1='36' x2='740' y2='36' stroke='#dfe5ee'/><line x1='80' y1='136' x2='740' y2='136' stroke='#dfe5ee' stroke-dasharray='4 4'/><line x1='80' y1='36' x2='80' y2='236' stroke='#8a96a8' stroke-width='1.5'/><line x1='80' y1='236' x2='748' y2='236' stroke='#8a96a8' stroke-width='1.5' marker-end='url(#ar-aces)'/><text x='70' y='40' text-anchor='end' font-size='12' fill='#6b7482'>1.0</text><text x='70' y='140' text-anchor='end' font-size='12' fill='#6b7482'>0.5</text><text x='70' y='240' text-anchor='end' font-size='12' fill='#6b7482'>0</text><text x='80' y='256' text-anchor='middle' font-size='12' fill='#6b7482'>0.01</text><text x='245' y='256' text-anchor='middle' font-size='12' fill='#6b7482'>0.1</text><text x='410' y='256' text-anchor='middle' font-size='12' fill='#6b7482'>1</text><text x='575' y='256' text-anchor='middle' font-size='12' fill='#6b7482'>10</text><text x='740' y='256' text-anchor='middle' font-size='12' fill='#6b7482'>100</text><text x='410' y='278' text-anchor='middle' font-size='12' fill='#6b7482'>输入亮度 x（对数刻度）</text><polyline points='80,234 159,230 245,216 287,200 324,176 360,136 384,96 410,36 740,36' fill='none' stroke='#c23a3a' stroke-width='1.5'/><polyline points='80,234 159,230 245,218 287,206 324,190 360,169 384,154 410,136 460,123 509,76 559,58 609,48 740,38' fill='none' stroke='#8a96a8' stroke-width='1.5' stroke-dasharray='5 4'/><polyline points='80,235 159,232 245,211 287,183 324,148 360,113 384,93 410,75 460,53 509,41 559,36 740,36' fill='none' stroke='#d9822b' stroke-width='2'/><polyline points='80,236 159,235 245,228 287,215 324,193 360,161 384,137 410,112 460,75 509,54 559,43 609,38 740,34' fill='none' stroke='#1a7f4b' stroke-width='2.5'/><line x1='92' y1='58' x2='118' y2='58' stroke='#1a7f4b' stroke-width='2.5'/><text x='124' y='62' font-size='12' fill='#1b1f24'>Hill 拟合（本书 mode 1）</text><line x1='92' y1='80' x2='118' y2='80' stroke='#d9822b' stroke-width='2'/><text x='124' y='84' font-size='12' fill='#1b1f24'>Narkowicz（mode 2）</text><line x1='92' y1='102' x2='118' y2='102' stroke='#8a96a8' stroke-width='1.5' stroke-dasharray='5 4'/><text x='124' y='106' font-size='12' fill='#1b1f24'>Reinhard x/(1+x)</text><line x1='92' y1='124' x2='118' y2='124' stroke='#c23a3a' stroke-width='1.5'/><text x='124' y='128' font-size='12' fill='#1b1f24'>直接裁剪 min(x,1)</text></svg><b>一、口径来源</b><br>ACES（Academy Color Encoding System）是美国电影艺术与科学学院发布的色彩管理框架。它规定的是一整套参考变换：先把摄影机或渲染器的颜色变成 ACES 自己的线性色，再经 RRT 把场景线性值变成与设备无关的中间表示，最后由针对具体显示设备的 ODT 得到显示值。这套变换在 UE 的着色器目录里有完整的参考实现：Private/ACES 下有甜化器 rrt_sweeteners（ACES_v1.3.ush:883）、输出变换 outputTransform 及其逆 invOutputTransform（ACES_v1.3.ush:1026、ACES_v1.3.ush:1229）和色域压缩 compressColor（ACES_v1.3.ush:1438）；另有带 Hellwig 2022 色貌模型色域映射的新一代输出变换（ACESOutputTransform.ush:145），UE 用 USE_ACES_2 开关在两者之间切换，缺省关（TonemapCommon.ush:9）。<br>实时引擎说的「ACES tonemap」几乎都不是这套参考变换本身，而是对「RRT + ODT」两段合并之后形状的拟合。常见的两条：①Stephen Hill 的拟合——bevy 在代码旁注明它出自 Hill（tonemapping.wesl:103），并与 Godot 4.0 同源（bevy_render 的 view/mod.rs:302），注释里把中间那一步叫「应用 RRT 和 ODT」；②Krzysztof Narkowicz 2016 年 1 月博客给出的简化曲线（tone-mapping.slang:66）。本书两条都有，分别对应 --tonemap aces 和 --tonemap narkowicz。<br><br><b>二、原理</b><br>· Hill 拟合的三步。记线性输入为 c（RGB 三通道）。第一步乘输入矩阵，把 sRGB 的 RGB 变到 ACES 的工作色域 AP1——bevy 在矩阵旁注明这条路径是「sRGB → XYZ → D65 到 D60 的色适应 → AP1 → RRT 的饱和度处理」（tonemapping.wesl:115），也就是把输入变换和 RRT 的前半段压成了一个矩阵。第二步对每个通道独立地算同一个有理函数：分子 = x × (x + 0.0245786) − 0.000090537，分母 = x × (0.983729 × x + 0.4329510) + 0.238081，y = 分子 ÷ 分母；bevy 和本书用的是同一组常数（tonemapping.wesl:107、rt.slang:206）。第三步乘输出矩阵变回 sRGB，再钳到 0~1（tonemapping.wesl:134、tonemapping.wesl:137）。<br>· 曲线长什么样。按分式直接计算（未实测画面）：输入 0.18 时输出约 0.106，输入 0.5 时约 0.374，输入 1 时约 0.619，输入 4 时约 0.909，输入 16 时约 0.990，渐近值约 1.0165。也就是说 18% 中灰被压到一成左右，要到 4 倍亮度才过九成：中间调对比被拉大，肩部拖得很长。同样的线性输入经过它之后，画面比不过曲线时暗得多——这就是它总要配曝光的原因。<br>· 为什么会偏色。分式是逐通道算的，三个通道的值不同，被压的比例就不同；前后又各夹一次矩阵，于是高光会朝白色褪，某些颜色还会偏到别的色相。bevy 的说明毫不客气：AcesFitted 不中性，有刻意而明显的色相偏移，亮绿和亮红变橙、亮蓝变品红，对比度明显提高（bevy_render 的 view/mod.rs:305）。<br>· Narkowicz 曲线。y = x × (2.51x + 0.03) ÷ [x × (2.43x + 0.59) + 0.14]，逐通道算完直接饱和，没有矩阵，常数从 2.51 到 0.14 共五个（rt.slang:216）。同样按公式计算：输入 0.18 时输出约 0.267，输入 1 时约 0.804，输入 4 时约 0.973，约 8 以上就到 1。和 Hill 拟合比，它对中灰的压低小得多（0.267 对 0.106，约 2.5 倍），高光也更早到顶，所以两条曲线给同一场景的画面并不一样。<br>· 「胶片感」从哪来。可以理解为曲线形状（趾部加长肩部）和逐通道去饱和两件事叠加的结果，不是额外的滤镜。两条拟合都不带曝光补偿，想让画面亮一些只能靠曲线之前的曝光。<br>· 反函数有什么用。分式对 y 反解是一个二次方程，有闭式解，矩阵也可逆，所以这条曲线原则上可以反着算。但本书和三处对照里，反函数的用途都不是「给输入加胶片感」，而是下面三种：①把已经映射过的图搬回线性——bevy 在透射着色里对采到的背景做一次近似反色调映射，自己形容为极其粗糙的近似，只为在 HDR 关闭时保住整体亮度（tonemapping.wesl:434、transmission.wesl:127）；②在一个压缩域里做时间滤波再变回来——bevy TAA 的可逆 tonemap 对（taa.wesl:32）和本书 TAA 的同一对函数（env.slang:718）；③UE 在直方图里用 FilmToneMapInverse 把映射后的亮度还原，供眼睛适应统计使用（PostProcessHistogramCommon.ush:341）。本书遇到「采到已映射的缓冲」时不是去反算，而是从结构上取消它，见 tonemap 词条。<br><br><b>三、在本项目里</b><br>① 落点。两条曲线都是 psTonemap 里的内联代码，不是独立函数：模式 1 是 Hill 拟合（rt.slang:199），模式 2 是 Narkowicz 曲线（rt.slang:214）。它们排在「合成泛光 / 体积光、乘曝光」之后、「钳到 0~1、2.2 幂编码」之前（rt.slang:219），整条流程见 tonemap 词条。<br>② 写法细节。本书用 Slang 写矩阵，构造函数按行主序填元素，注释注明它等于 GLSL 列主序写法的转置（rt.slang:200）；bevy 用 WGSL，按列填。两种写法得到的矩阵相同，分式的系数也逐个一致。<br>③ 旗标与缺省。--tonemap aces 解析成 1，--tonemap narkowicz 解析成 2（viewer_options.cpp:98、viewer_options.cpp:99）；pbr 着色路径不带 --tonemap 时缺省就是 1（viewer_mode_normal.cpp:215）。<br>④ 与官方对齐时的选择。对齐 Khronos 官方 viewer 的 BarnLamp 一轮，官方活状态的曲线记录为 ACES Filmic（Hill）（EXT1-ANISOTROPY-DIFFS.md:158）；差异表 B6 行记官方是「ACES Hill（无曝光提升）→ 钳位 → 1/2.2 幂」，本书「同常数」（EXT1-ANISOTROPY-DIFFS.md:211）；验收卡用 --shading pbr --tonemap aces（cases.json:17319）。更早在 M-IBL0 时期，对齐拍图统一用 --tonemap none（MILESTONES.md:4999），ibl-done 卡沿用了这个口径（cases.json:18453）。<br>⑤ 历史。11 月底对齐旧版官方时，shadePbr 里跑的是 Khronos 的 PBR Neutral——pbr_shade.slangh:576 的注释是那段时期留下的；后来换成显式选择的 ACES，并在 M-TM0 搬到出口。M-IBL0 期间 viewer 启动时无条件把模式设成 1，事后总结的教训是「分支 / 探针在环必须 A/B 证明」（MILESTONES.md:5005）。旧词条说「缺省 0 = None 由 CPU 传」只对了一半：Scene 的缺省是 0，但 viewer 在 pbr 路径上会把它改成 1。<br>⑥ 本项目未实现。学院的参考变换（RRT、ODT、甜化器、色域压缩）、新一代输出变换、AgX、Reinhard、PBR Neutral、TonyMcMapface，以及基于 LUT 的色调映射，本书都没有；两条拟合也没有可调参数，只有曲线之前的一个曝光常数。<br>⑦ 与旧词条不一致。(a) 旧词条把实现位置写在 model.slang 里一个叫 ACESInputMat 的矩阵上，代码早已不在那里，现行位置是 rt.slang:202 起的两个矩阵。(b) 旧词条说 Narkowicz「高光色相偏移更明显」，这个比较本轮没有找到依据，不沿用；能核实的是上面按公式算出来的两条曲线的数值差别。(c) 旧词条说「对齐官方渲染器必须关它，因为官方缺省不做 tonemap」。这只对部分卡成立：IridescenceSuzanne 那张的说明写的是对官方 None 档（cases.json:17475），BarnLamp 那一轮的官方活状态却是 ACES Hill（EXT1-ANISOTROPY-DIFFS.md:158）。所以「对齐必须 --tonemap none」不是通则，要按当轮官方的实际设置来。<br><br><b>四、三处对照</b><br>UE：没有用 Hill 拟合（在 Private 着色器目录按两个特征常数搜索无命中），走的是学院参考变换的全量实现，按 USE_ACES_2 开关决定包含新一代的输出变换与显示编码文件，还是包含 v1.3 的参考文件（TonemapCommon.ush:16、TonemapCommon.ush:19）。同一文件里另有一条 UE 自己的 FilmToneMap：在对数域里用斜率、趾部、肩部拼 S 形，前后还带发光模块和红色修正（TonemapCommon.ush:110、TonemapCommon.ush:151），这几个参数由后处理设置传入（PostProcessTonemap.cpp:910）。和本书的差别：本书是两步矩阵夹一个分式的拟合，没有色域映射，也没有可调的趾部 / 肩部参数。<br>bevy：ACESFitted 与本书模式 1 是同一份拟合、同一组常数（tonemapping.wesl:106、tonemapping.wesl:112），注释说明与 Godot 4.0 同源（bevy_render 的 view/mod.rs:302）。但 bevy 的缺省不是它：枚举的缺省值是 TonyMcMapface（bevy_render 的 view/mod.rs:332），AcesFitted 只是十个选项之一，说明文字里明确提醒它色相偏移明显（bevy_render 的 view/mod.rs:305）。bevy 没有 Narkowicz 曲线，PBR Neutral 有独立实现（tonemapping.wesl:258）。<br>Carrot：名字叫 aces 的函数基于 Narkowicz 的拟合（tone-mapping.slang:62、tone-mapping.slang:65），常数与本书模式 2 相同（tone-mapping.slang:79），但多了一步高光去饱和：把 RGB 的映射结果和一个亮度映射结果按 t² ÷ (12 + t) 的权重混合（tone-mapping.slang:91）。所以本书的 narkowicz 和 Carrot 的 Aces 画面不会一样。Carrot 的缺省档是 Aces（Settings.h:19），没有 Hill 拟合。<br><br><b>五、常见误区</b><br>①「ACES tonemap 就是学院标准」：学院标准是一整套色彩管理变换；引擎里的是对它两段的近似，各家近似还不一样（Hill、Narkowicz），互相之间画面并不相同。<br>②「Narkowicz 曲线是 ACES 官方给的」：它是一位开发者在 2016 年博客里给的简化拟合（tone-mapping.slang:66），只是形状接近；本书把它单列成模式 2。<br>③「ACES 拟合是中性的、不偏色」：它逐通道压缩，前后又夹矩阵，高光会明显偏色；bevy 的说明把偏色方向都写了出来（bevy_render 的 view/mod.rs:305）。<br>④「本书的 aces 和 narkowicz 只是精度不同」：按公式计算，中灰 0.18 一个输出约 0.106、一个约 0.267，形状差别很大。<br>⑤「反函数可以拿来给图片加胶片感」：反函数的用途是把映射过的值还原回线性，或者在压缩域做滤波后变回来；本书没有用反函数做任何输入变换。<br>⑥「对齐官方 viewer 必须 --tonemap none」：BarnLamp 那一轮官方活状态就是 ACES Hill，验收卡用的是 --tonemap aces（cases.json:17319）；要按当轮官方的实际设置来。",
+    refs: [
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 199,
+        note: "模式 1：ACES Hill 拟合分支",
+        has: "if (tmode == 1) {"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 200,
+        note: "注释：Slang 行主序构造 = GLSL 列主序转置",
+        has: "slang 行主序构造 = GLSL 列主序转置"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 202,
+        note: "输入矩阵（线性到 AP1）第一行",
+        has: "0.59719,  0.35458,  0.04823"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 206,
+        note: "RRT+ODT 拟合分式的分子",
+        has: "c * (c + 0.0245786) - 0.000090537"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 207,
+        note: "RRT+ODT 拟合分式的分母",
+        has: "0.983729 * c + 0.4329510"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 210,
+        note: "输出矩阵（AP1 回线性）第一行",
+        has: "1.60475, -0.53108, -0.07367"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 214,
+        note: "模式 2：Narkowicz 分支",
+        has: "else if (tmode == 2) {"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 216,
+        note: "Narkowicz 五个系数",
+        has: "A = 2.51f, B = 0.03f, C = 2.43f, D = 0.59f, E = 0.14f"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 217,
+        note: "Narkowicz 分式并饱和",
+        has: "saturate((c * (A * c + B)) / (c * (C * c + D) + E))"
+      },
+      {
+        file: "renderer/shaders/rt.slang",
+        line: 219,
+        note: "曲线之后钳位并做 2.2 幂编码",
+        has: "csGamma22Encode(clamp(c, 0.0f, 1.0f))"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 98,
+        note: "--tonemap aces 解析成 1",
+        has: "o.toneMapMode = 1;"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 99,
+        note: "--tonemap narkowicz 解析成 2",
+        has: "o.toneMapMode = 2;"
+      },
+      {
+        file: "viewer/viewer_mode_normal.cpp",
+        line: 215,
+        note: "pbr 路径未指定 --tonemap 时缺省 1",
+        has: "(o.toneMapMode < 0 ? 1 : o.toneMapMode)"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 576,
+        note: "陈旧注释：11 月底对齐旧版官方时的 PBR Neutral 口径",
+        has: "Khronos PBR Neutral"
+      },
+      {
+        file: "renderer/shaders/pbr_shade.slangh",
+        line: 79,
+        note: "陈旧注释：提到 KhronosPbrNeutral",
+        has: "KhronosPbrNeutral"
+      },
+      {
+        file: "renderer/shaders/env.slang",
+        line: 718,
+        note: "本书 TAA 的可逆 tonemap",
+        has: "float3 taaTonemap(float3 c)"
+      },
+      {
+        file: "docs/EXT1-ANISOTROPY-DIFFS.md",
+        line: 158,
+        note: "官方活状态：tone map 为 ACES Filmic (Hill)",
+        has: "ACES Filmic (Hill)"
+      },
+      {
+        file: "docs/EXT1-ANISOTROPY-DIFFS.md",
+        line: 211,
+        note: "B6：色调映射与输出编码，本书与官方同常数",
+        has: "ACES Hill（无 exposure boost）"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 4999,
+        note: "M-IBL0：对齐拍图统一 --tonemap none",
+        has: "官方 1:1 分支从未运行"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 5005,
+        note: "踩坑①：分支在环必须 A/B 证明",
+        has: "必须 A/B 证明"
+      },
+      {
+        file: "modules/test-framework/cases.json",
+        line: 17319,
+        note: "ref-m0 anisotropybarnlamp 用例带 --tonemap aces",
+        has: "\"--tonemap\""
+      },
+      {
+        file: "modules/test-framework/cases.json",
+        line: 17475,
+        note: "ref-m0 用例说明：对官方 None 档用 --tonemap none",
+        has: "tonemap=None（官方 None linear clamp）"
+      },
+      {
+        file: "modules/test-framework/cases.json",
+        line: 18453,
+        note: "ibl-done 用例说明：三旗标含 --tonemap none",
+        has: "--tonemap none / --sun 0"
+      }
+    ],
+    see: ["tonemap", "hdr", "gamma-srgb", "official-ibl", "bloom"],
+    ext: {
+      ue: "Runtime/Renderer/Private/PostProcess/PostProcessTonemap.cpp",
+      ueshader: "Private/ACES/ACES_v1.3.ush",
+      bevy: "crates/bevy_core_pipeline/src/tonemapping.wesl",
+      carrot: "engine/resources/shaders/post-process/tone-mapping.slang"
+    }
+  },
     {
       id: "official-ibl",
       term: "officialIbl（官方 1:1 IBL 闸）",
@@ -2082,25 +3406,85 @@ window.GLOSSARY = {
     },
     {
       id: "texture-compression",
-      term: "Texture Compression（纹理压缩：BC7/KTX2/zstd）",
-      aliases: ["纹理压缩", "BC7", "BC6H", "KTX2", "zstd", "bake-bc7", "GPU 纹理格式"],
-      category: "material",
-      brief: "GPU 原生压缩纹理格式（BC 系列）+ 传输容器（KTX2）+ 可选再压缩（zstd）：显存占用砍到 1/4~1/8 且采样零解压成本。本项目 bake-bc7 轨落码（立方图 BC7 实弹验收），zstd 解码器 vendored 进 core。",
-      plain: "一张 4K RGBA 纹理要 64MB 显存，几张贴图就把显卡吃爆——GPU 纹理压缩的思路是「把压缩格式做成硬件采样的一部分」：BC 系列格式把每 4×4 像素压成固定小块（BC7 每 16 字节≈8bpp，压缩比 4:1 起步），采样时硬件现场解出来，<b>不需要 CPU 参与解压</b>——这是它和 zip 的本质区别。<br><br>KTX2 是纹理的「容器格式」（Khronos 标准）：装压缩数据 + mip 链 + cubemap 面等元信息，可选再套一层 zstd 通用压缩减小传输体积（下载/磁盘用，加载时解开）。<br><br>本项目路线：bake-bc7 轨落码（core/ktx2 解析 + zstd 解码 vendored + renderer 热更链接入），Ryfjallet_cubemap_bc7.ktx2（512²×6 面 scheme=2）实弹双后端 GPU 出图验收；zstd 帧格式坑（Single_Segment 必填内容大小字节）与 cube 六独立 2D 纹理方案（NVRHI 无 SetSubresources）都记在台账。",
-      detail: "<b>本项目锚点</b>：core/ktx2 解析（Image.faceCount 字段 + scheme∈{0,2} 与 faceCount∈{1,6} 校验 + zstdDecompressLevel 严格等长）；renderer ensureShadowPipeline 懒建 + ensureHotLedger 幂等登记 17 stem + 25 处 hotPsoLink；验收卡 tool2-m0 五闸全绿（selftest/ktx2-2d/ktx2-cube/热更 E2E/verify twin）+ 保形回归 pbr-direct 10/10 + s8.3 2/2 bytes 零漂。<b>格式选择直觉</b>：颜色类 BC7（质量最高）/ 法线 BC5（两通道）/ HDR 环境 BC6H（浮点 HDR）；KTX2 容器 + zstd 只影响加载传输、不影响采样。<b>merge 时序零漂缺口</b>（tool2-m0 轮实录）：跨轨 merge 后必须复跑全部缺省机位卡——显式参数卡零漂不覆盖缺省机位对引擎行为变化的敏感性。",
-      refs: [
-        { file: "core/ktx2*", note: "KTX2/zstd 解析与解码（core 侧）" },
-        { file: "modules/bake-bc7/", note: "BC7 烘焙工具轨" },
-        { file: "docs/MILESTONES.md", note: "tools-m2 条：KTX2/zstd/cube 全链验收与踩坑①~⑥" },
-      ],
-      see: ["hdr", "mip-chain", "hot-reload", "kartifacts", "gltf-format"],
-      cases: [{"ver": "bake-bc7-m0", "note": "BC7 烘焙", "img": "example/bake-bc7-m0/ktx2-tier1-dx12.png"}, {"ver": "tool2-m0", "note": "KTX2 五闸", "img": "example/tool2-m0/ktx2-2d-dx12.png"}],
-    },
+      term: "像素格式与纹理压缩（Pixel Format · BC7 / KTX2 / zstd）",
+      aliases: [
+      "纹理压缩",
+      "BC7",
+      "BC6H",
+      "KTX2",
+      "zstd",
+      "bake-bc7",
+      "GPU 纹理格式",
+      "像素格式",
+      "Pixel format",
+      "VkFormat",
+      "DXGI_FORMAT",
+      "pixel format",
+      "纹理格式",
+      "DXGI 格式",
+      "texel block format"
+    ],
+      category: "fund",
+      brief: "纹素的位怎么分给各分量、数值怎么解释；BC 系列把压缩做进格式里、采样时硬件现场解。本项目统一写 nvrhi::Format，压缩链走 bake-bc7（core/ktx2 解析 + zstd 解码）。",
+      plain: "同样是 32 位，可以是一个像素的 R、G、B、A 各 8 位，也可以是一个 32 位的浮点数——<b>像素格式</b>就是这份「说明书」：一个纹素占几个字节、分给哪几个分量、数值怎么解释。解释方式很关键：同样是 0~255 的 8 位数，<b>UNORM</b> 表示按直线刻度换算到 0~1，<b>SRGB</b> 表示先按伽马曲线解码，<b>FLOAT</b> 能存比 1 还大的亮度。颜色贴图是按 sRGB 编码的，当成 UNORM 直接拿去算光照，中灰就会偏亮。格式还决定能力：有的能当渲染目标，有的能被线性过滤，块压缩格式要按 4×4 的块来算大小。本项目颜色贴图用 UNORM 上传，sRGB 解码放在着色器里手工做。<br><br>纹理压缩是像素格式的一种用法：BC 系列把每 4×4 像素压成固定小块，采样时硬件现场解出来，显存占用砍到 1/4~1/8；KTX2 是装压缩数据的容器，可以再套一层 zstd 减小传输体积。本项目的贴图压缩链（bake-bc7）见正文第三节。",
+      detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><text x='24' y='30' font-size='13' fill='#1b1f24'>像素格式 = 分量布局 + 数值语义</text><rect x='24' y='56' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='83' font-size='13' fill='#1b1f24'>RGBA8_UNORM：4 字节，R G B A 各 8 位</text><rect x='24' y='116' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='143' font-size='13' fill='#1b1f24'>RGBA16_FLOAT：8 字节，每分量半浮点</text><rect x='24' y='176' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='203' font-size='13' fill='#1b1f24'>BC7：每 4×4 纹素 16 字节（压缩）</text><rect x='420' y='56' width='356' height='164' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='84' font-size='13' fill='#1b1f24'>同样的位模式，两种读法</text><text x='436' y='108' font-size='13' fill='#4a5b73'>_UNORM：当线性数值读</text><text x='436' y='132' font-size='13' fill='#4a5b73'>_SRGB：先解码伽马曲线</text><text x='436' y='156' font-size='13' fill='#4a5b73'>_FLOAT：能存大于 1 的亮度</text><text x='436' y='180' font-size='13' fill='#4a5b73'>本项目颜色贴图走 UNORM +</text><text x='436' y='204' font-size='13' fill='#4a5b73'>着色器里手工做 sRGB 解码</text></svg><b>一、官方口径</b><br>Khronos Vulkan 术语表围绕格式给了一组定义：<b>分量</b>是格式的组成部分，颜色用 R、G、B、A 表示，深度和模板用 D、S 表示；<b>打包格式</b>把各分量装在一个纹素块里并规定各自的相对位置；<b>aspect</b> 指图像里用途不同、可能分开存储的那几类数据（颜色、深度、模板）；<b>格式特性</b> 是一个格式在各种操作下可用的能力集合，受平铺模式影响；此外还有「可作颜色渲染目标的格式」「深度 / 模板格式」「多平面格式」等条目。Direct3D 侧的对应词是 DXGI 格式。出处：Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>①<b>布局 + 语义</b>。格式名先说有几个分量、各占几位（布局），后缀说数值怎么解释（语义）。UNORM 把整数线性映射到 0~1，SNORM 映射到 −1~1，FLOAT 是浮点，UINT / SINT 是不做换算的整数（常用来存 ID 和计数），SRGB 在 UNORM 之上再套一条伽马解码曲线。<br>②<b>sRGB 是「带解释的颜色」</b>。图片文件为了在暗部多留精度而按伽马编码；用带 sRGB 的格式采样时硬件自动解码成线性值，拿来算光照才是对的。也可以用 UNORM 存、在着色器里手工解码，结果等价。<br>③<b>位宽、精度与范围</b>。8 位只有 256 级，16 位浮点能表示很大的动态范围但精度有限，32 位浮点最准也最占显存。<br>④<b>块压缩</b>。BC 系列把 4×4 纹素压成 8 或 16 字节，显存省四到八倍，但只能整块解码，一般不能当渲染目标，见 texture-compression。<br>⑤<b>格式特性</b>。同一个格式在不同后端上的能力可能不同，项目必须挑两边都支持的格式组合，双后端才能一致。<br>⑥<b>同一块位，不同读法</b>。资源可以按一种不带语义的类型创建，再用不同但块字节数相同的格式建视图去解释——深度缓冲既当深度附件、又能当普通浮点纹理读，靠的就是这个；块字节数对不上就是非法的。<br><br><b>三、纹理压缩：把压缩做进像素格式里（BC / KTX2 / zstd）</b><br>GPU 原生压缩纹理格式（BC 系列）把每 4×4 像素压成固定小块——BC7 每 16 字节，压缩比 4:1 起步；采样时硬件现场解出来，不需要 CPU 参与解压，这是它和 zip 类通用压缩的本质区别。KTX2 是 Khronos 的纹理容器格式：装压缩数据 + mip 链 + cubemap 面等元信息，可选再套一层 zstd 通用压缩减小传输体积（只影响加载传输、不影响采样）。<b>·本项目的压缩链</b>：core/ktx2 解析（Image.faceCount 字段 + scheme∈{0,2} 与 faceCount∈{1,6} 校验 + zstdDecompressLevel 严格等长）；renderer ensureShadowPipeline 懒建 + ensureHotLedger 幂等登记 17 stem + 25 处 hotPsoLink；验收卡 tool2-m0 五闸全绿（selftest/ktx2-2d/ktx2-cube/热更 E2E/verify twin）+ 保形回归 pbr-direct 10/10 + s8.3 2/2 bytes 零漂。<b>格式选择直觉</b>：颜色类 BC7（质量最高）/ 法线 BC5（两通道）/ HDR 环境 BC6H（浮点 HDR）；KTX2 容器 + zstd 只影响加载传输、不影响采样。<b>merge 时序零漂缺口</b>（tool2-m0 轮实录）：跨轨 merge 后必须复跑全部缺省机位卡——显式参数卡零漂不覆盖缺省机位对引擎行为变化的敏感性。<br><br><b>四、在本项目里</b><br>格式统一写 <code>nvrhi::Format</code>，由 NVRHI 映射成 DXGI 格式与 VkFormat。按 C++ 源码里的出现次数：<code>RGBA8_UNORM</code> 33 处、R32 族（<code>R32_UINT</code> 19 + <code>R32_FLOAT</code> 14）33 处、<code>RGBA32_FLOAT</code> 25 处、<code>RGB32_FLOAT</code> 16 处、<code>D32</code> 13 处、<code>RG32_FLOAT</code> 11 处、<code>RGBA16_FLOAT</code> 10 处，另有少量 BGRA8、R8、RG16F 和 BC7。<br>有一个项目特有的做法：<b>颜色贴图按 <code>RGBA8_UNORM</code> 上传，sRGB 解码放在着色器里手工完成</b>（贴图创建见 <code>scene_meshlet.cpp:1782</code>，解码见 <code>pbr_shade.slangh:526</code>）；CPU 预烤 mip 链时同样是先解码到线性、平均、再编码回去。代价是每处采样都要记得解码——pbr-direct 版本里的对照卡专门演示把 UNORM 直读当颜色用时的差异（结果偏亮）。<br>其它几类：compute 可写的调试输出目标用 <code>RGBA32_FLOAT</code>（<code>scene.cpp:1507</code>），VSM 页池这类存深度的数据用 <code>R32_FLOAT</code>（<code>scene_shadow.cpp:320</code>），BC7 按 4×4 纹素一块、每块 16 字节计（<code>ktx2.cpp:53</code>），深度缓冲用 <code>D32</code>。<br><br><b>五、三处对照</b><br><b>UE</b>：用 <code>EPixelFormat</code> 加一张全局格式表 <code>GPixelFormats</code>，创建视图时拿表里的块尺寸校验视图格式与资源格式是否一致（<code>RHI.cpp:1648</code>）。<b>bevy</b>：直接用 wgpu 的 <code>TextureFormat</code>，兜底贴图用 <code>Rgba8UnormSrgb</code>（<code>fallback_image.rs:154</code>）；上传时按格式的块尺寸计算数据布局（<code>gpu_image.rs:184</code>）。<b>Carrot</b>：在图像的创建信息里直接填 <code>vk::Format</code>（<code>Image.cpp:33</code>）。<br><br><b>六、常见误区</b><br>①<b>把 UNORM 当 sRGB 用</b>：不解码直接算光照，暗部偏亮、对比度不对；反过来解码两次则会偏暗。<br>②<b>以为位宽相同就能互换</b>：R8G8B8A8 与 R32 都占 32 位，但分量数、语义和能力完全不同。<br>③<b>复制纹理描述时忘了 mip 级数</b>：给 1×1 的占位纹理继承了别的纹理的 12 级 mip，D3D12 直接判为非法描述，见 docs/DEV-PITFALLS.md 第 9 节。",
+      refs:
+        [
+              { file: "core/ktx2*", note: "KTX2/zstd 解析与解码（core 侧）" },
+              { file: "modules/bake-bc7/", note: "BC7 烘焙工具轨" },
+              { file: "docs/MILESTONES.md", note: "tools-m2 条：KTX2/zstd/cube 全链验收与踩坑①~⑥" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 1782, note: "材质贴图：RGBA8_UNORM", has: "texDesc.format = nvrhi::Format::RGBA8_UNORM;" },
+              { file: "renderer/src/scene.cpp", line: 1507, note: "compute 可写的调试输出目标：RGBA32_FLOAT", has: "tDesc.format = nvrhi::Format::RGBA32_FLOAT;" },
+              { file: "renderer/shaders/pbr_shade.slangh", line: 526, note: "UNORM 贴图由着色器手工做 sRGB 解码", has: "csSrgbToLinear(baseTex.rgb)" },
+              { file: "renderer/src/scene_shadow.cpp", line: 320, note: "VSM 页池：R32_FLOAT", has: "poolDesc.format = nvrhi::Format::R32_FLOAT;" },
+              { file: "core/src/ktx2.cpp", line: 53, note: "BC7 每 4×4 纹素一块、每块 16 字节", has: "return blocks * 16u * faces;" }
+            ],
+      see: [
+      "hdr",
+      "mip-chain",
+      "hot-reload",
+      "kartifacts",
+      "gltf-format",
+      "texture",
+      "gamma-srgb",
+      "srv-uav"
+    ],
+      cases: [
+      {
+        "ver": "bake-bc7-m0",
+        "note": "BC7 烘焙",
+        "img": "example/bake-bc7-m0/ktx2-tier1-dx12.png"
+      },
+      {
+        "ver": "tool2-m0",
+        "note": "KTX2 五闸",
+        "img": "example/tool2-m0/ktx2-2d-dx12.png"
+      },
+      {
+        "ver": "pbr-direct",
+        "note": "pbr 卡走正确 sRGB 路径；naive 卡对照 UNORM 直读的差异"
+      },
+      {
+        "ver": "bake-bc7-m0",
+        "note": "BC7 块压缩格式：真实贴图烘焙成 KTX2 容器并回读闭环"
+      }
+    ],
+    
+    ext: {
+      "ue": "Runtime/RHI/Private/RHI.cpp",
+      "bevy": "crates/bevy_render/src/texture/gpu_image.rs",
+      "carrot": "engine/engine/render/resources/Image.cpp"
+    }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "贴图压缩链 bake-bc7：core/ktx2 解析 + zstd 解码 + 立方图 BC7 实弹验收；颜色贴图显示用 RGBA8。"
+  },
     {
     id: "texture-sampler",
     term: "Texture Sampler（纹理采样：wrap / clamp / tint）",
     aliases: ["texture sampler", "采样器", "wrap", "clamp", "tint", "采样过滤", "SamplerDesc", "采样器状态", "sampler state", "比较采样器", "comparison sampler"],
-    category: "material",
+    category: "fund",
     brief: "采样器是一张独立的状态卡：过滤方式、三个方向的寻址、mip 偏移、各向异性级数、比较函数。本项目材质用三线性加 Wrap 加各向异性 4 级，阴影另建比较采样器。",
     plain: "纹理只负责存数据，「怎么去取」是另一张卡上的事，这张卡叫<b>采样器</b>。它和纹理是两个独立对象：同一张贴图可以配「平滑」的采样器，也可以配「硬像素」的采样器，不用复制纹理。采样器上一共几项设置：用点还是线性（过滤）、UV 出界怎么办（寻址）、mip 往粗或细偏多少、各向异性开到几级，还有一个特殊模式——比较采样，不返回颜色而返回「过 / 不过」的比例，用来做硬件阴影。本项目绝大多数场合共用一个采样器：三项全线性、Wrap 寻址、4 级各向异性；界面用 Clamp；阴影在 DX12 编译树另建一个比较采样器。",
     flow: [
@@ -2121,7 +3505,7 @@ window.GLOSSARY = {
         d: "采样时逐项生效：先按寻址模式变换 UV，再按屏幕导数选 mip 级并做过滤；比较模式下把取到的值换成比较结果。注意各向异性要三项过滤全是线性才起作用。"
       }
     ],
-    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture-sampler' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='24' y='30' font-size='13' fill='#1b1f24'>采样器 = 过滤 + 寻址 + mip 设置 + 比较</text><rect x='24' y='56' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='83' font-size='13' fill='#1b1f24'>过滤：线性 / 点 / 各向异性</text><rect x='24' y='172' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='199' font-size='13' fill='#1b1f24'>寻址：Wrap / Clamp / Mirror</text><rect x='285' y='100' width='210' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='136' text-anchor='middle' font-size='13' fill='#1b1f24'>SamplerDesc 采样器</text><rect x='546' y='56' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='558' y='83' font-size='13' fill='#1b1f24'>mip 偏移与各向异性级数</text><rect x='546' y='172' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='558' y='199' font-size='13' fill='#1b1f24'>比较：硬件 PCF 阴影</text><line x1='236' y1='82' x2='282' y2='112' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='236' y1='190' x2='282' y2='148' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='544' y1='82' x2='498' y2='112' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='544' y1='190' x2='498' y2='148' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><text x='390' y='236' text-anchor='middle' font-size='13' fill='#4a5b73'>纹理与采样器是两个独立对象</text></svg><b>一、官方口径</b><br>Direct3D 与 Vulkan 都把「怎么采样」从纹理对象里拆出来，做成独立的采样器状态，内容是几组参数：过滤方式、各方向的寻址、mip 偏移与级范围、各向异性上限、边框色、比较函数。Microsoft Learn 的 Direct3D 概念文档用两篇分别讲其中最主要的两组——Texture filtering 讲怎么取，Texture addressing modes 讲出界怎么办；Khronos Vulkan 术语表的 Sampled Image 条目说明：着色器对图像做带过滤的只读访问，需要一个图像视图配一个采样器。出处：Microsoft Learn · Texture filtering / Texture addressing modes；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>①<b>纹理与采样器解耦</b>：纹理只描述数据，采样器只描述取法，两者在绑定时配对。同一张贴图可以有多个「看法」，采样器也能跨纹理复用。<br>②<b>五组参数</b>：过滤（最小 / 放大 / mip）、寻址（U / V / W）、mip 偏移与级范围、各向异性上限、归约类型（普通 / 比较 / 最小 / 最大）。<br>③<b>各向异性的前提</b>：要三项过滤全为线性才生效，本项目的说明注释写明了这是 NVRHI 的前提。<br>④<b>比较采样</b>：归约类型设为比较后，采样返回的是参考值与纹素值的比较结果，配线性过滤就是硬件的 2×2 PCF。本项目注释记录：NVRHI 两个后端的比较函数都固定为「小于」。<br>⑤<b>整数读取不经采样器</b>：需要逐位读取时用 <code>Load</code>，没有过滤、没有寻址，也不受采样器状态影响，两个后端的结果因此逐位一致。<br><br><b>三、在本项目里</b><br>采样器统一用 <code>nvrhi::SamplerDesc</code> 描述（<code>nvrhi.h:1327</code>）。场景初始化时建的采样器是「三项全线性 + Wrap 寻址」（<code>scene_meshlet.cpp:74</code>，设置在 <code>scene_meshlet.cpp:75</code>）；主场景材质用的那个在此基础上再把各向异性设为 4 级（<code>scene.cpp:1401</code>）。界面、UI、粒子和二维精灵用 Clamp。阴影的硬件 PCF 另建比较采样器：先三项全线性（<code>scene_meshlet.cpp:4231</code>），再把归约类型设为比较；只在 DXIL 编译树启用，Vulkan 树回落手工 3×3——本项目注释记录的原因是 Vulkan 的深度比较只接受深度格式的视图，而阴影图是普通浮点格式。<br>与资产的关系：本项目不读取 glTF 资产 sampler 里的寻址与过滤声明，统一用上面这几个自建采样器。<br>另外要注意，tint（染色）不是采样器的功能：它是采样之后对颜色做的乘法，与采样器状态无关，不要到这里来找它。<br><br><b>四、三处对照</b><br><b>UE</b>：叫 SamplerState，由 <code>FSamplerStateInitializerRHI</code> 描述（<code>RHI.h:221</code>），经 <code>RHICreateSamplerState</code> 创建（<code>DynamicRHI.h:232</code>）；初始化器的三个寻址方向缺省都是 Wrap。着色器侧用包装函数把 Texture 和 SamplerState 一起传入（<code>Common.ush:360</code>）。<br><b>bevy</b>：绑定组的兜底资源里预备三种采样器——可过滤（<code>material_bind_groups.rs:2335</code>）、不可过滤、比较（<code>material_bind_groups.rs:2346</code>）；每张图可以选「用全局默认」或自带描述符。<br><b>Carrot</b>：驱动层预建「最近点 + 重复」与「线性 + 重复」两个采样器，各向异性 16（<code>VulkanDriver.cpp:237</code>）；采样器类型的描述符缺省取线性采样器（<code>Pipeline.cpp:699</code>）；着色器用 GLSL 的组合写法把纹理和采样器配成对（<code>forward-base.fragment.glsl:78</code>）。<br><br><b>五、常见误区</b><br>①<b>把寻址或过滤写进纹理</b>：在 NVRHI / D3D12 / Vulkan 里它们都属于采样器，纹理换个采样器就换一种取法。<br>②<b>以为资产里的 sampler 声明会自动生效</b>：是否读取由装载代码决定，本项目就不读。<br>③<b>给比较采样配错格式</b>：比较采样要求相应的视图格式支持，格式不对时验证层会报错或结果不对。<br>④<b>把 tint 当采样器设置</b>：染色是采样之后的乘法，改采样器改不出染色效果。",
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture-sampler' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='24' y='30' font-size='13' fill='#1b1f24'>采样器 = 过滤 + 寻址 + mip 设置 + 比较</text><rect x='24' y='56' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='83' font-size='13' fill='#1b1f24'>过滤：线性 / 点 / 各向异性</text><rect x='24' y='172' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='199' font-size='13' fill='#1b1f24'>寻址：Wrap / Clamp / Mirror</text><rect x='285' y='100' width='210' height='60' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='136' text-anchor='middle' font-size='13' fill='#1b1f24'>SamplerDesc 采样器</text><rect x='546' y='56' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='558' y='83' font-size='13' fill='#1b1f24'>mip 偏移与各向异性级数</text><rect x='546' y='172' width='210' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='558' y='199' font-size='13' fill='#1b1f24'>比较：硬件 PCF 阴影</text><line x1='236' y1='82' x2='282' y2='112' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='236' y1='190' x2='282' y2='148' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='544' y1='82' x2='498' y2='112' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><line x1='544' y1='190' x2='498' y2='148' stroke='#5b8def' marker-end='url(#ar-texture-sampler)'/><text x='390' y='236' text-anchor='middle' font-size='13' fill='#4a5b73'>纹理与采样器是两个独立对象</text></svg><b>一、官方口径</b><br>Direct3D 与 Vulkan 都把「怎么采样」从纹理对象里拆出来，做成独立的采样器状态，内容是几组参数：过滤方式、各方向的寻址、mip 偏移与级范围、各向异性上限、边框色、比较函数。Microsoft Learn 的 Direct3D 概念文档用两篇分别讲其中最主要的两组——Texture filtering 讲怎么取，Texture addressing modes 讲出界怎么办；Khronos Vulkan 术语表的 Sampled Image 条目说明：着色器对图像做带过滤的只读访问，需要一个图像视图配一个采样器。出处：Microsoft Learn · Texture filtering / Texture addressing modes；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>①<b>纹理与采样器解耦</b>：纹理只描述数据，采样器只描述取法，两者在绑定时配对。同一张贴图可以有多个「看法」，采样器也能跨纹理复用。<br>②<b>五组参数</b>：过滤（最小 / 放大 / mip）、寻址（U / V / W）、mip 偏移与级范围、各向异性上限、归约类型（普通 / 比较 / 最小 / 最大）。前两组各有专门词条：怎么过滤见 texture-filtering，出界怎么取见 texture-addressing；本词条只讲采样器这个对象本身。<br>③<b>各向异性的前提</b>：要三项过滤全为线性才生效，本项目的说明注释写明了这是 NVRHI 的前提。<br>④<b>比较采样</b>：归约类型设为比较后，采样返回的是参考值与纹素值的比较结果，配线性过滤就是硬件的 2×2 PCF。本项目注释记录：NVRHI 两个后端的比较函数都固定为「小于」。<br>⑤<b>整数读取不经采样器</b>：需要逐位读取时用 <code>Load</code>，没有过滤、没有寻址，也不受采样器状态影响，两个后端的结果因此逐位一致。<br><br><b>三、在本项目里</b><br>采样器统一用 <code>nvrhi::SamplerDesc</code> 描述（<code>nvrhi.h:1327</code>）。场景初始化时建的采样器是「三项全线性 + Wrap 寻址」（<code>scene_meshlet.cpp:74</code>，设置在 <code>scene_meshlet.cpp:75</code>）；主场景材质用的那个在此基础上再把各向异性设为 4 级（<code>scene.cpp:1401</code>）。界面、UI、粒子和二维精灵用 Clamp。阴影的硬件 PCF 另建比较采样器：先三项全线性（<code>scene_meshlet.cpp:4238</code>），再把归约类型设为比较；只在 DXIL 编译树启用，Vulkan 树回落手工 3×3——本项目注释记录的原因是 Vulkan 的深度比较只接受深度格式的视图，而阴影图是普通浮点格式。<br>与资产的关系：本项目不读取 glTF 资产 sampler 里的寻址与过滤声明，统一用上面这几个自建采样器。<br>另外要注意，tint（染色）不是采样器的功能：它是采样之后对颜色做的乘法，与采样器状态无关，不要到这里来找它。<br><br><b>四、三处对照</b><br><b>UE</b>：叫 SamplerState，由 <code>FSamplerStateInitializerRHI</code> 描述（<code>RHI.h:221</code>），经 <code>RHICreateSamplerState</code> 创建（<code>DynamicRHI.h:232</code>）；初始化器的三个寻址方向缺省都是 Wrap。着色器侧用包装函数把 Texture 和 SamplerState 一起传入（<code>Common.ush:360</code>）。<br><b>bevy</b>：绑定组的兜底资源里预备三种采样器——可过滤（<code>material_bind_groups.rs:2335</code>）、不可过滤、比较（<code>material_bind_groups.rs:2346</code>）；每张图可以选「用全局默认」或自带描述符。<br><b>Carrot</b>：驱动层预建「最近点 + 重复」与「线性 + 重复」两个采样器，各向异性 16（<code>VulkanDriver.cpp:237</code>）；采样器类型的描述符缺省取线性采样器（<code>Pipeline.cpp:699</code>）；着色器用 GLSL 的组合写法把纹理和采样器配成对（<code>forward-base.fragment.glsl:78</code>）。<br><br><b>五、常见误区</b><br>①<b>把寻址或过滤写进纹理</b>：在 NVRHI / D3D12 / Vulkan 里它们都属于采样器，纹理换个采样器就换一种取法。<br>②<b>以为资产里的 sampler 声明会自动生效</b>：是否读取由装载代码决定，本项目就不读。<br>③<b>给比较采样配错格式</b>：比较采样要求相应的视图格式支持，格式不对时验证层会报错或结果不对。<br>④<b>把 tint 当采样器设置</b>：染色是采样之后的乘法，改采样器改不出染色效果。",
     refs: [
       {
         file: "renderer/shaders/model.slang",
@@ -2160,7 +3544,7 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene_meshlet.cpp",
-        line: 4231,
+        line: 4238,
         note: "阴影比较采样器：三项全线性 = 硬件 PCF 2×2",
         has: "cmpDesc.setAllFilters(true);"
       }
@@ -2172,12 +3556,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/material_bind_groups.rs",
       carrot: "engine/engine/vulkan/VulkanDriver.cpp"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "场景采样器三项全线性 + Wrap + 4 级各向异性，界面与粒子用 Clamp；阴影的硬件 PCF 另建比较采样器。"
   },
     {
     id: "mip-chain",
     term: "Mip Chain 构建",
     aliases: ["mip", "buildMipChainRGBA8", "纹理 mip", "mipmap", "mip chain", "mipLevels", "mip 链", "多级渐远纹理"],
-    category: "material",
+    category: "fund",
     brief: "mip 链是同一张纹理逐级减半的缩小版序列，远处取小图以消除闪烁。本项目在 CPU 上预烤 RGBA8 整条链，颜色贴图先解码再平均，加载时一次完成。",
     plain: "一张 1024×1024 的贴图铺在远处一块只有几个像素大的地面上，等于把一百万个纹素硬塞进几个像素里，每帧塞进去的还是不同的纹素，画面就会密密麻麻地闪。<b>mip 链</b>的解法是提前把贴图逐级缩小：1024、512、256……直到 1×1，每一级都是上一级的平均值。采样时硬件看「这个像素在贴图上盖住多大一块」，盖得大就去小图里取，画面稳定也不闪。这些缩小版和原图存在同一张纹理里，所以建纹理时要写清楚总共有几级。本项目没有让 GPU 现算 mip，而是在加载时用 CPU 把整条链算好、逐级上传；颜色类贴图在平均前会先做 sRGB 解码，否则混出来的中间色会偏亮。",
     flow: [
@@ -2242,6 +3630,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/texture/gpu_image.rs",
       carrot: "engine/engine/render/resources/Image.cpp"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "颜色贴图的 mip 链在 CPU 侧预烤（2×2 box 均值、颜色贴图在线性空间平均），加载时一次写完整条链。"
   },
     {
       id: "gltf-format",
@@ -2304,29 +3696,180 @@ window.GLOSSARY = {
       see: ["post-chain", "compute-shader", "spirv-dxil", "kartifacts", "dual-backend"],
     },
     {
-      id: "visibility-buffer",
-      term: "Visibility Buffer（可见性缓冲）",
-      aliases: ["visbuf", "VBL", "visibility buffer", "S7", "M7.0"],
-      category: "vis",
-      brief: "G-buffer 的极简形态：只存 tri-id + cluster-id，材质在 resolve 阶段再解析——Nanite 延迟着色的标配。",
-      plain: "极简 G-buffer：第一遍画几何时啥都不算，只在每个像素记「这是第几号三角形的第几号块」两个编号。材质、光照全部推到第二遍再算。省显存、省带宽，海量碎块的标配画法。",
-      flow: ["pass1 光栅化：每像素只写两个编号", "（不采样任何材质贴图）", "pass2 resolve：读编号反查几何/材质", "现场算 PBR 直光，写出颜色"],
-      img: [{"src": "data:image/png;base64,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", "note": "visbuf 可视化：每块一个颜色"}, {"src": "data:image/png;base64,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", "note": "三角形粒度可视化"}],
-      detail: "S7 主线：visbuf.slang 8 个产物（M7.0）+ material 4 个（M7.1，vsmatresolve）。" +
-        "visbuf_common.slangh 是共享头。对照 Carrot VisibilityBuffer.cpp 与 bevy " +
-        "visibility_buffer_resolve.wesl。debug 视图路线 Carrot post-process visibility-buffer-debug。",
-      refs: [
-        { file: "renderer/shaders/visbuf.slang", note: "VBL 写入" },
-        { file: "renderer/shaders/visbuf_common.slangh", note: "共享定义" },
-        { file: "renderer/src/scene.cpp", line: 3042, note: "Scene::initVisbuf" },
-        { file: "docs/s7/S7-PLAN.md", note: "S7 计划" },
-      ],
-      see: ["msaa", "material-resolve", "vertex-pulling"],
-      ext: {
-        carrot: "engine/engine/render/VisibilityBuffer.cpp",
-        bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_resolve.wesl",
+    id: "visibility-buffer",
+    term: "可见性缓冲（Visibility Buffer）",
+    aliases: ["Visibility Buffer", "visibility buffer", "vis buffer", "可见性缓冲链", "visbuf.slang", "visbuf"],
+    category: "vis",
+    stage: "几何 pass（可见性缓冲）",
+    biz: "本书几何 pass 的产物：每个像素一个 64 位数（深度 32 位 + 簇号 24 位 + 簇内三角号 8 位），光栅时用原子最小值留最近的；材质解析时再按编号把顶点和属性重新取出来。",
+    brief: "每个像素只记「最近的是哪个簇的哪个三角形」的一个缓冲，不存颜色和属性。本书用 64 位整数打包深度、簇号、三角号，光栅时原子最小值留最近的，材质在后面一遍全屏 pass 里按编号重建。",
+    plain: "传统画法里，三角形被画到屏幕上的那一刻就要把颜色、法线、贴图坐标全都算好，每个像素存一大包数据（GBuffer）。可见性缓冲换了个思路：<b>画三角形的时候只记「这个像素离我最近的是哪个三角形」</b>，别的什么都不存——好比快递员把每个门牌号和包裹编号记下来就走了，拆包裹的事留给下一道工序。于是画几何这一步变得非常便宜：每个像素只要存一个数。下一道工序（材质解析）拿着这个编号，回头找到那个三角形，把它三个顶点的位置、法线、贴图坐标重新取出来，算出这个像素应该是什么颜色。好处有两个：一是几何和材质彻底分家，微小的三角形不会浪费昂贵的材质计算；二是换一套材质只需要重跑后面那道工序。<b>本书的编号</b>是一个 64 位整数：高 32 位放深度，中间 24 位放簇的编号，低 8 位放簇内三角形的编号。深度放在最高位，所以直接比较整个数的大小，小的一定是离眼睛近的——画的时候用「原子最小值」往每格写，自然就只留下最近的那个。",
+    flow: [
+      {
+        t: "清空",
+        d: "几何 pass 开始前，把整块可见性缓冲的每个 64 位都写成全 1（空值）。任何真实的像素值都比它小，所以不需要再额外给 0 号加哨兵值。"
       },
-    },
+      {
+        t: "一条间接绘制画全部簇",
+        d: "本书的可见性缓冲链不做视锥剔除，全簇全画。顶点着色器不读顶点缓冲：按实例号找到簇，按顶点编号算出是簇内第几个三角形，再从顶点池里把位置取出来乘上矩阵；越界的补齐三角形输出 NaN，整块被丢弃。"
+      },
+      {
+        t: "像素着色器只打包",
+        d: "片元通过深度测试后，把深度位图、簇号、三角号打包成一个 64 位数，对当前像素做原子最小值。深度测试照常进行，原子最小值负责在绘制顺序不定时仍留下最近的那个。"
+      },
+      {
+        t: "材质解析：读编号、找三角形",
+        d: "一遍全屏三角形覆盖整屏。每个像素读出 64 位数；是空值就丢弃，让清屏色透出；否则拆出簇号和三角号，从簇元数据取顶点起点，从索引流取这个三角形三个顶点的编号。"
+      },
+      {
+        t: "重建属性",
+        d: "从顶点池取三个顶点的位置、法线、贴图坐标。用和光栅时相同的矩阵把它们重新投影到屏幕，算出像素在三角形里的重心坐标，再按透视校正的方式插值，同时算出贴图坐标的逐像素导数。"
+      },
+      {
+        t: "着色",
+        d: "簇元数据的第 4 槽给出材质号，据此取材质参数并采样贴图，算光照，结果写进离屏 HDR 缓冲。开 GTAO 时顺带把法线写进第二张渲染目标。"
+      }
+    ],
+    img: [
+      {
+        src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAoAAAAFoCAYAAADHMkpRAADX0klEQVR42uzddZid13Xv8e/e+4VDw6MhjZjZsiVbZna4Djvchktp2qS3aW9vSimklFLSFFNK03DDsUOOGWRbFjPPjKThOfji3vePc4SWLMnUpNmfPOdJIjwaOr9Ze6+1RHNbl8GyLMuyLMv6iSHtm8CyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuybAC0LMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMuyAdCyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLMsGQMuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyLBsALcuyLMuyrOeDY98ElmX97yAu4OcNCI2UIMxF/tlC1n//hTL136a1wRj73rEsywZAy7KsZxDuxNMmLUMMIgVx7l8nhIMMHEohGCEu8G8WGBIMtQsImWf8jcZQyHn4nkKb+v/X2qZBy7JsALQsyzolbYkzApxu/HeKIYHUnKUIVw9ojuxFxQVMFJ8lpwkgQSbtqHlXcv3sIk5iMOL8ZTyBS8IIkdkJeBdcBTTG4PuKh58c4tiRErgSpSS5jHOiIug68sRztZVCy7JsALQs6yeLlAghMEmCDmogBMKAENl6uDOd+HIxFEzjKPaMACgSnLAbd14v6spOCFKQp6c7KSAIDa+7osR7loREEQh5oYmrD8FMLrb653sODz85xIHBKdpaMmzcMcznvrmdQs4j1ZqxyRrG2EqhZVn/A99vN7d12a8ylmW9gF91Tla9SFMwBh2GmDjG6ezEX7AYE0cI4eCLVQgkwiiEk8G9dTo48uxVQBOBZyDnnCwcNop/CkMxVawplPmTru0M19z6tb6LutBnLvrYWhtDU97DcxUAQZgwVQpRShDFmk/85+OEUUom45ylUuiijcFREikFUK8Q2mBoWZYNgJZl/diEPiEERqSYIMAkGiEEslBAOB6FF70cDDgdHY0AWD/GNcQnApgxGsL03DlMiHrwO1tAEhCmkt/u38vKfJkIheCF+dJ38mjXIKXAUfJ4fwiFnIfh7JXCz35zO00Fn4mpGkGYAOC5iqa8R6pthdCyLBsALcv6kazwaUjrpTiTRpgoRqZ5/PmLoUMhjEPhRS9DOB6ykEdIiYljdBAgTtwDPKNGJ8Uzah8JjOSSXInf6t9LmEqE+J9/MxlAp/qclcKJqRpNBZ/PfnM7G3cM09aS4eDgFE9sHMLJemR9B0fVf6+9O2hZlg2AlmX9jzRvCCFPVvhijZQ+ojkLkSE38xqcq7oRZR9/4RJEhwuJRocBGFM/Cj5rE8izp4ShnDr8Tv8e1haKFBMHJX70vuydrVKojSGXcXGUxHUlB4eKbNoxzK4DE3zmG9uoBgm5jHPi11qWZdkAaFnWC9K0K6UgCWNMVGtU+JZg2g2+WEz2tkswKkW6eUTOxZgUE9QgMcd/8/P6/JQwTMUulzdP8rv9eyinCmkkxohn8G81Fzs88DkMhgZtwHcVzQWPWpgwPFblU1/exL3rB5gsBuRzrr0jaFmWDYCWZT3f4a9+/FiaqNG+cgmFq6+BsjpR4TNJhAnjxjTk9OTdvFObQF6A+YGxSvh/nUOsypYItIOTrSKdGC4mBApDGmYwiXPeEPh8BkVjINUaJQVKSjrbs9y7foD/+7F7mCgGGAOFvEua2i/rlmXZAGhZ1nPMcSRBLSFXcLjuqla2rvk50qYOhIlOqfDJZ3Rn77kcHR0rzfyxDt65aRWhkZjIo/3SR8j1HiaNfITUF3RbTycuhdl78VrHMKnztEFRxx4mVQhhMFpitDzleqR+Tv+NSaLJZhy0Nnzxrl1844d72H1wgqa8hxDYIGhZlg2AlmXxHI3sE5SLEW7O46N/uIRwwVo+/vgCPKKTK9N+BJospBGU/ZB3PXwVS470UfFDlBEnAtrFVOlM4pCfvRe/dQydumcdCSOkJg19Oi59hGzvYdIog/IiVKZ6otqY1HJP+T3PljYGiaC5yaNUifjlP/wBm3YOE8UpLU0ZjDb2fqBlWTYAWpb1LI58tSZNDPOWdvDzP93BtOUL+Jnv3UBvodbYyPGjQxnBRLbGmx9fy7pDsyh7EdIIhNAXH1Av9AjYCFSmivIi0ihDtvcwHZc+Qhr6CJXQvGgbQqYnfq2OfIypL5szWp12N/Fij5KTVOM6ioyveGTjEP/1je08sGEQR0nyWZdUa9stbFmWDYCWZXFRVb84StEGbn/tTD74S7MJqxF/+OQVbC1148kE86NQ9juR1wSRkzBjso23PnY5mcQhFc/yGQpTD2XncfzYVwiDSRU69hrVvpTmRdtApmAEUqVMu+b7SCfBaIk69W7iGYHTCIO8kL/b1CcMZjMOSgoe3DDIp7+2jQcfPUhzWw7ZuLdpWZZlV8FZlnWe1byCUjFi2cp23v+hpcztEXTGw/zujmt4cHwmPZkyiZE/Ws8biFVKRzVPZyXPRLaGMs8yoBpxwd3Dx492hRvjeNGJH5/auey051g6MB8hNTr0T95NbBxRH79zSOrgaZ8gVsTaIDn3pJzj8xOrQYzRhuvWzmDJ3A7+5j/z3P/4AMVySD7rEifafnBblq0A2gqgZVmcteqXpJokNixa2sKv/r8VzGjTTFNTPDnZyx9uu4ZQK8QzWJL2Qtz/q3oRlw7M4E1PrKHSOP79n5+RfXrwMqnCUD8CPvVu4vE7h9n2MYpVly0z7uP2VSM0uZJqLIhSgXMBe4zTVKOUpKsjx/2PD/L+P/gexXJIa3PGjouxrJ9wys/mf8e+GSzLOi1AKUEcaxwp+NBvr+T2189hRiGg35/ksYnp/NaWGwhSB0foH6mj3+O0NOQjjzc/sRZhxI/OMzTi9Ic4ftcPpBMjvQjpxqhMQDTVTuVIH2K8l8nB6fzB7nF8RzO9JWFaISFIJGn9t56zIigbXdgTUwELZrexdH4HE5MBB48UcR1lP9AtywZAy7IsThwjxrFGSfi137mEpavamZsZJTUOf7VrHZ89tJRa6pJVCfpHMPwdP7pOheHa/fNQ+kejK/mCDq5PhEOJUCnKizFuyCzZSnfYxe/uHmHjQIFKLFjcHVLwNKmpVwTl0yxRUUpSDRL6u5u542VLCIKYBx4bIJt1bWOIZdkAaFmWDX/1TRKOFPyf376ElStb6GCS3dVuPrnnMr57dC6+SnGE/tENf0CiNLPHO7lkaPqP83sDjEAYSUhCN80M5YZ4slRj06Fm7tpZIOMYelsS+ltiYi3QRpBqcdbxi1IIkkRTrkTccMUsEHDfo4fI5WwItCwbAC3L4if93l8UaT7w4dWsvayJFl3irtEl/N6WaynFPq1egEH8SB77nnr/r+bGvHLLSqZPtRI6CeLHowT4tGHQoLksncsud4CKUyWOHb61o5ldIz737ivQ5GtmtcXkXE0tlicC/ZnVXSkFlWrM9ZfPxAD3PXrYVgItywZAy7J+Yr8YOILJyYTFy9v48M+2cGCqwG9uvY1Hx3pp9kIcaUh/xLp9zxoAEVS9mEXD3fQXW4hU+mMfAAWQomkiQ42EJ8UAWeHQlEkZnHLZM+pz954CW45maM5q5neGKAmpPntFUEpBtVYPgQhhK4GWZQOgZVk/aQzgOIKpyYTLV2f57Y+s5DOHLuEzB5cxFWXIOgnG/GhX/U6d/xc6CXPHO7l596IT/z7xv+D9JBGEJCw3fYQiZqs4gm88HGXIuhop4PCkx507mtl2NEN7TjOzLSbrasJEnLUaaCuBlmUDoGVZP6lfBKSgWo5ZsqyZt/7fm/ja8Eq+fmgOGUfjqRRtxI9VSAqchIUjXVxxcDZVL0b+r4h/p2slx3p5AN0It8ffR56CjKvZM+bzvd0FthzN0ppNmdlavyNozjgWPlslMJN3wY4JtCwbAC3L4n/1nb9akLJgbpZrfuW1/NPBdRwre3RkorPe9ZNaILSob7kQ4kfwqFQQqZS2IMslg/3EznNz/GuEwUhd/+8zHvW/Vbxg/74ETQcF5pppPCj3oFCnVXONEWRdjRIwOOXypU2tZFzNdfMqgCBK5GlHwqdWApWB9Q8dxmny6v8iWw20LBsALcv6XxgABZRLLre9aJBjvcsZK88i79WIhGgMmOPE+amREORiwowhFhn8JKkPgf5RCoKiHpIuHZjJrIl2UqWfVTjTMkUYiZv4+GETbpw545Gt7+sVBoFsREGBVsnzFgwFgpiUaTSzSx7jqCji4ZyW1Y5vLHEVFPyUB/YXqESSznxKT1NM7cwQKAVRJWLptbPZ2uJw4O69KCWRnrIh0LKwm0Asy/pfNfLFUC45vPSVUyx9USdfG/4VSk0u2arEiZxGdetksFKx5OpvzKM5KlFecRf/fcVaMlGCH0doKX9E5iwbsrHH/7n75voppjDP4s/S+GEBLVMG+jeyeeU38aIcRujGfUNJ5FVZsenl9B5ZTOTVEKaemPOVdiKv2giQ4nm5tykBg+BPnLs4IqYaIdCc45jfMFFVFHzNX9w+xOrpNUYrDp6jT8ynVhqKCv5rfoEntxxl/JOPM3L/IbxpeUyU8r/wJN2ysLuALcviJ+nYF2EoTqS8/qfncPMtZe4famfM62HZ1phLvz+H3sPNxG6K0OKUamGCW+5jRsfH6Kl9nXxY48HFizjUMY18GIIx/+NBUABVN6LqRmRj76KLV/XQa5DaQaUuh2Y+wcZLvspA/2a0jDkzyxmhGerbhhv7GFE/InYSj8seu4M5+9eSrTUT+tX6NpLnsINaAAmaZrKs03P5rFqPf0YV8FSpFrTnUsJE8IGv9vFntw9x1ewKI2UH09gmkgpoSw3v2V7kX9b0s/PvezDv+Bqj64fw2rMYuz/YsrBHwJZl/Xh+witBECSUS5o3/swcrrlliJHJMY40ddH39dfxqs8uIDvpAwYVK1QqUanE0UCcwynsomP6vxE6GVYcPshVu3awp6eP4eYWAs/DT5L/sSPh4x3A1++bz5LhHlJ5cX3LWqYo7dSrfDLlyUv/m7te/KfUclM4qYcbZ3ESDzfJ4CY+TuLhxVmM0KROhFYJWqYkTszOJd9nrOMAMw+tIRMWcFKPxA2f0xB4tq7gLN45q4DaCFxlCFPJgwfy7B7NcFl/Dd8xRKnEERBLgYNg5WCFg+0+5jVLiB8dorx3AlXwObF7zrIsGwAty/rx4DiCcjlm5uxmbn/tTC6/dohjlSGSo0uofPOPufq7MylnI4w0xy/TnXxITZI209XxJVryj2HSHIHnII3m+u1bmD98lFI2y7HWtvovN+bce8l4HsekuAk37l5Eb6mZ6CIaQLRMyVfaqGWL7Fp4D9990Z9xYM56skETUjtwvOHj1OaPE00gnLj7d/w/maCZUvMxNq/8JmGmQr7aRnOxi8SJMFI/p0EQTu8Kfro/2RiBqyBOBY8dzrJrJMOti8q0ZjXVSIIRaAmuklwyEnGwxSV4/RLCR49Q2zOOavJA21tDlmUDoGVZPyZDniVTExFLl7fzW39wCW3TN3I0Okpmzxqa/vw/6N/dQ5ipIbV8SmgSQpOmBbo7P0P3tM+QJG0IkSKNwUhJKiXdU5PcuvlJAs9jZ990tFQ45oXtH5AIal7M4uFu+qdaL3gAtMGQDZp54rIv8uDV/8bmVd8ABE7qngh6PIP7g1IrQDLQv5Fdi+6l5+himos9eHGWxAmfkwaR83UFn+v+oABaspqDEx4P7s9TjSRXzKqQcQypFgRa4ABLJyL6E0HpjsWMbDhKuHsc1WQrgZZlA6BlWfw4VP6mJkOWrezkNz58GYOlHzJ6uET+ydvx//kPIcqRZKoIrc7RLJKSpG1Ma/8KmcxhtPYRJypfdYlSBJ7PsoHD3LhtM/unTWOwOYevxQtyJCyARBqawwxXHphDIcyg5fk7gI0wZJMsj17+Ge6/5lPEfpVstaUR/J6DJwX1Y2Kp2b70uwx37yJba6F1qu9EZfXZ/kUX0hXMOY6EM65mpOxw374CBsFkzaE1mzKjJUaqeqPLwqmI/lRw+E1LGXv8KNGeMVsJtCwbAC3L+nGo/C1b2cmv/9YlDEb/TXEkoPXv/x33e78EMgAZP03406RplkJuK50dXz3rfllOOSmOXZfW0iQ9scfuNW+kVjvcyDfied//W3VjVh7p46Y9Cyn7EfI83bcGg6MdNjft5cFb/5p83IRMXbRMea47k6WRSO0y1XKEzSu/hRdn6RtaitESnBSMeE52Ba/Vc9gsB5kUNZzzVAKPHwl7CrKu4dHDOb6xtZldIxkePZTjh3uaWNFXo6QUvZWYy5yUsbcvZnj9Uao7J1AFz1YCLcsGQMuy+BGu/P36b69gqHgXlYfX0vy5jyB3XYfJDYB2njacCaHROk8hv5mOtm+Sps0IoZ8miBlCL0Pb5BE6Ep9tM2aRxCUQiud7QHKsUqZVCqw4Mv28A6ANBs84HHWK3J/fhpq7C+0kz2+JElDaxYuyDPRvYsvyO1kwvILM6HS0GzaCtXjWu4IDEjbKATIXUAU8MTwa8B1DSzZlaMpl+7Ese8c9vreric893sbjoznmJRGlAxmSn11IuHWQ8t4pVNbF7o6zLH5M10talvW/7xNbCSbGQ5YtP175u5Pa515Hy998CbFrLSYzCol/gX9aY1ac8bmQW33SaBIpWb3+i8xO2ql6DsLoF+QY2E3VBUYogRaGHd4gfpx/VvMCuci7gUYYdOzSX4DJ1/wt1VnbkJGP0BLEM387KSQlAl6ql/FSvYwSAeoivsRrU28OybqGtlxCi99oDAE2Hc7y7m/P4J8+3cHAP7Wx5G9eSWFRB2k1RkhbArQsbAXQsiz+xwc8QxSmrFzdy//5zRUMxl8k+JefofCt30fnhkCkYNQFjwpVqsqs6R8F9IU39koHdMyso4cYmHsl47KCMs/fSbCWhmzk8ZYNaxr1QM5b/Rtxi2xRRzDdR4jmbuWFOstMjWGhX2CZaiMRKZWVDxLO3E1ux1pE4oGTPOsj4VZyPCoPkGIuehfy8XVyx/cGCwGOgoKryTbB5E6JyubouGSSI988iGOPgi3LVgAty/pRGPQMtbLimptDRtQ3qX3qnRS+/bvozFFInPpOtwsOkwIlIoSILiogCaOJvSyz9z7MVQePILwWMOnz+u9WRuCk6rz3/lzjMKkq/DC3HUe7hEsfxXi1i3q78Cw2eGSEYp6bIyQGLZFRhmDWNkZe8wl0poKI/VN+9cUfhYck9Js2fim5CXmifvssn7eBRAuSBDKdMPzDlOarr2b+r64mHKkhXPtSYlk2AFqWxf9k9a80JXnJqwI6luyl9Hdvo+nO30Nnj8E5Gz0ExvCUB6RUQ59pHf+C6xQxxru4QJYmlPNtXP7IF5kpeglU+rzsxj1+/Bu4MVpeWNzZ5w2TBD5p3wHivr2IIP+sjl8v9DnGRrPIy6OQGERjlqBGVpuIevcz9LO/wdS6byGrhcYsRvOMxuEExPSbNnzccw6GfsYJVkBSU2z9kyYy81fid3roUL/gcx8ty7IB0LKsRvhLIsHNLwu48S1FnM//LLlvfRidOQZnqYwJUQ96UZTgKIHjnHwoJXAcyRWX9NLZ0USapkCMEM7F5QWpyJaOcdMT99Li9GB08pyHQGEEoUq5ev9ccpGHPkdoMoCLQyBjdjvHcLI1asserndAv0B3AAXgnO1QVup6dTZ1mLruK0xd9xVInfqPPYNgKhFEJM9t+DvlDenmIRxNKB6YxepPvwQdJTYAWhZ2F7BlWbzQK96gXJIsWBzzordPUv37XyD7rd/AZIfPEf4ESZLieQ79fU0snNuJUoLTGjoFZHxBmv4eteB1DA//LGk6hpQd1A8W9QWEMwhdnxt++C8c6/kjvtbbRLZWxsjndi9uKjWzxjvwUlUfAH2WO3QSQSgiHsjvRFabqV3/NaKZu5DlVpDp8x78IqPpdTL0Ohkio58aAkW9vCarBabWfYvS6nvo/Oq7yRxaTJovIlJ1ccfwz+OlPJ2A1wLjj0FuxiLarnycsbsH8DoyGDsf0LKwFUDLsnghKn9xKMhmJFe/dozk395L5lu/jsk8NfyJxoa3NNV4nmLNql7WrOrD82Sj6nfKQwmiyJCmmmzmcnp7PkNLy3tI9QjG1BDC5ULKRQJBJZNnzRPfpFd0EZMgeO4DYMUPn37mn5EMOOMMUsL07yOevgdZbWoMY36hvuM+X0tGY8B27KMzFUZe8wmCmTtxpjqe8ZHw88Xo+nSfwa9nWPKnL6fjhumkQWq7gi3LdgFblvVChD+dSKSjefOvHWPJ5p9Df/HDiOzwaXf+TCP4xdoQxglLF0xj7SXTyWZcwujcd/PqXaACYwKU6iGfvQ4pCuh0lCjejVJN521WEBi0UnSMDTE8ay272zK4YQUj1Qu2AUQiMcLwQGYPwkhKL/kPTKZWP2Z9AUKVATwkl2ZaL6wuJwwidTFOTG3BRmSUQRU7kUEO3Pi8XcICQYrhHrWLBP28VQOlAp0YqkM5Fnywm8H/fBKjpT0NtiwbAC3L4nndgKGIiXjLL1ZZtOPtxJ/9MDLz1PCndL3qN7utwMrlPfT1NYMxaA3ygl6tJRBjTEAudxW53Ivw3LnUavc3Yth5ZrwIQSoMy3c9SnnGVexoc/Gj8FmviXvqBpAQeUY3r8GgkGz3BxmSReJl60n69tfnIL6AFTWjDPOdAhJxYTfzhKnfT5Saysr7iacNkd23HBllQaVPu2FFIAhIuFftJn0eAyCAdAXl/YJgtIlpq0PGHzqEyjgv7CJoy7LsEbBl/SQQCASSsphgjljOkk/cTfJfH0T6Y6eFv+ObxlIJd7+0wLHr22ielsdLIDEXe29fAg5JMoUQWZqa3oDnLUXryfM2hwhjMNLFpCFv/O+PseLQAQLXRTzLLRKiMf4lUJqosVfXnLLdQmPwjMsxZ5InxFHoHqC29vuQuM971+9pdw9JuTHuRyhNKJPzrqk7/V6gwZnsJOrbV+8SvvKbqGJbfWbgiV9zUoomi8dX1ZMUqeE8z1/mjQYnb6gc84imu4jEdgRblg2AlmU9D+FPokmJRI2F6TreXv1r9FQL+FVO7eIwArKBIZVw1205Dk1XfKxlnN9rHqWoNJlGCDEXfezsAAlal+nu+lsymSsxJjzvlxNhNLHrkwmqvGTDIySOi3wWAVCa+jaPihfRqg0eBgU4mBMPD0hkzDZ3CE8IwqXrEWH2hX1/GUGkEtYMz+UNu66mr9xG0atdVKOGUWm9I1gripffxbG3/AnBjJ31mYFaYs7SxBKTvmBFOIEkEVUODe3Gz2bRRttPVMvCHgFblvWcfcemiESAg8u7go9zS/Tu+moxGSE42SVqBDiJYaDf4cGrMgxMd8jWDAUUx9yErzRVAMEVQYZIGC5+SUf92FeILLncTUwV/xUhxHn/FGkMgefRPz7O4fY2DnT34sfxRR0FCyNQCEp+SDb2uPLQTN6/ewarZZFVsshsWWWBrLBQVlggKyyQJb7ilIh7B6mtvA+Rei/o0a9EEMiE60qzuGJyNt3lNlKpKfo1AhXj6sb7TVzIPmGB0A7xtEGqix8jnLmT/PbLUUEe48T1uYKAj8vj8hCDYhLvAncCP6sAKAW6bMi9aYzsmKC6ZQKVtcfAlmUDoGVZz7rCIhDEBORo4WdqH2NhegWBKGMwJ7pqjagvtMiFhicu9fneTTmCrMCP6j+uAdX40x7NBghgRegjESTimYTACCnzgCYI1iOld/6aopD4UZXB+dewuz2Hk1z4DDmlJaGbUHVjbtq9kJdvX8bV++exnyzDwiVF0C8CJJBiaDOC7/ghd4ZDjF32BZraIY2feZOCQKCMRDbehqc+zvXGOx4AbyzNpT9pJhGaFaOz6AyaONA8QujEpFLjanVhG+CEQcR+PQi2HyWYtwnjhnhH5oBWaDcmYzwekwdfmAAoDCL2iJZvZHLWdmrfHsE/KjC+sAHQsmwAtCyLZ1H1iwkpy1FeGv4Sbwv+jBbTRSDKSNSJY8R61Q/yseaRNRnWr/UpVAzSPLVpVAC+EWzORHy7UGVx5DErdqkKc5H3QiTGxOTz1xMEjxFFOxCi6WlnBApjSJRi9rEBHll2JQHVRvXy3Ee9IDDSUMyETJ9q5ca9C3jJjqVkY4+SH5LBUMXhsMmSoPBJaRaaCWH4V7/IQ5XHyMw7SHO7Q5qYiw6AygiMgEiklFRIIJPTHjUZN+5lCiQSZeSJKuPxAHhDaQ7zwnZCmRI5ES1RnktGZuNrj4obUPRrOFpd2HMT5kTwSpsnCGbtoLzqAfwjc/CG5uB6CY+rgwy8EAFQ1p9HdeUG0s4Ruqt9JNtLaPH8Np9YloUdBG1Z/NhV9E4pjhxfyXHWT1CPohhhUXIVNwXvYF5yGalI0STIU0JTqiBfMxye7rBxZZahvvqRr5ZPN22uHgJLUvN7neP8zkgHK0OPSalRF3UnUJCmAS0t7yEMn8SYCkL4T1sJTKVDU3GMW7Zt4TOXLKS5UiI9y3BopSU1NwKgtZbjFduWs/RIL61BlqIf1ttStEQ37v65GLaZAjtNjpfLcR53J3ncjDJuthNvzdM1O7ioOXWq0VFcVAEOkksr03nl5BIqMjrRyKGFIZ96fLl9GzsyI8QipaIimlMfx6hzZCZJIurjd9Yem8uKkZl8bf56BvPjKF0PkPpCjqmlRkRZMKBzJcZe8U94e1cw46FXE9UEwm+0xTzPlTiDIGc0aaCJX5SHrysoplzUB5JlWdgKoGX9LyRFfWNHaiDVYITCGAFpUv/JxhGjPH6ci2ZKHGVhehXvDP6aPr2AQFROax7QjUJTU2gY6FXcdVuO8Q6FF5kLOk40gIsgBu7N11gQefSkDulF7pyABM+dR8a/lGrth0D89H+ClIg0oLMWs3XWIkpOgnPKeBTZqLgVMzX6p1q5ft8CXrdxNbMmOgAI3ARlxFMqTPV/T/1G4y7t8+3cKNvC+xjjCPGkT3O3Jtdq0Imqn4mf5SGkRkhDogWTMkTLlLWVGbxv+ErePLaK2VEb88J25jYe86J2ZkWtXF7p547xFXhG0ZpmmXQCRtwKWe2eOAKeE7YRyrRxoF9/7pGq//9lYzPoL3Wwq2OImopxjKqHTHGB1cDUwTgx4fR91FY+wKhTZNfubqQ0Jx7GiOflm5nESJYyzJE5YxRHinjfqtSDti0AWpYNgJb1E8uAdATlUFApQzYD+byHm0zhqwQ314aIDapxVBeIKpqUJjONV4a/xq3xe/DJURVTyFOK9kZANjSEvuD+q7JsuMQjdgV+WM8yFzekGKakZkql/FSpQEWai3ztlmhdxvfnE0X7CIIHkLLlnEfBwhhiL0vH6AHGZl7Gk+3NeGENz1UIISh79QaPV29ZxYt2LGHJcDeRkxKp9MSx6rmkGDJGsc8fZ6PcyY7gEYSENBKYVNC3JMW4RZxcgMqc8vADVLaKjrLEQZZeX/Ohscu5enwx7x29jK6kQChTajImlOlpj0DGOEYCgtXVXl4ytZAVtR5yxmWfP04oEq4sz2Rh2Ekgk9Oev2gEXy017UGBuVPduFoxnJsidOq/Vhl5/kAvACNRsU8sE2ZOn2LOjCnKFY+xySxx7OC56akdJc9dBJSaqcl+Fnc/wdEeFycSyO0ReP8T9wDFif+Wyjnlo1yc9nOWhT0Ctizrea38uYraZI2rFgla2zzeeV3C1f0DFFvWIBa/herct/IXM/4YU5WMZo6wwbmPy5LXc238FjyTIRI1YgJUo7bVeL1FpYZDMxw2rfTYP8slV9U4Cec89n06CdCiJZv9iH9sLXJHsUB4kfcBhfBJ0zLtbR8gTYcIw8cA/5whUGpN6PlMPzbO6lVzGBVV9o9F5JViSaWH6w/NZ/nRXqa8gJIfIo24oPl5CkFVxOx3Rzgcb6dmymRMDikhClKCqETxsVvRsTo9B2iJypUZ/vobGN27lHes28qMFYdZ2jfGoIqQpn6iqc6aro9XLw0VGVNUEXPDNt41spafGb2Mx3IDuEaRCn3W6CEaiT5wYjqCAtcNLuGS0dms797L3tajlNyAfOzX5xs+3dGwMBhhEEaSJIJ5s8aZM2OS/YdbeXTDdPYeaENIg+topDRoLZ6zI+CCrNFTS0hzHmm/QFQTRMGDF2A3sJD1u7DGaHQan7hWUauM4nh5pOM95ZqFVC5C1DfEmFRjO1asnzSiua3LftRb1vNU+ROegxkeQ9x4NV/4oOHW8gOMOnMprvhlxNxXgNNHPDXC36z8OLWJCs3RLHrNpWTMNGIRkjb25grqR6JS18e7JI5g8wqPB9dlyIQaN35mwe9s1cBUGP55qJsWLQnExVYCU6Rspla7nyNH78BxejFPMxNOCkOlajj8Z3/H/Mur7DkakNWKzt9fQmVMEDoJXsFg4gucl4fBMw57vRHuzmzioeKX6oHJSHBr6JEFtE29jeruK895zF0fdx0xhUfBD/j8z3yTa2YfJUwcwkTiqgubcaepv+0kEs8oDIZQJOdtjKg/3/rvyyYeR/IT7Ggb5NGePTha4acu6QUOsdZaIBuBT0jD3gNtPLphOvsPt6K1JJuJMYZnfTSsjSTjhLxx7V/zr9NzpPnpNP/VBKMbBnDyHuY5DoFCSISsV1yN0YSVcYxJcdwcfr4do1OkcrnytX/Fjgf/meF99+P4zWDqsxGFFITlcZK4gsDFKxQaA9Tty6FlA6BlWc/2k0tJ9Ng4+sbreMvfvYa//sHP851VH+K/l9zBDhJyUYCOY/S0hJsffxD/3dcidnQhHUmqoxN3AY8f97qxIchIDs5SPLnKp5IXOMnJn+c5mgwfCcOiyOPXR9vIaklykSHQmBQpPaamPsXk1McRInvOF1YtFbmwyEMLXsqif/4Fruk5yljJo5bGjH69wPhdeSrbPJwWjXDNGd0z5wojmh827+WB4FsciLbiCh9jFMYfw932S8j9r0c45UYQE0+NkFqBEThSE2tJhMNVc4b4/M98k9ZcxHjVxxiBvIhZgsfD4MV2xaZC46cujlY82rOHHW2DHMlPkE28+seHOU9F8MT7RGAMZDMxWsvnpSKoBbxhwX+xb8ZRvrekm9xfjmPuLkGzerqm8Iuq8mE0WqfoNCIOKwgMQrrMufQN6CRg2ux1LL3+3cTVCKEcMm1NhJWENKqAVAhtEEmCl/HYdu8/cGz/Y4gWzcDDjyAzk2B8npMna1k2AFrWT+gnlpToMCK/ZjEzvvxn/N197+Px5uX8+epfojWcQMUaJyeptAhW/pHHis+A3tEJXojRp8/1g/p4l9CH79+U4+AsRa5qkPq5C36cOD4FxwiGVcovTrRyeylP8SK7gk9MvxOSgcGXoPXEOe9cGSFQOqUqsmx8/29z2ys7yWer0CRx0cQ1xcT9WY59ponqARchDcI5ewjUGHzjsNsf4V73CR6ufIOEGGFcjD+Gs/ttuLveg1Fl0O4FVprqwa2kPZb3jPGm1Tt419VbUdJQCZ0LrgY+G6Yx3Dkf+5TcgL2tR1nfvffENpHM/2BFUAjTCMOaapRnfsd2XrX03/mdpbPxPzmOd3+AKchnlamEVAjpEFXGEMrDcT06Z61j6fXvIaqFKMdn9uqX1RusEkgCTepJVGxQ1Ro4LkKo+vghT1ItCIQB5UHWAVZtY9Nf/5DH//bPcDsnQfv1/XaWhW0CsSzrYl+0U43QCTPu/ieuKW0kijQfv+SX6AonUErit0pGh+GyP8xx2R+0EI9kwY9Bi9M6fN0EcrHm0ct8vn9zlkpekA3OuM/+HF6dL0pNTRpiYXCMYF2QueC/RjS6dxOpkaRImUWKPOXKl1Cq7ayVFQGkyqGlMsagbuJbR29h/rYEZ0oxvjNDNOig8prc/AS/N6G6y3vajRuJ0GzIHGJLvJ7h5BCuyIBIEXEL7s73IuLmUxoCLuxfZRBkZcJAqYkf7JnBvz+8lLUzj7F69jDlwHve2wmOzxeMVIKjFb2VNpaNzySTelSdkLFMCUerp22MOXXiEECaSpJE0t1ZYdmiUfp7S9QCl5HRPNoI1AV0DRsEUerjqKTeCaxdepqGmNe1lf1OnonlGbwHgvM2hD+1QVwgpEOSGgSaJCxTK43ROfMylt/0Pq5766eYteoNdM5cSnvfEtp6FxJVQuIgRicaIwXZcsyrPrmXG796jFX3jLH67mGu+M5Rpu8uEWQkfXurdO+oMHTdw4TJFH3Xz8Uxcxm853FEplwfaG5sbcSyAdCyrIus/pkwoveX30DzLWt5+2Of5J+WvRsvq5EOJBOw5RuGxb+d44bPFahmNcLR9TO0RtVPAoVQc7jP4d5rsuxZ4NWbEPTFdfhe3N0/eP94KzdXc1xVy3J7qUDOSNIL3FKWCE0sU9rjPDUVg9G4bi9RtJskOYwQ7llLd8IYQj/HvP1PUC2k3Fm4lrE7Ff4Xmhi+N8v4nXnGv59D5Q1pRWKipz4h0xjWfH9+L0fUCBurP0AJF4zCZIdRh1+MM/ByjKyBUc+oySEjUzIyZSLKcteWWWwb6uDquUfx3fR5Ga9ytiBoBCQqRQCzi9OYN9VDR1hgOFckcCJMY0vJhQRBISCO66OIOtpqrFgyzPSeEtXq6V3D9X4K8ZQ7f1m3xoqexzg4OR9XxSTaZVrTES5r34iMfLa2+GS+W8FcxEwhpSSVakJUHae9xSFJJctu+lVW3PTzrLr1w8xYdgNJ7CCkIg4i0jghjROErP+Ym0Ct4DBvS4kbvjNETTm4kcZJDMII2oZDVj46zvINU4wvP8rum0DFDkk1pO/Gmah0LsNPbELrCaTj2xBo2QBoWdYFvkg7imR0itabLqXrX/6YS/b+kL3t8xmYOZdkf8SR70r2/BuIDYbbn2gin0qSxn7bU+/6hZ5k9zyXB67OMjqtPtfv+ZpeIajf+1sZ+LxzsoXZscv82EUILng9nEQQS81d0zYz5daYX+1BoNGqQC53A8Xivz3truD6WJgMC3Y9Qtya8tgtS/CdiOkTDqZZowqa8ICL0SDUUxs/fOMyrEo86e3lydr3qZpSfWSOU0WNrMPd+iuN7KmeVaerNgJfpJQTl81HOvn12x4DI16w1oFT7xEerwj2VdpYNjYLF8FI81EkAt2oXIpnURGsBi4jY3nCyDlRERTilA9CAa9a9h84MuXQ5DyE0Dgyprt9P/26xhHhcOyBGD/W5931rJTCIClOVbhybTe5vlt5y7vexqKXfIqOubfSNWspxvhEtQghBVIbJBJpJCiFkQIjBLUmh9gTrLp/nJ59VbSSpyReiH2BmzrsuFLzmb+rkZuo/7iQgjSI6bq8lwWvfTEjm7Ywtf8Abj73nDewWJYNgJb1v1GqUYUc/X/8C+S6chx2ejjk9HPsvyIOf1VRfCgm7PVY1Tyb6++LKXuNql4jGzkJhBnBD27KsWG1h5OCFz8/Vb9T7/1VlOa9E630a8WEG9fn7TXGiXCBTQ6+dphd6+Tf+x9kfes+2uICPWEWVI5EJMTBY4in2RVcD4E+M/ZvYeeSl7J/todKY6Yf9pApmOzxsTTitPCnUBxTEzxWGORwvIvd0Xpcka83PqgAb/MHkJU5IKNGm8uzH3niqRSUxBWa6xcMECbOM94v/Gwqgoj6IOmcEUyrtPM3Ko9yIlqdGq5MiY26oNaTs1UEVy09RldHhQVzxjlyrIlqzSNJJZ6XYozElTFLujcyo2Uf24ZXA4KRch/TCkeYUzjIZq+J8Qdj3KcJgFIKpFRMTZXJOAFXrJ3Nu3/9E2SWfZAxfTnaeKBjoiBuNHwIhDEEBZfYk0RZhRtqvNjghSkv/vQAl9w7xsr7x0gcxZn9MVJDmNd890NVaq0GmZ76ISHQUYzTlGH2rTcy8uQ2pvYexsl7z/1lW8uyAdCy/nepnxgZ+n//vai8oLo9ZdcfGcr7DMQpanEH3vK57L+1j56tZWYcCAgyCi86+10/I57Na49G6/oLulLpiQ0Xx1+Lpap3fmIkVSNZV8syt5InLmVxahlE4IOjTybTxq89e6NC/Qg4n/qsnZzDp2bex2Ot+9mZP8IVEzPp9q+nGD1GEG1DPs2uYCMkgpSeoR0cmHc9g/2CUiYm1S6ZsiIU8sT1xxRwkGAM9zTtYSg9yMba3UhRf8E2/gRyeB3u/jdhRPCMjn7PxRGGovboyJZ5y1XbGK9mkFLXGzZEfQvLC7EH1zTmHpak4QPtNTaRZajWxXDcjC9j2twqAoN5BhXBOFb0dZfpmlZh9fIjZP2EctVjbCxLLclz28Kv0ds8iAA8FbFteDWeE7KocyutTaP0TWm2PlwhxXtKOBaNxFmpJqRxmauvWs5r3/EB+q/7O7YeWUBQCXBlemK2YX19n4vQDpGvWPTEBL0HarSORdz8uUFu/tIgK+8dZ8b+Mp3HAiJPPeXfqh3IhYJvfLjCptsj8hOiPvnlzOatOEG5DnNuu4XSdp+pwU31xiOk/QJn2QBoWdbZx76k5So9v/hamm9YjUkTDn1GEByMcBa2w5ULYeVsRNYjVJplD5Xp3xvgxzDwHN/1MyZBqRyeV0M5CaViC2GYIQozJImLlJpKpYkgyJLxQ0S+wjVTLUxftoXJX/5TkhvvI7n+HpwtK+uBa7IFEfqQCZ+SSAVQSDP42qHshPjaxTcOW5oGGPcrbGw+RCASFoSXENceIhHROYOIwKClQ/vYIXqHtrF34Q1cXXO4fHKM+UHAfFmliiTEpc1AKGCXP8wuuZ+Hql8jJamPRxEpIsnjbnsfotpzkY0f57vjqUGmiNTn6Mg0ruqdYnlHBR1lyWgHX3soI0lkctEhMDEGLQTHxxKf7xEJ6E0F38zG/HMhpttojIBSkmVftZvRqJmsjGh5hhXBKFYkaT10z5s9wYLZ48zqn6SpKSUbHaKrMEikszRnxhmvdjFa6WVFz+O0Z4+iRSf7R26gPLIdpU5WfqUUpKmmVou56dp+fvM3XsX0az/B3uAmaoFAkeA49SNhRNLoylVIqtRmPcB1397KK/7FZeGGY6x8dIKm0RiDQCWayFMkjkSepchsJCgBm18SMz5L44TirJ9jQgjSMMXv8HD9Tg5/bQrZNITRtjPYwm4CsSyLsy77NXFEbs1SnJYc4/eNUzyYQ63uwlw2B3I+1CK0gExV8p23d7HooRJD010evtynlhNkAvMsq371oKNUL6l+kD/86J+glM/nPv1WothFqYQgyHFw/1zWrbufqWIrL37Z15g/fwdpkGckW0P7k2gkIIiueAgZe2T+4ecQlTzOfdeBF3F88rTQkkSm3NOxg2zqsXZyDrFMec2RtWgM3+raxFG/xOd7HuS7PfN405a30bHvo9Sy05A6OcdRsCbIttA5tImf/fffYVnm5XRnVhD7DrGuMl9PcVRO8Kiq8m13ilh5DNR2EpkQX2TrR7/+JN6jf4ozvhp9EWNfzh3uE0ziYpAkqU+UwoyFTxD3HOGelu04XYeYCnyUMCQioT1qYV5pBpFI0Gc0EighzhrBhBBMczxMnGCob6c4Xik713s6Y+DeTMpfN0V0p/WdzvUKZb15YyBsZyhqpdefZEl+gOn+BNoIUiMbFUFzno7ckz9frnj4fsqyRaPMnzNJFE4jOtCFLk6RzcS8eNEX+fuHf4Oh4gxmtW5HOi659kUY/RUgBwKUrFf98r7iS//1SsYL7+SRgasZP5iScUOMUIDEmHptkyiDKOxEtX6LYPHfceNf/jTXfeYlFLNRY2Yf9dl+pp5a5Tnu62kFuZpg9xUx214ckZ0QaOfp3t+CtJbitQla+mYzWbkfoYSdE23ZAGhZ1lknECOUiwkilNAc+7bGTGtF3LYMM16DWgSy/mKutKHa4vD593UTHyvjwYnw9yyeAEL4aFNlYPC3SPVDaG0oFGLe+/N/2jgENMQmy6EDc1kyZzMJDqHxSRIXp6mESSWy1o5OBE5O4zRXCXWN8m/8FpKAzKc+gP+fb0IUmzHZGtpJyCQue3PDfGfaFi6fnMuto8uZU+nk9qOX8lDbXkb9Evkkw5Q6yD8sjXlLaREzxw5R8fMonZ4jBKZor4WwvJ1HypvoLKxD4bOi9XV8IaO425liuwzppsDO4CF2R0/Uwx8ahECkWdJZX0EWF0LYDjI4WQa62Bt/0hAmeXxVxXgpS3/q32hb8QSdizfQOnsXm4tNrE8UUhqkVpS8Ctccu5T3b34bSSahw803Ak095BWjgFqa4AqJEPUI5khJsVrhA0e30bJqGUIbnHwOHSekYYg43sxw2v1H8A087KeUJGTNyXxiGtHOl/Xq2NGwlaGgjen+BEvyA/T6k0ihCbTbOFI3FzCexWAMFEsZlEpxPIGav5pg9waiUpFsJuDS/vt5+NBNXDr9XhyVopPaiecsgHI1ZVqby9//1asIpv00X334CnJuRMYTGKNA6Po9Cu2DN4rT/1eo5nup9G3n2o+9j2s/dQdlv4xMzEVt7ZAphBnNg+8IIJH1y4BPUwcVUhCXInqu7aN9RQ+Td81DTNuNSRy7LcTCHgFblnV69+94ibbX3ED///tpDv5HkbFNPs6LlmBiffJM7bS4BkeX5MkFhqaDNYwSGHWBx3ON+4bH/8j69g0fY1IOD/w6lep3mRp3qVYd3nCjT0gOlyyGPLFWNDWPMFVtJUoz6OMXoYzEpAIvm3Lo7iz7v55DBwq/zZDP+qRBnmTNo8Qv+xaUs8hjfZhqlpwSSKNY37KfYb/IxubD3Nm1iZqTcNnUbAYzE5SdEE8rtMqwefoSZo4PMK00RuR45wwfAgPCwZE+pegAUbCHr+R8vtjcRZmILtHE5vBhtoUPNcLfKX+OcTD5AdLZXwaRosbW1u8AigufSSKkxmgXbXx61n2fy97/YVa/73fpvux+OhZtBATBZAdu6pM1Ln7qkUl9JIIZpV5uKq9lIJrkqwe2s700zpbJEZ4cHaQ338yspnYSXV9LpgGtUzKuy1t/+GXWb3iE9aNH2JcRbE9rDM3oZKeJ2OMZdsuE3U7KHk+zx9Vsd+u7hc+9v6LxDYfQOEIznhQ4EExj5JQ7ghLT6Bo+/1vGGEkuXyZNGzt+pcRp7yUtTyLCKfLZgP3jC1nRvR7H8dhxYBnFoUdx/SyTozU+/ME1/L/f+yBf2/8BNhyYSc5PkPJ4p25aD36Jg+r/BM7cDyDyW6l2THLtn/881/7zG6lkp5Dn3VZiztq4o0RMy033sKN7OolUOOY83clCgNFUD8WMbx4gUbsRZGwAtGwAtCzrjLVv5SqZRf20veZF7PlYDXIeLJkOUp7zpdkNDeW+DJVeH7eakhmP0e65Q6AQkKT1117XrVeUjNEI4YHQHDr8q1RrT+I405DCUC7DE9tiPv/FgG99J+QH3wvo6pEs7svgeJrkjHtNRoN0DMUBlyf+qIPDP8wy8kSGuAbtiyOkcklVQHzDN9ArduF+71b8KMvO1kEebtlHe5wnlikCwabmQwz7RbLaY8qtoVAonZAqxZbpy5g1fpjO8hih4yOf9kXV4EiPmtfGN6e/jiYcXGBrtJ5t4YP4In96+DuRsF0QBtO+mbR9I6LWjaxNB3lhk4m1zoAXseSOT3DtR96NV5hCuVG9IjjVUd8S0uiWPt78AVAhZGHYzyMPBnx40138447H+MrB7Xzl0Ha+dmArD00Oc9fBHTT7WWbkmlFC0FVo42NbH+LBwT04KJgsUtqwhfjAIRgZo72nh6wRFLI5co6LHydkEGSNuJDteCcGWjsiRZ5xRzAjI1qcKiDR57gfaIysh79CkQe++3q6+vYjnfTEdyFuRzfRVIWCGWJG+wC+qiCdDLsOLWNg54PUyjEf+b+X8tq3vYtP3vM6KqFLxkvr9/ww9QaL2EM0P4aa/buIzq8jtIvxQtZ98q1c989vpJKZQKYX0MhjXAQuAgdhHAQKoV3SbMr0+Y8wszjCpv6ZaCWRWp/ziF0IgUkNbSva2PefB0j1GEaWECj7Bc+yAdCyrFOPLQUdd9xM7orl7P9GGe/SBdDbWk9s56o0iPqpV9TuUZ6RJTMe4ZXTpzQcnhjTkRiacpJZvQ6XLvKRIuXImMJzNAcO/SrV6pM4ThvGpCgnZXigyM5HFf0LJfm85EO/mWP2bMldP4jYszdl9lyJ6wpkfZwaUoCvDMVDHgN3Z8l3J1SHHIYfz7D/awXaV4Z0To9Jy+0k/XtJLnkS/7s3kaSCrW2HCUV64qnnUp+yEzDl1vC0U7/XJgRKa7SSbJ6+jJnjA3RUxomVe85KYCokzXGJh3rv4GB2GkejLTwcfIej6QFc4Z87/gjTqPppTPMBnMMvQ4TTTlYBxdmPAYUwaBy6Vj3AzZ94FX1X/oBgvIts+zClwXlUhmaR7zuESdyTI/GMQqJwpEIUEhak03lH7RbesHgpv7Hqev5+72aCOAJgaOIY2yeG+dzgHv5u+yOU0oSa1vzl9oc5Vi0hHRctBTKbIUkSyoNHGN2+g5HNW5FZn3CqiNfZjtbmGdSinloRPBhM42jUxtzsMXyZnHI/8HgQlrheSHPLOHd9+d18+wtvYuklT9DVe5AwyCNFCkLhdXQTlMoU9BGkA0I1s3H7HBZ3PMnb3v5ybnjlz/NP976YRHt4rsYYCSIG44GqIDu/jTPrtzGFbWRqPlHLJE2PvZnXfeTNlHKTqHOEPyMbs4wUiFDhXjGIe80h1Pwx5PIx1NJR1OIp5PWPErRX6JqsMGt8lE39M0iVQj1NCEQITBozuTFianALeBMIY29OWXYXsGVZx1+EkhSntYllez5L/liF3r9p5l+vWUazKzH6/INwZQpRTtKyv8bM7w4TN6l6TmmMWEkTgxTQ2qRYvdDDdQRxkgIeT+4KeHLbrxCGG1GqBSEEcVrGJO284y2v5sobP8PSZa1UQ80f/l6ZNBX84PsxSsEnPtlKJis4UQhMQeU0k+tzHPpkOzKnSVLwpCCuCPy2lO51ISt+ZYqMMkReEbF9FbN+4R/5274HuLdvI01RDt2ohh2PEWdGFWk0iXIQxvD2+z5NZ2mMyHGRZzRMaCBnDFs8ySd6LmFMpIzF+3FlHonk/BFIgHbw1v8RsrjklE0gGkwGiDhzWJxyYkpxgZt+913Muu3LVId7yXUNsekffp3xrZey+pc/THbaEXToIwRIIQi8cbQ2pJHkyR8a0u2tLE1mEYuUnCpw18G9fGDl1byodw7DQYX/t/EeSknEkfIkVEvgeuBnkVKdvn1CiEYlKsUYg4ljqNaY/tLb6Ll8DUkYNgZsP9NZgvW/K9IObW6FedljLMwN4ciUxCjixKOpeYw929Zy752v5MDuyxAyQYqIt73vI8xZtIFKqQ0pknql2xjKOzdjSiOobDtffvCXedVLFtAzdx33bm6ivZCc2B+M0BB74AQ4C96DaL0Hom4KwRQH2lbzwOKXc+nXlvOPb4aBfL336JTJ4yeuc6ra8TqiJs7kkW+8C1bvQpQzuEH5RGNR4hRAu2gBuShif+c0PrvuSlJ57vqzSQ1+m8+RHx7hvp//T+h8GJ2m9gueZSuAlmUdf52WmDgms2oeuTkz+IPPpxhPcX9/C15q6iP0xHkLMziRJn80qF9yF6KxGUTT1uqweLbH/H4XjCBKEhzpI6XhoQ3vZ2xyA77XgTYJtWCCfLaV19zyL7S0HcFre5x3/3SVh+6tcXTYZeVKn3e8s8ANN2YJAkGlLKhWGo+aoFyS6Jym+SVFMt0pTRuamJQp0q0XbI48kWfb+CIWXzWIE2WI+/bByu08sbOHQVPDE/K8saxeCUwJvCx+ErH4yC4Sx0djTqvJaaBgDI9nc3wtF6KTIq4sXNg9LONgcsfwNv0aanQdRpbBNC7xGwfTsgORZusVKEx9vAugUeQ6Rph965cp9B1EeSGb/u43Wf/vv8r8m/+b2S/6AlGxHT8fYfwqAVXmH3kN7aMrOPBfq8jsWYlfmcdY2kSSdvLDY1tIq/tZ3tXH9FyOIIHV7V1c0dbDwaDGq+avZHtl6txbxxrHrEJKhJQU5s6h54o1SKWes90ijtBUdYYjURv7gy6UgbyMaG0eY++OS/n0J36bYwMz8DMJUgh06rNp/fX0z9pD+7Qh0tTDGJAKmvoLyGSU2pTmaPBqyu61FMMWmrNB45i8cdvQeMjm+1Cz/wjT8jBOrYPY8djRczX3zH8HI/k5NJWqXHung19rfP40+kRkBE5icBIor3IoXeVQW+yw9z89jt20gOGF6xhetBq3khA0dVHunIlfqqDiCCMVoePQPzmBlyY8Pms2uTg++zdpBlTWZezxowzePQL5XY1xMHYwtIXtArYsC4SnSIYnGP/k12h+yVV8/qYSv/q1Q8TC8OllfcQY/FSjzzXSQ4CKDOX+DOX+DG27KiQZiaqmjK1u5upWgxckhKmp79h1fISQfP7b7+boyGYymXaiuIhSGa5a/V5yuW4e3f5xdnz1e7SIiP7mMV5+6zwWXdFOaTwiiut3CM8ZOlR9dMaCrS00dzj0I9hXSRhJBJ0dJQ7c184/tb6MX/yFLxOXO5Grf0i4sQn54FJoqoI+f7etFpJcWOWB+VfixBFX7noQ3/GoCYFzyhMzgGcMEg8lNAkXUIExEqMC5NGrkWOXYWTQCH/UE4QwpHM+j9r2i4hEIWRCkmZxvTJBnGfG0keZd/uX2fKpn0Ng2PHp93HJ7f/Myp/9fYKxPjw/ZtudvfRMXMHr576Unv234gC3z62HICHqhUVfwUOjOzhc3UOQwr/v3cxjxX/n8JQL0Qiz26ahTD/xhdQyZX3OZO9VV5Dr7aY2MoZyXZ6bgdICVyT1xpbE5/5wDrN1C/MHZ/Efn/gwaepQaI5I0/rb0PUiykWPe++6g/esepBy4uBlApJI8b1vvAdTHGLd4t8gjjSFTEA+mxCGILR/ItnL/n9AzfgDTNpBtuoQuil3Lv0gh9pWk43HaalM8fhVku/flvKuf5UMSoOn68Obi9c6HPs5D3fcMHWjQzhfImsgS41h5QZwHXa/+KVgQLsurQf2sfhrX0SmCcZxKfk+i44cYcHwMANtbXhJ8pQQKKQgKUd0X91L1+rpDG+bB4XtjbFC9vDMsgHQsiwDCIlbyBNJw8F5mpKb4Z2bB3nDtmN86Mb5PNbbQnNQH8tx1mqgAJEanFo94DhByuilLQyuaeUrEyG3DxSRRoPy0Drl8996KyNj23nzK7+Iki5fufNdtLQtZKw0yoZtnyFrBrhqJuhaiekL2+le2M2RgRBHiXqD47muzmlBkkkpHMqS25sj9FK6hKKtWfJYMWIszjBDDLBxfR87989i9bydfPkrt7Bt/SKyTTW0vvBRKymCJp3y1Z5Z/FV5Lx+ZqnJVtcqIUqe9vJrGurkLvvUmY0DjPfG7kDSDCI6/gRE6R9qxnrT3HuSBVyOjNmKdpX32ViYPLCFGIJyYgbtvYv3HPsrNf/FarvmTtyIEeHkY3tzEtk+vZGSiwoxpl7IyeysHvBBHKCoJkJw2GYjFzYtZ0boYR0BqXk4l/WW0FjxZ/DKPJ9/l73bcC0WJzDr15CgbHwxnHAWbNEVmPCZ37kb5HoW+XuJqDbTGGIM4W7ORESfvQ15Ahy9SI70IuW8Wjz/4eu7f149wDY6rT4S/+qYQh1xTwr6di7nry+/iyhu/yvp7X8T933kDQ0OdLJv3XdSyGCEcSlOTtLb0QOogO74PBkRuK3L632Ci6Tg64GDHCh6f8QoOty2nKTxGIl0iV5GPDB/9mKZrWxNriprRJRFjd2Qo3uhgGhvanKLBO2jqx8Lq1H+rwa1W6//8iqY4fQY7bn8tS776RdxahTCbo6NSob1c5kBnJ36SPPWjS4AOE/IzCxRmtDO8oQOajlcAbQC0bAC0LOtEF61Gmvqc5MSBQCmao4S//N4uPnjzQp7oasLTGjc1JFI85bVaJobxpU3kh0LGljcxfFkL2UrKQM7lm9ObecVAEYHhv7//frraF/OyG/+UzrYFHD7yKHgtDBzbQJd/NwubajR7CbEGN5dh8ZWzMInGUTztzlqhBamnyY54zPl8L8bVSCEIjcERsKbZ49FSQrmWkhER//GPN1N8WTP33r2i/neZZ3YImTGGkpT8dkc7V+ayvHdyirwxlJ/x/TaBu/unEWm2ce9PnqwMulOks7+EcSroBf+FWf9HtM7Zyo1/82rGtlzGrm+9mWz3EN/55S8y44rv0nXZ/UyMzUdHgvUfv4bR7R3EZYeWfJaN0QM8WL6ChYUFBKlBCXnG0GeoJro+n5D6AGglsqTCcFPzm/Ca1vDt3kPkqnkmdx0lHKlgEg1GIz0FBqTWpHGMzGZJwojhRx9nfNceWufNoWfdWrxCAem6JEGASdOTQdAIhJuAFphUPX0INALh1CuAE/dfzfCdV+PkQHm6fmfvLKNXjJY4juDeO9/Ijo1XcWDXLJpaEnxfk81V0FoglcvRwR1MX/cfeNkqtH67vt3DuJhkGtlknIfnvJ4H57wFPy2RjaZIpFu/3SkgMj6qZYptn/pHmoPbmVq5Dm90HFkziFLjeajGKf5ZC8HyxH+7tSrlnulsfu2b6Nuxja7NTxI6DkaIp9w9PbMRREcpOkrqz92ybAC0LIuzbBzIJ5L1a1PWPJmwZr1DsUnhJYZPfGcHT3Y18Ss3L2Qy49IaxGjByWPhRlEhbHIp92c4trYNt5pCoyi0sBTiGqjpmFuv+jA9ncsJwkk++823cejYVlq8gMs6x1FEgCbGo1qqce1rlzL30hZKoxGmMRrl5B2mxv8Wpj7WBAFZQ9vmJlQgSPIaoQUSSOtFFi5vcnhM+/Qd285wSx/f+NoaXvSiLTy5cQZHjrTUByI3hgaf/+6kINEpE9UxFIKaENzZVGDIcfjoyCjtWpOKi1ioZiTGCZDFeajDP3V6jUYkCJ0nWvhxdO89iLgAcQ6AObd9Hr91jJ5rvkdH717u+8OPE5baWPULH2F8dAFRLcvOf53H5M4m/OYI6cc4eAyVjzJcm2J5s6CW6nMsiJGn7ZE1GIxJqaWSyfAoosujSXTiducQUlDaPUJ53xjRcBlcRaoNbbfdzNxlizn03R8wvu8AycQko09uZnzrdrovX0O2s4P89F781hbiShWBRDgJ0WgH0g9xmovoIFMfW3OWIKdyVWoHZjP0+VeigxxOc9KoQop6w8Y5338GITRHB2bR0h5jtMEYp1EFNkiVktRaOLxVs/AVXyKe6kfI+rq7fDzOQ3Pu4ME5d5CPRhur3yTKpITSJ5YFXjPxWV4+9R1EU8h48w5yB/4vwl2CETHGubhvDoyUyDAgbevgwZtvZmlpjOW79nLL9i3s6+oidOpNSU+7G8/e/bNsALQs66wjI+IEEydoJUic4x2vhlRCIhVrjhb5529t41vzOvnXlX04qSYb61NO6gwowfiyZlSoTwzn1QIyqUEYjRCSae0LeWDDx9m6+5uMTu6nIydZUBiujzxR9eHKSS2io7eNhesy7L2vFzcbMv2yfcTVTGMESqNPVxjSSJEEPtVcQNed7fQ83EbSlEIsTo46aTRlKGBNS4bHJ2v0ju3iSOdCxsfyvPbVG7j7hwvZuq2XJJEopS8oAEZpyKHRnUhZHwWTTxI2ZXze193FTdUqPzcxSXyhL7xCI5IcumMjadf9OEMvxhDXf9z46NbN6O6HIOgEr4hOFU3ZgPmv+VeiyXaMlxJ85wau+NAHGRtYSOwq0prHnn+bTWlfnmx7gE5lPRgJg9fYcasvsjophaQm4dJ4BQuqiznk7CcvC6SktC7vpWl2O5PDFeYUK7xicITRob18qdBE72tup+/oMY6s38D41m1o4MgP7gHHIdfXS/vSRUy79BJ0pFFeSHC4n4mH1zDrvZ9C5SvoWva0SqAxAumH1PbPZuA/Xo9AIZ20fhx8MdVWLyFNVb0b+Cw9LDrqhKQVRIqRkI+meHDOHTw05w7y0RRaqPoeaKDqdLKs+gQvL36bxcEuUiHRSQuCcSL3S/jiT4DhZ/TylUpJcxjxeDZkMqtZawRCayKlbLSzsF3AlmU9ozVwKp+hunE3+cVzUGsWcNX3UnqPKSIfpKkHqMBRdNUirj80iZ9qSr7LWM49bTOVUYKo4DQ6ges/HEvB/FJEZ5iAm+GhDZ/k3vV/iU7LLOuYpMc/hlAOQbHCkpfdzrRFi9n/0AaueeM03GQV3//DF+PnI9LQZeJAF8WhdoqDHRQH25g40EUaKToWjuF+pY17/mSSnZUJlva04aj6iBhxlhDYk3FxxwYZ9KcxoruYPX2E/v5JFi4cZnwiT6mUPW2X7DmH7RrD0MQ+tK7PS9RC4BrDiFI8kc0woSRfKRQI5EWEwNRHt+xCHby9frZ+PAA27SWd+wVE1IbITBLuu4bL3/wd2pY/gHYF6daFRLvnk1v7GNlpw9S6KzR/7jZ2bVCo1homUadV8hzhsKO4nWu7bsJVqnFPESQCoxtZSzZKp+JkmheRIHWggyw1odnoP4GLW//dUb2DPN+ZJ53WxEB/O6uGB2l6cgvjW3ZR6umhd80ldF92CU29vSRxTFQuE5dKFPfsI9fXS767G2MCkmIrY3dfSjjSj5Ov4nZMQKowRp4IPEKlJFOtlHcsaLTZ8gwqXY11b0ITJ4qujp0smvsl9oy8miTMkW0dpmvFetIoQyEe56G5b+ShOXeQi6Ywoj6QORI+WRNwZeVB3j7+aeZEB6nKXP3NJlKEyGAYAkKUuBKo8pSBmRdQ8UiE4K/cMR7vm8Yrtx8kH6cc6OxkIl9Ana0CqA1O3mHwO4NM7tmHyR0+2U1uWTYAWpYllCQtV2i7/Tryy+cx6Qas3OKgTgl3EoiVpOQ53HZgjJYo4auLusjG6WkdiKduLBNAKgSLpkI6YigG49x132+CaqE7H9DrHyPFJQlDmrq7mXvTrZRHxuiZFiFG3sYT/7UCIRTj+7rZf99iBh+fy8Cj8xlYP5+Bx+Zx+OGFHNvRT3FnCzfud1gyr4nxcsTmQ+PM6mxCSU6bNSfq4wLxpcRVkpFqiWNOP0eGW5k5c4KmphApDTt3dpPJJOc5QhRoozk8ugtt9Im/xwAu4BjDxkyGQHCR+xcUxptExM2oqZX1zgwVkSz+B/An6t2docu0OcMsf9ETZFuLIKD0L28g94rvkB7qp3hsJnmh6fjWbQg3ZYhR3DOqTgaDFIJX9r2KnJA4RuIKQc1EeFmBUQmECkIBiYBQYJpCzPLdqGPthLFkQbqA+3I/oCZqSAOxp/DDlAhDout3I++dPZ3mvhYui0sc/P7DHDowRNrcQmZGPz1LF5Lr7SEJQ8KjR2lZvIhcZxeoCsFAP5WdC9FBExMPL0e6UFi0C+Em9XuBqUJHHtn+AaKRXoJDPUhP80yXUp8ZAHcPvxYnGzDnhq/jFYqo1HDf/LeyftaryEdFjJAIY9C+g6cS3j/0t9xe/CaR8KiJLOq02qoBHFIebdyvXAeEF7EpG1wEX3HLbHBCXGN4z2O7yYchzWGNR+fOqzeCnHnv1BiUpxj89iDF/QOY7EEbAC0bAC3LOn1Mh64GtL3uJvLL5jCWCbjhXhc3Of31VJzS9LG1s8D3Z7eTSerDooU5vQAjDdQcwYJSxBXDUzjN3dy3/s8ZHNnCtJxmunuINDVI10EnMf1rr6RjziIMRUbuu4qB+1Yg3QSpNNLVuNkY5Sc4mbj+8FK8bJUkbafy8FYmitvoaG5mzZxO2go+RydrzO5sIkr0U+o9qTFkHYeW6hTlMGAwP5tVSw6BEEShw9GjLSSJOm8FUBvNkYndaHP6fLXjE+NcYy64ziORCET9/qGKwR9DDV8NaRaMIFn68RN3LQWKREyxb5eD8kANziD94U24K7dQ/fbNZD1N13euRxRz9LkdCASDjJwMgccbdY1kQX8XY84xhsURjqkBPsdHiZZtZu6rjhGZELwY0zOJaS6ir34CvWoLesEBTOqSm2rDr7Vzd9NduH47vYNTvPM/tiEMHJrVhJcYCnHC4YzPvu42vKV9DGw7SN8j62lKI8rzFtDS2kzL/HmUR0YZ27aDzuXLcJVExw6VffMQqULlUso7Z4N2SSsZnHyA1z6OcBLSIEt2+iDFLatO23DybALg4gWfZ8vudzH/ti/RtepRKLqMtsxiR/e1BG5T4xsdg/Ek0ZDLz2/8BJe1bWFEd6KEPud6QEGWlEcAgxKNcP80T1gDMdBkJJtUyCf9cTwjMUpx+cGjzBkv8cDCBQy2teOcsRXEpAavJcPgdw6y4+83IlsHSPQxuw7OsgHQsqwzAmAtpO2lV5FbMQd3MubqhxzcU+7RnToIOZek7GvN8b3ZHXhJPfwkUhAriaNPHv8mUjCtFrGi5rB/5EnWb/wHYuPRpw4xa2EfXlsXUwMD5Do6WPTil5EEMUk6xuSmTqg11as9Rp680H/aAzQ+XjRIR/gAU9WYJw+NAbB6difVMOGH248ws6OAPOMI9nhQbXcF+/A5WujDVwmd08q0t1c5erSZkdEmXDc95wv08QC489BOEAalxFkn7Fyo0AQkJLjCQaY5dNMBZHEOsrSQdM7nSDs3nFjlJQTo2CMJfA5syVJ4/BbavRzR0XbS7ik6xzvwjnSj8wGJ1kynG43mmBjDEQqT1vt6u2drDnfdy1ZxP9udB9ghHsRxBPsGjwIw75qUYP4uzIL9mCX7IFeFyK+HwqW7SDommbF3NQNqHxzdxZu/fBCZaqYfqfDkqi5C30Vog681aI12JGJ+D++qlXj72BE29kxnws2Q8X2cfI6xJzbSedUaiipHtucI5vB0KgPdSNcgXEN130yKTywhPDKT6t55lLYtJTfrECCYeuyyeifTsw2AnTuY3/8NRrIrmHHFDzCJwiiHbDzFugNfpJJpZ7BlKdJNSSYUr/j9z3Dtyg1UW/M4aXqev98g8EnZgiNeCuQaEU+cMl7o5OigHJJC407jJ/1JxoXGMYKaFGxfNItbjkzw1UVLkfIszUYGVNahuHOSge/sJs0/+Iyro5b1o0baN4Fl8Zytg1OFHAMf+VeqoxFT3ZJvvCylqXSyIeTMVbWhIzFOPfCFrqQtiJk9VSN2Th9NYTC4yqNYPMREcYiCL1AmQvh5Vr7uTTR1dzH9srUoP0uaBJT2B/j+bNI0Ps99LoMRDk40iQhLOI5Hc8bjkb0jfG/LIN/bOsjmwXEe2TdMwXdIz7gjZYQAL8Pl4TGc0QmOldrI+BFB4NDeXsHz6kfApz5OPWFrLLng2ivy5LOSKDRI+UwHvwgWewtY7C0gMCEBRUzUTLToXzFGoZv2g1NpDItrfAGUhsSpMsPtY5bbRaRqJEN9tO+fRWa8ldQPEak88T7opgMjNGkE+VZYea2gb64ga1rI00retJKnFYwin8lw36O7uO/+A+RNK6aSgUq2Ph9I1FfDiKlmxKxj1N57D0sPH+ANn9uLwBB59aaE27++l2wtxjS6xYUQEGla0PzjtSvY7RhmTE4RZbLEtSrN/f303HoDnZMh1xyu8q6Hy1y2P6GSqVeTMQLpp7htCcFgD1MbllDauJiDn3wPB//+3Zjjz+1ZLhcxWqL8gCU/9e+4uUq9O1sI3DRkS+/N7Oq4EmliRNWw7vavM+fQfpw1ElE2Fxg+653VkfkoEDUuDKQnmqZajaTFSLqMw24Z8UOnwt1Ohe0yQiDQAogSys0FJjvbKNSCcw5pr1/vOH6B07Vf6CwbAC3L4ixjYBwKpVFesu2LiDDDtlUB++Zq8hVx2nIMaQxlT7FucIrLBicpZl1cbfjEd3eycrhM4CjSxguSaLyslaRH6uZBZmlSJVr9Gkla31aw/DVvpKV/JkI4lCd2oYJLGN+kcHJnn+F25iGZll4jkGm0MWQ9xRMHxgjilPa8z/6RMvtHyriNvalCSpASU60Slyt0NRW4ZGoHw4ccjgy0IqVh6dIjJ0Kf6yY4TorrpiSJbEzVqI+KcZTgF9/azfvfPo3mgiQM63uPL7Tn40RAFg6352/j1fmX8KrCS3h5/jayIovrxOhVH0U370Uk+fowaATylC9/UrugVf35ZENaogwm8BGn7DROSdkp90PsUGg3LLhEoFxIU9AmRXPyUe8MFuRzWe57bAf3Pb6dQt4FqU/vwvVBHa5x91/8O/82J0bms5CkCG2IHcmCPZPM2zdFseDixhotoFJwSQQ4tZi/WLeS/PghckEFz0hUktJ81RqWVCR/+u0jvGZbEeElp2c6IzCpRHgpTj5B5RJM7GKi5zbcSF3vCNaJi5HgJgFHmxcw1LKYyM8hU8NVd3ydzvsHqTbnoWTOeEUST9ONrBG4pGYTof4dBBqDh1fv+eZP/XH+yB/nj/1xPuqP81f+OB/3J3COT1syBpnxef2eITr3DxJkM2dvAGlUAdPweE3R3vuzsEfAlmWd5RPKdQhGyxxyprHkFZfxms0f476+F3PploBEndJ5CcSOZEYp4J4ZbRzqyPO3397O1UOTfGFxN3vbcsyoRBRdiWMEbzx4jEviUUrj23ns8EM0edDRFLL4Fa8DnSI9D7+phcroYcp7Whi9ezHiePeJPj7r7xx1M52QeB0YofBrAyDqFTJHiRPPNUo0h0bLrJrZDkajqzVMkpJfsQRneg8z3/lGPJlw18EmehfG9LSNEwQuU8UMa9ce5PK1B1m4YJiVKwaRyrB/fydSGlw3JQg8RsclV14+yS1Xt6EcweYNVbQSOI64oHmCIEhIWekuBgE9qotuNY0l7gKuyqyh0HGQ7Xojrslj0CQmJSZECIlnPNZWrjnR3NKhPTJCNvbW1sOlQjEqxtkc76W1XbFgdb2SecaVsdOej0qqiDTE9TPsPjSGQTCzr51U15tdjDaonM+Rrz9K7mN3Mryqn/XLO1i+c/xE41DoK2YdLjHenuHwjCaaixHz9k2xaM8kb/nCTlRs+NrlPbx/a5b3PD7FV5Y2EemUmVMJa4YCxnyPNf5evlm6ksD4jW8mTi3VNR4XOeJOyJOj8QTUO55F4wg4VXS17WLBmq9SmdZd37GsJVKmyCRl0/SXUNUdXPWar9B57yDVfIH2+WX6XzpJWlUIVd9KImWK41ZI08yJIP7Uo+AchkOkbMMXNxDj8sf+ME84NQZlwkEZkyLwUTiIky0lBshk+MVdA+ySeXZN7yNzln3A0pFExZD1H7ofUkkidzQ+SuwxsGUrgJZlnfqSlKbQ0sTAdzcxuOkwDy64g41rRqn5kjNn8AoNNUehjOGj393BZcdKTGRcEikQSnDNSIUrRyvUpMuccIw3j/yAa8u7QThIY+ovuE59fZjRKTrWSD9l9IGZhKP5egCMDGQd8OS5X7OEQJiESts6tMw2rs2f3ERmAM+RBEnKkwfH8At5Ou64nWlveQ3T3vIaut70KhIlWXDzddxceYBFd36DqCpxXMOtt+ygr3eqvkbNq1eEViwf5OUv20x3d4kgcBHCNMbNpKSp4PZbWvjQr/SwaG6GoKRxzjPwVyBITcRafyV5mcNgqJkaNRPgCgdPuDhRJ+j636VJmeVO59WFl+ELDwcHhcI07ovlkOhTgpJA4AuXHfog+XbDwtXyacOfERKVVDg673Ucmf9GTJrQ5EQ8vn4jQZTiuW5jdZsgLdboeefNdPzcS7ji6zs41t/MzvlteFG9K9wIQUsx4pKNI1z2xDHu+NIuXv/l3Vz1yBFSIcgHCYESlIOjdFc0r9heJPAkAlOvvur6Nx1lnX12kUU0Ql/jkdQEcbX+SEJwsqcUxySoOCKa0YTxJCQC6Sckgc/di9/FscI81t3xFTruGSLqyiGTlDSWSM80GmskyqkRR60c3Pl2XH/iaSqBCYJWjNlCoH+XP/YH2a5iskbhG0nGSFTjcPiMTz9SYZjMZYg89zyf0xodCmK1HXN8paBl2QBoWdaZIyOk5yAHDrP9qxuZVhvmusEH2biwGS9OT7s/royh5Ck+9PBBrh6cYiLjIAzMH68wcyJgfjEkm2quHKnip4LUyREI5/QLdI2UJoREpzHZ1l76bvTIzZ4kHTWoV/ThfOJy1KtmwHgErjzrc9bSx6sdRpjorC9wwpGElSqVGTOZ99u/Qu6SpeRXLkFXa6TlChhDWAnpG99Dx67dpEm9NFSruSSJbDzV+nFwmipmzJjglpt30NNTJI4VpZJPuZxBiJQwNFy6NMevvquLhQszVEfrwVEpQePkGSXFKbMJBZqU6U4PrqjP0pONfmBz/D8iqdfyTD2nvDx3M0vcBbyn5Y28NHk5pPV7YS4C94w6mRKCDWYHw2KMJSs9hDQnKl7nvgSXUGuex9EFP8Wuq/6cyb4bmOpex7fvvI+oUkJKdaIwa6oRudvXsGg45KVf3M5dL5pNqgRSa6Q2VHIOMwbLvPSuA3SOBUw1e4SNO4KJ51D2DY90xhRimDcRk4kN35tb4NEFkjnJFL3eKNfltxAZztlZe67Ad7xjWscQlwVxRZDUBO2LUzqXpXQsTZm2MqVtYYpO6r/HJFB1OzEZAZFA5BLSEY/iF/q5bvu/8VMv/mta7x0h6spAoHFbUo58t4XNf9SH36WRMkKnHlvX/z47NryP/dt+Cc8fwxh1lhcwgyIkpR3PPMGa5NMImjCk6FOaQc5sXjJCMDPSzDp8FC1obDA5tcLZGEekDU7eRSqXlGHMeTqOLQu7CcSyfoIzYJyiWluY+KevkN78am4z9/DJW17CuicVWoA64xXJ0Yag0QhSdhVv33KEUmueol/fU+pqjcCgjEYBrpAoRL36d8qLkZAQl1M6rxqmdeEI+wevJLxuNqIaw2UdiFWjmO1T0OQ2joWPN4EovNoArce+3rhLpU572RRCEFVDXM/l4IYd7Hp8OzMWzyEsVZDOyQ0KSgnSTIFYZ05EqLMNghbCUKu5OI7m1lu284O7F7Fn7zQOHW5nyeIjBIHHZCkl60t++R1dbNxS5T+/MUF5Ij05DNCAk5W4jkAaUEhi4sYY5nNXCgMTcHXmcrIiQ1lX8JWLg9OICk/tOhYIaolhpzxI7xyBcg1p+vT7lE89ApaJIfFaOLj8PTgCBvavZ3ppiGvzRWoGtFCk1ZDszE46//G9LPnI59k0VObhK3q5+sFBgoyLMAY31sRuPZGp1GCEIfAVc/ZPMX9/EaG6iBqjBjWS645O8OTOq/jM5Bzybkxkzoy1Tx/8TAJxIFC+QUhonqnpWZuSBCAdaF+cnjgGNgbW/2kG6UCqHfJOhUtu+gcqTV04SUByLEP5K700v26QyQ/PIX4sDx0pIjYn5rSoXMrWv+hHiJSF7xnjyXv+gYnRpeTyEXu3vAsMzF3+l0RBJ0KkJ+7G1oSPRtJsymjytJoERXzeqkckBddWY1Zv2cNjay4nn5FkhKISaASaJNQoR+F3ZNj1z5sJJyrIgoe2HcAW9g6gZVlPtxTBdfHGR9lYmM8d6/IczE2hp5Yw51BC6IvTL+Wfcj1PAImSuELiJSlKKloiQ3tS5PLoKOtLI3xlcBOpLnH1S6+hMH0WaRydHNSsBSIDla0eo52rUTN8TDmBnIO8vBOzvwwjASh5yio4SfvQ5xAmBuE8JfzFUcy0mT00dbRyaOtuFl2xgpnL5xMF0YlKiU5TvEIL0/IRk098l/Cll54SMs++WlVriZSwcMEwXV1lMn5CU1NImkqUrDdXuEqwYnGW6d0etUAze6ZPX4/LnNk+YxMJlfGEOBGYWsT8zAJ6vU5ik3B8oEe9OcRlNB1jR7iZ63LXckN2HSFRfV+uhGIlIohSXCHpMt4psxoNAkWmaYSh5lHmrBAkyQWEPyGRaY3JnqsJmvpRaYJME0gT6JjFxngRmypdXFk4gCMNqZfBcSWZpTMQ+0eY+Z/r6aym9e0wZ3yMnPpxkjqClqmQ4ekt3L3IZV5Rcf1Rh9t2F7llb4VeXeHDo69jW9jHwbiTnDSYs1V3j1f7DJgUopLAa4bWeZqOJSnzXxnTvkiT79XkugzZTkNSE+hIYLRgar9iYqdqvMUkpA43XPdrxHNz6AmH6ne6KNx+lIk/m0f10Q5kR4xIzngeUqGckJH1LQxnPkrgLMaVMcY4OE7M6NBaIMu03u+j0xwGgWdihmQvf5L9RWalh5llBujRw2xVCzimpuMQPeXf2yhokkdwiXDYv3opcX87vjBMTsUoBdoYRveM0NLfRjBWZetfbKM6voc0swFhMrYRxLIVQMuynv7ekMpnGL/zCZKeQV5z7Qh//OLXcvmTlXrH6bl+nwClDev2DeOmmvWzO3h4Rg8Zo4mTgEtb+vivtW9hx9iT7PM9lFQkp84s8zU6kBx7uAftDmEW5urHvrUEWjzky6aTfmQcOhWkBi1zFCYeQOoQI9wT9/9OPQoLyzXmrVmKn/HZ9cQmCu0tZ72O74qEkt/DZLlA0707KN+0BFGLzpmYhDBoDXGsmDVzHGMgitTJzttG/8rIeMLS+RkuXZ7DmPpRnecKNu2ocWwkwVESkasi7ssSDGmkJ057jRYIIhJWZ9dxQ/ZKirp0ogNYisYsQl3vQBVnPL8odFiydgcmO8nOoB1PpBfw8l8frWPEKWvjGv9bRgEIybaglz8fvoUPtN2JP3aIfZ9Zj5mqUHx4Jyrn45Yj9HnaoIWBVAlqWYdEGGIBjoFCrAmNy8zsEd7bfjf/OHEj7SoiMs5Tgh8S0hB0IpAOtMxOmbYqxc0bWudpklCg40Z1uXJ6tdloUBnDsccUcVXgFRKCENZd8nHSJR46UIz+5hJkISHc3EzwSCuqParvlz6zoySJQUma3/Nr0DMHFcYn3mbGOHiZhH1b344gZebif8CkWaoiy4p0O3PSQ/x59n1clTzMW8Mv8Mbov/ktZzH6LDecBPXdIcuNYJERjLsOroCpqQCjNU7W49imQTrnTUP6kqN3DzC+/Rhy2p56edWGPwt7B9CyrPPcBSTrw759PCpm0yJiKv172bDKxYvMeWfJBq5DLCWd5RAhNBNOE0dkjrl+gVd1z+fD817L0lInk+EEjnRoLKAlqSn2/lUvxSd8xPYxCBqX1RwJpRixuAX5xjkwEaLdPIWJB2maeKDxYquf8jx0qmnqbOGBz32H9v5u2ju72Pv4duLwZPXv5IurpkqOMPLxDoxgHHne18vj2TCO5YnxMGf+vFKCKDZMTiVMlVKKZc3IeMK8mRmuX1fguuscFkxdjnNsOsaNThvUK5EEJmShO4dbsldT1pUT4U8IiGJNGCXksg7GnOW2mAEhXCbyPtKY8778GyFx4jLF7nUUuy/FiQOMkKcFQYOgWQTsMN388fqV3PVX2yl96T4m792G9OvfHOgLmIFzPABOHyrjx6a+AQVIRT2QayN4RdOjTFNFQiGRsn6ce3K0CYSTgkKfoWNJysLXRix8bUTHkpRCnyGcFKThycxzahPI8T9DKnALx2cqasJA0jPtMWR7yMivriDaVSDc1Ez4RAuyLW6EqFNfgSQmiUEqCu/4VZy5c6CWnBae659OAs8P2LX5XVSGrsJzJzFGEeIh0cTC4x73Jv4s83NEwmVVsokE77Rjb9HYGTLXCF6kHaYAF0NQS6nVUqSSBKWQgQ0HSeKEtBaz+5934xSmiJOBRr3EBkDLBkDLss4jTQyZvOIvHu7kkq07WTf0OPeu9CnUDOl5PvOkqR9eRUqS1RE7Mz0c9jtxkoAjYYVQSaae3EJcrSBkvclC5VOKT2YoLVpC5iMLUb+4uN79ezzYyPoQYfWafsQdC2na/32aph5Aq/x5z7TjMCbf2sTN77ydb3/8s1SmSjiOc5YvKLo+3893L+q18vhIkaf7eaUESgqUBEdKwiShXIvZ9bUF7PzqfIw8+9Dr42NckpO1Ugz1P2+qHFHIevR05Ei0Pu23GwMZN+W+Ax4jVYUjzYVPJRTOacHvKR8bQlGIIgZmr+Y/f+OfeOJtv0aTqGIu4kuyMIbIk1z++DAqigncemc5gBKaKZ3nkuxebizsoFR20DVDXBEcb+7ovTJl8R0R82+PWPyGiOZZGp3UO3vTuD4N6FzvE2Pq1b/JfZKpvRI3mxKELvN619N+1U4GPnQ18cYsqjlGZFNEPqkn01MpBUmMkIrCOz6EM2cBphSfcj3hjJmAwiEnNd9wXkxJZPGJTv1ZcmaMHWohv5/9IAkO8izf0KTAtUbRfKLLXTA1FWG0IdOcZXjXMQqdTbTNaWPfZ/dTPjpA6H3fHpZZNgBalnVxVUDle4Tfu4+7/vY3+T+/8CKWPD7GoT6JF13YRilh6iNvszpiyG0llC5ZqaikVX52zpuYVugi1o07b0YglEZlQV7fg7i8A5TgKaPfijHydbORr52JKSUXNHFZAJlClnmXLWX+mmVk8jl0qp++Avq8Ha8LnGxEMNTKjr+6mZEH5uMVnn7jSf3221N/vt5VLEi1IcPJhhYhDEns09Z3iJvX7sHT3umjYUyKMPpkVU/IUx6KC+gSQSNwkpDm8Sr33vF+7n/9b5KbGnnKLLqnH7YMUzlJX+Ayo+oSqZO33jyRMBY38XOd32T+ihotyyVtC+t3+lb/Ysj0qxM6lqWoTL0SaJLTZ/ydJ+OiXIirgtq4QLkpUSTp7NlNcsSluLkf1RoitEBoCWcMIxdSQmkKhKLwzg/izJ2DqST1UHjO0CzIJ5ItLOcvcu8jReKahPrWYEGKwifEMwFbnaVI4hN3AGUj/N2sFXONpNyYcxnUEmqVBDfrMLp3mF0/2Ebn/C6C0YBD39hLIneDiOxLpWUDoGVZF/kJZiAtZHjjkY+y5ehW3vqdAmUR/n/27jvezuuq8/9n7f08z+m3X/VmSbZsy73HJW6JS3ojcQqE0AIZZmCG8uMHDD0zDDB0+MGEEhhCIKQX0l3iOI57kS3JVu/t9nvq8zx7798f56hZsi3bSkjk9c7rvBy1e4+urs79au291qKEnHCFzCHYkPOt6kpyMd3qoLGYdsb4w49henPlcAHTF+H/dQvu7zeB637f8VKPTMzQ/Mn30n73m5CpaYii56y+OeeYHZvi83/8Ea5+1y2U+yq43J1QcDSEYx4vPvwZokrK7LZhNv/zpbhWgo3di3xj3fuB+yeaZM7Th8U+M5VLoFZ0RwciEfKkHxcVASFKp4my2cOPdBqTt07sKYjB25jKdIe73/nT3PP2/4ekVSec4D48QXAu55p9RS4dL1KPPM8sVA4yyxlv6LDyzRlnvjOlb0m30hlc716f783+foGDoNO6sP+R7rYZl1viJDCzbz6Nv5pLwc4iYmm0BBc85tDMHoMYQ9aoY254E30f+BWiZacT6s9W+Tv4cQoUUsO2hTM05m9jszuL3y3/NE4MCZ1DT77bLy8UQuvQ9wndTcGFXvXP9b7whQDT02nvr4Rhy7c2UhqoMO/CBez80lYm1m9DBraAT457PUIpDYBKqedeUeYjMp/y+qlfZsOuNSRpgTvmBRL//FVAAxTFkPSm2u1MhjAEMjz9FHmruYwZ28aK4FsRg+fMMHhtm/SvtxEeHINqfPxuXBFoNOncdC2hUoZO5+gvwAcrMdaSOcecZQsp9VeZ3j/JwLxhOs32MXcAjw1XgRxDk4Qmce/R/f+h94X6yMfzF1SFuNKhvnWYzf90KcEbTJwfs+ouSHjWxzOLlIXEEkWGAxMtJm1O/oxyqTEOxB36g5LeOrDdq97L+lf+CdvO+1lm5lzK5PxXMjXvaqbmXc3kgutpDJ6JeH/CqcobQ3Wiwdd/9L/y1FVvoTg7gTf2ecJjd3Vfa6SPd+8cZDJxREd8QgWE2GdsGFpOo1Mgrweyerep4+DS3EOz/l4gkW5orO/qdnK7PKLcN8srF/w2jckFOCM06sJF53aoRUXaLseKQNahNT3FvBvfyPJb34Sft5jQeu7K36FPSSdM9bWZ6UspZw022zP4X6X/TF2qGNxRn0P+iMpfDiTAO333Hzmut9Gt3Xa0mjlJOWZi2zgHNuxn5PRRJh/az5N/vB4zsAGXpejcP4V2ASulXgyPpyAFUpfy+tlf4fN3/TGnn3s6UTkl9/a4ITAQsCJMhZxvpZMsdYZ5yRB31Vaxev8uMlsijYXzGqM8NtZhd39K3jYUjCf3hnDpKObMfkL7WYbWGUFabfLlS5j5g1+l7xc+CGkKcW8MytQMoVbBNpu0J6a58IffyKLzVnD61eex6srzmdk/iY3ssyU/TCS0iDktjLE67MH3jlcPhsJvyzLcMw5l3XMEwRAEE+fMbh1m80cuJTiDid0x4U+CIXL2uF+zA4HcZEjv/TofqJRiKqWIydmU5IiqWwiCjVIm9i1gYt98oiQly2KCMdhshqFdtzM99yKag2exefSco95d6B3NGpc95z3Ao5+3p1Musvyhh1i09h7SUt+hI+ZnD4BCknnWXDCf143H2NSRH/HuvAiRd3zxjBtoFErU0gZezEnpb7JJYPe9Ed4JNuoejpfqdfa9ucj+6RpX7nmSkfev49b+s6h841Z+7r6v0el0KJ2+mvI1N/Gb6X6+tHsba+evYJ4IjhO7DlHqxOAFJ5ZCmOYRew4QiEPruCNfMqAMvMPHrAhCo/d24lLE3r0z3c9IF9jxyHbEdO9HPv23T1GfeApGdiJOGz+UBkCl1EvgcBRNgXE3yb+mX+PP1p7BP1wCS2OhmIVnXpE6VL1oB8ce12Y27+4giItz+dzA+bxqZj1NaxhqRIy0E9bX2pxejrhuqMDunxvhL2fPxBQ8Lg3PXsCwBpmtk19wFrO//yvUfuGDSKcDYsiuvIjWW26leN8jdDZuJYzXWTI4l9t+4j1kEw3iOMIFjwvdoHq4a9jiqyWmXnc+i1tj3GzWE3Hs/bylYfLQl1WPEJFxp6xiA6OUyA5VcA6fWnt8O2brxy7CO4OJjh/+OnGLenEK480zgnXABMNgfS7eHDH0uTdW5ngfImM8zXqN5mwfMjrRrSMFTx73Uxt7mP69DzE95yKSTvM4QU9OOPwdbOjIE8vAvl0M7tnEzMgibP7cA42jIEzbnP/0RInhIUMqh7dUBDHU0gb3L7yANXPPoC9t4MScrLI2EkF9t8GlEBccWdNy6Y3/k6+871rmEjM/282ZlY3s27GEV8+Zy29fdBb/a/l12PPOxyAM3vsJbms8ymRS4qGB+RS8f84qsAQhiz1750wjXrrVTwxJrxHkyF97cFhLCtzgLa/sbRBp9P5O2cSw/akxpFIhLjomt08wtmk/g6cNUgllnrzzEWTkfrxrArEGQKUBUCn10qQhZ9AM8OdT/8qAL3LL2Ps5sKjJ/Gf5widALgLGUsLzZN5AxCC1s7mivomy75BbS8cHVg1a/uvCKoUIXNjER1tnMNlJKFn33P0YkUUmZ8guOIuZ3/8V+n7ut2m/4/U0/vMPIzOzZNdcjMkKfOuhz/DQ+r+ingV+cOhyzi8vJpGIqi0w6zukpLhgGcx3M2am6bM5t/o1vePq5Oj5ekB0RM3HI9he/e/5joCB7o7jcOyxb+Qt9eIUaxfeT5IXjj7yDeDFs2zsTBaPryKLOifUhWOso1BsYZ9xfCw+x7h2d9lcrwnkpTIegk1wcQUTjtjDdtwjWCFzKYOVYRbW5pO7nIBQlEAQQwOLs4Z2XCA3Ed3pdydP8GCT7laQblh2+P6MqO3Z/L75/Pf0J/nlz/wNPzR2Hc18inPnL+LX4wa/6IT3bXmUgs+YiYsnfLgaBHIDa8/cic3toT/bZ4ZG2wt+FrguWG4KlsbBE28fKPYVeeAza3jizk3MO2MuK687kx2PbicywvhEnebtO/HxU3jf0vCn0E0gSilO1oKQQKBsSnyleS9zZh3VVa9kND/O+A/pHlWlRni8ZukY6a6wwjHflthZGOHM1h4wjtMnylx/tiUe9HRSEBM4uzDOfe15ZME8/0VfY5B2B79gDp03vprs0vOQ2TqSZ9iWo954ivvsV3h8agub0gN8o/40fzt2N6nPmXRNYrEMJX20W3X2/p9fxBjHmVeWmW+ncUTY3pfpIx9HfisgGDxbZIRxKsQcWw0S6TaAjD+4lODssafaAjZYmkmd6fIB4jzBBIv1vUewRD5ioroPBIbrc3HiMFaYmu2QZh4rQj8RwUi3VhQgy2OqScq8ebvZlJZIpHuBLJiI8swmJhfehJyE8Cch0ClFlPc9zZl3/QPtosX40G2awCDd5X9HBZIQAivmnM6c/vlkLqNghC1pQqvdYYWfoZ2X+eOrf/ykHPseGfzicmDsCcu2L8dEcc5sGnHp3E8y8+uPs3nRlcQzUziJ+Nr5FzFr5vLWbwj1KsyfneCxwcWMZA22Vkb4vTOuZnexn8TJ8Y/spXedIBgqTcOeubNsWbb/mGqyPKPqtyQIP+ETTg/mcOz1gWKtwMOff5KHv7COODZM75li35O7SettJnzGtYPz2fzl+2nGaxGaHN47qJQGQKXUSWoMqZgKX23dw9U7Y05fegUzpkESokNf2wToGGFFy7O5bHmqYql4qAdP3behvJB56RQrs310OmVoQHJRG5MJeTAsKkyyIx3gwfYcBkyKe75aiwiSZZAkdPeddb+gJnE/G8Y+RruxnVo8QNlE5KF75+vB5lY+Mf5tLquu5JzSIhrNScbu+AzFxHH1lR4fRUg4kb0ZLzQAmmcPgIVZxmt7MMEeChBHPg6GQAFq7UEEIbKWeqvT3dPsHJWWJ6aNN5a+uWMsXLyFTpKy0RVIpDsMOoglzmZwcY368BlYlx0xIflFfE6IUGvm/Pin9rGiuZJ5pZtI/RSpnySEjIwGngwrBaQXTotJgfMXX4L3OZmJmOMafK26kv972W3snH82X3tVhX12JSaPQU5OJUsOLsiLobY4MOfiDHegQHvxBLt/tEHHV8F0e3GNh10jGWcdiFi515LFhmsPbOb/LrmY20eXUHUe6wwmmSL45Khg502gkFmMNzTLKfdevplHzttGljjkiMqt7dU2HVADXuMjrg0R1d73CxB8oNRX4KHPr+Xhz6+lWCuAQBLHtNKUepryA8vOZNWOdXx940dBHKJDn5UGQKXUd6oeGIxlrH2ABUtvYUGtj5A2MdIdX+ultxYuwDeHInYULYkHK0I9BBYCY6UFLEynGJVJmlMlJIN4WY44cMRcUDzAxnSQTVkfFZMfc6/uuK2dIYAIgUAS1dgy/gX2Nx4hikr44A5Fs1gsddfh5oHz+YXRG6n3V9n/8T9h/JGHuOxdc+lfXiB0PCcy0u5kBsB6cZqx2m4iHx3/Yl/v501Vxpio7mOwPpetix5Hdg1B5smHq+RLl8IyeMVln2H5/EeJRpoMSCDCsyNPiKR7x874nDidYGrelb05KsCL6BhNMs/+4QIf+OeNvPbeOmHwHGqygOHkQpYU34iRApEpUrPLmHGb8NKilTU5b9ElDFUGaXnPHJtze7PGX654NaWV5/LYuTk75w5Q3bKIEGcnr5NVuhNRojL0LcyxI1XOWHgn2ds+yuYzLsKmTYIx3QYUB9P9gc0jgfd+K8EZSylvs60yyvbSAFHHMDj/Y9QGv0pj5iqO/NdPuWkZG66z5pxd3H3VevaNznargb0/+yMrfvODcHWwvNXHLO4WaMmlWzEPR1T+HvrcWkp9BYIPRCLUs5S+Ypm7b3wzu+77Cr/4sb8gKfT1Nqpo+FMaAJVS36EqYIGYHTLBjg13YI1wwfyLqectysFQ8YE4wGAeuGcwZkvJUuhdfROBvb5DYgrcXpzHRdkMc/IpmrvKlC5oYYqB4AwF47iuspMnOyNszvqpkuGDPE8WCIQQSGyNbZNfZOvkl4hM6ZhqSBDos0V+fs5NzK/MYWb9Axz4938EYNUrK1SGLSELLygAbpVhJqmQ4I4JqwcD4MRDS/DHOQIWhCCBJC/QKM7QiZuYYJ/192q9IYtSTLCkcZtmUqc0MYyzgclXXcLO1eezQ86mY8ssmX0CL7AwMeQhsDMvUcDhbELSGqMyvYmJBddhgn/BQStygcn+hIvWTXHbF7fTicH7Np52rwoFg/E5LEiuZzS5gqpdzGh0PQv6VzB32OMoMmJT7mlX+el0NUuuvYHEpaSX30512zzM5AhE+ckdZSLdQdhpXqA68Shnn/nLfPo1txLa3aHiQvcfLhLB1U/FfOEPq0iAsgHjch4YWcGukX0smPdh+kY+w8TeH6PTWoixGRIsufV864qNPHjRVnYtGsfklthZTOjOkOxIt2P8YMXvxhBxJkLbgUuKFEoGn3m8D5SPqPwdDH9GhKlOi8UDo/xkucRff+L/40++8Rmq5apGP6UBUCnFd2E8TKAsBTblu9jTPsAtC66ln5gNFWFNLWJn0bKzaHik3zIRG6Le7DbTG0s75lvs8BmPl5dwkW/Ql9VJdxdIVqSIDfhgSMRzY2UHT7aHeToaoFB0SA7BdNeGSW/7WTCWIIKRmJL0s2ny82yd+hJJVD0m/MVi2J9O8lsL38K7R65kOptl4x9+gM74FKOnVxlcGlGqGIw90TDcDYBPyTx2098bHn34dpcBjARCbjnwreX4g8eZvWNdQZAgeOMpZhVmymPUi9PY5wiAgvS6gQNnjJ1HwzbJtlTIW9NMjXpqQ3OpM8Cm4mXktkDFTTKc7yS2MTs6AYdFxOBNTNLaR3NwNZ3KXIzLT2gLyMHwN1WLOXf9DL/1549T7HhcZDBI73d98PMkxdHCk9EXnUFfOWHOgl14I/RJxn2un3fvnM+SK69i7vwB9t36KYSI6r2vJJRb3T/s70AFO0uLnLv6c3z6jTUm3AIkpATT7dD1FpyBh3+7Rn9bKBh4ouT5tlTYf9aXiJd9mmK8jTRdTHPilTg3QLCh9+cSuPOa9QRxFDoWZ4QgQhYl5LbA/ABXe3irsyym2yzTlohyNaKzZwPb1rfoHy1TqhV58IjK38HZlC2Xs2ruIn40sfzO3/8ud296goFKH/47uL1GKQ2ASqmjTtMcjlrSx66pLew+bRVnLrqcX12YcddwkfsGIu4cjpmJhEI4umnV9IJTkcDGAB1b5s3ZNib3lonn5iSnZdAQnDVEwXPdnF20/7VE9kjCzNkRcT2Qlw15xeBjSNptis4ylW3iseY/MT25BmuKx4Q/EaHtM66qruInhq/m9tZaHrjzEyxc/xSuFNGadGy5r82Z15axyYlvOxGEPjosZ5zljLNHukHQ4siIaIcYig6fJaQb5xJFYH2E9RZvPM66Q52h47U9NJP6cwbAg/cB68UZKukAS3avxLzdU3xPP8lZ44xvSylEQxSlwZbCxWwuXsq+aClnZY+zv/96DrRnKORjeFsEoP/A/dQHV5MVhzDeP28ITHLPxEDCeeun+Y1/fJgos3Qiw/HWDUsvEIoEslwoDj9AJ95JxcRs8GV+aPcSSsNzWXXVBYzf/CXcyBh9d92IaZe6q2hO8iBjEQ8uZuHqT3BJ37d45yev4N/PaWODUMyFcioYCz//xSI3Px7ji4FfGw78bi3iE4vqLF/+GIUQgWTkMxexf/pmYptRaiYIQpZkbF22h1Yck8cFYpdiRbhy32NcufNero6HOLswQmoTOj5grcM2d/PElx/ggc9uYN2393Lejaez5vYNPPjZJ7vhzwec94iNSAjED9/B1+7+PFtmJhjqGyRzTl+QFDoGRin1XQyB3XEelfIQD9/153y8Mo908eWMtFqHNkH44+SocMTw5AGfcndU5VPV87jFrWH2ripmwFNY2YFZg8NSTB3/5TUP8xc/ehnL74pImo6tt5QYP71IuVXnp1vXMyI5d6Sn8TvZ29l/rsN2omMmpeTBM2RrnJ2McMvGD1Ke+/O8ovwGVoVPY8TSyQLzViXYohDcC2ssmMs0c3u/syVhCo9gcKyV+ewO/ZSjFsVlgbUPVqlUOjjfDYF7B7YyW5zE+u7zDeKJfHzM5o9jKrDiifOEnYMbGN07n4GhMvkVwryZMpXiFrY+NELBLKIaxsmkyJrKq9lSuJA8HsIm60knvoxtbcK6Ns2+00krC7B5dtwNHsb7Q8OMXSTsGSpw6SNT/PafraN9yyzpQwnF6RrBPnu9OE9h4YphOkWLnYgY6OT8c3uQRlZg1erTaLzlG3T6dhJ1KkQTQwRzxLicgx+L8NLCoDGOdqfKotFHWHTeh2n/44/y2kcMGzfLoQHbBBAxDDQMwQbuloT/UxSKmeW1lW9TLXvaLUspj7l7ZeCe677N6N4qq56eR7lVZPhAlZlSjUX1zQxmbS7c/yRLG3uxEqhk4zTmX8a0c8Sz6+mTvWx/+Cm+8Y15tOodsH2Uqp5P/s+v0WlmFKsJwQckBFoi/NKSlXzhk3/Flx69h0rfINVimfR55i0qdcp+/ekbnKN1b6X+oxmLr09gz76W5e//MJ2pPRgTnXCAyvEUoxq/1t7Jqw88TlqxhJWB2rWz3T1YOWTO8KH3XEJet2ADUTtgcsA4hpd/GxNndGbm0dlxDf/+2n/ny6++m0qjfMT7sYSQ4kKDqfJczs1ewQ/eu42lGz5NoT1OmsbMW2K58qeHIQjiwgsqPoXeJMDuEbA/ctttb29bzje3zuH995zJaCkj993oaHyECebQ7S15Ye8UbxyLplaycPMKOrd58lug0DHMTvWz6YFzCcFgTI6EgCPuPh+JCVGV4r6PUzjwWdZe/T+ZHV5OoeUptzK8OTpz1SvdzlMXwcjOnB/6ykbOXbSJgS8GZqcmsImhEq0gcLyGjUDwBeYtGyKtfolo25M8eulc/u0dw3zlzir1TyWc+9Eq6ege8Ibyk+dQfuxi6A28DoDk3c+lEOXHfnQCJ3hMHPA+ISZl8TV/yDvXlLn5y+eR1jKS9Oi3mtsGrcRT7kT8wUVP8+CiJufuXsvl7is8vOxm2sV+puMyf3L+eyE4Cq5BmnSoNAZ4y6PbyEfWs2B2L6PNSfJKASeCw7J5c4nS8DxOWzrD+OYdPLFuLtt39dFuR8SJQPCE0G3+MNYQgscgzITAf16whIe+/M98/NF7GO4fJHeuu0NbKQ2ASqn/0L+MYiFrUbvuRxi+5Wdw9ckTvk8mgA+ec0tzeFtjC6sbm5k72SBbCQNvnSYqO9rjMX/zvotJmxYxgcOzhoW8UyUEQWyGTerUZmp8+dXf4I7r7qWQRjgTyEKDKJrHcPQKrt47xKUP/Asr1n2C2b4FRB5moojauVVe+/YCNnXdtycno2FGyIMQFzLu2jqH/3bX2YyU0l4A5HkrfSeyYqyTdDh38+X0lRfT+PkY4jqxaVGfGmHzA+d3V89F7oiB1AFCIERVkvGvUg1nU0iFvXP7WXP2PJK0t6tXwDq4/KGNxLmjIRGvS3dyzuUP0f6bueRr6oS4Rb9ccOzokV6/Tp7CwKIOheGnCdseZe1F8/nvv7GYep9loO1IZwJSzpGshK/UGfz8GyhsWUIo9nYYO0M+OAlANDkI1j9jY4knJOnzJ2UEMS2uvOyPGC9v5KZ/Xs0VrRaZPXKpfAAsc6cvIJmt8fSKbXz41m9QzSJWb/oqlalx2kmZx09/Dd+cdyHb+hZSyNq8ete3SXJPFoM1DWotSAsJJIaxvQlPP1Vj3VN9DA6knLf6APV6zJr1c3FZIIocxnDswHPvkTjGFMpMPfBV5KmHOZClVJIC3nt9wVH6NUcDoFLfUykQV59k6JafYeC6H8FnrW4wPIEQIyHgfMQ55VHmY3nfzJc4fXyc5tyEwvlt7Hkd/vKtlyGZgAndUSsH+ynEHQqDIRiCcUTO8ns/+7dM1gKlLLAgvpYV6ShnHniYs+/9J4Z2z9Au9VFopdQHi+w4Zx4zuWXlQMYPvrKDFfCOkxICXS8A3rl1Dj/7jaMD4EkZySMZ1eZiVs84zHVfYuaaXwA7RMI+ZseH2froOeRpd0+yjfJDW0mCQKlj+MU//giVZps9c4d4/OwlFDKH780rsbnn8oeexnoPbWhcZ2nnCfH9AfpyiiygZBYS8Edd8sy8w7oy8dAaStUHsa2YdecN8hv/fTF5JBRbnjwSxEJwvedjHfHYKKZeO1QBFBeRD473AuAwweZHbRmRNKHy0GWIs886L9CYnFazxmmnfY3FF/8d4w/28e49f814UiQK7vBaP/FUOlWWH/hNHli5h3ahw6Y5U1zy1NeptsbYvOhSnLHsH1hG7HMSn5HZAq2oRBAwPiC5h0Jg/ZM1Go2IsbGEpUubRDaweUuFdidiYjyhVMoPTS56ZvDDGGy5Rmv7U9TX3k9n33YcQmKtNnsohTaBKPW9+ZeyWKOx5ssUV15GYcEqQrvOc7XUBgM+9nRKhqTQ4gcv+DVctoA76q+lVpxkYLqFWW8Qseza2Mf+AxWCN92jVjnYUiLdNxRs9//nZWy7nwUTEY1VT/Lq8Qt55ebPs2z3/czZcgdB+qhNpLhEmJpTZc/KUZwYKuLYV7fsGDOcvdhhbffr8UsNgQHBRp6tUxW+tG2Ucuy6I21OEiNCM2oyO7qVhdFXKU0/Sl4YJCsuo1BuMbpkGzbOyTpF0lYJYx02eBqlEq//928y78A0EwM1Sp2MMzbtYeHucZbsGmPJzjEW7hmnXinRLiS0awmy2RLtA/oE42NKdhGGGJGAN6F7h67umZOMEIYeolJ8hNxU+fXfXs5HbxvBeojz7l3CQzlOehVDb3B9M7iRA7jBSdzgJNnIGKGQ4kttstH9ve8fx/VNky7aRfnpVSS7F8OzzAsU8aRplcGRp7jqkj/l4zuu4Y0bPka/cVhXwvoiUe8RuxIQcaDvG2T2AQbqD9JJ5uDiiEZpCG8sNuRM1hbQiUvMJn0UW1P01fdTaU1TcA3apSqlOKd/IKNRjxgeSdm0scb+/UWmphKyzFAsukMh/FDlsTfD0hQr+LRFc/MTTN//FbLxvZikgJHnWzaolAZApdR/MBPF5FN7qZx9PRIVwD/7eBGTC8PbDcs/tohXDt3NtW/5MH3xUwwOr+cLrbexO5nLarbR3myZ1z/FQH+Tc04fo54aZtoWG6Xg4+4X/yiFKMVd8K9kS+5ncGAdl49tYGB6HdWxGeZu3cPAAWFmpMjU3BoT8/oYXzSA+NCbESwUI9g/a9g5Zjh3sSOK4KUWXb7TAbB7w9HTSgc50F5JqE+wYP+/IElOZ+BiQlSkNjzO0LwdNKYGyJplfG7xReGCNVuYv28KFxmCCO1CQpbEpEc8jPfdOXY+QAGIheAdiQxTkLkEm5M5R6URU0gKzN5a4Z6f3MdpGx6iTcRv/dpSHrmgQrXuujMPzXPM6HMWyeLuf13U/f/BIN4c/v48Rqwn3jeP6v2veNbKn0jAuYjBoae57IoPcn97lOUbtnBt515SiXtzhMJRjyAewVPuGCIPcd4ii7od5YW0xb6+pSw6sI6545uZP7uVs8cfYNnUWubPbmFnZQUzdoBvf2uI7dsrrF3Xz/btFTqpIcsM1obeca88o+JnMXGREDyNdQ8y/dDt1Nc9iNgISQov/RNQKfQIWCn1XWwKKS6/lHk/8hdgIsg6R1UCJUBWCpx2R5mzP1Ump0jfuU9xzb/8HNbkFKJJDhy4jK898L8hncfK6n9j0N6JSI3xrZ5my+KDJaq2kL1ndwPc3LWQF6E43e08NQkjWzuIwNTcKjZ35LHFRb1JfT5gnSeIHHUcZw3U28KKOY63XtGhaI/cA8z32BHw0dUu5xNcSFg29ACD8gi1wTbtVR8gm3cloTYfm0/Q2Fdh297lrPj6NO/5xF3U+wqID4S4W5KT0BvW+Mwga4+KtNTkLKyLoO3oq9bYc43nsbfO8vQZk4h37Om02VxukZYjCm2HNyfv9xyijMqDV1B5/AJ8qQn++KnS+5jrb/wJbDFi9v6zuWXvz9FJBvG9uXrPF9wjnyG+exxdMBkmFsR7EsnY1x7kscaZxJEj9TH/uu8mfBZot7sfqELB996KHFzp+4yKn8EUyrjmDO0dG5h94l5cY6b7VygpEryOd1FKA6BS329/OW2Ea0xSPO1i5r3vLxGxBJcetXNWAqSVwBmfr7D87oROY4A5lz/I9R/9OdKZGoXSJPXZpazd9G7mzX+YFcs+S6s1xNiWQGQDs2Ow+3GLJHn3KNFF3Tfqo8Odn1Gvt9Z3N11I6AUcevcIeyeRqYMk6hYqvYfIwHhDeNcVHc5bmZM1BWu+twNg70YgSKCdVbjmlQlzqhuZWfsJOgOL8fFCspWvw885Dx/HZFsL3PB76+h/KhAKnsJ4wIcIl4CvhGPm9yTTHgndxhXjLcXKmUSVMq2rSjzwxgk2nDOF6ziqnYhNhRbrqw2SINj8WfPZi+58Ma0Sg59567NHNwl0OhXOWPVxlqz6NI/suYBfXfMFDvgHEYrHT7jHHWBjsOKJTc6TM8u5ff9FFGyOFce+zhBPzpxGYjIIQtm0usPOzeGcFxnDbG9US9lGOOcQazFRgs9Tmk8/SmPzGtIDu7HF8uFfrFU/pTQAKsX36cI4bIyv90Lgj/wF2LhbCZSj04CPA3HDcOE/Vul/up+r/uVnmHvlI3QmBkhKM4RgyNIKIhmIEPdOxWwMj3/WMrHDdL/veBWd8NxrbgVwAeYPeHaOGzInFJPukXBkuk/1XVd0WDjH4TovrjP4uxoABbIsMH9BwnU3LyT3MSHktLd/hdae+0jrdfK5q8iXvR0/XCMrXYDUG4y0Jlj2oUDJNanuyik9XCAkgYDBeI9Yx44bywTb6w5uwvh5RTb/QI0ImC62qczGJGJ4utTg6WKTQvgO3FtzFl+t03fXdRSfPpuQdI6aDygSCEFI0xIrV/0b55z7EdaOncHSe7/N5f4evAx3R+GcSPgLhthkuGD5k01vZ2NjMVnvHxcBIZacsm3jezU+FwxGBIOQekcaPNNZxpUDQwjCE40ZKuUaeUMrfkppAFTq5VAJrE9SXHEpc9/9vxEbH3MfUDzkhUCUBy788BCD22Nu+NhPUTtrK/lMFbE5wuFdtSH08mUE03uFdV+3J7y1g2MaKGC2I/z4tW2cwGzDcPvamNxBoyMYA8U4cNuVHRYOOvDygo+Cv5sB0Bih0/Fcd9NcFi4q0uk4xBhM0odrj5NNbSWbfZr2lm+RWShc/ksU+pcwZmvM9vdRNjOMbKsz79stfAEKrkPd1jhQmcPuGwp42+2+NjiizGFbARcssYdI4Olikw3fqfAXhBCnRJPDDHz5Vsjjo+//SSD33X8drFj5OVat+giddo3zHrmTofF9NKMqJzrh2yPE0r2r+Ycb38n62aXUolY3YB7xfA7ufTYiWBGmspRWnjOnUOT6oVGuHp7Lx8b2kXrHk1NjhE1rqG/Sip9SaBOIUqe44JBSjXTHE/i0Se2yt+Dq44ixh4OggHWCF2HP5bPsGSiz7KmcpVd/izQvYOTolWAivV8aIKnAnvXmxY9sEfBB6CsFLjo9Z16/5+KlORefltNyQqMF+2cMm/dZrj4944XHv+9GE8jhj0un41m4uMS5Fw7Q6XhML2CEvImYmLhvMcnAKoqLr8K399FXGKCc9FFrjzM6Pc7g5AyuKOy4cIj2Mo9ZPMPMyojJFUUGJhpU6y1KzQ4LJnczf3YvA9kkHVsimCIbi43vXPg7WK41ntKT51PYuaQ7/+/gx9EEfCdhweDDXHPlLzEyeh9jhSHOfPxBRnbuoF3sR0L+Aip/OT5Y/nDju3iqvpS+uIHDIGIw3Q3PGOnWEn0IzOYZE+02t4zO4+q5i7ht/hJK5Sp/s2sr69c/zM7dW+jc83ma257Ct5vYUgW0r1cpDYBKcSpvDQ4ek5Rxk7tJ5p9Occl5kDZ7R3HmcAdoAMkishXTPLj3cuJym7MWPUaaF5DjdHqKgMtg7zpDeAnjWiKBHROWCxc6Iuke/cYWzlyas3QwcOZix3RDqLeFpfMc3r2wo+CDAXDLVI2vbB+hHH1nAuDBE+9LrhimUouO/phIdwNzcJ1uKDcx5fmvgOIQzueICEY8YgIF12FoZopSq01IY4qtlOHZcap+hpqboc9NEYnDiyEKGUXveaSvwMZinUIw37lYIwHbrFC755WEKO+Gv97vL2oI7YWe+o07Wd+/iulwIz/05Axm3x0YItIwQSRlBNtb+2YP1pOP+bNKjMMHyx9tfCebGkvpj1t4ImIjzOY5s3lG23nqLqdsuiOJfnXFWbxj1XkUTEQz6/CxbU/x4c/+Hc3NT9Bacw9u+4buPt8oRqyFoMOclUJ3ASt1igsBjOBaU+z/yM8zdMvPUFr1SrJkLokbx0YGH0zvAr2jMT7Iyqu/zaVn3EWaljDin7PqxUs+NoV2Bt94KuK1l6Xkze7Rr2sKC4Y8C6LAGaOOdib4/IXfAwy9dJuEFnkekJPxpI/zccizwLwFRebNL/bez/HmrPS+M3h8OgNyaAtu93kCQQQXSa9LNuARHPExzSZCIDcRtbxOO8Q4KWKDJ/9OfA717v5V77sCyRJC0iEgmByczRk/K2f3FR32187jfzwyzfs3zTDoXkUov4rJ4jo2tP6Bfem9eNLeP0oCRmIiKR+6OxqCEJmM1Ef80abbWDOzCCsTzLa7a9laznHjyDwWlSskYqg7xy+sXM1obYB79u/mj+78DGsnD7D/ga9RtZa+Tps0BEyh1Jtz6PWoVykNgEq9/EKgxCVCnrH3n/4fRs67iDf993dw5+6305xtUE7aBIR2XmTl6Hp+8eL/QRRlpHkREf8dz6eJDazbHXHePseiIYfPeyEwh5B1O4CrxcAL3cLlMSSSk6Uxa8vXsnhOh5mpKeI4Pqm7XEUEHwKrVvdjrBCOGwCf+YvMc3cTP8e3jxrnI3DpTIP9hYS6MZSd766SO5l3/wptov1zKWxfRoi6XbWSeQKe/W8v4ublvGmn8P77J7horAVVC65C3mwwaC7gispl7Iy/jA8O8ES2xnT+OJvaHyWi0o25vQ/Hh7a+lSen5nPTaIF3LbqKSAwj1RqNPOeVw3Oh2gdT4xA8H97yFB/6+//Bt/bvprBnCwkwVCjhnMMlxW59O3g97VVKm0CUUiZOaE7McPX1hr5rfpTm/FvYsG8ptXiGpuvjqiV38p+u+AMmWqNEJnvOqpfL4OFPRrj8xc/pg+7sv8mm8L5rOpyx0JOngZc6ts5jiKRJGgp8ePpNbHFLKEuD+x/azMTELElyckKgCLTbnoVLSlx/09ze3T/5rv15eqDiPVtLBR6qVdlWLGBCICJgHHh7Et6Jzak8eAXlNefhCrOYPIFaif2vz9j+wCf56UenuGKyTc0HZpKILOtwxtzFnH/uFZC2eoMcB478gEE+SwjTh64hHOwId1IjKVkQC+Uq7N3OV9d8m1KhyFi7jS+W+Kuv/Avf2rgGZyI6zVkG4wQXF3o3HvR4Vym0AqiUOiYwZCml/jL33COEr/0Z7/v5zzH3FX/Amm0rmJmo4kKE89EJVf4OnWi67rzpF5unnIdKAg9uiTljwTT4SncrhPEvMhQJkbT4ZusSHumcxZ58mDKzBBNxyUUrefChjUxM1kmS6CWHwBCgXLGcdU5/b3WdfFf/PA3QNIaF7ZTF7XG2JUUeHi6zMymQ9wXKk93resG8+Lt/0i5R2LQSFzex1X6cZOyMvsTET/059nN38ns+xUfm8CdElrJg7mJuOPcKfNrprVJzWGOoNxv8zM3v4OKVFxA6HAr6PnhsscxjGx/gj77yMYrFEplYtu7bwb1PfBviwqEPeFIsk0QRBe8oVfrIQ9BKn1JoBVApdYJ377xENCY7/PBPlVly9St4JHsf0j7AL177P5lJB7DinjP42Ahm9gtrv2zxrvvtF5unBOg4z49eModFZz8KrTIhLRIA7yJEwvOG0tC7HRdJg9ubV/LF5tUUSClIisd0n7PpHtc++PCml1wJtFaoz2RcdcNczlxdo153hwcR892/6glCUstI7qsw/cUR7vohx/qrPTaHpH3UyL4XOP6lSXHzaoa+dgO7oi+y584/I7vzm0grQ0aGsIAc8TE0YmilHRrNOseUcr2nvzZAKemuX5MjGmhEhFbaYXp2it7eNqI4YaBcw3vfGxwuOO/wep9PKQ2ASqmXsjnOMDWeMzyU8gd/s4Dhcy+klj1FlscYE543dMRFmN4lrLvdkh+9ce4FhAyDJJOEzT9CbfIm5i9/lEULN3Ph1Z/C+IioNgFpkbxdRcQdtzIYMFhJgZQ7m1fz780rqUnjUCg8/JwD1hq850VXAqW3vq7dcQzNK3P9NYPY4n/goYiHYAPEkKwtMvrBUZJGN3utu9pz5w85Nl0cKDVe+FaQkDqkL8I2qjR+7VF2/+3vYst9SKEEkYU8f9aPkTXm2KqcQObybqA75uJAwBhDbKNeIuz+eTk91lVKA6BS6uSLIqHZhFLF8F//3zIXXj3E4LChUe/uWXiuUBfC4dC36zHDlgcMcbH3tT08f/ADgWQSu+2HiLa/B2/rtJs1CsUmJspYvHQd577i8wxUp5l/1n3QrnQrgwG8jzDG9e77ddibD/No5yzubF1MWdpHBb9jqpcnUAnsnmhKr3Dlu80e3uNcwBPoiyJWzMm54AcvoL5zCtN9w9/dP7wcKAAORn9nDslTBUJ0+PcxtM0wMy/wB19qMVG1JHl4/kpg6H2QIoMd7af15SfY9+Mfws1OY0xfb+Wff8ljBZ/tXSulNAAqpfguHgkHYWbCcenVJX79j+fRP2gwRpiZdsSxPHdgkG41cMsDhl2PmV518TmOhIMF2wLbxG57L3bbD0EyiWAQ8YRg8N7inaXZ6Gdk7nbmL3uSRQs39SqDlqg6TdoYJDENtmUL+fDMm2iGAlVp4nnuIPZclcCDFb4sc4eCX6EQ43LPwECFZUtH6eSe0VoJ93t/iFm1kOEP3IoZ6cNPNeC71QTiwfd5TMMw+ptzSJ4sEofuHuHOgMcV4LGfaEIU2HdRxrrBEjPWEofw7EHLd39EKgXcrikm//BLtL64BjdWx1RKBJymNKU0AGoAVOpUE8VCq+mxRnjTu/q56c1VzrmgyNSE6572hec+5jUW8g6su90yvUuIi728cOSrRYggmkWayzD7r8fueivEM8ftVBAJGOPI85h2s49CsYGJMhYufoqLb/g3Tl9xPzvbS/nbmTfhEBJyHOaE780dWQmcnKxjrMHlHu89I8N9lMoJApxx+gLEGKwR4shAoUB7zXoa//uv8OOzlK9ZTd87r6Z44XJCOzu86+47mf9KgeKjRfo/1k/lvhKh6tl1VUpeDjzxI01cATqDngAU6t3nsq5WYjayRM8IgSH3SGSQQoQZqDL+Kx9n5s++hm+lmHKhO53b60u+UkoDoFKc0tVADzOTjpH5Ede8qsJ73j/IvAURyHNXBA82hzgH679imd7XneknBxcwhAjiKcz0OUTrfgPyCsTT3Yrgc967C4crg86SY3FTNVa/9aOsu7hNs9VHYtLnrfw9WyUwhMB9D2zAGMOK5fPodFJGR/oplwt478lzf+jnhzxHajWav/un5I8+iRnsxzfa+OkGg//pNQy8/2ZCs0Nodk7+kXDo5eSqZ/QvB6n+8yDZsGP8/JQNb+uw97IUH0Hc6O0N7mVRb7sdwwF4sq9Ey1rswRDoPGawQsgcrW88xcxf3E7rG08hsYU46gY/bbpQSmkAVOrlwUZClgZaTU+5bHjDbX3c/Jba81YEQ+jOOTYGZvYJa7/SbRCxRUOIprFT5xKv/Y3uEBOTPm/4O/aJeUwrwS85wIHXr6dQqvfCjLz4ZSlGuuEuBJIkBgJ57nAu9PYfy6EuVqlVyb79MM0/+RBSKXfTrhFEBDfVoP/dr6Ry04UkK+bh6+3eHDx5Uavljhz3EnpDoWMP9qt9uIdrjF/WZuObOkgGnYFAYUoOnbAf7+3FIbCrlLC1WCB2DuIIiS2tu59i5s+7wS9kDjNY6c7nUUop3QWs1MtL8N0QVyx1d1E8+M0md3+9wdaNKWecXWBo2JIUTPfI2MrRzRO9PoHyIAwvDpjYkO9qkUxfgN/8KxgfvejwJ40C+eIJmu+4n6TUxOSW8BLm74kcusbYDXHO4Vy3S7V7H1CesVUlwm/aRnbfQ0ix0E2QvcYJKRdo37+Bxtceo3DOEqKFw90RKS6ccAg8GPwsEIWAAXLpLo2bjSN2hCIHChFP/HSDydMdkgsYiJrS/XCaZ2+8cCL0t1JIImaHqpjcM/2nX2X/T/4tbk8dKcaYSkHDn1JKK4BKqROrCDoH3gWMPbyzN4TukOhK7Pnoo0Pkn/1VLly/iumBSfAWF+VIEOREhtSZgDQT3JJxmrfdB+LB2W5X6nftlU9ADI1f+E38zCzYYwOsRJaQ5YQ0p3DeMuZ88D1IISK0U44cFBiOCGYHm6YNYHqhb9pa2r2fv6NQIISAFyGzgkk88Uw38D3fkOfgA8EHTGwJIVAZKLN/bJb7795I8/e/SLZ7CqkUjmoCUUoprQAqpZ63IrhqdYH+QUut35KlgTQNGNMNgt6DzQITSxL++vxJdi/aw5KtC4FAbbaCizwu8pjnCoHWI80C+ZJxWrd9uxv6cgvmuxhYvEdKRTqf/yr5w49Dkjx7J60xSGzJtuyjs3YH5SvPxFS6HTGhF/CiELCAF8GJYIFZa9laKDAVRexKEvbFMVNR1C0w9qqAkQeTCiHieXfw+cwRVwsU+stks22MCOv/8Vs88TufY/Lv7gIvSDE+XMVUSimtACqlTrQiWCoJP/C+QU4/K2H1hUWWrkiYnnRkacDlAWMgRvgBuYgDJcfATJm4E3PTF67i3EfOoH+yj0a12T06jjzGme+tyh9AliGjIzR/78/J7nkA6e979nl4B5s/rIFGB7yn753XMPTeGzCdjLY1TEURcQjsjWNmbbcz14mQ98qnthcUX9B8vHBktQ9KozV2f+NpOmOzbPzo/Yw9sh3XyQi5Jx4oE9JcP5GVUhoAlVIv/ETUmO5CiHbLk3U8F72iwuCw4XVv7+eSq0okBYPrOPbMGt5rL0G8wRmPSKDR12TpxoVccu+5vOIbF+CNpzpbpl5rHpqkIo3/4MofdKt/5RJu+26av/fnhFb70Lqyo9qnjXTvAk41usU57/GDNUJk8D7g/+UXMeUCLbpHvEce+YYjjoNf8FBkkW6l1QpxrUD7wCx5K+PJP7+dnV9fx+zuMYqVChIZjO0+z6D3/JRSGgCVUpyE8THWCvVZT9oJJAXhkqtKvO7t/QwNWy67rsj7t53LY7aPYjSLyxOsj2hVmhhvidOIxVvnc8OXLmfV2uVEuaFlPPnicZrv+vZ/XOXv4GXGJKHzL5+m89kvI8OD3e5fHyDvdQE3O0iaE2JL59UXEuIIqbdo3nYt2fnLkHZGXkwO3fWzvfD4Qn833b273biY2xgTHDbrkJQsjRnHzq+v48k/v528ldE+MEtcK2ILESH3L3rvsVJKaQBUSj1vEBQjuDx0j4gbjqH5Bd5wi7D4rZfx2+M3UlpVJxrcAR0PvgDG440njx15lHP+Q2dRnC1yy33n4d/+IHQicOa7X/k79IpnCATqP/Or3WrgdBPxgVCK8YM1ZLbZDXrnLYNOTufmiwhR9wBXmimS5SCCHHFk/MJ+JwEJ3UE3uU1w1kIQBhr76ATL2NAqdsanM/bWH2bPt9ZRGujrNuDElqBz/JRSGgCVUt/tI+IoEjqdQGPW0z9q8bZM63U3I6+fgz0dIvYT8ghyj4hFEFrlNlmScuW607ltzWoOnL8V24kPlsD4rlf/CgX8g4/T+v2/IhihfcvFSCcjO28ZzduuRWab3aPeUoy4gEw3Docua174HMDQnfkXBIIYghicifDGMji1h0prCuNymM659xU/xWazkNk3vQt3990kcwfxnUw/+ZRSGgCVUt8LdwWFPPOICZiZOtnS08luOJ/w5rNI5u6D0Rgz2yC4GBsEZz1Jq8CP/P67mLtinNlbHkfaMZJG39VKYAgBG8Xs37mOlpvBlhNaN15IsDGSZUiz0737l7vDY1RexAYQ4z0Sul3BFA1ZiJHcE4WM2swYi3ato1WsMe/ARsrNae4849189vpfQv7gj3Ef+QjuySeRwUFCpo0dSikNgEqp70VRhDQbBLEEW8CtXET44fOQV45gkylCFmOdZXp0ivf+xVu54quXMnHTY7izd+PmzHRDoBy8Qxd6DSPmmCqad88zcdnK4SHO5tl/WsHlrJ8zj4n+mGphBluvEydtQrAEYw53cLygwNc91s2jboWvWUyQyFBMO8jTbfr7ppnb2MrIjq0EYyimdWrtCdYsfCX/fOUH6cxZRP7rv07zt36LUOpDqhXoHTUrpRQ6B1Ap9T3He4gTsAYhx4xNEH36MbL6COlZFxMXxgBDZj0XPngW8w4MEXYMkTyxGL94nFDtQBrhfSAOBYyPSLOM4LqhL+TduYVxTYgLhigRTAI2kcOPosE6h7Uemwguk2OyU+g1a8zEBXaHGD/rSCdisryE8wlRkmNMt6rZPa997iAoIWB9wHpPq1SgUS1RaqVA4F2fvJMbP303B/YX2bkuoW/dHoqtOv2VaaKsw1RtHp85/2e58/wfp10exn3wt2n81geR0flIHHW3d2j4U0qhFUCl1PfTGbEVZGKW1lvfgPm1M4nDPpwRyo0i/+133kexE+G9IYhHCgETAiVTZio9wI7GZrbWNxJJAnhcCNhYWPHGEq2oQyBQooA/eC8vBJJiYMeGCnkuLLsWhua0Sdvdat7BauDB/bn74iJPl/spBEeQbtgL3iDGU6w0iOKMKEkx1hGeuZrDH+ojIYss7WKBNI646OGnqcw0edMX72F06xhPDC7hU/PP5UBtAOvbbFt+IfFlVT5wzwf4l0v+O/csfRNu/nzk9jto/uAP46amkULh8BoRpZT6Loj0Q6CU4mQ2WuSBMFSl9G+fJxucJfzccmjnOOsodBKCB6wnJsG120wHzxenv86e1g6cm6XfRmQBBGGEfibSOtv/doKGtEmymIWM4GOP8Z52VGGiMIdOqYrzhrVPOF71wweYs6SDjQKdljmqmGYImIMpq7exREw32bXqVYI3RElKsdigUGp0f470wl/JYHygRcRZ63bw2s/eTXOwyoUPb6C2cy/t4SH+14Wv4Z55K+j3KcX6LJMLF7HhPW9hoL6Lv7r6z3h82U0kAzXk619l5gfejW+nSKXcraRqh69SSgOgUur7Wh4IIxXiv74df1UFuX4h+ViHLSt2snL9YkJs2dHezsfHvsqZMkHVH+AsEzNhKzzpBxmQDgK06ODx0AcmDwwujunDUh8LRBY6SUKnMkiSd0A8zhm+9KE5LFjZZvU1s8w9rYPPT+xen0hAbEYuBTrbO9iHDhAKcbcs1wnYC8tI8NTXwtxdW7nkmw9AUoHI8dFX3Mwnl5yPhMCcTh3bbDG1eDEP/8RPUlr/ALNDi3jknLdS3rWZzr/9C81f+21CmiGVUncOoVJKoXcAlVKnChMh+5uYa5fR6G/TKre49BsX4ItFHjjwOV7p7ub10Xautwe4VA5wtkywWBpsCMPkRBg8IFixdGYcy66pMmdOhQNrMuJCIJMCLVvBBI8PprvEw8LMRMzae/oo1xyLVrXJOgYrgYaNmIiL2Gc9axWQQOnJXUgj7R7Juu7E57Ajxe/OiMWzt9TH6s4kE/1D/Pl5N3PX3NOx3mNFsI0GU8uX8+gPv4/yw7dT2PQk6UXXUBrbxfQPvZ/Wn/0JkpQgjp99BZ1SSqEVQKXU9yMfIDaER/YhrQwGhL6ZCqZVZfWbf49XTn2KfZ/uIxNhInRnA8Y4rpMdjNomf+nOJ8cQ4/EhECXCxK42CR2iRJAQyIiZkj5KtElC1u0CJhAlUKo4Nj1SYeWFDUwcwEP0PMeswQj2wAxmbIYQCaZXOvR4pCAEBBs89bjAb170BggwnZToT1u4KCKenWVyxUoee8cPMPrnP0O8ZwdT7/xv1P79wxz4+Q+S7m1i5y4ipKke+Sql0AqgUuqUDYHRYBl/2yoiEzHR32DVRMJbLv/f1M5K2XZ3Ddfpjts7uEe3QcICqbNCpnkwzMMhRHhCDPk+IRorUCgGGqHEEvbwtvBl+v0M2+0iLNKtHAZHFAcm9yUMzs9YdHqbVtuwvVwlFXv8E2HvkWKJytoJ4pkcExXJaRHwRBQJOA5u+Y28x4sQRCi7FGcjkplpJleezmPveDsj/+f/pfTYPWSnnUXp8W+y93c+xOy0IaoUCLnO91NKaQBUSp2qLy7WMl2f5tfe8Qusv9bSbDeYqcK7F32MS9w0O58uMfFA0m3S6CUyoduo0SZivjRZIVM8FOaSYqiSsCAaIbHQDEUWm/281X6NRW43y/0Ors3uYblbywPRagIFJHiiQmDv1iIDoznVUceWuIrI8a4EBsTEZJ0J6ju+Tbuzl1mzh6f4OLu5nyrzKTF0OASKcPBpB2OwaYeJcy9gzZvfxMiHfoniuofwo/OxB3ax9bPrmKlHxAXTXeemlFLfA4x+CJRS3wmOQI0in1mxhem4gwEkiyl6hy1n7LmrRN4UxB4nPBKYJeZ0meQD9nEScvqoEgfPbEhYJPt4s70dITAt/XQQLPCmMJc/6TxFTMAEiKNA/UDE+nurFGKP+GdrXvYYm9DY9xjr9/8ja6NP8lT4BDkdOsywi3sRokPDqo+OjgFrEiYbWxj665+nuO5hwuAwpG023bGX+lhGHKPhTymlAVApdWqzxjJTn+KWC25g9LqzmGiPE5uIIAFHd0ZfVArP2Z1rCcxQ4Aw5wPvsDqDKFCWWyH7eYm/H4HFYLBkW4Wy5hj45hwtD9yB4X5QwORsxcE7O6HtzGu0I+yyr54yJcS5l/8aPUyhUiEORmAoACVUm2cQYa4kpE/BHDZiOiNmfbYf7P0Vp01pkdJiQZWz58jYae+pEWvlTSqFNIEopXi4zoYVisUQSSkjobeMgdO/z0d3w8Zy/HsEiOGwvZgVusnezVPZg8GREGAIOx3nmegaYQ06dcSlwYWjy7umtPHhajTt/qp/ZOGEyT7AE8kO3DQ9X/8TEjG36NGlrAmMLR4W8btBzODrPCH8BI5bxxkbGGxuxlQFMwXLgkb1MbJyiPdEmKkYa/pRSaAVQKfWykOUZ/bUB/tMbf4Ld6QRBhElT4PX1nbytvoMDpoQRwRuDNwYJAfGe0PsfBHJSMlqkpFimudl8lQtlHREZOZYIwRMYZB59jJDTIWAZCDn/I9vGze1JrhydJa8J0g7YgzuHw5Hhz2HjKvXxNex+8p+wtnjMOo6Ax1JkO3fhyTCY7rEvMa3WBAcaT2MlISoY9j24h53f2k1nqoNNrIY/pRRaAVRKvayU4iKuaLht59k8UtvJlPUIkIqlT+pUO0K9nhNLYLbSRwAKmUcQcjIWy9n0MUyOY5XxBHKe8g0sDk9ORoeUDvPkCgwWR37oX7UemDAx9cwivb4NjxBCICoUCHnaC4KCkDG25XOYpNBbD8dxqpGGlFl2cx+LuJoQ2rjEMV7bg52KiGoRex7cw54H9xGX426M1TEvSikNgEopXkbdvzONGX7p3T9Htb+fsychDgkVn/Hl2iCvmfwVfql1BztXwLRLoGr50mtfT+yED/3xYxRTjzMQU8Bg6R62di8LXmIWYoiZCWPsYUPvRSw+6mjWd2c5ExHABIKBKHi2F0pgI6Z2bqQ6PA8bRRRKfRzY9gTT+x4nSgrPOptPEBwpdfZhSLrjYYKjlU5RKCfd8PfAPuJSpMFPKaUBUCn18tPtirWUCiUMQsNmvdW7AfGWp4b38jO7fpaBa1v4G7vHv3HaodRx5HEB8hwLONyhqh6H7qx0B0YPyByGWACAIyMnQxCCQLktTNe6P7/U9gdX/uIClMo1Ntz7RVZf/zZqo/PZt+VJ7v+3P2bRmXH31z/LhpBAIKbEDNuZZQcVmUeW1SlNCDsf2cveB/Zr+FNKoXcAlVK8XLt/p2enueGi67jxouuYrk8TiaEROr07dxG2uJ0b7P2EDgzMTFKp1yl1Mqaqlr9/9ULmH2h2Q2SAyAcS7xEMkYfIeUzw4HNcaOFCE/GeyAsSoK9u+PKVHX7/PbP0zUQ8cWaBKPOEAMVqP49/+aPs37KOQrWPEAL3feIvyDoZabvAs86IOTgnEEubKfbJY4gT9i3ezo4nd7Dvfg1/SikNgEopDYGUC2WsseTBUZUSbypdjA+eKAjtqMQy+QSvmH6MvcURjDgaURGbGR5fWeWXf+xsmiWLixz1YsKeyiAiOZPVmLH+hNwaWgVLO4npxAWapUCjGJitBJwN/MurW3zquhZfutZx7yvmUWpDqCWsu+OTPH3HvxHFMUmpwtP3fB7XbiCmyOQ+izHPvZ2tuxGkzL7wCD5K6dszwr779mNLVsOfUgo9AlZKvWzlLqeQFHj/G36UeruBtZaUnB8rX8fT7OPx1iZSO8KdpVH+/en/zo/H/5PHqxdwduMJGrbMEyOns3V0lrvOGWXa9rGwvY8r23fxk994hPvz9/LvV9dYu6SPgWYHmxumhzYwO7gLcVFvLQd403385C9NsnR6J8XyMOldm1j71b8jqixAbMSar32Mjd/8PFG5gss9Ng7ICfxzWHr3AafDDgayZcxdtpQD23Zgokh3+yqldBWcUurlxxhDq9PiB29+F9eefzVpliIIPoLp5RGDtsI3so305xm/89jDnDk9gU028n8XX81oM+Yd+z/BBTNrWVs8l3NaT/BTe/6WV0/dwW0T/8ZsewEX3rGAV2zay8KxDk/Om8dYLWFs0b3kVshiyCJIYwgWihk4gQPlfTTdLD/4zQ+wNruXutuFz4WxreuIStVue4lAnhqKZUdc8AQv3fV0HL8bOKNJRptllWvwtsOWR5+gUCppFVAppQFQKfXyE9mI+sw477zpnZy55EwaaYMoE6YuKtMaFhYzyGP5Trb5cf7k0YdpxAkr69PUaxv42pIS452b2V0a4v976he4dfwOVjU2MZpOMVksER+YS3PHZRRTx+pNHd6w+y5M3z6+cnZCtZMCQuS79wYzY6nHMeXMUK/O8LpvvJOLx89i3LR4cuazWNuHiSJCbxL1wQBY7nMUys8dABEQb8hKObY6QHmsn/07tpNnKWL0Ro1SSgOgUuplxIih2W5y4aqLeNer3n5olp5x0Fwak/YZbO45v3Yu1z/6dc7avglCAe8irtw7xQ171vG6mTvYGi/l34dv4vXjX6JtirRtkch7SFKYu510+VPEy9ZQPevrXDtzJxIivr5oCf1ph+mkQDuKWTY7zVu3bOHb8wc5c8cZ3PDwrTQ9XFh7BbM+sKHxeSLT3xsdI4gIwUNtyJGU3HMHQECMxbdnaA8EyuctYOapfdS3T2ELsR4DK6X0DqBS6uUVADtpi8HaIMvmLWXP2F6iOAK6g5UFIXM51VqJi//5GvZ/egH5UAlxAcTT1yhQvfoefu3W32YsW8D6wiqsyVnR3kpbilCepVx5iMF2h2/OW8iG4vn0ZSmdyAKwp1zlvIkDvHnzVt61eS1zOmPs7Iez7vxD+lpCPcnouJyr+36A+6c/zKyfAYkIuO7VwSBgck500I2YmNBuMRZvx5wRYddEz7/bTimlNAAqpU4lmcsY7B/mLde8gan6NNbaI7smDg1TznGMEdOfFwlpDK475LkVQ/Nb1zK5ZwWLrvg6k5dMks/2EYLgDPR1PH93xqXcNX8hD4zOY0+1xJxWE4DF9Rk+8OQTvHrXDpa1tnOg0MfT5jWc9cAvU0sd7ViIgqUZMk4vn805tTfxwNTfE0dDeJ+DQIiF9liRcm3iOat/vVk2iDG0J7dRrq9g5ObFTH11H66egxX9ZFBKaQBUSvFymf5M7nLOXb6a3DswgkkDzUUxzUUxJg3d+3MIEQHBd9d1SEAO7vmIHOn6ZWzZcxvzp79C6YzNdKqWKAt0Isur9mzlW/PncsXYLq56YjfvfXotM0kBEBa0D9CIDY9Fb2NT/WfYk1/FnGnBR47QS3SRxEzljneMfpC3j/w2h5JeCIgYOr7J34Vz6Mg0QgSE5+wHFoG8M4WhD9fIdaiWUkoDoFKKl1X3b71d5723voc4SkjzFDFyeNLoiRbFgmCqDSQz7Py3t1M6cyNz3/1xkECOMK/Z4CNf/zKYQMdYGnFEOXdE0mC9vZWnGz/J3uxmDBCLJ08cEswxK90SKR9d5ZNeoTKC1Mwi4QSesAg+T2nu30L/6ZcxeNN8xj+3C1uJCF7vASqldBC0UuoUJyLkecq5y1dTLpbxB+/CBTBt393BdqK8IQDxwBTZ7jmENOlWCYOQW+HAoGVfscx0khAweHG0wiD31/+J3dnNJNIhku5dvmeGvyMHOnsc/tB/HQ6PDcJidw05OfJ8qTUEJEpIZ8bI2vuprBoiZP7Ew65SSmkAVEp9PwshYKOYNEtx3vWCHPiCYeqyGqEvQVxAco/k/oQ6ZYOzSJJ1j4mDIHGGb5Zo3HMRcdzB+oPFuwBYQChITiAinNDLmnDkJUVPTjmUuDz7BTqSIdgT/M07JAghC0gkz31qrJRSGgCVUpwqu3/r09xw4XXcdMmNzNRnsMZ2GysIJHfupPaJrbjhAvncEnm1RCjYEz4SDt4gkQNv2P+Rt9LecBomybpdu0deQCQQXuKNlgC0ZfIFFfEksnQOjNF3+SB9l4+Q17PDx99KKYXeAVRKnaIEoVwoYY0lHBoAKEgzY/5PfJMQHPU3bYNICLGl+OAYoRQhz3dXzgsS54Qg7P/Ht9Hetpi+yx8ieMMxLcYn7QWxgHneBpAju4EtrfHtVJefiYmtVgCVUhoAlVKnvizPGOof4qfe+OPMtuqHx78EoBSTzytBM6P66W2HIpsvRYTEPHdYCnK48vcPP0B76yJMqQW5IGQIrtc9nCM4XvpRSERTOpyTv4Zz7Jt5Ivo45dCHJ3/+o2SBvDWFazkdBK2UQo+AlVIvC9ZaCnHh8Hf4AEWL/fpmZKqDAG6wgBsskA8Vnj/8dTs4CF7Y/3/fSnvrImy1ieRCHhXJpJ88VMmpdf8bqifxBdESUeSES3ki4FOauzcxfMtibDUiOA2BSim0AqiU4pTuAK63GuQup0DhcPXPGmTjBKQOCra78eMFveFASBPSvXMwpQ4+j7Fxnen9F/DAnv9FIOo2X/TmubhQ6s4WfIlHwkL3HmA4qlHk+UOgkFA+ox9JDKHtef5p0kophVYAlVLfn/P/Wp0Wt93wNgZqAzjnDgfAyECt8BLTZUDirHsXMARcnFDbvYMVn/oMnahGFqrkoUIeKifpLqOlI3B59gu949/0+UNgCIiJSBsH6Izvx9j48D1IpZTSAKiU4pSc/5dx3vJzKMSF7vy/AMQG2d9A9tYhNi+tMeKIbl8JgbxYom/3Rga3byHEYILrVf5OTjNLDiz215BQIZzo3UIx+LSJS5v4TtBZgEopDYBKqVO/CthO25jo8Fo1yhHyxAFk3QEoRye1MSKIYJxj3kN3E8zJb7oQoMMMHaaRE315FAjeYKsxQ6+eR2h7HQWjlNIAqJQ6RV88RPCdDi7kDI704Z3vXn3zdCt/9uSPRRHvyUplBreuZ3DrVrKSRbzn5K009iQUWOxPcCPIoV3ClvbURoqnFQg5WgVUSmkAVEqdiuHPMNusc+Hqy7hs1aVs2bSTKI66BTkjkNhuN/B3gIRAMMK8h+7GOCGIPWn1v+5GkOKzbASRQyNjzHH654Jz+LbT6p9SSgOgUopT9v5flmcsGJrPK664CIlCt/InAmmObJrsNoKE78juOXyc0L9jI/07tuJjObnHzBzeCHIw7AkGT07A05JpmjJ9nKuABu8deZ4h2gWslNIAqJQ6VauAzuU4cRjTeymxAvUU+/XNUPwOVAEFsIEQCYaM+Y/eSbA5cpLvAkYUsCQ0ZYyGTJPRpMQAnogb09/lVenvkkl+qEIoIqRpm7lzVzJ//irStKUhUCmFzgFUSnFqVQDBpSmFgZi4VKDTTokObgERgVIMzeyl34ULR9ynEyAXQisGgdQM0vfkVgbO3sHkqtOImznBmJO0EeS1PBLdjA8ZCRUW+iu4Iv8ALVLKDFANsMc8xNro45RCH946Qr3N7NI1+LMS+IZADV0Np5TSAKiUOnU456iW+/nBW25j56Zd+DwgkRzOOyep8ieJJ+QGCIRORLR8iuJNWyC1BBGiqMmSp/uZmfkZQkFOSuASIhyea9NfY0G4hEKAHEgFSpRJaZFSICI5auafIOSuRR44seYRpZRCj4CVUt8nBMi9o1KrcOurrifL88NHwAcrgC9VbjD9HYqv3USYTsAEpOhwm/uRoqNw/XYKl+4munSCubd+gShuE4I9OW0gxjDUeYLLGiUaxjMrLVqSEfB4HII5dCeQZ5QrjYkQMVr6U0ppAFRKnZpCCLTS1rE/kLmXnn8kENoRyfn7iVaPEVoxYj0hjQhTBUIjJtQTwnSMTxKwJ6sBxCJBWD57J6nMYhAsMebQO5Ajjk+Khyt9ISAmJm2M4VrTiEl0I4hSSgOgUurUFFmLOTj2xAUox0SfWg8z7W4X8EsoM4bMYuc0MX0dyMyhYIgNYHoPGyAEQpCTNAVQmNPeRH+2g9NnvkrRpfhn3JQxRLQEbkz/kEoYxtEBBGMi2o0JzjnjOkrlfrzP9RNEKaUBUCnFKVT9gySJmZ5oMD3RwEbm8CSWk1EBBMR4fD2hcPUuJPYEL89et5P0JLwYBlILSxr3YEL2vGvmuhVA88zWaJJQPWqFnVJKaQBUSnGqzAGcbczSanRot9Kj887JGn8iQGaIV48TnTkBqT2mq9iHmGI0xhmjf0rmQCR/0dU/J0IlnyHxs3iJCRgyKT1nvfDofcEB4ywzo3sIsdMQqJTSAKiUOoVeNKyl3WzwMz/0fvoHBrBGqMYFXPDdyl84SXffbK/qZz3FV20l5NI9Av4OVAClFwDntp5mTnstqamS+FlOq9+Jk+6PHy+fRhSPejn14vCSkucpOgZQKaUBUCnFqVT9c1mbm6+4mvsO7OL3vvkltsxM0BcX8LHBJYbwUkOgQGhF3f82YuLVYyQX7yVkSffe3zER8KWlrYAl8sLK2S/TsTUkOKKQMZhuoXvyHI56co6USqhyY/qHtKSNDQleUiJfYuGeyxgZWIrzTsfBKKU0ACqlTq1hMI1Gg+Fyhc8+cT8//IV/5sHZfRTXjtP/+AyFUpE8eBzhhXfDmkDoWIo3bEeqabfyF3mk6LqNHyf9d+JJjbCkcQ8lN4nvdfwGBCfJcat/ByuAMSUMBicpYDhv+39hyJzFijMuw2WpbgNRSqGDoJVSp9QqkFae8+DGjZhqH47Aj3/t41w7lvDjzlAs1TivOUomnlRycsKhIpq3nmAC0otWR2U6L4c2fkTLp5Akh7YltCNKb9hA+/al4E7mv1sDXoSSm2JR8/7uCfOh0BbwEuGOG+ICJnjy0CAVTznEnLvrA/S3VpKWZ8nTFD0DVkppAFRKnToCYCLG6g3+6J6H8ElMEME64cnCOH+0eCuDrp/zWqNM2w6vnj6NFfkgWZyDQGGmQNSJuiEwQMd02ylEQCpZ94g36lYBCYcDoRnoUHz1VkLHPMtdwBd39y+ViDmdXQx1NtG0QxgcIORSZLS9ntH2NqaSxUTB9ybRBILEzESGxXILK/ObGdlzJkPNs2hHExRDH8YYrf4ppTQAKqVOtRDoEaC/VOLAROje+TNCgmEkK9OIcu6qbkcMrHeTLLjYc8aP1Gm6nNWfO4s560bJSxkuwNJ2QjkYcg/Zg/O6sSxLupW+Q8U4gcRhF8/gW9FxjoK71cSAIWAwkp1wAIyCpy/bSW6KR4x9CXiJqeT7KedTjBeWYgNkxuAEKnmbuY0nKZsaE/WfYGt7H5mdRYJFRMhdRu4yvQOolNIAqJQ6dTaARFFEHEXkzh3z47l4DBE1n2CANtCOMrJKBtPC47etwUUeEyCTwMpWkbcd6CfzkD40H5wQnGBPmya07aFqX2jGxMununcEW/ERVUBBcESmTSQpnpjUlbrNyHJE1fI4l/h8gAopy+tfJz/mvl/ASdxtEQkZie9wztTnEBzlfJLh9lOUBNbIElIzQIJHREizNvPnnMn8OWcyMbmdKEpeelOMUkppAFRK/Udu/picmuQHXvMm3nzT6/nAF28nsvaI8GcO5S1/qP1DsAjiBAlCUk+Q0I1aRWCHCWztCEs6CfEle7shTOiGv/yIKmBmsPMa3befdb9fcGSuykj1Xm5c8WZEPC4UeHr/f8GRIN6DByI57jTrPA6ctvsJxBm8NUcFQMGTmTKrpz/J2dOfQoDEzSC9u4HNaAhLTjMkR6XK3GfUqqPUqqPsH99EREF3AyulNAAqpfg+P/31VItFKkP9hypbQYTIexbOTuLEIEdWvAK4jhyaORBMOCIagjOBhwYaLDuQ4Bvx4dNdCRx1giq94Hf0St4jKoBNAKxpccGiX0Q6gTDfQkGQbTkkR+SwIITIIfUybsMr8KbUO/49NijakPV+oZCZyuHBMaHb3HI102ym2Ls52Hs2PsN7PQJWSmkAVEqdIse/cRSxZWycT3zzXnwIh5odTAj0dVqEI5ofQgCTBGrLc0J+bL7yQMkJW4sdthY7nNZKaJnw7POphOe4zSeHwl2aD4EHv7AIZyaYnTOQ9hpKCL0tHQ52LEea/Uih/aybO0Iv1h2sCh4pR1hGh4RA+4i4Jwh66quUQucAKqVOBS4EKsUi39y4kbf98Z/ivMeIHKoEHjwCPhSeHETVwIIb2viOIMd5xQkCBuGhWrO3deOltylLcEjVI2daJM8R4xDJew+HxB0kF8yuuUjSedFr2wToPMukQGsj0AqgUkoDoFKKU6QKWIxjKv39J1agC5C3nj3ZBSAOwvZiyvZiShzkpd2Ys0A7EM4vdM84XLdD+fCTDJDGyJrVh7/NS1tZfORbMGJIsxbnr34dpWIV73P9pFFKaQBUSp0aITB7Rgfwc9W6xDx/iHICD9WaGOTFFuR6JblAmGMJS2LIe9EsC0eUGz0cGO4+jOfFv7MjdwIHrQAqpTQAKqVefnJjCHJwHp8cuTTkeT3zLmDJPfO23QsYUg2wIoayQN7rAJ4Tdd+JBPAG2boMkvQlh78cqOK4lUnaGMwRQTAccT9SKaU0ACqlTikSAk4Mi6fGKWUp1ntinyOh2x2cd+SEpqCclLuAAahawqoEOr13WhTC2QmkQCFHdi6AduEkbhM5fgUwhECWd7QKqJTSAKiUOnV2AR/v+w5Uahyo1Nhb7Se3hqST0X9ahkl43q7YZ94FTIIc6r/1RzyCHJq3whENuofv/p2XQCwHJ7d0/5uG7oq5dgH2zDspd/94RgUzHDMsO2F06DS8z3UcjFIKHQOjlOL7fhlwnh9RuROi4Nk6MEwQOVQRHE4byKTnVbfuoFDJadUjjAknfBdwSTuhYwImQMUZBDBG6GQe554xI7AokD3j7p9wOAQ6gagD43Nhug+KbfAn79+/tvc4HAAdxUKVM1a+kl17nyCOCroNRCmlAVAp9X3b/QEmwvcNQTj6ll7sfffHBeLgqCcFOrUCzWwv4sMJV9IKXtiXZPz1wrHeIGa4ZrqKDcJsJ2fpvDID5QTnw6HyoGzJuo0eF8VQEWiGw+cbOTDkoTkXWXsaxBnkvbhmepVBAC8veGGHARpYzqfO+ZR5lCoVPO7gEXDWQo+AlVIaAJVS3/cBMEQxbt5piHdHHQUHjjgaFrAhIC7HvIijVicc2haSG/jM4DRxJFyzcoQwUiKUErwP3XfngS1Z9zksiaF1RPjrDuojLBbELoEsgr6sG/YESA1M9/YKFz1E4UVtbXtmBZBDp+J6y0YppQFQKfX9zhgkbRNvfox01WVI1nnWNt8AR20FeTEXlEWEzHlqYnjj6gWcNlyhkebkDX+4riYQTou7/78Tji24RQGmI/x7tsK7zOEnV/TIhgryxTnQnyFPV2AsgfiFh8DwnD8S9PNGKaUBUCnFqbAQ+Ltx05DceQqR4XXnzmfhUImpdoY1x9kocrDj97nyZgyIO6rtOJw1SzhvBpIM86crkZ1FSPIXPB7m2TaCiFhErH6+KKW0C1gpdSqQ73CTsdDOPFecNsyPXnUac/oKNDuuu3bu2Z6OnECi9HL4EegeAU/FkMbdo+AX+ZE4cidw6B39ttMGSxddyNJFF9JOG3ocrJTSAKiUUs8V/jqZ47Jlg1yydAARSKyhnFhKicWKnLxDVQFiD5kQbt0PVde9gPiC3kQgRbiaacq9BhCtACql0CNgpZTiBa2ZiyPD0/vrPLZzigsWD7Cgv0TmPD4E5vUXqRViXAgnpw4pQC6E0xtQ8NCyL3hGoADto/aA6B1ApZQGQKWUOoGNIr0oZbrdxs20O0D5gW2TOD+BFUMjzXjLhQsZnp/QzPxLW7V25NgXQzf4hZeWI3Xgi1JKA6BSSnF4Be/zhb88CviQEzJPwcTdHb4+kASQSDAGAgb7bDkt9B7PdbHl4JgXL1DJD3/bBCiEl9y00sYgWvFTSmkAVEpxqm4DOcGgUxHIE09ogwQhPCMNShDSgmfRpgrziiMULxji2/vWUJrOcVVL6CtBEEwrx+YtJLeEHHBHlNwCEDmkaAn1Xgg8GAaPDIQHku4x70CGfHZed/RL0R0ePpjLi1oR54AynquZ5g76KeL1U0QppQFQKXWKMbb7OEKGI8IQE5HjuqEtdqSPjDKv2mHncJtO0ZFkBgmHJ614Eyi2DUt21/j8u0p0BtpML13K9f8wwxvuEiZ/4EL8AYM9fwg/fz5RPSNd8SWsPeKNSMBN9RHWzxJdGHUTmQU6gdAI3Upfx2K+NoI8NAD7k0N3/4jC4RBZdi/qHDcACYFldNDNv0opDYBKKU65TSA2wkztx0ztx1cHEecI4pnv+5k0TRpmmorvxwdPZAOf29XHux+Zw/yhNjvnN9i9uE4WBawTrIN2ybNkY5Utq8rsHk0ptAKRs3zxxwZJ8mle98t3EIKj9YpROvPmI52cVm0SEX84ANpAPpHBllmiyyKcBzMbiC9PiN9dJkx4iD3+x7Yjl07DdITcNYxsKndHwXghVHJCal70aITQmwWo4U8ppQFQKcUpuQ2k1UDaDegbIXKelrT5sfZruTU7h98tf4ZPJ48BFhNi+i1kRU+1EXPGhgGW7Kix5bRpDsxpkcWeYjvizLX9fPJdASMGxFLwKcVx+PQH+nEly/wtOafd32DuPWvIioZWITkmfUnUhKLFfSqj0gw0XKC1KyV6fRGK0t0VPJEQzqhD0eNWzxKA+JtDmG8OYTdUiPsdLf/iu4s1/Cmlvl/YQqnyG/phUEq9gEF9SAi4kYWESg28IxBzT7yRv6r/CLe1r+OSbAX7zRT7zTSpTXntvEmKUsAZT+SEBXuq9M0W2De3SZp4Sk3DzGCZXQstSea5fuwpFnWm2GlG2HhhxLduLbPz7ALrrq7w6KurrNiYQ1lwNXP4UY7wseAGLX/zwX4W9FdYuaHMzOMtoussYgxIwHcMbjai1Oep9nnaK+tkq2eZmtPm3kcjVtmE/AWGuUD3CHgPCY9RISHggTgqsH3nI0zN7CGyCToSRimFVgCVUnwfHwPHW5/ED87BmJgkBIrB8s14LVdkZ/C6zkXcmp1OG/hQ8U6qM5+mNbqGqDOAYGkXYXCiyIUPzeG+V+xl74I2V93h2XSm5xVTmxjOmuQYRrJZdplBhusp21dZNp8bgYenLoqPm6UkgLfQKVvmfd3w9IVFtk+mXD8VaIwCKZT7HKUk8NiDRWanLHd8qsam9THtgZQzGxmvnQNN371CqJRSGgCVUupI3iHO0bQZiKcp0/xK5dPcNfHrNM0kZQpUCPxs4/X4h65ix9xvsnbFP9EqHcDZNkFqDE9UuOjhUcZGmzhvWNSaYH46SVPKxCHnqvFN7CoN8GTfAkw7odCCJORkBQGBg4e1QiAEIXLCRH/g+nvgwvsCH7vKEwogBryDgQHPJ/+2nx2bYzY8UWD3tohav8fYQLy/yBvnl2mH8KLvAQp6DKyU0gColOLUvQdoshR2PsErl7+bBc0iqWnxyuxskJwCEQdLdC6aweYllm5/A4t23cjm0z7BWN8GJgefZLpvNyMHRhiYLGBczjWfiZm+oYDF4TDEwbGyfoBlzQk2VEfZUh7hQKGKDd23HfscJ5YcQ2xz8thTy2D+XuH21RFfXBlxyz2QeRjo93z8r/v52F/3YyyUK57R+TkuF1yAUhQ4LbFk4cWFOAFShBShqp8hSikNgEopTsFjYGsT2pNb+NVdF/Hq+NXgHBgBaWKPqKHZYEEcIZ7BhojTN76H03PD9NDTbF/4Ndat/AiFtI8QeUq7S5ivL2PiNZswqSV4Q2q6w5VXz+zhtMY4u4v9RMHjRHhwcClnzOxloZ9g077TmJgepOZyxvZG/NVlggWSjmdgyPMPfzvIx/+6j/5hjxDwXsizw1HPB0ikux2kHcDKiQdBAVoYVtNkNU02UyQhJ4RACHrvTymFNoEopU6RDCiQOMOnZj7DtZUrWFRcRtNPEEl0nGEogvRCYbApIWlRas1l7t7LiTDsG34E6xN87LCtGBKHq6aEgkNc99dl1hKFwEhaZyBrM5i1OK0xxsLOFJVWztiGRYT9FUxT2Ncv9HcCGYY5NuORtf187MOD9A86vBdCODbaWRFqxjAaWeZElvyIcdfhBI52BfAIj1FhkgiLo5BU2bn7cSamd2oTiFLqe4r0Dc7RVySl1ItixNIJLYokfG7Bx7mqfA24Bi7kWImeJ0B6CAbxMV+44e104hliV8abDNOI6SyaZfra7fiiA0K3IiiHR/8BiA9ESc7u/QtZu+EcisUWwRvEd7e9RYXAvsfLTN6TUK15vH/uADfhPOcXY/qt5YZqgZVJTCLdSmLdh2etCnqgiude+vi/jDJEB4kKjI3v4Jv3/T1Z1kbEagBUSqEVQKUU3/8L4QIJMa3Q4TONz7PADrE8Wk4hHoSQ4XD44Lvz/Y5TE0Q8IRiGJ1ezc+EddOIZrCvgiwHbKFBZO4hNDXk5kA+mCAEJgkhABLwI1jrSNGH/2Dys6SU/wESBqUcKNB4oUKyG5wx/B9WssC/3bM0cj7dSvjDbohECA9awOIkIcNwRMQfHwMyK8Cg1QmqAYaZmNrJ+w52UClVC0PVwSikNgEqpUygExhKT4/jn2Y/wldad1H2T84vnUzB9GFMk9208HhE5GP0OhUAxjnJjMfP3XYmlxPjgepJOB6FDHleI9wxS3QrFPTHS6COb00ayqFs9xODzmE3bTqeTFpEQkCQgkeBmLWN3l5AYTvQangdiEUpGDgW9Ne2MR1spT3dyJrznrEJM+owQaIBU4BOdxUz4mBVLN3HBBZ/iM1/YRDttamewUgo9AlZKnbISSZh0k4jAQruQ3xv5dapS4zXV13cTk2sfilp5yBAxWCxBciSvQNNA6QD//NY/pV3w7Fz0LoIJLNn6MeJmxuDstwlJ59A5cHedr+Hzpy+BRDBW6Oy31DdYZtfFmFgI7iX+K1kgDTDrPH+6YIg51pAfMxs7kGcxfz2acdFF32D+nI38yu+0eehRQ7VSwHt9mVVKaQBUSp3CLJZAIAspDT8NEvH26pupSo3/PfKbxMSUTBFjq+A9uZ8hIIQIPnPrDNN9wvaFEc6C9U0AXFQGHMNj92Gc7+W/biXRuZz7Hr+bdn2WEHLaOy3iKsS1GJd2QOQ57/0Z060QPltGiwQ6Ad7QV+LNfSVaB8fEBAgS8CEg9TKtq+/DXfNNJvaX+IVfh0fXCIMDAef0JVYppQFQKfVyeXFBiKQbBifcBADzowU0fZ2rS6/gh/vey3K7gIsqV3R/Qcfz9JnT3HlVgy2L6vg8p5DGBOlW4UDIoyrhUKDr9eZ6j+2k7Hrk28zs3kFUEIpzRpjcu5PZbVuIkgI++G7YO6KDROjOB2xmEFsoRt0gaKU7zSYPYAIcyAKXFwv81tx+xpzH+4AVIY6EEKBCicb13+Lz7l5m9lT43Jcd9z/kGBqEPNfPA6WUBkCl1MtUJN3B0J2QIghZyOm4KRYkp/HqyquYycb4ucGf5gpzOSFvsGFVxPprYx4/s0khhUZjCkJAeo0UYu3R9+qsxcQJIkJUrjL+wH1s+qcP4xfNIXMZJWcIBlrWYUK3KNjK4Ywh4W2rhEf3Bb60JVCNYboD7RwGipDmgVedBlfNiZgnliiyDJUT6lnK5HhAklk+tPFh1rR3su5Jy55dgXINkoQTajpRSikNgEqpl0VVMBAQhFhiWqFNw80Ann47TNlWmQ3T3JxfxQ8t/jH+5eZdmCTh7Cteg7XRoaHKneYs4ZkjVXxAfKBREOavm+byz25l2QMHqJIwFnl+YfUatlTrFJ3FWGjmhlctE373WsPuBjRSqMbwpS2BR/cF3rJKuHBegcSCNQFnDJvHZnhw+wHW7Jngb765nkrJMt5ukU4VqfUFkhhyd+JNJ0oppQFQKfWyDIRWLABZyLpHtWJoSQeXNYhbBmMjzjoYAL3HxgnX3/ZzRHFy1JYNAXwIDJUKJJWE1ArnPTDN7m99m8xuYMXlHWh2w187zdlf7zBaFlYMCs5DZLpdwEXbfUy1Pb/55YdpZR6AUmzZPDbL/Rt2YYsJpSQiBIiNQWx3xqAGP6WUBkCllHqRFUKDwYjBGyAEmvWpQ+lKRKj0j/RGynDEUGqh0cn4kVecyaWLR2m2UzoDBdrtJpXcMTeK6XhPrRDzwPYD/N296ygkCc3U09sAB72VcAevF47VW4fXgIRAHFn6ignO95o/dLSzUkoDoFJKfWcYY4/6tsszjjeP0IjQSHNc7roX/ZxHjO02jhwszwUgMpSTqBccjx/iBIiteUaFsVtlVEqp73eRfgiUUt/rvD96mJ8Yc9zABtBXKhxnF/GxYdH556/gOZ3fp5TSAKiUUt/73KEzXE5gi4lSSr08Gf0QKKWUUkppAFRKKaWUUhoAlVJKKaWUBkCllFJKKaUBUCmllFJKaQBUSimllFIaAJVSSimllAZApZRSSimlAVAppZRSSmkAVEoppZRSGgCVUkoppZQGQKWUUkoppQFQKaWUUkppAFRKKaWU0gColFJKKaU0ACqllFJKKQ2ASimllFJKA6BSSimllNIAqJRSSimlNAAqpZRSSikNgEoppZRSSgOgUkoppZTSAKiUUkoppTQAKqWUUkopDYBKKaWUUkoDoFJKKaWU0gColFJKKaU0ACqllFJKaQBUSimllFIaAJVSSimllAZApZRSSimlAVAppZRSSmkAVEoppZRSGgCVUkoppZQGQKWUUkoppQFQKaWUUkppAFRKKaWUUhoAlVJKKaWUBkCllFJKKaUBUCmllFJKaQBUSimllNIAqJRSSimlNAAqpZRSSikNgEoppZRSSgOgUkoppZTSAKiUUkoppTQAKqWUUkopDYBKKaWUUkoDoFJKKaWU0gColFJKKaU0ACqllFJKKQ2ASimllFJKA6BSSimllNIAqJRSSimlNACq/7/dOpABAAAAGORvfY+vKAIABBAAgL0Akm16MzjN8L8AAAAASUVORK5CYII=",
+        note: "visbuf 可视化：每块一个颜色"
+      },
+      {
+        src: "data:image/png;base64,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",
+        note: "三角形粒度可视化"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 300' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-visibility-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='22' font-size='13' fill='#1b1f24'>每像素一个 64 位数：深度在最高位，比大小就是比谁近</text><rect x='16' y='32' width='352' height='38' fill='#fff1c9' stroke='#d9a400'/><text x='192' y='56' text-anchor='middle' font-size='13' fill='#1b1f24'>高 32 位：深度位图</text><rect x='368' y='32' width='264' height='38' fill='#eef3ff' stroke='#5b8def'/><text x='500' y='56' text-anchor='middle' font-size='13' fill='#1b1f24'>中 24 位：簇号</text><rect x='632' y='32' width='132' height='38' fill='#e8f5ea' stroke='#3a9d5d'/><text x='698' y='56' text-anchor='middle' font-size='13' fill='#1b1f24'>低 8 位：三角号</text><text x='16' y='100' font-size='13' fill='#1b1f24'>几何 pass：只写编号</text><rect x='16' y='110' width='120' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='76' y='132' text-anchor='middle' font-size='13' fill='#1b1f24'>清成全 1</text><text x='76' y='151' text-anchor='middle' font-size='12' fill='#3d4653'>空值</text><line x1='136' y1='135' x2='146' y2='135' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-visibility-buffer)'/><rect x='148' y='110' width='120' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='208' y='132' text-anchor='middle' font-size='13' fill='#1b1f24'>画全部簇</text><text x='208' y='151' text-anchor='middle' font-size='12' fill='#3d4653'>一条间接绘制</text><line x1='268' y1='135' x2='278' y2='135' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-visibility-buffer)'/><rect x='280' y='110' width='150' height='50' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='355' y='132' text-anchor='middle' font-size='13' fill='#1b1f24'>原子最小值</text><text x='355' y='151' text-anchor='middle' font-size='12' fill='#3d4653'>每像素只留最近的</text><line x1='430' y1='135' x2='440' y2='135' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-visibility-buffer)'/><rect x='442' y='110' width='150' height='50' rx='6' fill='#e8f5ea' stroke='#3a9d5d'/><text x='517' y='132' text-anchor='middle' font-size='13' fill='#1b1f24'>可见性缓冲</text><text x='517' y='151' text-anchor='middle' font-size='12' fill='#3d4653'>每像素一个数</text><text x='16' y='196' font-size='13' fill='#1b1f24'>材质解析：按编号把三角形找回来</text><rect x='16' y='206' width='120' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='76' y='228' text-anchor='middle' font-size='13' fill='#1b1f24'>读编号</text><text x='76' y='247' text-anchor='middle' font-size='12' fill='#3d4653'>空值即丢弃</text><line x1='136' y1='231' x2='146' y2='231' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-visibility-buffer)'/><rect x='148' y='206' width='150' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='223' y='228' text-anchor='middle' font-size='13' fill='#1b1f24'>取三个顶点</text><text x='223' y='247' text-anchor='middle' font-size='12' fill='#3d4653'>位置 / 法线 / UV</text><line x1='298' y1='231' x2='308' y2='231' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-visibility-buffer)'/><rect x='310' y='206' width='150' height='50' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='385' y='228' text-anchor='middle' font-size='13' fill='#1b1f24'>重心坐标 + 导数</text><text x='385' y='247' text-anchor='middle' font-size='12' fill='#3d4653'>透视校正</text><line x1='460' y1='231' x2='470' y2='231' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-visibility-buffer)'/><rect x='472' y='206' width='150' height='50' rx='6' fill='#e8f5ea' stroke='#3a9d5d'/><text x='547' y='228' text-anchor='middle' font-size='13' fill='#1b1f24'>算颜色写 HDR</text><text x='547' y='247' text-anchor='middle' font-size='12' fill='#3d4653'>光照与贴图</text><text x='16' y='286' font-size='12' fill='#6b7482'>几何这一步每像素只存一个数；颜色留到下一遍全屏 pass 才计算</text></svg><b>一、口径与来源</b><br>可见性缓冲的思想在实时渲染里由 Christer Ericson 在 2000 年代提出，后来随 Nanite 式的软件光栅和大规模几何流行起来。它的出发点是：「这个像素被哪个三角形盖住」这件事在光栅化里本来就已经算出来了，而传统做法紧接着就把昂贵的材质计算也做了；可见性缓冲把「谁盖住」单独存成一个缓冲，把材质推迟到后面一遍。<br>本书的口径以自己选定的打包格式为准：每个像素一个 64 位无符号整数，高 32 位是深度位图、中间 24 位是簇号、低 8 位是簇内三角号（visbuf_common.slangh:7 起的布局说明）。这份定义只有一个权威来源——visbuf_common.slangh 文件头写明它是「唯一权威定义」（visbuf_common.slangh:1），打包与拆包函数都从这里导出，其它着色器只引用不再各自定义。<br>介质上有一处与 UE / bevy 不同的选择：它们用 64 位整数纹理加纹理原子操作，本书用的 NVRHI 快照全树没有 64 位整数纹理格式，改用一块线性的 64 位整数缓冲做原子最小值（visbuf_common.slangh:15 的登记）。逻辑上仍然是「每像素一个 64 位数」，只是存放媒介不同；这处偏离已登记在偏离台账里。<br><br><b>二、原理：为什么一个整数够用</b><br>· 深度的单调性。透视投影后，可见性缓冲里存的是屏幕深度（光栅化之后的 0 到 1 的值），它在浮点位图上是单调的：越近的数越小。把这个 32 位位图放到整个 64 位的最高 32 位，那么比较两个整数的大小就等于先比深度——最近的自动胜出。<br>· 低位只在同深度时决定胜负。同一个像素上两个三角形深度完全相同的概率极低；真碰上时谁胜由低位决定，结果不确定但不影响遮挡的正确性，因为两者都挡住了同一格（visbuf_common.slangh:11 的说明）。<br>· 原子最小值不可省。可见性缓冲的几何 pass 用一条间接绘制把所有簇画出去，绘制顺序由 GPU 决定；如果没有原子操作，先后两个像素着色器实例可能互相覆盖，留下的是「最后写的」而不是「最近的」。原子最小值保证每次写入都是「取更小的那个」，与顺序无关。<br>· 空值。整块缓冲在开始前被写成全 1，即 64 位全 1 的值（visbuf_common.slangh:24）。任何真实的打包值都比它小，于是「空」这个状态不需要额外的标记位，也不需要给 0 号簇留一个空哨兵。<br>· 材质怎么找。簇号定位到簇的元数据，元数据有四个槽：顶点起点、三角形数、索引起点、材质号。材质号是簇所属子网格的序号，材质表按这个序号给出材质参数与贴图槽号。所以一个像素从「一个数」到「材质参数」是一条确定的链，不依赖任何历史状态。<br>· 属性怎么重建。材质解析时拿到的是三角形三个顶点的编号，从顶点池取出位置、法线、贴图坐标；用和光栅时完全相同的矩阵重新投影到屏幕，算出像素的重心坐标，再按透视校正的方式插值属性。因为这一步是纯数学，同一份输入必然得出同一份输出——这正是本书能逐字节复现回归基线的前提：重建函数被提成一个公共头文件，里面写明是「逐字搬移」，不许做代数改写（gbuffer_common.slangh:11 的说明）。<br>· 和传统 GBuffer 的差别。传统做法每个像素存一大包属性（法线、反照率、粗糙度……），写的时候就要采样贴图；可见性缓冲每个像素只存一个整数，采样推迟到后面一遍。<br><br><b>三、在本项目里</b><br>· 打包。深度位图经整数重解释放进高 32 位，簇号左移 8 位与三角号合并放进低 32 位（visbuf.slang 所用的打包函数在 visbuf_common.slangh:27）；拆包相反对称（visbuf_common.slangh:33）。像素下标压成一维下标的函数只有一个，所有读写都走它（visbuf_common.slangh:53），所以「第几行第几列」不会在两处算错。<br>· 光栅。顶点着色器按实例号取可见列表里的簇号、按顶点编号算出簇内三角号（visbuf.slang:71 起），从簇元数据取顶点起点与索引起点，按 8 个浮点一个顶点的布局从顶点池取出位置，乘上矩阵；补齐用的三角形输出 NaN 裁剪坐标，光栅化阶段整块丢弃（visbuf.slang:75）。像素着色器把三个数打包，对当前像素做原子最小值（visbuf.slang:127、visbuf.slang:128）。<br>· 几何 pass 的管线配置。这条链不设输入布局、几何由顶点着色器自己从缓冲里拉（见 vertex-pulling 词条）；挂的索引缓冲是一份恒等索引，值恰好是 0 到跨度减一，所以顶点编号直接就是索引号。64 位原子在 DX12 上要求着色器模型 6.6，构建脚本只给这个文件的产物加这个档位；Vulkan 侧要在建设备时打开 64 位原子扩展。<br>· 解析。像素着色器读编号、拆包；空值丢弃让清屏色透出；否则从簇元数据取顶点起点、索引起点与材质号，按索引流取三个顶点，从顶点池取位置、法线、贴图坐标（material.slang:307 到 material.slang:337）。插值与导数交给公共头里的重建函数（gbuffer_common.slangh:44），着色主体写成共享函数，普通入口与开 GTAO 的入口共用（material.slang:225、material.slang:352）。<br>· 可视化。另外一对入口把可见性缓冲按簇号或三角号染色显示，颜色与剔除链路的簇色用同一个哈希（visbuf_common.slangh:44），所以两条链的截图能直接对拍。<br>· 踩过的坑。材质槽上限曾经一处改一处没改：着色器里的上限还是 4、CPU 已经按 8 个槽绑定，临界槽位的路面贴图整槽读不到，路与高架在画面上消失（visbuf_common.slangh:79 的注释记录）。修法是把上限定义成唯一来源，CPU 侧用静态断言锁死。另外材质贴图槽必须用逐像素非一致索引取，因为相邻像素可能属于不同材质，用普通索引会在某些硬件上取错。<br>· 已知的取舍。这条链不做视锥剔除，全簇全画（见 frame-overview 词条里对三条链的说明）；遮挡靠硬件深度测试加原子最小值，没有遮挡剔除；几何与材质分两遍读顶点，带宽换灵活性。<br><br><b>四、三处对照</b><br>UE：Nanite 的可见性缓冲写入在 Nanite 目录的像素着色器里（NaniteWritePixel.ush:13 声明 64 位输出纹理，NaniteWritePixel.ush:20 的 WritePixel 负责比较与写入，NaniteWritePixel.ush:60 用拆包比较深度）。UE 用 64 位整数纹理加纹理原子，本书换成了线性缓冲加缓冲原子；UE 的深度与编号排布方式与本书相近，具体位数分配以各自源码为准。<br>bevy：实现分为四个文件——清空（clear_visibility_buffer.wesl:13 把每格写 0）、硬件光栅（visibility_buffer_hardware_raster.wesl:62 把深度与打包编号合成 64 位）、软件光栅（visibility_buffer_software_raster.wesl）、解析（visibility_buffer_resolve.wesl:102 的 resolve_vertex_output 按编号取顶点，visibility_buffer_resolve.wesl:39 的 compute_partial_derivatives 算重心坐标与导数）。它的清空值是 0、本书是全 1，这是两套不同的约定：bevy 把深度放在高位并约定「0 视为空」，本书则用全 1 让「任何真实值都更小」。<br>Carrot：可见性缓冲的 pass 编排集中在 VisibilityBuffer.cpp——先一个预通道 pass 把可见计数清零（VisibilityBuffer.cpp:26），再一个清空 pass 把缓冲重置（VisibilityBuffer.cpp:61），之后用 pass 名把绘制包分给预通道与可见性缓冲两个阶段（VisibilityBuffer.cpp:55）。它的镜头数据在 VisibilityBuffer.cpp:20 的结构里。本书把这几个 pass 的职责合进几何 pass 与材质解析两遍，没有单独的预通道计数。<br><br><b>五、常见误区</b><br>①「可见性缓冲就是延迟渲染」：延迟渲染的 GBuffer 存一大包属性；可见性缓冲只存编号，属性要等材质解析时重算，两者不是一回事。<br>②「深度测试开着就不用原子最小值」：间接绘制的实例顺序不确定，深度测试只能剔除确定被挡的片元，同深度或写入顺序交错时仍要靠原子操作保证最近者胜。<br>③「编号能直接当材质号用」：编号里的簇号要经簇元数据查到材质号，簇与材质是多对一的关系（一个子网格的多个簇共用一份材质）。<br>④「重建属性可以随手改写公式」：重建与光栅必须用同一套矩阵和同一套公式，任何代数改写都可能让浮点结果差最低位，本书用「逐字搬移加回归逐字节比对」来守住这一点。",
+    refs: [
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 1,
+        note: "文件头：本文件是打包格式的唯一权威定义",
+        has: "SINGLE SOURCE OF TRUTH"
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 7,
+        note: "64 位布局说明（深度 / 簇号 / 三角号）",
+        has: "64 位布局"
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 11,
+        note: "深度占高位，比较整个整数即最近者胜",
+        has: "深度占高位才是"
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 24,
+        note: "空值 = 全 1",
+        has: "VIS_EMPTY"
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 15,
+        note: "介质偏离：NVRHI 无 R64 纹理，改用 u64 线性缓冲 + 缓冲原子",
+        has: "介质偏离登记"
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 27,
+        note: "visPack：深度与编号打包成一个 u64",
+        has: "uint64_t visPack("
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 33,
+        note: "visUnpack：拆包",
+        has: "void visUnpack("
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 44,
+        note: "visHashColor：与剔除链同式的簇色哈希",
+        has: "float3 visHashColor("
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 53,
+        note: "visIndex：二维像素压一维下标的唯一入口",
+        has: "uint visIndex("
+      },
+      {
+        file: "renderer/shaders/visbuf_common.slangh",
+        line: 79,
+        note: "材质槽上限必须与 CPU 一致（曾因不一致整槽丢失）",
+        has: "材质扩容到 8"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 71,
+        note: "vsVisRaster：按编号从缓冲拉顶点的光栅顶点着色器",
+        has: "VSVisOutput vsVisRaster("
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 75,
+        note: "补齐三角形输出 NaN，整块丢弃",
+        has: "0x7fc00000u"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 127,
+        note: "把深度与两个编号打包",
+        has: "visPack(input.clusterId"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 128,
+        note: "原子最小值：只留最近的",
+        has: "InterlockedMin(g_visUAV["
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 225,
+        note: "着色主体抽成共享函数（普通入口与 GTAO 入口共用）",
+        has: "matResolveShade"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 307,
+        note: "材质解析：读可见性缓冲编号",
+        has: "g_visSRV[visIndex(pixel, width)]"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 337,
+        note: "从顶点池取三个顶点的位置、法线、贴图坐标",
+        has: "g_vertexPool[b + 7u]"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 352,
+        note: "交给共享着色函数",
+        has: "matResolveShade(mat, isWater"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 11,
+        note: "重建函数是逐字搬移，不许代数改写",
+        has: "PURE MOVE"
+      },
+      {
+        file: "renderer/shaders/gbuffer_common.slangh",
+        line: 44,
+        note: "gbInterpolateVisTriangle：重心坐标与透视线正插值",
+        has: "GBufGeometry gbInterpolateVisTriangle("
+      }
+    ],
+    see: ["material-resolve", "frame-overview", "cluster-meshlet", "vertex-pulling", "gtao", "flat-shading", "perspective-interpolation", "mesh-shader"],
+    ext: {
+      ueshader: "Private/Nanite/NaniteWritePixel.ush",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
+      carrot: "engine/engine/render/VisibilityBuffer.cpp"
+    }
+  },
     {
       id: "material-resolve",
       term: "Material Resolve（材质解析 pass）",
@@ -2362,60 +3905,938 @@ window.GLOSSARY = {
       cases: [{"ver": "s9-gbuffer", "note": "GBuffer 公共反解", "img": "example/s9-gbuffer/pulling-dx12.png"}],
     },
     {
-      id: "shadow-map",
-      term: "Shadow Map（阴影贴图基础）",
-      aliases: ["shadow map", "阴影贴图", "深度阴影", "PCF", "bias acne", "阴影偏移"],
-      category: "vis",
-      brief: "经典实时阴影：从光源视角再画一遍深度，着色时把像素反投影到光源深度图比远近——被挡=阴影。三大经典 artifact（acne/ Peter-panning/漏光）与 PCF 软化是必修课；VSM 是它的页缓存进化版。",
-      plain: "阴影的本质是「从光源看，这个点被别的物体挡住了吗」。实现：第一遍把相机放到光源位置画一张深度图（记下光源到每个方向最近物体的距离）；第二遍正常渲染时，把每个着色点变换到光源视角查深度图——如果「点到光源的实际距离」比「图里记的最近距离」远，说明中间有东西挡着，这个点在阴影里。<br><br>三件经典麻烦事：①<b>阴影 acne</b>——深度图的分辨率有限，表面自己把自己判成遮挡（自遮挡条纹），解法是 bias（往光源方向挪一点点再比）；②<b>Peter-panning</b>——bias 加太大，影子跟物体脱开悬浮；③<b>漏光</b>——薄物体在深度图里采样不到。软化：硬边阴影假，PCF（百分比渐近过滤）在阴影图上采样多格取平均得到软边——本项目的做法是 4-tap 手工 bilinear（不取硬件 SampleCmp，froxel 光柱链实测口径）。<br><br>VSM（S15）是这套的页缓存进化版：把光源深度图虚拟化成分页的大图，哪里需要高清阴影给哪里分页——概念见 vsm 词条。",
-      detail: "<b>本项目分工</b>：S9 有阴影射线（ray query 问遮挡，光追路线）与 S15 VSM（页缓存光栅路线）两条阴影体系；经典 shadow map（整图一版）反而是「教科书基线」——VSM 的页标记、HZB 剔除、按需分页全部建立在「理解经典 shadow map 的瓶颈」上：分辨率不够用 + 大量页是空白。<b>采样口径</b>：froxel 体积光柱用 4-tap 手工 bilinear（刻意不用硬件 SampleCmp 比较采样——链路确定性对拍需要）；vsm_common.slangh 定义页/clipmap 常量。" +
-        "<b>与渲染方程的关系</b>：阴影 = 直射光求和时 Li 项的可见性因子（0 或 1 或软过渡）——它不是独立光照，是「灯到表面连线被挡」的判定器。",
-      refs: [
-        { file: "renderer/shaders/vsm.slang", note: "VSM 深度 pass vs/ps + 标页 cs + 剔除四 cs" },
-        { file: "renderer/shaders/vsm_common.slangh", note: "页/clipmap 常量定义" },
-        { file: "renderer/src/renderer.cpp", line: 186, note: "kArtifacts：VSM 全部入口登记" },
-        { file: "viewer/main.cpp", line: 863, note: "--vsm 旗标（仅 --mode shadow 生效）" },
-      ],
-      see: ["vsm", "vsm-hzb", "blas-tlas", "froxel", "depth-buffer", "deferred-forward"],
-      cases: [{"ver": "s9-shadow", "note": "阴影射线版硬阴影", "img": "example/s9-shadow/shadow-dx12.png"}],
-    },
+    id: "shadow-map",
+    term: "阴影贴图（Shadow Map）",
+    aliases: ["shadow map", "Shadow Map", "阴影贴图基础", "经典阴影贴图", "PCF 阴影", "阴影深度图"],
+    category: "vis",
+    stage: "直光与阴影",
+    biz: "本书的经典阴影贴图只跑在 ECS forward 链和 froxel 光柱上：每盏带 shadow 的方向灯一层 R32F 1024² 贴图、MIN 混合取最近深度、接收侧 3×3 PCF；--shadow-hw 仅 DX12 生效；nanite 主链直光无阴影。",
+    brief: "从光源视角把场景深度画进一张图，着色时把表面点投到光源空间比深度：比图里记的更远就在影里。本书只在 ECS forward 链上实现（R32F 1024²、MIN 混合、3×3 PCF）。",
+    plain: "太阳光照到一个点，这个点有没有被别的东西挡住？阴影贴图的办法是先把相机搬到光源的位置，朝着场景拍一张特殊的照片：照片的每个格子记下「这个方向上离光源最近的那个东西有多远」。着色的时候，把屏幕上的点投影回这张照片，查同一个格子里记的距离——如果照片里记的东西比自己还近，说明中间有东西挡着，这个点就在影子里。<br><br>照片的格子有粗细，表面又常常是斜的，所以比较之前要给一点容差（bias）。容差太小，表面会把自己判成被挡，出现一条条条纹；容差太大，影子会从物体脚下脱开，像悬浮着。边缘的锯齿则靠在周围多取几个格子、各比一次再平均来抹平，这就是 PCF。<br><br>本书在 ECS 场景链上用的是这个方案：每盏带 shadow 的方向灯一张 1024×1024 的图，比较时取周围 3×3 共 9 个格子平均，DX12 上可以用 --shadow-hw 改走硬件的比较采样。要注意本书的 nanite 主链直光并没有阴影，阴影只在 ECS 场景和专门的对照模式里才看得到。",
+    flow: [
+      {
+        t: "预算光源视锥",
+        d: "initScene 时把全部实例的包围球并成全场 AABB，以它的中心和半径摆一个正交盒子：半宽 = 半径 × 1.1 + 0.25，再算出光源视角的观察投影矩阵。半径超过 500 米的大场景每帧改成跟相机走，半宽钳到 180 米。"
+      },
+      {
+        t: "画深度图",
+        d: "主 pass 之前，每盏阴影灯一层：先清成 1.0（最远），再把不透明实例从光源视角画一遍。这里没有深度附件，靠 R32F 的 MIN 混合留下每个 texel 上最近的深度；标记为透明混合的批次不进这个 pass。"
+      },
+      {
+        t: "写常量",
+        d: "把每盏灯的矩阵、启用位、固定 bias、图尺寸 1024、硬件比较旗标写进 320 字节的 b2。场景里没有阴影灯也要写零版，因为主 pass 恒绑这块常量，不写会被 NVRHI 报错。"
+      },
+      {
+        t: "投影并比较",
+        d: "方向灯分支把像素的世界坐标乘该灯的矩阵，得到光源空间的 uv 和接收深度；深度或 uv 出界一律判亮。偏移 = 固定 0.0005 + 0.0035 × (1 − N·L)，表面越斜偏移越大。"
+      },
+      {
+        t: "3×3 PCF",
+        d: "手工路径取周围 3×3 共 9 个整数 texel，各自比较后取平均；DX12 构建且带 --shadow-hw 时改成 9 次硬件双线性比较采样。Vulkan 始终走手工路径。"
+      },
+      {
+        t: "乘回直光",
+        d: "得到的 0 到 1 的因子只乘方向灯的直光输出（漫反射和高光一起乘），环境光不变，点光的因子恒为 1。froxel 光柱开 --froxel-shadow 1 时读的是同一张图，用 2×2 手工双线性。"
+      }
+    ],
+    img: [
+      {
+        src: "../../example/ecs-e1b/shot-shadow-DX12.png",
+        note: "经典阴影贴图的验收图（ECS 场景，DX12）：5 个头站在棋盘格圆盘上，物体脚下朝光反方向的圆盘上有成片暗区，即投影；未见条纹状自阴影。暗区与圆盘自身的暗格混在一起，从这张图看不出 PCF 的软硬"
+      }
+    ],
+    cases: [
+      {
+        ver: "ecs-e1b",
+        note: "shadow 用例：ECS 场景里 5 个头 + 带 shadow 的主灯 + 棋盘格地面盘，经典阴影贴图的落地投影；同目录的 ecs-e1b-shadow-base.scene 是同场景 shadow=false 的量化基线"
+      },
+      {
+        ver: "asg-m0",
+        note: "--shadow-hw 硬件比较 PCF：DX12 走硬件比较核，Vulkan 回落手工 3×3（见台账 M-ASG0）"
+      },
+      {
+        ver: "giv-m1",
+        note: "froxel 体积光柱读同一张经典阴影贴图（--froxel-shadow 1，缺省 0）"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 280' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-shadow-map' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='28' font-size='12' fill='#6b7482'>① 视锥预算</text><text x='142' y='28' font-size='12' fill='#6b7482'>② 深度图</text><text x='268' y='28' font-size='12' fill='#6b7482'>③ 常量</text><text x='394' y='28' font-size='12' fill='#6b7482'>④ 比深度</text><text x='520' y='28' font-size='12' fill='#6b7482'>⑤ 滤波</text><text x='646' y='28' font-size='12' fill='#6b7482'>⑥ 合成</text><rect x='16' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='72' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>光源视锥</text><text x='72' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>半径×1.1+0.25</text><line x1='128' y1='62' x2='140' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-shadow-map)'/><rect x='142' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='198' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>阴影 pass</text><text x='198' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>R32F MIN 混合</text><line x1='254' y1='62' x2='266' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-shadow-map)'/><rect x='268' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='324' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>b2 常量</text><text x='324' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>矩阵+bias 320B</text><line x1='380' y1='62' x2='392' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-shadow-map)'/><rect x='394' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='450' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>投影比较</text><text x='450' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>固定+坡度 bias</text><line x1='506' y1='62' x2='518' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-shadow-map)'/><rect x='520' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='576' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>3×3 PCF</text><text x='576' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>DX12 可开硬件</text><line x1='632' y1='62' x2='644' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-shadow-map)'/><rect x='646' y='36' width='112' height='52' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='702' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>乘直光</text><text x='702' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>只乘方向灯</text><rect x='16' y='104' width='384' height='166' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><text x='32' y='126' font-size='13' fill='#1b1f24'>从光源看：谁挡在接收点前面</text><circle cx='56' cy='150' r='9' fill='#f2c94c' stroke='#d9a400'/><text x='56' y='134' text-anchor='middle' font-size='12' fill='#8a6a00'>光源</text><line x1='65' y1='154' x2='150' y2='191' stroke='#d9a400' stroke-width='1.5'/><line x1='150' y1='191' x2='250' y2='234' stroke='#d9a400' stroke-width='1.5' stroke-dasharray='4 3'/><rect x='150' y='176' width='44' height='58' fill='#dfe5ee' stroke='#8a96a8'/><text x='172' y='210' text-anchor='middle' font-size='12' fill='#1b1f24'>遮挡物</text><line x1='40' y1='234' x2='376' y2='234' stroke='#3d4653' stroke-width='2'/><line x1='196' y1='234' x2='266' y2='234' stroke='#6b7482' stroke-width='5'/><circle cx='100' cy='234' r='4' fill='#3a9d5d'/><circle cx='250' cy='234' r='4' fill='#d9534f'/><text x='32' y='258' font-size='12' fill='#2f6fed'>● B 在亮处</text><text x='200' y='258' font-size='12' fill='#6b7482'>● A 在影区</text><text x='282' y='150' font-size='12' fill='#b03a36'>A 处图记 = 遮挡物</text><text x='282' y='170' font-size='12' fill='#b03a36'>比 A 更近 → 判影</text><text x='282' y='194' font-size='12' fill='#2f6fed'>B 处图记 = B 自己</text><text x='282' y='214' font-size='12' fill='#2f6fed'>一样近 → 判亮</text><rect x='420' y='104' width='344' height='166' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><text x='440' y='128' font-size='13' fill='#1b1f24'>本书落点：只在 ECS forward 链</text><text x='440' y='152' font-size='13' fill='#3d4653'>· R32F 1024² × 最多 4 层</text><text x='440' y='176' font-size='13' fill='#3d4653'>· MIN 混合留最近深度</text><text x='440' y='200' font-size='13' fill='#3d4653'>· bias 0.0005 + 坡度 0.0035</text><text x='440' y='224' font-size='13' fill='#3d4653'>· 3×3 PCF；DX12 可开硬件比较</text><text x='440' y='248' font-size='13' fill='#d9534f'>· nanite 主链直光无阴影</text></svg><b>一、口径来源</b><br>阴影贴图（Shadow Map）由 Lance Williams 在 1978 年的 SIGGRAPH 上提出：把「光源能不能看见这个点」变成一次查图——先从光源位置把场景深度画下来，着色时把表面点变换到同一个光源空间，比较它和图里记录的深度。它把阴影的成本从「每个着色点对每个遮挡物做一次几何求交」变成「每盏灯多画一遍场景，加上每个着色点查一次图」，代价随图分辨率增长，而不随遮挡物数量增长。后来补上的三个部件至今仍是标配。百分比渐近过滤（PCF，Reeves、Salesin、Cook 1987）在图的邻域里多次比较再平均，得到软边并压掉硬边的锯齿。坡度缩放偏移让比较前的容差随表面与光线的夹角变化，专门对付斜面上的自阴影条纹。级联阴影或 clipmap 用几张覆盖范围不同的图，让近处的 texel 更密。百分比渐近软阴影（PCSS，Fernando 2005）更进一步，先估遮挡物的平均深度，再据此决定半影有多宽。本词条讲的是「一张固定分辨率的深度图」这套做法；把它切成按需分配的页，是 vsm 词条的内容；对虚化的 PCSS，本书没有实现。<br><br><b>二、原理</b><br>· 深度图怎么来。给光源建一个观察矩阵和一个投影矩阵：方向光用正交投影，深度在光源空间里线性变化；聚光灯用透视投影。把场景里的遮挡体用这对矩阵画一遍，每个 texel 只留「沿这条光线离光源最近的那个深度」。本书用 R32F 颜色目标而不是深度附件来实现，最近深度靠 MIN 混合得到：每个新片段的深度和目标里已有的值取小者，结果与绘制顺序无关（scene_shadow.cpp:267）。<br>· 接收点怎么比。把着色点的世界坐标乘同一个光源矩阵，得到光源裁剪空间坐标，除以 w 得到 uv 和接收深度 recDepth。拿 uv 去深度图里取 stored：若 stored 小于 recDepth，说明这条光线上在接收点前面还有东西，这个点在影里。写成因子是 shadow = (stored ≥ recDepth − bias) ? 1 : 0。<br>· 为什么必须有偏移。深度图是离散的：一个 texel 代表一小块表面，块内各点的深度并不相同。接收点落在斜面上时，它所在 texel 记下的可能是比它更高一点的另一处的深度，于是表面把自己判成被挡，出现明暗相间的条纹，叫阴影 acne。办法是比较前给接收深度减去一个偏移量，等价于把接收点朝光源方向挪一点。偏移太大，影子根部会从物体脚下撕开，像悬浮一样，叫 Peter-panning。固定偏移量在正对光线的表面够用，在斜面上不够：表面越斜，一个 texel 覆盖的深度跨度越大。坡度缩放偏移把它写成 b = b0 + ks × (1 − N·L)，N·L 是表面法线与光线方向夹角的余弦，正对光线时为 1、偏移最小，掠射时趋近 0、偏移最大。<br>· PCF。只比较一次得到的是硬边，边缘呈 texel 状锯齿。PCF 在 uv 周围取若干邻域 texel，各自做一次「比较」，再把得到的 0 和 1 平均，边缘变成 0 到 1 之间的渐变。顺序是先比较、后平均；如果先对深度平均再比较，两张深度差很大的表面交界处会插出一个物理上不存在的深度。硬件比较采样器（D3D 的比较采样、WGSL 的比较采样）把「双线性用到的 4 个 texel 各比较一次再加权」做进一次采样里。<br>· 分辨率决定了什么。一张 W×W 的图盖住边长 S 的正方形区域，每个 texel 对应 S / W 的世界尺寸，阴影边缘的清晰度就卡在这个尺寸上。想近处清楚、远处不糊，要么图更大，要么拆成几张范围不同的图（级联），要么像 vsm 那样只给看得见的地方分页。<br><br><b>三、在本项目里</b><br>先说清本书阴影的来源，这一点和很多读者的预期不一样。① nanite deferred 主链的材质解析里，直光没有阴影：辐射就是光色 × 强度 × N·L（material.slang:206），整个 material.slang 里没有任何 shadow 字样。② 经典阴影贴图在 ECS forward 链上（M-E1b.4，tag ecs-e1b.4）：只有 type=0 且 shadow=true 的方向灯进这条链（scene.cpp:2318），点光带 shadow 会被 viewer 拒绝（MILESTONES.md:1523），最多 4 盏（scene.hpp:1606）。③ `--mode shadow` 是专门用来对照的 compute 直光路径，阴影因子来自打 TLAS 的阴影射线，加 `--vsm` 后换成页表查表，见 vsm 词条。下面只讲 ②。<br>· 资源。一张 Texture2DArray：R32F，1024×1024，4 层（scene_meshlet.cpp:4138），每盏阴影灯一层，每层配一个不带深度附件的 framebuffer。另有一块 320 字节的常量（scene.hpp:225），装 4 个光源矩阵和 4 组参数。不管场景里有没有阴影灯，这张图和这块常量都建、都绑。<br>· 光源视锥。initScene 时把所有实例的包围球变换到世界空间并成全场 AABB，取它的中心和半径：正交半宽 = 半径 × 1.1 + 0.25，光源离中心的距离 = 半径 × 2.5 + 2，近、远平面再各放出 0.5（scene_meshlet.cpp:4069）。只有一级，没有级联。后果是 texel 的世界尺寸等于场景尺寸除以 1024。代码注释给的数是：2 到 3 公里尺度的城市里大约只有 0.3 texel/米，楼影糊成一片（scene.cpp:2747）。所以另有一个跟眼开关：半宽超过 500 米时，每帧改为以相机眼点为中心重算视锥，半宽钳到 180 米（scene.cpp:2753）；小场景不触发，矩阵保持 init 时的值。<br>· 深度 pass。每帧在主 pass 之前跑：先把每层清成 1.0，再把全部不透明批次逐灯、逐批 drawIndexed（scene.cpp:2805）。管线关闭深度测试、关闭背面剔除（scene_shadow.cpp:249）；像素着色器输出裁剪空间 z（model.slang:568），靠 MIN 混合留最近深度。标记为透明混合的批次不进这个 pass（scene.cpp:2822）。写进 b0 的光源矩阵要先转置，因为着色器一侧按行主序解释它，不转置会让整张深度图错乱（scene.cpp:2819）。<br>· 接收侧（scene_shade.slangh:346）。把像素世界坐标乘该灯的矩阵；深度出 [0,1] 或 uv 出 [−1,1] 一律判亮。偏移 = 固定项 0.0005（scene_meshlet.cpp:4097）+ 坡度项 0.0035 × (1 − N·L)（scene_shade.slangh:358）。然后分两条路。手工路径取 3×3 共 9 个整数 texel，各自比较后平均（scene_shade.slangh:395）。DX12 构建下带 `--shadow-hw` 时，换成 9 次硬件比较采样，每次本身是一次 2×2 双线性比较（scene_shade.slangh:378），有效核约 6×6。得到的因子只乘方向灯的直光项（scene_shade.slangh:420），漫反射和高光一起乘，环境光不变；点光的因子恒为 1（scene_shade.slangh:295）。<br>· 旗标与缺省。`--shadow-hw` 缺省关（viewer_options.cpp:298），开关经 b2 的第四个分量下发（scene.cpp:2775）。比较分支只编进了 DX12 的 pscene 着色器（CMakeLists.txt:1006），所以 Vulkan 上即使带这个旗标也走手工路径——原因是 Vulkan 的深度比较采样只支持深度格式的视图，R32F 颜色图挂比较采样器会触发验证层错误（model.slang:176）。<br>· 第二个消费者。froxel 体积光柱在 `--froxel-shadow 1` 时读同一张图，缺省 0（viewer_options.cpp:231）。它是 2×2 手工双线性：4 个 texel 各自比较，再按双线性权重平均（froxel.slang:145）；只用固定 bias，不加坡度项（froxel.slang:128）；而且始终走手工路径，不读硬件比较旗标（froxel.slang:63）。<br>· 落地时踩过的坑（台账 M-E1b.4 节）。其一，最早深度 pass 既没有深度测试也没有混合，像素着色器无条件写，后画的地面盘把先画的物体深度冲掉，整张图全是地面，永远判亮，改成 MIN 混合才对（MILESTONES.md:1538）。其二，MIN 混合之后出现坡度 acne：斜面 texel 内的深度跨度正比于 (1 − N·L)，固定偏移盖不住，补了坡度项（MILESTONES.md:1539）。当时的数值是固定 0.003、坡度 0.035；后来为了让足球场景不被吃掉影子，各缩成 0.0005 和 0.0035，这一改动在代码注释里编号 G6.6（scene_meshlet.cpp:4095）。<br>· 已知问题，如实列出。只有单级视锥，没有级联，也没有 PCSS；Vulkan 没有硬件比较路径；点光、聚光灯没有阴影贴图；透明混合的物体既不投影也不接影；nanite 主链的直光没有阴影。另有两处文档停在旧值：UE-DIFFS 的 D-E1b-2 仍写偏移是 0.003 加 0.035、硬件比较「本次未开」（UE-DIFFS.md:101）；SHADER-CONVENTIONS 的 §2.13 仍写常量块是 160 字节（SHADER-CONVENTIONS.md:185），而代码里是 320 字节。<br><br><b>四、三处对照</b><br>UE：阴影深度 pass 用真深度附件（UE-DIFFS.md:98 记录的实读结论），偏移拆成三个独立参数——普通深度偏移、坡度偏移、最大坡度偏移（ShadowDepthRendering.cpp:214）；本书是两个写死的常数。接收侧不在材质着色器里直接采，而是单独一个屏幕空间 pass：逐像素把屏幕位置乘「屏幕到阴影」矩阵（ShadowProjectionPixelShader.usf:144），再按设置走 PCSS（ShadowProjectionPixelShader.usf:223）或手工 PCF（ShadowProjectionPixelShader.usf:261）；光源空间的深度还钳到 0.99999，让没画到的区域一律判亮（ShadowProjectionPixelShader.usf:172）。本书没有这个独立的屏幕空间因子图。<br>bevy：方向光用级联阴影，每盏灯最多 4 级（light.rs:242），按视深选级（shadows.wesl:134）。接收侧的滤波方式由编译期开关三选一（shadow_sampling.wesl:252），其中硬件 2×2 一档用比较采样器（shadow_sampling.wesl:9），另有 PCSS 版本（shadow_sampling.wesl:285）。本书只有 3×3 一档，Vulkan 没有硬件路径。<br>Carrot：未找到阴影贴图实现。pass 枚举里没有阴影 pass（PassEnum.h:36）。阴影靠可见性射线：从着色点向光源发一条内联射线，命中即被挡（raytracing.slang:127）；没有光追硬件时换成空实现，可见性恒为真（raytracing_capabilities.slang:34），也就是阴影直接消失。本书 M-E1b.4 的台账和 UE-DIFFS 的 D-E1b-2 写的是「Carrot 有 ShadowMapPass」，在当前检出的 Carrot 仓里找不到这个实现；S15-PLAN 的说法（Carrot 没有 shadow pass）与代码一致。<br><br><b>五、常见误区</b><br>①「阴影贴图是本书 nanite 主线的阴影方案」：不是。本书 nanite deferred 主链的直光项里没有阴影；经典阴影贴图只跑在 ECS forward 链上，nanite 几何的阴影对照走 `--mode shadow` 的射线或 VSM。<br>②「PCF 是先把深度插值再比较」：PCF 是先逐个 texel 比较、再对结果平均。先插值深度再比较，会在两个深度差很大的表面交界处插出不存在的深度，边缘错位。<br>③「偏移调大一点总没问题」：偏移过大会把接触处的影子推离物体，细长物体的影子会整段消失。本书为了足球场景把偏移缩到原来的十分之一，就是被「影子被吃掉」逼出来的（scene_meshlet.cpp:4095）。<br>④「开了 --shadow-hw 两个后端就一样了」：这个分支只编进了 DX12 的着色器。台账 M-ASG0 记录的验收结果是 DX12 走硬件比较核、Vulkan 与手工 3×3 逐字节一致，即回落保形（MILESTONES.md:4681）；两个后端之间只按 near 档比（MILESTONES.md:1542）。<br>⑤「VSM 是另一套原理」：虚拟阴影贴图没有改变「查深度图再比较」这一步，改变的只是深度图怎么分配、怎么更新。偏移、未分配时回退这些概念两者共用，见 vsm 词条。",
+    refs: [
+      {
+        file: "renderer/src/scene.hpp",
+        line: 1606,
+        note: "kMaxShadowLights：经典阴影灯最多 4 盏",
+        has: "kMaxShadowLights = 4;"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 225,
+        note: "ShadowConstantsCB 大小断言 320 字节",
+        has: "sizeof(ShadowConstantsCB) == 320"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2318,
+        note: "updateLights：只有 type=0 且 shadow 的灯占阴影槽",
+        has: "if (lights[i].type != 0 || !lights[i].shadow) continue;"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 4069,
+        note: "光源视锥预算起点：半宽 = 半径×1.1+0.25（其后是光源距离、远近平面）",
+        has: "const float half = radius * 1.1f + 0.25f;"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 4095,
+        note: "G6.6：足球场景 bias 缩放的注释",
+        has: "// G6.6：足球场景深度跨度 ~400m"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 4097,
+        note: "固定 bias 0.0005",
+        has: "shadowBias_[slot] = 0.0005f;"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 4138,
+        note: "shadowMap_ 尺寸 1024×1024、4 层、R32F",
+        has: "smDesc.width = 1024;"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2747,
+        note: "注释：2~3km 城市 1024² 阴影图约 0.3 texel/m，楼影糊",
+        has: "0.3 texel/m"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2753,
+        note: "M-SC-SH 影锥跟眼：半宽钳到 180",
+        has: "const float half = std::min(sceneShadowHalf_, 180.0f);"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2772,
+        note: "b2 阴影常量：无条件写（无阴影灯写零版）",
+        has: "ShadowConstantsCB sc{};"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2775,
+        note: "硬件比较 PCF 旗标：仅 dxil 构建树为真",
+        has: "params.shadowHw && (shaderSuffix_ == "
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2805,
+        note: "阴影 pass：每层先清成 1.0（最远）",
+        has: "nvrhi::Color(1.0f));"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2819,
+        note: "光源矩阵转置后写入 b0（G6.6）",
+        has: "lcb.mvp[r * 4 + c] = shadowViewProj_[s][c * 4 + r];"
+      },
+      {
+        file: "renderer/src/scene.cpp",
+        line: 2822,
+        note: "透明混合批次不进阴影 pass（G8）",
+        has: "if (b.alphaBlend) continue;"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 249,
+        note: "ensureShadowPipeline：关闭背面剔除",
+        has: ".setCullMode(nvrhi::RasterCullMode::None);"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 267,
+        note: "ensureShadowPipeline：R32F MIN 混合",
+        has: ".setBlendOp(nvrhi::BlendOp::Min)"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 176,
+        note: "注释：SPIR-V 目标无比较采样指令的原因",
+        has: "// 目标不含该符号、不含 SampleCmp 指令（Vulkan 深度比较仅限 depth 格式视图，"
+      },
+      {
+        file: "renderer/shaders/model.slang",
+        line: 568,
+        note: "psShadow：输出裁剪空间 z",
+        has: "return float4(input.position.z, 0.0f, 0.0f, 1.0f);"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 206,
+        note: "shadePbrGrad：主链直光辐射 = 光色×强度×NdotL，无阴影项",
+        has: "radiance.v = g_lightColor.rgb * g_lightColor.a * NdotL;"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 295,
+        note: "shadowFactor 初值 1，点光恒 1",
+        has: "float shadowFactor = 1.0f;"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 346,
+        note: "接收侧：世界坐标乘光源矩阵",
+        has: "mul(g_shadowViewProj[si], float4(input.worldPos, 1.0f));"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 358,
+        note: "坡度缩放 bias 0.0035×(1−NdotL)",
+        has: "const float slopeBias = 0.0035f * (1.0f - saturate(dot(n, L)"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 378,
+        note: "硬件比较 PCF：SampleCmpLevelZero",
+        has: "sh += g_shadowMap.SampleCmpLevelZero("
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 395,
+        note: "手工 3×3 PCF：整数 texel Load 比较",
+        has: "lit += (g_shadowMap.Load(int4(t, si, 0)) >= recDepth - bias)"
+      },
+      {
+        file: "renderer/shaders/scene_shade.slangh",
+        line: 420,
+        note: "阴影因子乘方向灯直光输出",
+        has: "brdf * radiance * shadowFactor;"
+      },
+      {
+        file: "renderer/shaders/froxel.slang",
+        line: 63,
+        note: "注释：froxel 链恒手工比较，不读硬件比较旗标",
+        has: "本链恒手工比较，不读 w"
+      },
+      {
+        file: "renderer/shaders/froxel.slang",
+        line: 128,
+        note: "froxeShadowVis：只用固定 bias",
+        has: "g_shadowParams[slot].y;"
+      },
+      {
+        file: "renderer/shaders/froxel.slang",
+        line: 145,
+        note: "froxeShadowVis：4 tap 各自比较后按双线性权重平均",
+        has: "sum += w * ((zd - bias <= stored) ? 1.0f : 0.0f);"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 231,
+        note: "--froxel-shadow 旗标（缺省 0）",
+        has: "--froxel-shadow"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 298,
+        note: "--shadow-hw 旗标（缺省关）",
+        has: "--shadow-hw"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 1006,
+        note: "只有 DX12 的 pscene 目标加 NL_TOON_HW_PCF",
+        has: "set(_DXIL_HW_PCF -DNL_TOON_HW_PCF)"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 1523,
+        note: "M-E1b.4 动作：点光带 shadow 被 viewer 拒绝",
+        has: "点光带 shadow 显式拒绝 exit 2"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 1538,
+        note: "M-E1b.4 踩坑：无深度测试无混合 → 改 R32F MIN 混合",
+        has: "正解 = **R32F MIN 混合**"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 1539,
+        note: "M-E1b.4 踩坑：坡度 acne 与坡度缩放 bias",
+        has: "**MIN 混合后坡度 acne**"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 1542,
+        note: "M-E1b.4 双后端分档：跨后端按 near 档",
+        has: "跨后端互比 near 档"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 4681,
+        note: "M-ASG0 完成情况：VK 回落手工 3×3",
+        has: "VK 与手工 3×3 逐字节一致=回落保形"
+      },
+      {
+        file: "docs/s5/UE-DIFFS.md",
+        line: 98,
+        note: "D-E1b-2：UE 阴影深度 pass 用真 depth buffer",
+        has: "真 depth buffer"
+      },
+      {
+        file: "docs/s5/UE-DIFFS.md",
+        line: 101,
+        note: "D-E1b-2 现状行（停在 M-E1b.4 当天的 bias 与非硬件比较口径）",
+        has: "本次未开"
+      },
+      {
+        file: "docs/SHADER-CONVENTIONS.md",
+        line: 185,
+        note: "§2.13 资源布局（常量块仍写 160B）",
+        has: "160B volatile"
+      }
+    ],
+    see: ["vsm", "vsm-hzb", "ray-tracing", "deferred-forward", "froxel", "light-types"],
+    ext: {
+      ue: "Runtime/Renderer/Private/ShadowDepthRendering.cpp",
+      ueshader: "Private/ShadowProjectionPixelShader.usf",
+      bevy: "crates/bevy_pbr/src/render/shadow_sampling.wesl",
+      carrot: "engine/resources/shaders/modules/raytracing.slang"
+    }
+  },
     {
-      id: "vsm",
-      term: "VSM（Virtual Shadow Map，虚拟阴影贴图）",
-      aliases: ["VSM", "虚拟阴影", "S15", "vsm.slang", "M15.x"],
-      category: "vis",
-      brief: "按页缓存的虚拟分辨率阴影：clipmap 分页、脏页标记、HZB 剔除页；S15 插入项（S9 之后）。",
-      plain: "虚拟阴影贴图：传统阴影图整场景一张分辨率不够用，VSM 把它虚拟化成「页」——哪里需要清楚阴影就给哪里分配高清页，用不到的地方不分配。像虚拟内存按需分页的思路。UE 同名技术。",
-      flow: ["清脏页：回收上一帧不再需要的页", "深度 pass：往还活着的页里写深度", "HZB：给阴影图建深度金字塔", "页剔除四步：计数→扫描→填充", "只渲染有东西的页 → 采样时按虚地址翻译"],
-      detail: "vsm.slang 入口族：vs/ps（深度 4）+ vsclear/psclear（清页 4）+ cs（标页 2）+ " +
-        "cshzb/cscullcount/cscullscan/cscullfill（剔除 8）。UE 参照 VirtualShadowMapArray/Clipmap/Projection/CacheManager 四文件。" +
-        "<b>M15.2 无头挂死事故</b>：--frames 8 不带 --screenshot 跑到 frame 22695 烧 13 分钟 GPU → " +
-        "viewer 改成显式 --frames 即按帧数退出（master 574dcaf 四树同步）。",
-      refs: [
-        { file: "renderer/shaders/vsm.slang", note: "全部 VSM 入口" },
-        { file: "renderer/shaders/vsm_common.slangh", note: "页/clipmap 常量" },
-        { file: "viewer/main.cpp", line: 399, note: "--vsm 旗标（仅 --mode shadow 生效）" },
-        { file: "docs/s15/S15-PLAN.md", note: "VSM 预研与计划" },
-      ],
-      see: ["vsm-hzb", "blas-tlas"],
-      cases: [{"ver": "s15-vsm", "note": "VSM 页缓存", "img": "example/s15-vsm/verify-base-dx12.png"}, {"ver": "s15-clipmap", "note": "clipmap", "img": "example/s15-clipmap/clipmap-dx12.png"}],
-      ext: { ue: "Runtime/Renderer/Private/VirtualShadowMaps/VirtualShadowMapArray.cpp" },
-    },
+    id: "vsm",
+    term: "虚拟阴影贴图（Virtual Shadow Map）",
+    aliases: ["VSM", "Virtual Shadow Map", "Virtual Shadow Maps", "虚拟阴影贴图", "阴影页缓存", "vsm.slang", "vsm_common.slangh"],
+    category: "vis",
+    stage: "直光与阴影",
+    biz: "本书在 --mode shadow 上用 --vsm 把直光的阴影因子从 TLAS 射线换成页表查表：4 级 clipmap、每级 16×16 个 128² 虚拟页，GPU 标页、2 帧延迟回读，CPU 给 1024 页的物理页池做分配和跨帧缓存，每帧只重画脏页；缺省关。",
+    brief: "把一张很大的阴影深度图虚拟化：只给屏幕上看得见的地方分配 128² 的物理页，用页表把虚拟页翻译到物理页，页的内容跨帧缓存。本书是 4 级 clipmap + 1024 页池 + GPU 标页 + CPU 分配器（--vsm，缺省关）。",
+    plain: "一张阴影图要同时照顾近处和远处，就得非常大。虚拟阴影贴图的办法是：名义上用一张 16384×16384 的图，但真正存进显存的只有其中一小块一小块，每块 128×128，叫做「页」，哪里需要就放到哪里去。这就像酒店：门牌号可以有几千个房间，实际只有几百间房，客人要住哪间，前台按登记簿临时安排；客人没退房，房间就一直给他留着。<br><br>每个门牌号对应哪间真房，记在一张「页表」里。每帧先看屏幕上哪些像素需要阴影，把它们对应的门牌号圈出来；过两帧 CPU 才拿到这份清单，于是给新圈到的门牌号分房，已经分过的不用重画，最后把新分到房的页画一遍。为了让远处不占太多页，本书还叠了 4 层窗口：近处那层每页盖的世界范围小、看得细，往外每层范围翻倍。<br><br>本书在专门的对照模式 --mode shadow 里用 --vsm 打开它，缺省是关的。它目前只支持一个光源、一个静态场景，阴影边是硬边。",
+    flow: [
+      {
+        t: "标出需要的页",
+        d: "csMark 每线程一个屏幕像素：读 vis buffer 里的设备深度，背景跳过；反投影成世界坐标，从最细的级开始投影，第一个落在窗口内的级就是要的页，在请求位图里置 1。每个像素只请求一个级。"
+      },
+      {
+        t: "回读 2 帧前的请求",
+        d: "请求位图拷进回读环的两个槽之一，GPU 到 CPU 有延迟，本帧消费的是 2 帧前提交的那份。所以刚打开或刚突变后的头几帧页表是空的，采样全判亮。"
+      },
+      {
+        t: "分配物理页",
+        d: "CPU 按级号和世界页号拼出缓存键：命中就续用、不重画；未命中就从空闲链表取一页物理页，链表空了就驱逐最久没用的页。新分配的页记进脏页列表。"
+      },
+      {
+        t: "重写页表",
+        d: "用本帧的窗口原点把每个页号换回世界页键，查到缓存的填上物理页号，查不到保持「未分配」，整张 1024 项的表上传到 GPU。"
+      },
+      {
+        t: "只画脏页",
+        d: "先上传脏页列表、跑四个 compute 做簇级剔除，再逐页画两次：一次把整页覆写成 1.0，一次用 MIN 混合画几何。缓存命中的页深度留在页池里，不重画。"
+      },
+      {
+        t: "采样",
+        d: "直光 compute 里从最细的级开始查页表：窗口外或未分配就换下一级，命中就比较深度；四级都没命中判亮。只有一次比较，没有 PCF。"
+      }
+    ],
+    img: [
+      {
+        src: "../../example/s15-clipmap/clipmap-dx12.png",
+        note: "VSM 验收基线（--mode shadow --vsm，DX12；现行文件是 2026-12-11 随 M-TM0 整帧漂移重拍的）：三个 Suzanne-materials 头，阴影只出现在表面自阴影处（眼窝下、耳下、颈下）；场景没有地面，看不到落地影。绿头额头是干净的"
+      },
+      {
+        src: "../../example/s9-shadow/shadow-dx12.png",
+        note: "对照：同机位走阴影射线（打 104-tri 粗代理），绿头额头有一块黑三角，是粗代理假影；VSM 深度 pass 画的是全簇细网格，没有这块。两图是不同里程碑的冻结基线，背景清屏色恰好相同，可以直接并排看"
+      }
+    ],
+    cases: [
+      {
+        ver: "s15-clipmap",
+        note: "clipmap 用例：--mode shadow --vsm 的 4 级 clipmap + 簇级剔除全链基线（Suzanne-materials，960×540，yaw 12 / pitch 9 / dist 9，8 帧）；run.bat 另有一道与 --vsm-rayref 同产物射线基准比较的 near 0.02 门"
+      },
+      {
+        ver: "s15-vsm",
+        note: "vsm 用例：卡名停在 M15.0「最小闭环」，但基线已在 M15.1 重拍，现在验证的同样是 4 级 clipmap 路径；run.bat 的退化守卫断言不带 --vsm 的输出与 s9-shadow 基线逐字节相同"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 280' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-vsm' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='136' y='26' text-anchor='middle' font-size='13' fill='#1b1f24'>虚拟页：每级 16×16</text><text x='345' y='60' text-anchor='middle' font-size='13' fill='#1b1f24'>页表 4×256 项</text><text x='636' y='26' text-anchor='middle' font-size='13' fill='#1b1f24'>物理页池 32×32</text><rect x='40' y='48' width='192' height='192' fill='#ffffff' stroke='#8a96a8'/><rect x='72' y='80' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='104' y='80' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='72' y='112' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='168' y='144' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='136' y='176' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='200' y='208' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><path d='M72 48V240M104 48V240M136 48V240M168 48V240M200 48V240M40 80H232M40 112H232M40 144H232M40 176H232M40 208H232' fill='none' stroke='#c9d3e0'/><text x='88' y='101' text-anchor='middle' font-size='12' fill='#1b1f24'>1</text><text x='120' y='101' text-anchor='middle' font-size='12' fill='#1b1f24'>2</text><text x='88' y='133' text-anchor='middle' font-size='12' fill='#1b1f24'>3</text><text x='184' y='165' text-anchor='middle' font-size='12' fill='#1b1f24'>4</text><text x='152' y='197' text-anchor='middle' font-size='12' fill='#1b1f24'>5</text><text x='216' y='229' text-anchor='middle' font-size='12' fill='#1b1f24'>6</text><rect x='290' y='68' width='110' height='144' fill='#fff8e6' stroke='#d9a400'/><text x='300' y='90' font-size='12' fill='#1b1f24'>页1 → 池0</text><text x='300' y='112' font-size='12' fill='#1b1f24'>页2 → 池1</text><text x='300' y='134' font-size='12' fill='#1b1f24'>页3 → 池3</text><text x='300' y='156' font-size='12' fill='#1b1f24'>页4 → 池7</text><text x='300' y='178' font-size='12' fill='#1b1f24'>页5 → 池2</text><text x='300' y='200' font-size='12' fill='#1b1f24'>页6 → 池9</text><rect x='540' y='48' width='192' height='192' fill='#ffffff' stroke='#8a96a8'/><rect x='540' y='48' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='572' y='48' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='604' y='48' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='636' y='48' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='572' y='80' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><rect x='636' y='80' width='32' height='32' fill='#dbe7ff' stroke='#5b8def'/><path d='M572 48V240M604 48V240M636 48V240M668 48V240M700 48V240M540 80H732M540 112H732M540 144H732M540 176H732M540 208H732' fill='none' stroke='#c9d3e0'/><text x='556' y='69' text-anchor='middle' font-size='12' fill='#1b1f24'>1</text><text x='588' y='69' text-anchor='middle' font-size='12' fill='#1b1f24'>2</text><text x='620' y='69' text-anchor='middle' font-size='12' fill='#1b1f24'>5</text><text x='652' y='69' text-anchor='middle' font-size='12' fill='#1b1f24'>3</text><text x='588' y='101' text-anchor='middle' font-size='12' fill='#1b1f24'>4</text><text x='652' y='101' text-anchor='middle' font-size='12' fill='#1b1f24'>6</text><line x1='236' y1='144' x2='284' y2='144' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-vsm)'/><line x1='406' y1='144' x2='534' y2='144' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-vsm)'/><text x='136' y='262' text-anchor='middle' font-size='12' fill='#6b7482'>只用其中 6 页（示意）</text><text x='345' y='232' text-anchor='middle' font-size='12' fill='#6b7482'>未分配 = 全 1</text><text x='636' y='262' text-anchor='middle' font-size='12' fill='#6b7482'>格内数字 = 虚拟页号</text></svg><b>一、口径来源</b><br>虚拟阴影贴图是 UE5 的 Nanite 在 2021 年公开的阴影方案，是三层想法的叠加。其一，虚拟内存：地址空间可以远大于物理内存，靠页表按需把用到的页映射进物理页。其二，纹理上的同一思路，也就是虚拟纹理。其三，阴影深度图本身：只把屏幕上看得见的接收点所落到的那几页画出来。结果是光源空间里有一张名义上 16384 见方的大图（VirtualShadowMapDefinitions.h:20），显存里却只有固定大小的物理页池。本书 S15-PLAN 的预研把三处参考分成三档（S15-PLAN.md:15）：UE 是唯一有页表、页池、跨帧缓存的实现；bevy 没有页表和 clipmap，只有「把同一套簇剔除光栅管线复用给每个阴影视图」的构件；Carrot 连阴影贴图 pass 都没有。本书分三步落地：M15.0 做静态整页分配，M15.1 补页请求与缓存，M15.2 接簇级剔除；S15-PLAN 把这个顺序登记为相对 UE 依赖链的逆序、有意简化，M15.0 的「VSM」其实只是带页表的静态阴影贴图（S15-PLAN.md:34）。术语提醒：VSM 这个缩写在论文里更常指方差阴影贴图（Variance Shadow Maps，Donnelly 与 Lauritzen 2006），那是在深度图里存均值和方差、再估可见度的滤波方法，与虚拟化无关；本书和 UE 一样用 VSM 指 Virtual Shadow Map。<br><br><b>二、原理</b><br>· 页。把光源空间的大深度图切成边长 128 的正方形页（UE 与本书同值，VirtualShadowMapDefinitions.h:13）。页是分配、寻址、失效的基本单位。<br>· 虚拟地址与页表。接收点投影到光源空间得到虚拟 texel 坐标；把它右移 7 位就是虚拟页号，低 7 位是页内偏移。页表是一个数组，下标是虚拟页号，值是这个虚拟页当前放在物理页池的哪一页。没分配的页表项是一个哨兵值。采样分两步：先查页表，再把页内偏移拼到物理页坐标上取深度。<br>· 物理页池。一张固定大小的纹理，按同样的 128 切成物理页。虚拟页想要多少都行，只要同一时刻用到的物理页不超过池容量。<br>· clipmap。一页只有 128×128 个 texel，盖不住远近都要清楚的阴影。做法是叠几层窗口，每层是同样页数的一张虚拟图，覆盖的世界范围逐层加倍，texel 的世界尺寸也逐层加倍；近处用细层，远处用粗层。窗口跟着观察中心移动时，窗口原点按「该层一页的世界尺寸」取整对齐，这样相机微动时页在世界里的位置不跳，缓存不会整层作废。UE 在每一层里再分 mip 层级，共 8 级（VirtualShadowMapDefinitions.h:19）；本书没有 mip 层级，只有 4 个 clipmap 级。<br>· 标页。哪些虚拟页需要画？答案是屏幕上看得见的接收点所落到的页。做法是一个逐屏幕像素的 compute：取像素深度，反投影成世界坐标，投影到每一级的光源空间，算出页号，在请求位图里把对应的那一位置 1。<br>· 分配与缓存。有了请求位图，给每个被请求的虚拟页找一页物理页。这个虚拟页上一帧已经在池里，就直接续用，不用重画；不在，就从空闲链表取一页，取不到就把最久没用的那页腾出来。新拿到物理页的虚拟页记为脏页，本帧要重画：先把物理页清成最远深度，再往里画几何。缓存能跨帧成立的前提是光和几何都没变，任何一个变了，相关的页都要作废。<br>· 未命中怎么办。采样时查到的页表项是未分配，或者接收点落在所有窗口之外，不能简单返回 0。正确做法是退到更粗的一级去查，粗级盖的范围大，更容易在池里；全都查不到就判亮。<br>· 与经典阴影贴图的关系。页里存的仍然是从光源看到的最近深度，采样时仍然是「接收深度减偏移后与图比较」，这一步见 shadow-map 词条。<br><br><b>三、在本项目里</b><br>范围与旗标。整条链挂在 `--mode shadow` 上，由 `--vsm` 打开，缺省关（viewer_options.cpp:460）。直光 compute 有两个着色器产物：不带 `--vsm` 的帧用纯净的 csDirect，带 `--vsm` 的帧换成 csDirectVsm（direct.slang:190），它再按常量开关二选一，开关大于 0.5 走页表查表，否则走射线兜底（direct.slang:204）。拆成两个产物，是为了让不带 `--vsm` 的帧与 S9 的冻结基线逐字节相同（scene_shadow.cpp:46）。`--vsm-panel` 打开页池占用面板（viewer_options.cpp:461）；`--vsm-rayref` 强制走射线兜底，用来在同一产物内渲染射线路径当对照基准（viewer_options.cpp:462）。只支持单光源。<br>常量（scene.hpp:269）。每级虚拟空间 2048² texel，即 16×16 共 256 页，每页 128²；4 个 clipmap 级；页表 1024 项；物理页池是 4096² 的 R32F，切成 32×32 共 1024 页，约 64MB（scene_shadow.cpp:315）。页表项 32 位：低 8 位是物理页的 x，接着 8 位是 y；0xFFFFFFFF 表示未分配。<br>每帧流程在 runVsmDepthPass 里（scene_shadow.cpp:794），早于直光 compute，按代码顺序是七步。<br>① 灯向变更检测。光源方向和上次不同，就清空整张页缓存、重建空闲链表（scene_shadow.cpp:803）。这是本书唯一的缓存失效入口。<br>② 逐级预算窗口。窗口原点按该级一页的世界尺寸向下取整，再回退半窗页数，让焦点落在窗口中心（scene_shadow.cpp:846），同一个循环里算出该级的光源矩阵。各级 texel 的世界尺寸在 init 时按「最粗一级窗口 = 4 × 场景最大边」定死（scene_shadow.cpp:466），帧间不漂移。<br>③ 回读并分配。回读环有 2 个槽，本帧消费的是 2 帧前提交的那份请求位图（scene_shadow.cpp:872）。对每个置位的页，用「级号、世界页 x、世界页 y」拼成 64 位键去查缓存（scene_shadow.cpp:901）。命中就刷新使用时间；未命中就从空闲链表尾取一页，链表空了就扫全缓存、驱逐最久未用的那页（scene_shadow.cpp:927）。新页记进脏页列表。<br>④ 页表全量重写。用本帧的窗口原点把每个页号换回世界页键，查到缓存就填物理页号，查不到保持 0xFFFFFFFF，整张表上传（scene_shadow.cpp:962）。<br>⑤ GPU 标页。csMark 每线程一个屏幕像素，读 vis buffer 高 32 位的设备深度，背景像素跳过（vsm.slang:369）。反投影成世界坐标后从最细的 0 级开始投影，第一个落在窗口内的级就是要的页，置位后立即退出循环，不再请求更粗的级（vsm.slang:392）。请求位图是 32 个字，每级 8 个字共 256 位。随后位图被拷进回读环槽位，供 2 帧后消费（scene_shadow.cpp:1015）。<br>⑥ 画脏页。先上传脏页列表，跑四个 compute 做簇级剔除（见 vsm-hzb 词条），然后逐页画两次：清页是一个不带混合的全屏三角形，把整页覆写成 1.0（vsm.slang:353）；几何走 MIN 混合（scene_shadow.cpp:699）。每页的视口就是它在页池里的那块 128² 矩形，顶点着色器把这一页对应的窗口子区重新映射进页内 NDC（vsm.slang:327），子区外的几何落到裁剪空间规范盒外被裁掉。<br>⑦ 写采样常量。4 级矩阵、开关、深度偏移 0.003、虚拟尺寸、池尺寸（scene_shadow.cpp:1204）。之后直光 compute 才开始。<br>采样（vsm_common.slangh:27）。从最细的 0 级开始迭代 4 级：接收点落在该级窗口外就换下一级；页表项是未分配也换下一级（vsm_common.slangh:52）；命中就取页池深度，返回 stored 小于接收深度减偏移 ? 0 : 1（vsm_common.slangh:58）；四级都没命中返回 1，即判亮（vsm_common.slangh:60）。接收点先沿法线偏移 0.01 再去查（scene_shadow.cpp:207、direct.slang:212），与射线分支的起点偏移是同一个量。只有一次比较，没有 PCF，所以阴影边是硬边，粗细取决于命中那一级的 texel 尺寸。<br>页坐标里的 y 翻转。光栅器把 NDC 的 y=+1 放在视口顶行，采样侧必须把 uv 的 y 翻过来（vsm_common.slangh:47），否则采样行和深度 pass 写的行上下镜像。这是 M15.0 实拍踩到的坑，第一张图里阴影跑到了头顶（MILESTONES.md:3620）。<br>几个实现决定和它们的来由。<br>· 焦点。clipmap 的焦点必须是「被观察区域的中心」。viewer 在 `--mode shadow --vsm` 时把 FrameParams 的 eye 字段改写成「相机眼点 + 前向 × 轨道距离」，也就是轨道相机的注视点（viewer_mode_normal.cpp:1856）。直接用相机眼点的话，细级窗口只有几个世界单位宽，套不住场景，0 到 2 级的页请求恒为空，只剩最粗一级兜底。副作用是 renderer 侧读到的 params.eye 在这个模式下并不是相机位置。<br>· 只请求最细命中级。每个像素只请求它落进的第一个级，而不是所有级都请求。代码注释给出的理由是：四级全标的话需求是 4×256 页，超过 1024 页的池容量，会来回抖动（vsm.slang:380）。请求的级就是采样的级，两边口径一致。<br>· 缓存键的掩码。键用位或运算拼成「级号、世界页 x、世界页 y」。世界页 x 为负时转成 32 位无符号数，最高两位是 11，不掩掉就会盖住级号所在的最高两位，于是四级里同一个 (x, y) 的页共用同一页物理页，脏页只画一次，页表里多级的槽指向错误尺度的内容。修复是把 x 掩成低 30 位再左移。这是 M15.1 漏阴影的根因。定位它靠的是把页池、页表、矩阵全部 dump 下来，用脚本做软件光栅化、逐 texel 对比，先证明写入侧完全正确，才转向查缓存键（MILESTONES.md:3626）。<br>验收口径的变更。M15.1 换了对照基准。原先与 S9 的冻结图比，差 5.28%；查下来是 S9 冻结的着色器产物与当前产物共享的代码有数值漂移，约 4.7% 的像素。改成用 `--vsm-rayref` 在同一产物内渲染射线路径现比，真实近似差 0.47%（near 0.01 口径），构成是粗代理假影造成的漏阴影 1072 像素、细网格的真影而粗代理没有的假阴影 1131 像素，以及页 texel 粒度（MILESTONES.md:3627）。这些是 2026-11-13 当时的实测数；验收基线在 2026-12-11 随 M-TM0 的整帧漂移重拍过，重拍后的差值没有量过。<br>已知问题，如实列出。<br>① 没有动态几何的失效。缓存只在光源方向变化时整体清空（scene_shadow.cpp:803），代码里没有任何由几何移动、物体增删触发的页失效。演示场景是静态的；场景动起来后，缓存页里的深度会停留在旧位置。<br>② 启动与突变后有 2 帧空窗。请求位图延迟 2 帧才被消费，这之前页表是空的，采样全判亮。验收卡的注记写的是「首帧表空全亮属预期，frame 8 缓存已暖」。<br>③ 单次比较、没有滤波。没有 PCF，也没有页缓冲那类过滤。<br>④ 单光源。只有一套 4 级矩阵，没有多光源的页表划分。<br>⑤「去闪烁」只有静态证据。S15-PLAN 给出的证据是同参数双跑 MD5 一致（S15-PLAN.md:82），这只说明结果是确定性的；相机移动时页边界是否闪动，没有实测记录。<br>⑥ 文档与代码不一致的几处。vsm_common.slangh 的文件头仍写物理页池是 2048²、16×16 页（vsm_common.slangh:10），实际自 M15.1 起是 4096²、32×32 页；S15-PLAN 的 M15.1 段写回读是 1 帧延迟（S15-PLAN.md:64），代码是 2 帧。旧词条还把清页入口写成 vsclear 和 psclear，那是编译产物的后缀；着色器里的入口名是 vsMainClear 和 psMainClear（vsm.slang:341）。<br><br><b>四、三处对照</b><br>UE：口径是 128 的页、每级 128×128 页、8 级 mip、虚拟最大分辨率 16384（VirtualShadowMapDefinitions.h:20）。页表是一张纹理，高度是 128 加 64（VirtualShadowMapDefinitions.h:38）。页表项 32 位：物理页 x 占 10 位、y 占 10 位、LODOffset 占 6 位，再加若干标志位（VirtualShadowMapPageAccessCommon.ush:241）；无效项是 0（VirtualShadowMapPageAccessCommon.ush:259），本书相反，用全 1。LODOffset 的意思是「这个虚拟页实际映射在往上第几级」，所以采样端不逐级试探，查一次页表就知道落在哪一级（VirtualShadowMapProjectionCommon.ush:191）。标页是一个 compute 入口（VirtualShadowMapPageMarking.usf:320），输入来源可以按排列组合切换，不限于屏幕像素。法线偏移随到相机的距离平滑放大（VirtualShadowMapProjectionCommon.ush:206），本书是固定 0.01。物理页数上限由控制台变量 r.Shadow.Virtual.MaxPhysicalPages 决定（VirtualShadowMapArray.cpp:174）。每盏带阴影的光有自己的一套 clipmap（VirtualShadowMapClipmap.h:65），本书只有一套。<br>bevy：没有虚拟阴影贴图，页表、clipmap、跨帧页缓存在 bevy_pbr 里都搜不到。它的阴影视图就是一张固定分辨率的深度附件加一个 pass 名（light.rs:985），每个阴影视图每帧清空后全量重画（visibility_buffer_raster_node.rs:218）。它是本书簇级剔除部分的构件参照，见 vsm-hzb 词条。<br>Carrot：未找到对应实现。它的 pass 枚举里没有阴影 pass，渲染类 pass 到 Lighting 为止（PassEnum.h:41），阴影靠可见性射线；而且带虚拟几何的实例不进 TLAS（ModelRenderer.cpp:387），也就不投影。<br><br><b>五、常见误区</b><br>①「VSM 是一种滤波方法」：论文里的 VSM 指方差阴影贴图，是滤波方法；UE 和本书的 VSM 是虚拟化。本书的 VSM 采样只有一次比较，边缘是硬的。<br>②「虚拟阴影贴图分辨率更高所以更准」：它提高的是用在刀刃上的 texel 密度。本书 0 级 texel 的世界尺寸由场景包围盒定死，S15-PLAN 记录的实测值是 0.001922（S15-PLAN.md:70）；远处照样用粗级，单个像素只请求最细的命中级，不会同时占多级。<br>③「页表项未分配就等于在影里」：相反，本书判亮。未分配意味着那页还没画出来，当作被挡会让刚打开或刚突变后的画面全黑。<br>④「有了页缓存就不用每帧更新」：只有光和几何都不变时缓存才有效。本书只在光源方向变化时清缓存，场景动了缓存不会自动作废。<br>⑤「脏页是 GPU 剔除出来的」：剔除决定的是哪些簇要画进哪些脏页，见 vsm-hzb 词条；哪些页是脏页由 CPU 分配器决定，信息来自 2 帧前的屏幕像素。",
+    refs: [
+      {
+        file: "renderer/src/scene.hpp",
+        line: 269,
+        note: "VSM 布局常量：4 级、每级 256 页、页表 1024 项、池 4096² texel 共 1024 页",
+        has: "kVsmLevels = 4;"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 46,
+        note: "注释：csDirectVsm 拆成独立产物的原因",
+        has: "拆双入口"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 315,
+        note: "物理页池：4096² R32F，32×32 页，1024 页，64MB",
+        has: "物理页池：4096² R32F"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 466,
+        note: "最粗一级窗口 = 4 × 场景最大边（texel 尺寸 init 定死）",
+        has: "const float coarsestWindow = 4.0f * std::max(maxDim, 1.0f);"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 699,
+        note: "VSM 深度管线：R32F MIN 混合",
+        has: ".setBlendOp(nvrhi::BlendOp::Min)"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 207,
+        note: "b3 直光常量：法线偏移 0.01、射线最大距离 50",
+        has: "0.01f, 50.0f, 0.0f, 0.0f,"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 794,
+        note: "runVsmDepthPass：VSM 每帧整段入口",
+        has: "void Scene::runVsmDepthPass(nvrhi::ICommandList* cmd, const"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 803,
+        note: "(1) 灯向变更 → 清空页缓存（唯一的失效入口）",
+        has: "vsmPageCache_.clear();"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 846,
+        note: "(2) 窗口原点：页对齐取整后回退半窗页数",
+        has: "wpxBase[l] = static_cast<int>(std::floor(focus[0] / pageWorl"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 872,
+        note: "(3) 回读环：消费 2 帧前的请求位图",
+        has: "if (vsmSubmitted_ >= 2) {"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 901,
+        note: "页缓存键：级号 | 世界页 x | 世界页 y",
+        has: "const std::uint64_t key ="
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 927,
+        note: "LRU 驱逐：链表空时扫全缓存取最久未用",
+        has: "++vsmEvictions_;"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 962,
+        note: "页表全量重写后上传",
+        has: "cmd->writeBuffer(vsmPageTable_, table.data(), table.size() *"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1015,
+        note: "(5) 请求位图拷进回读环槽位",
+        has: "cmd->copyBuffer(vsmReadback_[slot], 0, vsmMarkBits_, 0,"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1204,
+        note: "(7) 采样常量：深度偏移 0.003",
+        has: "sc.params[1] = 0.003f;"
+      },
+      {
+        file: "renderer/shaders/vsm_common.slangh",
+        line: 10,
+        note: "文件头仍写页池 2048²、16×16 页（M15.0 口径，与代码不一致）",
+        has: "2048² R32F Texture2D"
+      },
+      {
+        file: "renderer/shaders/vsm_common.slangh",
+        line: 27,
+        note: "vsmSampleShadow4：多级页表查表 + 深度比较",
+        has: "float vsmSampleShadow4("
+      },
+      {
+        file: "renderer/shaders/vsm_common.slangh",
+        line: 47,
+        note: "屏幕 y 翻转",
+        has: "const float2 vtexel = float2(uv01.x, 1.0f - uv01.y) * virtua"
+      },
+      {
+        file: "renderer/shaders/vsm_common.slangh",
+        line: 52,
+        note: "页表项未分配 → 换更粗级",
+        has: "if (entry == 0xFFFFFFFFu) continue;"
+      },
+      {
+        file: "renderer/shaders/vsm_common.slangh",
+        line: 58,
+        note: "深度比较：单次硬比较，无 PCF",
+        has: "return (stored < receiverZ - depthBias) ? 0.0f : 1.0f;"
+      },
+      {
+        file: "renderer/shaders/vsm_common.slangh",
+        line: 60,
+        note: "四级全 miss → 判亮",
+        has: "return 1.0f;"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 327,
+        note: "vsMain：窗口子区重映射到页内 NDC",
+        has: "output.position = float4(rx * clip.w, ry * clip.w, clip.z, c"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 341,
+        note: "vsMainClear：清页入口（产物后缀 vsclear）",
+        has: "VSVsmOutput vsMainClear(uint vertexIndex : SV_VertexID)"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 353,
+        note: "psMainClear：整页覆写成 1.0",
+        has: "// R32F 通道 0 = 深度 1.0（最远）"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 369,
+        note: "csMark：背景像素不产生页请求",
+        has: "// VIS_EMPTY：背景像素不产生页请求"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 380,
+        note: "注释：每像素只请求最细命中级的理由",
+        has: "每像素只请求最细命中级"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 392,
+        note: "csMark：请求位图置位",
+        has: "InterlockedOr(g_markBits[L * 8u + (pageIdx >> 5u)], 1u << (p"
+      },
+      {
+        file: "renderer/shaders/direct.slang",
+        line: 190,
+        note: "csDirectVsm：--vsm 直光 compute 入口",
+        has: "void csDirectVsm(uint3 tid : SV_DispatchThreadID)"
+      },
+      {
+        file: "renderer/shaders/direct.slang",
+        line: 204,
+        note: "查表 / 射线兜底二选一",
+        has: "if (g_vsmParams.x > 0.5f) {"
+      },
+      {
+        file: "renderer/shaders/direct.slang",
+        line: 212,
+        note: "接收点沿法线偏移后查 VSM",
+        has: "shadow = vsmSampleShadow4(g_vsmPagePool, g_vsmPageTable, g_v"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 460,
+        note: "--vsm 旗标（缺省关）",
+        has: "o.vsm = true;"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 461,
+        note: "--vsm-panel 旗标",
+        has: "o.vsmPanel = true;"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 462,
+        note: "--vsm-rayref 旗标",
+        has: "o.vsmRayRef = true;"
+      },
+      {
+        file: "viewer/viewer_mode_normal.cpp",
+        line: 1856,
+        note: "--vsm 时把 fp.eye 改写成相机注视点",
+        has: "fp.eye[0] = vsmEye[0] + vsmFwd[0] * vsmDist;"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 3620,
+        note: "M15.0 踩坑：采样漏 y 翻转，阴影上下镜像",
+        has: "**采样 y 漏屏幕翻转**"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 3626,
+        note: "M15.1：页缓存 key 负 wx 跨级碰撞根因",
+        has: "**页缓存 key 负 wx 跨级碰撞**"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 3627,
+        note: "M15.1：换基准 --vsm-rayref，近似差 0.47%",
+        has: "真实近似差 **0.47%**"
+      },
+      {
+        file: "docs/s15/S15-PLAN.md",
+        line: 15,
+        note: "三处参考口径：bevy 无 VSM",
+        has: "二次确认：无 VSM"
+      },
+      {
+        file: "docs/s15/S15-PLAN.md",
+        line: 34,
+        note: "预研结论：M15.0 是带页表的静态 shadow map，逆序属有意简化",
+        has: "M15.0 的「VSM」实为「带页表的静态 shadow map」"
+      },
+      {
+        file: "docs/s15/S15-PLAN.md",
+        line: 64,
+        note: "M15.1 方案 A（写回读 1 帧延迟，与代码的 2 帧不一致）",
+        has: "异步回读（1 帧延迟"
+      },
+      {
+        file: "docs/s15/S15-PLAN.md",
+        line: 70,
+        note: "M15.1 收口实测参数：L0 texel = 0.001922",
+        has: "texel = 0.001922"
+      },
+      {
+        file: "docs/s15/S15-PLAN.md",
+        line: 82,
+        note: "M15.2 去闪烁的证据：同参数双跑 MD5 一致",
+        has: "同参数双跑 MD5 一致"
+      }
+    ],
+    see: ["shadow-map", "vsm-hzb", "cluster-culling", "visibility-buffer", "hiz-occlusion", "ray-tracing"],
+    ext: {
+      ue: "Runtime/Renderer/Private/VirtualShadowMaps/VirtualShadowMapArray.cpp",
+      ueshader: "Private/VirtualShadowMaps/VirtualShadowMapPageMarking.usf",
+      bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_raster_node.rs",
+      carrot: "engine/engine/render/PassEnum.h"
+    }
+  },
     {
-      id: "vsm-hzb",
-      term: "VSM 页缓存剔除（HZB）",
-      aliases: ["cshzb", "cscullcount", "cscullscan", "cscullfill"],
-      category: "vis",
-      brief: "VSM 侧四 compute：构建阴影 HZB → 计数 → 扫描 → 填充，只让可见页进 shadow pass。",
-      plain: "VSM 的页剔除：阴影深度图也建一套金字塔（HZB），先快速判断「这页阴影里到底有没有东西」，空的页直接跳过不渲染。四步 compute：计数→扫描→填充，经典 GPU 流式压缩套路。",
-      detail: "与 S6 场景 Hi-Z 同思想两处实现（别混）：这四入口服务 shadow 页缓存。" +
-        "kArtifacts 里 M15.2 登记 8 个产物（四入口 ×2）。",
-      refs: [
-        { file: "renderer/src/renderer.cpp", line: 186, note: "kArtifacts：cshzb/cscullcount/cscullscan/cscullfill 登记" },
-      ],
-      see: ["vsm", "hiz-occlusion"],
-      cases: [{"ver": "s15-vsm", "note": "页剔除四步", "img": "example/s15-vsm/verify-base-dx12.png"}],
-    },
+    id: "vsm-hzb",
+    term: "VSM 簇级剔除与页池 HZB（Virtual Shadow Map Culling）",
+    aliases: ["cshzb", "cscullcount", "cscullscan", "cscullfill", "vsmClusterPageVisible", "VSM 页池 HZB", "虚拟阴影贴图簇级剔除"],
+    category: "vis",
+    stage: "直光与阴影",
+    biz: "本书在 --vsm 的脏页深度 pass 前跑四个 compute：从页池建 12 级 min 链 HZB，再按「簇 × 脏页」做计数、前缀和、填表，每页一次 drawIndirect，只画落进该页且没被上帧深度挡住的簇；没有单独开关。",
+    brief: "决定哪些簇要画进哪些脏页：簇球投影到光源空间与页矩形判交，再用页池的 min 深度金字塔做遮挡测试，然后计数、扫描、填充压成每页一张簇列表，逐页 drawIndirect。",
+    plain: "画阴影深度图的时候，每一页都要把整个场景的几何画一遍吗？不用。一小块三角形（本书叫「簇」）如果根本不在这一页盖着的那块地方，就不用画；如果它前面已经有一堵墙把光全挡住了，画进去也不会让深度图变样，也不用画。这个词条讲的就是把这两种「不用画」找出来的办法。<br><br>第一种好判断：把每个簇的包围球投到光源那一边去，看它落不落在这一页的框里。第二种要借助一张缩略图：把阴影深度图一次一次缩小，每一格只留它盖住的范围里最近的那一个深度。判断时找到簇在缩略图上对应的那一小格，如果那格记的最近深度比簇自己还靠前，这个簇就被挡住了。<br><br>找出要画的簇之后，还要把它们排成每页一张清单。GPU 上做这件事分三步：先数每页有几个，再算每页的清单从第几个位置开始，最后把簇号填进去。本书在 --vsm 打开时、画脏页之前跑这四个 compute。要说清楚的是：它到底省了多少，甚至遮挡那一步在这个演示场景里有没有真的剔掉过东西，目前都没有量过。",
+    flow: [
+      {
+        t: "建页池 HZB",
+        d: "csHzb 派发 12 次，把 4096² 的页池逐级 2×2 取 min，压成 2048² 起步的 12 级链。每一级的每个 texel 记的是它覆盖的区域里离光源最近的深度。"
+      },
+      {
+        t: "计数",
+        d: "csCullCount 每个线程处理一对「簇 × 脏页」：簇球投影到光源空间，与页矩形不相交就跳过；再取 2×2 个 HZB texel 的 min 做遮挡测试；都通过就给这一页的计数加 1。"
+      },
+      {
+        t: "扫描",
+        d: "csCullScan 用一个 1024 线程的组做前缀和，得到每页簇列表的起始位置，同时写好每页的绘制参数：每簇顶点数和这一页的可见簇数。"
+      },
+      {
+        t: "填充",
+        d: "csCullFill 把判定原样重跑一遍，通过的簇从该页的游标原子取一个号，写进列表的「起始位置 + 号」。列表满了就丢弃这个簇并置溢出旗标。"
+      },
+      {
+        t: "逐页间接绘制",
+        d: "CPU 遍历脏页：把视口换到这一页在页池里的 128² 矩形、写页常量、先清页，再 drawIndirect 一次。顶点着色器按实例号去簇列表里取簇号，没被剔除的簇才会被画。"
+      }
+    ],
+    cases: [
+      {
+        ver: "s15-clipmap",
+        note: "M15.2 的验收口径：开启簇级剔除 + 页池 HZB 之后，clipmap 用例的输出与 M15.1 全簇直绘的基线逐字节相同（台账记为 MIN 混合无损）；没有单独展示剔除效果的用例。现行基线是 2026-12-11 重拍的"
+      },
+      {
+        ver: "s15-vsm",
+        note: "vsm 用例同样走剔除路径；基线同样在 2026-12-11 重拍过"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 280' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-vsm-hzb' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='28' font-size='12' fill='#6b7482'>① 建 HZB</text><text x='200' y='28' font-size='12' fill='#6b7482'>② 计数</text><text x='384' y='28' font-size='12' fill='#6b7482'>③ 扫描</text><text x='568' y='28' font-size='12' fill='#6b7482'>④ 填表</text><rect x='16' y='36' width='170' height='52' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='101' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>csHzb</text><text x='101' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>页池 → 12 级 min 链</text><line x1='186' y1='62' x2='194' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-vsm-hzb)'/><rect x='200' y='36' width='170' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>csCullCount</text><text x='285' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>簇 × 脏页：可见则计数</text><line x1='370' y1='62' x2='378' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-vsm-hzb)'/><rect x='384' y='36' width='170' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='469' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>csCullScan</text><text x='469' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>前缀和 → base + args</text><line x1='554' y1='62' x2='562' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-vsm-hzb)'/><rect x='568' y='36' width='196' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='666' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>csCullFill</text><text x='666' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>重跑判定，填簇列表</text><rect x='16' y='104' width='470' height='166' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><text x='32' y='126' font-size='13' fill='#1b1f24'>cullBufs：一个缓冲分四段（每格 = 一个脏页）</text><rect x='32' y='140' width='100' height='28' fill='#dbe7ff' stroke='#5b8def'/><rect x='132' y='140' width='100' height='28' fill='#e6f4ea' stroke='#3a9d5d'/><rect x='232' y='140' width='100' height='28' fill='#fde9d9' stroke='#d9822b'/><rect x='332' y='140' width='138' height='28' fill='#eceff4' stroke='#8a96a8'/><text x='82' y='159' text-anchor='middle' font-size='12' fill='#1b1f24'>count</text><text x='182' y='159' text-anchor='middle' font-size='12' fill='#1b1f24'>base</text><text x='282' y='159' text-anchor='middle' font-size='12' fill='#1b1f24'>cursor</text><text x='401' y='159' text-anchor='middle' font-size='12' fill='#1b1f24'>簇列表</text><text x='32' y='188' font-size='12' fill='#3d4653'>count[页] = 该页可见簇数（原子加）</text><text x='32' y='208' font-size='12' fill='#3d4653'>scan 一次算出 base[页] 与每页 args</text><text x='32' y='228' font-size='12' fill='#3d4653'>fill 用 cursor 原子取号，把簇号写进 [base + 号]</text><text x='32' y='248' font-size='12' fill='#2f6fed'>drawIndirect(args[页])：每簇顶点数 × 可见簇数</text><rect x='502' y='104' width='262' height='166' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><text x='518' y='128' font-size='13' fill='#1b1f24'>页池 HZB 与场景 Hi-Z 不同</text><text x='518' y='152' font-size='13' fill='#3d4653'>· 页池光源深度，逐级取 min</text><text x='518' y='176' font-size='13' fill='#3d4653'>· 场景 Hi-Z 是径向距离取 max</text><text x='518' y='200' font-size='13' fill='#3d4653'>· 簇最近深度不小于区域 min → 剔除</text><text x='518' y='224' font-size='13' fill='#3d4653'>· HZB 取自上一帧的页池</text><text x='518' y='248' font-size='13' fill='#d9534f'>· 没有剔除计数器（未实测）</text></svg><b>一、口径来源</b><br>这一步解决的问题是：脏页已经知道了，但把全部簇画进每一个脏页太浪费。M15.0 和 M15.1 的深度 pass 就是全簇直绘（vsm.slang:6、MILESTONES.md:3625），簇数乘脏页数随场景规模一起涨。有两类簇可以不画：一类根本不落在这一页盖着的那块光源空间里，另一类在这一页里被更近的几何完全挡住，画进去也不会改变深度图。后一类用到的工具是 Hierarchical-Z，也就是深度金字塔：对深度图逐级降采样，测试时把物体的屏幕矩形对应到合适的一级，拿一个深度与金字塔值比较。它在相机一侧的遮挡剔除里已经很成熟，UE 的 Nanite 和 bevy 的簇剔除都这么做，量的都是 inverted-Z 或 reverse-Z 的设备深度，所以金字塔取 min，min 就是最远表面（NaniteHZBCull.ush:199 的注释和下一行的比较）。把同一套想法搬到阴影深度 pass 上，是 UE 虚拟阴影贴图的每页剔除（VirtualShadowMapBuildPerPageDrawCommands.usf:155）和 bevy 给每个阴影视图重跑一遍的两阶段簇光栅（visibility_buffer_raster_node.rs:266）。把可见对象压成紧凑列表的三步（计数、前缀和、填充）是 GPU 上做流式压缩的常规写法；本书的前缀和用单线程组内的 Hillis-Steele 扫描（vsm.slang:217 的注释写明算法名）。M15.2 落地这件事是 2026-11-14 的拍板，理由记在台账里：bevy 和 UE 都做了，遮挡迟早要做（MILESTONES.md:3634）。<br><br><b>二、原理</b><br>· 目标。对每个脏页 p 和每个簇 c，判断「把 c 画进 p 会不会改变 p 的深度」，不会就不画。有两条独立依据，任一条成立就可以跳过：c 在光源空间里的投影与 p 覆盖的矩形不相交；c 在 p 那块区域里被更近的几何完全挡住。<br>· 页判交。把簇的包围球中心用该级的光源矩阵变换到光源空间。正交投影下球的投影还是圆，半径变成「矩阵对应列向量的长度 × r」，于是得到一个轴对齐的矩形。页 p 覆盖的是该级虚拟空间里的一块固定矩形。两个矩形不相交就跳过。实现上一般把矩形外扩一点，免得顶点恰好在边界上的簇被误剔。<br>· 深度金字塔。对深度图逐级做 2×2 降采样，每级只留一个值。阴影深度图存的是「离光源多近」，数值越小越近；要让测试保守，每一级必须保留区域内最近的深度，也就是取 min。测试时把簇的矩形换算到足够粗的一级，使它在那一级只占一两个 texel，取这几个 texel 的 min，记作 hzbMin，含义是「这块区域里离光源最近的表面有多近」。再把簇自己最近的深度 z近（球心深度减半径）拿来比：z近 ≥ hzbMin 就说明这块区域里已经有比簇更靠前的几何，簇整块被挡。<br>· 为什么保守。只要金字塔 texel 完整盖住了簇的矩形，hzbMin 就是这块区域里真实的最近深度；簇最近点比它还不近时，簇里任何一点都不可能成为这块区域的最小值，画进去也不改变 MIN 混合的结果。所以保守性依赖三件事：金字塔 texel 覆盖整个矩形；金字塔里的深度与簇处在同一个光源位置；金字塔里的深度当前有效。<br>· 上帧深度。本书的 HZB 每帧从页池的当前内容重建，而脏页的清页和重画发生在剔除之后，所以 HZB 看到的是上一帧留下的深度。对缓存页来说这是准确的遮挡关系；对新分配的脏页来说，它的物理页里装的是上一个主人的内容。场景静态时上一帧的深度就是对的，场景动起来之后就不一定。<br>· 计数、扫描、填充。判定要对「簇 × 脏页」的每一对做。直接往每页的列表里追加，就不知道列表多长、放在哪。三步法是：先对每一对做判定，通过的给该页的计数器加 1；再对计数器做一次前缀和，得到每页列表的起始位置，同时把绘制参数写好；最后把判定重跑一遍，通过的从该页的游标原子取一个序号，把簇号写到「起始位置 + 序号」。判定跑两遍而不把结果存下来，是为了省一块中间缓冲。段内顺序由原子操作决定，每次可以不同；这里只要求是个集合，MIN 混合与绘制顺序无关。<br>· 间接绘制。绘制参数在 GPU 上生成，CPU 不用读回来：每页一次 drawIndirect，实例数就是该页的可见簇数，顶点着色器用实例号到簇列表里取簇号。CPU 只负责逐页换视口、写页参数。<br><br><b>三、在本项目里</b><br>位置与开关。这一段只在 `--vsm` 且本帧有脏页时运行（scene_shadow.cpp:1047），在脏页深度 pass 之前（scene_shadow.cpp:1035 的注释）。没有单独的开关：页判交和遮挡判定始终同时生效，遮挡判定靠常量第四个分量大于 0 启用（vsm.slang:155），CPU 侧把它写死成 1.0（scene_shadow.cpp:1112）。<br>资源。HZB 是一个结构化缓冲，2048² 起步的 12 级 min 链，各级首地址写死在着色器的偏移表里，共 6553600 个字，约 25MB（vsm.slang:97）。cullBufs 的前 3072 个字是三段计数，接着是容量 262144 的簇列表，最后 1 个字是溢出旗标（scene.hpp:282）。另有每页一份的绘制参数缓冲，步长必须是 4（scene_shadow.cpp:511）。HZB 的绑定集里只有页池和 HZB 自己（scene_shadow.cpp:592）。<br>第一步，建 HZB（csHzb，vsm.slang:164）。8×8 线程组，每线程写一个 texel。最细一级从页池取 2×2 的 min（vsm.slang:171），之后每一级读缓冲里上一级的段再取 min。CPU 侧一个循环派发 12 次，每次改写常量里的级号和尺寸（scene_shadow.cpp:1087），两次派发之间把缓冲切到 SRV 再切回 UAV，强制一次屏障。这一步读整个页池，包括没分配的物理页，所以页池在 init 时整体清成 1.0。<br>第二步，计数（csCullCount，vsm.slang:193）。派发是二维的：x 方向每 64 个簇一组，y 方向每个脏页一层（scene_shadow.cpp:1123）。每个线程处理一对「簇 × 脏页」，调 vsmClusterPageVisible（vsm.slang:112），通过就对该页的计数器原子加 1（vsm.slang:202）。<br>判定函数逐条看。簇的包围球来自单独上传的一份数据，不复用相机剔除那一份（scene_shadow.cpp:477 的注释说明原因）。先做深度范围检查，簇球的 z 范围整体落在 [0,1] 之外就跳过（vsm.slang:129）。再做页矩形检查，页矩形取该级的第 (px, 15 − py) 块，py 从窗口顶行数起；簇矩形外扩一个 HZB texel 再比（vsm.slang:134），外扩只会多画、不会漏画。最后是遮挡：把簇矩形换算成最细一级 HZB 的 texel 范围，按长短边里较大的那条决定用第几级（vsm.slang:144），取该级 2×2 共 4 个 texel 的 min（vsm.slang:153），簇最近深度不小于它就判被挡（vsm.slang:155）。<br>第三步，扫描（csCullScan，vsm.slang:210）。单个线程组 1024 个线程，一次派发（scene_shadow.cpp:1131）。每个线程读一个脏页的计数，在线程组共享内存里做前缀和，10 步，每步两次同步；然后把自己这一页的排他前缀和写进 base 段（vsm.slang:228），并写 4 个字的绘制参数：每簇顶点数、实例数（钳到列表剩余容量，vsm.slang:235）、起始顶点、起始实例。1024 这个线程数不是随手定的：脏页最多 4 级 × 256 = 1024 个，单组扫描正好够。<br>第四步，填充（csCullFill，vsm.slang:244）。派发形状与计数相同（scene_shadow.cpp:1136）。判定原样重跑，通过的从该页游标原子取号（vsm.slang:255），把簇号写进「base + 号」（vsm.slang:258）；超出列表容量就不写，只把溢出旗标置 1（vsm.slang:260）。三次派发之间都插了一次 UAV 到 SRV 再到 UAV 的状态切换（scene_shadow.cpp:1132），不赌驱动自动加屏障。<br>第五步，逐页绘制（scene_shadow.cpp:1182）。CPU 遍历脏页：写 80 字节的页常量（该级矩阵、窗口内页号、每簇顶点数、这一页在脏页列表里的序号，scene_shadow.cpp:1161），把视口设成该物理页在页池里的 128² 矩形，先画清页三角形，再 drawIndirect 一次。顶点着色器按「序号 → base[序号] → 列表里的簇号」取到簇（vsm.slang:288）。起始实例号恒为 0，因为 D3D12 和 Vulkan 对它的解释相反，绕开它两个后端才一致（vsm.slang:281 的注释）。<br>和相机一侧 Hi-Z 的区别。两处都是金字塔，方向相反，别混。场景 Hi-Z 的深度预通道输出视点到表面的径向距离，逐级取 max，每 texel 是最远表面（hiz.slang:141）；文件头记录了 M6.1 把它从 min 改成 max 的原因（hiz.slang:6）。页池 HZB 存光源深度，逐级取 min，每 texel 是最近表面。两者取的都是「最远表面」这个保守值：径向距离越远越大，取 max；光源深度越近越小，最远表面对应区域内最小的那个值，取 min。<br>落地时踩过的坑（台账 M15.2 节，MILESTONES.md:3636）。① Scene::shutdown 没有释放这次新增的 14 项剔除资源，Vulkan 下析构时设备已经销毁，访问冲突；DX12 因为析构顺序不同侥幸没崩。由此立了一条规矩：Scene 新增 GPU 资源必须同步进 shutdown 释放清单。② 页池初值：HZB 构建读整个页池，没初始化的页池里是垃圾值，偏近的垃圾会让簇被误剔，阴影边缘差了 1560 个像素，一度被当成「遮挡级带来的预期变化」，差点重拍基线；恢复清成 1.0 后回到 0 差。③ 三次派发之间没有强制屏障，计数、前缀和、列表被读到旧值，差异从 260 像素变 98 再变 428；加上状态切换后修复。④ 常量里的每簇顶点数被按位重解释读，192.0 读成 11 亿多，直接 TDR；改成数值转换，着色器里这条注释还在（vsm.slang:229）。⑤ 绘制参数缓冲的步长写成了 16，而着色器按单字缓冲索引，错位 4 倍；改成 4。<br>已知问题，如实列出。<br>① HZB 的坐标系与判定的坐标系不是同一个。csHzb 的绑定集里只有页池和 HZB（scene_shadow.cpp:592），没有页表，所以 HZB 是按页池的物理布局建的。判定函数却把簇在光源空间的 uv 直接乘 2048 当作 HZB 坐标（vsm.slang:138）。两者只有在「虚拟页恰好放在编号相同的物理页」时才是同一个位置。M15.0 的静态一对一分配满足这个条件；M15.1 起页由 CPU 分配器从空闲链表取（见 vsm 词条），条件不再成立，而且四个级共用同一片 HZB。按代码推断，判定读到的可能是别的虚拟页的深度，或者未分配页的 1.0。这件事我没有实测。台账记录的验收结果是开启剔除后输出与 M15.1 基线逐字节相同，这个结果既符合「剔除正确」，也符合「遮挡判定在那张验收场景里没有剔除任何簇」，而代码里没有计数器能把两种情况分开。<br>② 没有剔除统计。页面上能看到的是页池占用、请求数、脏页数和驱逐数（见 vsm 词条），没有「多少对簇 × 页被页判交剔掉、多少被 HZB 剔掉」。剔除率未实测。<br>③ HZB 每帧整池重建。12 次派发覆盖整个页池，包括没分配的物理页；UE 默认只更新脏页（VirtualShadowMapArray.cpp:633）。<br>④ 列表溢出只置旗标，不读回。所有脏页共用 262144 的列表容量，溢出时那个簇被丢弃、旗标置 1（vsm.slang:260），scene_shadow.cpp 里没有读回这个旗标的代码。<br>⑤ 只用上帧深度，没有随几何变化的失效。这与 vsm 词条里页缓存的问题是同一个。<br>⑥ 一条声称已登记、实际找不到的差异。着色器注释写「min-only 理论误剔洞登记 UE-DIFFS」（vsm.slang:111），但在 docs 目录下搜不到这条登记。<br><br><b>四、三处对照</b><br>UE：给非 Nanite 的网格做每页剔除（CullPerPageDrawCommandsCs，VirtualShadowMapBuildPerPageDrawCommands.usf:155）。流程是先视锥剔除（VirtualShadowMapBuildPerPageDrawCommands.usf:281），再逐 mip 级判断实例的矩形是否与任何有效页重叠（VirtualShadowMapBuildPerPageDrawCommands.usf:309），通过之后才做 HZB 测试（VirtualShadowMapBuildPerPageDrawCommands.usf:320），被剔的实例单独计数（VirtualShadowMapBuildPerPageDrawCommands.usf:322）；之后同样有分配输出空间和输出列表两个 compute（VirtualShadowMapBuildPerPageDrawCommands.usf:454）。它的页级 HZB 测试与本书有两点不同。第一，按页做：对矩形覆盖的每个虚拟页，先读这个页的标志、按需跳过未分配的页，再对这个页做可见性测试，任何一个页可见就通过（VirtualShadowMapPageOverlap.ush:312）；本书是对一张图取一次 min。第二，它用上一帧该光源的页句柄来定位，非 Nanite 那条路径默认用本帧 HZB，注释里专门写了这一点（VirtualShadowMapBuildPerPageDrawCommands.usf:318）。HZB 是否启用是两个控制台变量，Nanite 一个、非 Nanite 一个（VirtualShadowMapArray.cpp:624）；HZB 默认只更新脏页（VirtualShadowMapArray.cpp:633），还可以给动态缓存页单独再建一份（VirtualShadowMapArray.cpp:185）。本书没有这些开关，也没有计数。<br>bevy：没有页，剔除针对整张阴影视图。每个阴影视图把与主视图相同的流程重跑一遍：第一遍剔除、光栅，随后立刻把这一遍的深度降采样成金字塔，第二遍剔除用本帧的金字塔，再光栅，最后解析深度（visibility_buffer_raster_node.rs:293）。第一遍剔除投影时用的是上一帧的视图矩阵（cull_shared.wesl:172）；本书注释里说的「bevy first-cull 上帧 HZB 语义」对应的就是这一遍。遮挡测试函数是 occlusion_cull_screen_aabb（cull_shared.wesl:144）：按屏幕矩形的长短边选级（cull_shared.wesl:157），4×4 的块盖不住时再升一级（cull_shared.wesl:160）；采样是 4×4 共 16 个 texel 取 min（cull_shared.wesl:128 的注释说明了为什么宁可多采）；判定是簇最近深度不大于区域 min 就剔除（cull_shared.wesl:167）。本书的判定与之同构，但只采 2×2 共 4 个 texel，也没有「盖不住就升级」那一步。<br>Carrot：未找到对应实现。它的阴影是逐着色点的可见性射线，没有阴影深度 pass，也就没有为阴影深度 pass 做的剔除。<br><br><b>五、常见误区</b><br>①「剔除的是阴影页」：剔除的对象是「簇 × 页」这一对，决定哪些簇要画进哪些脏页。哪些页是脏页由 CPU 分配器决定，见 vsm 词条。本词条的旧标题「VSM 页缓存剔除」容易读成「剔除页缓存里的页」，这次改掉了。<br>②「取 min 会误剔」：取 min 保留的是区域内最近的深度，是保守的方向，单看这一步不会把可见的簇剔掉。会误剔的是前提被破坏的时候：金字塔没盖住整个矩形、金字塔与簇不在同一位置、深度已经过期。本书的问题出在后两条，见上文已知问题。<br>③「遮挡剔除会改变阴影图」：正确的遮挡剔除不改变深度图，因为被剔的簇本来就会输给更近的几何。本书 M15.2 的验收用的就是「开启前后输出逐字节相同」。<br>④「剔除率可以直接读出来」：本书没有剔除计数器。UE 有专门的统计槽位（VirtualShadowMapDefinitions.h:83），本书没有。<br>⑤「阴影 HZB 和场景 Hi-Z 是同一张金字塔」：两张不同的图，出自不同的 pass，深度度量相反，连取 min 还是取 max 都相反，见上文。",
+    refs: [
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 6,
+        note: "文件头：M15.0 深度 pass 是全簇直绘",
+        has: "M15.0 全簇 instance 直绘"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 97,
+        note: "HZB 偏移表：2048² 起 12 级 min 链",
+        has: "static const uint kHzbOffsets[12] = {"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 111,
+        note: "注释声称 min-only 误剔洞已登记 UE-DIFFS（docs 下搜不到）",
+        has: "min-only 理论误剔洞登记 UE-DIFFS"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 112,
+        note: "vsmClusterPageVisible：簇 × 页判定函数",
+        has: "bool vsmClusterPageVisible(uint level, uint px, uint py, flo"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 129,
+        note: "光源 z 域外的簇直接剔除",
+        has: "if (z + rz < 0.0f || z - rz > 1.0f) return false;"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 134,
+        note: "页矩形判交（外扩一个 HZB texel）",
+        has: "if (u1.x + eps.x <= pmin.x || u0.x - eps.x >= pmax.x ||"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 138,
+        note: "把光源空间 uv 直接当作 HZB 坐标",
+        has: "const float2 f0 = max(float2(u0.x, 1.0f - u1.y), 0.0f) * flo"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 144,
+        note: "足迹自适应级选择",
+        has: "while ((1u << k) < mwh && k < 11u) ++k;"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 153,
+        note: "取该级 2×2 共 4 个 texel 的 min",
+        has: "hzbMin = min(hzbMin, asfloat(g_hzbSrv[kHzbOffsets[k] + tc.y"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 155,
+        note: "HZB 遮挡判定（常量第四分量大于 0 启用）",
+        has: "if (z - rz >= hzbMin && g_hzbParams.w > 0.0f) return false;"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 164,
+        note: "csHzb：页池 → 12 级 min 链",
+        has: "void csHzb(uint3 tid : SV_DispatchThreadID)"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 171,
+        note: "csHzb：最细一级直接从页池取 2×2 min",
+        has: "if (g_hzbParams.x < 0.0f) {"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 193,
+        note: "csCullCount：计数入口",
+        has: "void csCullCount(uint3 tid : SV_DispatchThreadID)"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 202,
+        note: "csCullCount：可见则对该页计数原子加 1",
+        has: "InterlockedAdd(g_cullBufs[tid.y], 1u);"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 210,
+        note: "csCullScan：单 group 前缀和入口",
+        has: "void csCullScan(uint gid : SV_GroupThreadID)"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 217,
+        note: "Hillis-Steele inclusive scan",
+        has: "Hillis-Steele inclusive"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 228,
+        note: "排他前缀和写进 base 段",
+        has: "g_cullBufs[1024u + gid] = excl;"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 229,
+        note: "注释：asuint 位型重解释与 uint() 数值转换的坑",
+        has: "asuint 是位型"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 235,
+        note: "绘制参数 instanceCount 钳到列表剩余容量",
+        has: "g_cullArgs[gid * 4u + 1u] = min(c, kCullListCap - excl);"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 244,
+        note: "csCullFill：填充入口",
+        has: "void csCullFill(uint3 tid : SV_DispatchThreadID)"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 255,
+        note: "csCullFill：从该页游标原子取号",
+        has: "InterlockedAdd(g_cullBufs[2048u + tid.y], 1u, idx);"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 258,
+        note: "csCullFill：簇号写进 base + 号",
+        has: "g_cullBufs[kCullListBase + base + idx] = tid.x;"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 260,
+        note: "csCullFill：列表溢出时只置旗标",
+        has: "InterlockedOr(g_cullBufs[kCullListBase + kCullListCap], 1u);"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 281,
+        note: "注释：起始实例号恒 0（双后端语义相反）",
+        has: "startInstanceLocation 恒 0"
+      },
+      {
+        file: "renderer/shaders/vsm.slang",
+        line: 288,
+        note: "vsMain：按序号到簇列表取簇号",
+        has: "const uint clusterId = g_vsCullBufs[3072u + listBase + insta"
+      },
+      {
+        file: "renderer/src/scene.hpp",
+        line: 282,
+        note: "cullBufs 总字数：3072 + 列表容量 262144 + 溢出旗标 1",
+        has: "inline constexpr std::uint32_t kVsmCullBufWords = 3072 + kVs"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 477,
+        note: "注释：簇球 SSBO 独立于相机剔除那一份",
+        has: "独立于 cull 模式的 clusterSpheres_"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 511,
+        note: "绘制参数缓冲步长必须为 4",
+        has: "arDesc.structStride = 4;"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 592,
+        note: "HZB 绑定集：只有页池 + HZB，不含页表",
+        has: "Texture_SRV(6, vsmPagePool_)"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1035,
+        note: "(6) 脏页渲染：簇级剔除 + HZB 遮挡 + 逐页 drawIndirect",
+        has: "M15.2 间接化：簇级剔除 + HZB 遮挡"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1047,
+        note: "只有本帧有脏页才跑剔除",
+        has: "if (vsmDirtyCount > 0) {"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1087,
+        note: "(6c) HZB 构建：12 次派发",
+        has: "for (std::uint32_t mip = 0; mip < kVsmHzbMips; ++mip) {"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1112,
+        note: "(6d) HZB 遮挡判定启用门写死 1.0",
+        has: "cb.hzbParams[3] = 1.0f;"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1123,
+        note: "csCullCount 派发：x 每组 64 簇，y 每脏页一层",
+        has: "cmd->dispatch((clusterCount_ + 63u) / 64u, vsmDirtyCount, 1)"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1131,
+        note: "csCullScan 单 group 一次派发",
+        has: "cmd->dispatch(1u, 1u, 1u);"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1132,
+        note: "scan 之后 cullBufs UAV→SRV→UAV 强制屏障",
+        has: "cmd->setBufferState(vsmCullBufs_, nvrhi::ResourceStates::Sha"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1136,
+        note: "csCullFill 派发，形状与计数相同",
+        has: "cmd->dispatch((clusterCount_ + 63u) / 64u, vsmDirtyCount, 1)"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1161,
+        note: "(6e) 页常量：写入这一页在脏页列表里的序号",
+        has: "std::memcpy(&vc.params[2], &slot, sizeof(slot));"
+      },
+      {
+        file: "renderer/src/scene_shadow.cpp",
+        line: 1182,
+        note: "(6e) 逐页 drawIndirect",
+        has: "cmd->drawIndirect(slot * sizeof(nvrhi::DrawIndirectArguments"
+      },
+      {
+        file: "renderer/shaders/hiz.slang",
+        line: 6,
+        note: "文件头：M6.1 把场景金字塔从 min 改为 max 的原因",
+        has: "M6.1 拍板修正"
+      },
+      {
+        file: "renderer/shaders/hiz.slang",
+        line: 141,
+        note: "csHizDown：逐级 2×2 取 max（径向距离）",
+        has: "v = max(v, g_hizPyramid.Load(int3(hi.x, lo.y, 0)));"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 3625,
+        note: "M15.1 背景：逐脏页清页 + 全簇 MIN 混合直绘",
+        has: "MIN 混合直绘"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 3634,
+        note: "M15.2 背景：拍板落地 HZB 遮挡剔除的理由",
+        has: "遮挡迟早要做"
+      },
+      {
+        file: "docs/MILESTONES.md",
+        line: 3636,
+        note: "M15.2 踩坑五条（shutdown 漏放 / 页池初值 / UAV 屏障 / asuint / structStride）",
+        has: "Scene::shutdown 漏放 M15.2 新增 14 项剔除资源"
+      }
+    ],
+    see: ["vsm", "hiz-occlusion", "cluster-culling", "shadow-map", "indirect-draw"],
+    ext: {
+      ue: "Runtime/Renderer/Private/VirtualShadowMaps/VirtualShadowMapArray.cpp",
+      ueshader: "Private/VirtualShadowMaps/VirtualShadowMapBuildPerPageDrawCommands.usf",
+      bevy: "crates/bevy_pbr/src/meshlet/cull_shared.wesl"
+    }
+  },
     {
       id: "ray-tracing",
       overview: true,
@@ -2526,17 +4947,237 @@ window.GLOSSARY = {
       cases: [{"ver": "water-t0", "note": "水链/SSR 本体", "img": "example/water-t0/ssr-off-dx12.png"}, {"ver": "water-t3", "note": "水链收尾", "img": "example/water-t3/shore-edge-dx12.png"}],
     },
     {
-      id: "gtao",
-      term: "GTAO（水平环境光遮蔽）",
-      aliases: ["GTAO", "AO", "环境光遮蔽", "gtao.slang"],
-      category: "vis",
-      brief: "Horizon-based 环境光遮蔽变体（可见性积分近似）；gtao.slang 独立 pass，GPF 链里接 lighting 后。",
-      plain: "环境光遮蔽（AO）：墙角、缝隙这些「光很难照进去」的地方压暗，让画面立体感暴涨。GTAO 是用可见性积分近似的一种高质量实现，一个独立 pass。",
-      detail: "football GPF 链实证顺序：gpf_gbuffer → gpf_lighting → SSAO（即 GTAO）。" +
-        "Slang 侧 gtao.slang 单入口。",
-      refs: [{ file: "renderer/shaders/gtao.slang", note: "GTAO 实现" }],
-      see: ["deferred-forward"],
-    },
+    id: "gtao",
+    term: "GTAO（地平线法环境光遮蔽 · Ground Truth Ambient Occlusion）",
+    aliases: ["GTAO", "Ground Truth Ambient Occlusion", "地平线法环境光遮蔽", "gtao.slang", "csGtao"],
+    category: "vis",
+    stage: "全局光照",
+    biz: "本书在 nanite deferred 链上用 GTAO 做屏幕空间 AO：材质解析顺带写法线，半分辨率算 4 切片 × 单侧 6 采样的地平线遮蔽，3×3 降噪后乘回 HDR（--gtao 开，缺省关）。",
+    brief: "屏幕空间的地平线法环境光遮蔽（参照 XeGTAO / bevy 的 VBAO）：沿若干切片方向比较采样点与地平线的夹角，用 32 位掩码累计被挡的弧。本书半分辨率、4 切片 × 单侧 6 采样，--gtao 开。",
+    plain: "要判断屏幕上一个点有没有被周围的东西「围住」，最直接的办法是在它周围撒一圈采样点，看这些点相对它张开多大的角度。一圈是 360 度，逐个比太贵，GTAO 把这一圈切成几个方向（切片），每个方向只在一条线上前后各取几个点：每个采样点相对中心点张开一个角度，比「地平线」更高的那一段就算被挡。为了不让同一个采样点重复计数，它把「被挡的弧」记成一个 32 位整数的 bit 位——每个采样点挡住哪一段就把那几位置 1，最后数一数有多少个 1，就知道这一圈被挡了多少。本书用 4 个切片、每片前后各 6 个采样点，在半分辨率上算，算完做一次 3×3 的边缘感知平滑，再把结果乘回画面。它是本书唯一的环境光遮蔽实现，--gtao 打开，缺省关闭。",
+    flow: [
+      {
+        t: "准备法线和深度",
+        d: "材质解析用 MRT2 变体多写一张法线图（八面体编码）；场景深度在 ECS forward 叠画之后临时拷贝一份，保证深度里是完整场景。两个输入都到位才开始算。"
+      },
+      {
+        t: "半分辨率重建位置和法线",
+        d: "每个半分辨率像素去全分辨率的深度里取中心深度，用逆视投影矩阵反投影成世界位置；法线优先读法线图，读到零（ECS forward 画上去的像素）就用右、上两个相邻像素的位置叉积估一个。"
+      },
+      {
+        t: "绕视线转 4 个切片",
+        d: "每个切片把法线投影到切片平面上得到一条地平线；再沿屏幕上的切片方向，向内、向外各取 6 个采样点，采样距离先均匀再平方，越靠近中心越密。"
+      },
+      {
+        t: "每个采样点更新地平线",
+        d: "采样点相对中心点张开的角度算两次（真实位置一次、往后退一个厚度一次），分别对应前方和后方的地平线；落在地平线内侧的那段弧，在 32 位掩码上把对应的 bit 置 1。"
+      },
+      {
+        t: "数 bit 得到可见度",
+        d: "4 个切片各自数 1 的个数并相加，除以总采样数就是被挡比例；可见度 = 1 − 这个比例，钳到不低于 0.03。半分辨率结果写进一张单通道浮点图。"
+      },
+      {
+        t: "降噪、上采样、合成",
+        d: "3×3 边缘感知平滑（AO 相似度 × 深度差门）压噪声；再手工双线性上采样到全分辨率，按强度调制后乘到离屏 HDR 上，发生在 tonemap 之前。"
+      }
+    ],
+    img: [
+      {
+        src: "../screenshots/asg2-gtao-evidence.png",
+        note: "验收卡机位（2600 米航拍，半径 60 米）：开 GTAO 后几乎每个像素亮度降到约 0.74 倍，开阔地同样变暗，楼群边缘只是略深——现状证据"
+      }
+    ],
+    cases: [
+      {
+        ver: "asg-m2",
+        note: "asg2on / asg2off：同机位仅加 --gtao（半径 60 米）的开 / 关对照；selftest 用例校验 192 个着色器产物"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 300' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gtao' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='28' font-size='12' fill='#6b7482'>① MRT2</text><text x='142' y='28' font-size='12' fill='#6b7482'>② 全场景深度</text><text x='268' y='28' font-size='12' fill='#6b7482'>③ 地平线搜索</text><text x='394' y='28' font-size='12' fill='#6b7482'>④ 空间降噪</text><text x='520' y='28' font-size='12' fill='#6b7482'>⑤ 合成</text><text x='646' y='28' font-size='12' fill='#6b7482'>⑥ 输出</text><rect x='16' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='72' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>材质解析</text><text x='72' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>颜色 + 法线</text><line x1='128' y1='62' x2='140' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gtao)'/><rect x='142' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='198' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>深度拷贝</text><text x='198' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>ECS 叠画之后</text><line x1='254' y1='62' x2='266' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gtao)'/><rect x='268' y='36' width='112' height='52' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='324' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>csGtao</text><text x='324' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>半分辨率 4 × 6</text><line x1='380' y1='62' x2='392' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gtao)'/><rect x='394' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='450' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>csGtaoDenoise</text><text x='450' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>3×3 边缘感知</text><line x1='506' y1='62' x2='518' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gtao)'/><rect x='520' y='36' width='112' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='576' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>csGtaoCompose</text><text x='576' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>上采样 × 乘 HDR</text><line x1='632' y1='62' x2='644' y2='62' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-gtao)'/><rect x='646' y='36' width='112' height='52' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='702' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>tonemap</text><text x='702' y='78' text-anchor='middle' font-size='12' fill='#3d4653'>整帧一次</text><text x='16' y='124' font-size='13' fill='#1b1f24'>一个切片里的地平线：比切平面「更高」的采样点，挡住那段弧</text><rect x='16' y='136' width='384' height='150' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><line x1='40' y1='244' x2='376' y2='244' stroke='#8a96a8' stroke-width='1.5' stroke-dasharray='5 4'/><text x='40' y='268' font-size='12' fill='#6b7482'>切平面 = 没有遮挡时的地平线</text><path d='M 116 220 A 70 70 0 0 1 244 220' fill='none' stroke='#d9534f' stroke-width='4'/><line x1='180' y1='244' x2='96' y2='196' stroke='#b8c0cc' stroke-width='1'/><line x1='180' y1='244' x2='264' y2='196' stroke='#b8c0cc' stroke-width='1'/><circle cx='180' cy='244' r='4' fill='#d9a400'/><text x='180' y='164' text-anchor='middle' font-size='12' fill='#b03a36'>挡住的弧段 → 掩码置 1</text><text x='180' y='284' text-anchor='middle' font-size='12' fill='#6b7482'>P = 被计算的点，虚线 = 地平线</text><rect x='420' y='136' width='344' height='150' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><text x='440' y='162' font-size='13' fill='#1b1f24'>4 个切片绕视线转，每个切片里：</text><text x='440' y='188' font-size='13' fill='#3d4653'>· 内外各 6 个采样点，合计 48 次</text><text x='440' y='214' font-size='13' fill='#3d4653'>· 每个采样点算前后两个地平线角</text><text x='440' y='240' font-size='13' fill='#3d4653'>· 被挡的弧写进 32 位掩码</text><text x='440' y='266' font-size='13' fill='#2f6fed'>可见度 = 1 − 被挡位数 ÷ 48</text></svg><b>一、口径来源</b><br>GTAO（Ground-Truth Ambient Occlusion）是屏幕空间环境光遮蔽里效果与开销比较平衡的一支，2016 年由 Activision 的 Jorge Jimenez 等人发表。核心是地平线法：不再在球壳上撒点，而是在每个切片平面里，用周围采样点相对切平面张开的角度去更新一段「被挡的弧」。Intel 的 XeGTAO 把它做成了容易移植的实现，后来又并入可见性位掩码（VBAO）的位运算写法——每个切片用 32 位整数的每一位代表一小段弧，采样点挡住哪段就把哪几位置 1，最后数 1 的个数。本书的 gtao.slang 文件头写明：思路参照 XeGTAO v1.30 与 bevy 的 ssao.wesl，抄思路不抄代码（gtao.slang:3）。<br><br><b>二、算法逐步</b><br>· 输入只有两样：屏幕深度和法线。深度反投影得到每个像素的世界位置；法线决定「上方」是哪半个球。<br>· 切片。围绕指向相机的视线，把半球按方位角切成若干个平面（切片）。本书用 4 个切片（gtao.slang:50）。每个切片里，先把法线投影到这个平面上，算出一条地平线：如果四周空无一物，可见的范围就是从切平面往上的那半个平面——这条界线在算法里叫 nBase。再把屏幕平面上的方向作为在这个切片里取采样点的方向。<br>· 采样。每个切片在屏幕上沿这个方向向内、向外各取若干个点，本书单侧 6 个（gtao.slang:51），前后合计 12 个，4 个切片一共 48 次采样。采样点离中心的距离不是均匀分布的，而是先均匀再平方（gtao.slang:190）——越靠近中心越密，因为近处的遮挡对接触阴影最重要。最远距离由世界半径换算成屏幕偏移：sampleScale = 0.5 × 半径 × 投影矩阵的 P00 ÷ 该点沿视轴的距离（gtao.slang:160），所以同样半径在远处只占很少几个像素。<br>· 地平线角。对每个采样点 Q，算它相对中心点 P 张开的角度，并且算两次：一次用 Q 的真实位置，一次把 Q 往后退一个厚度（gtao.slang:97 的 deltaBack）。厚度是一个薄壳假设，用来区分「挡在前面的薄墙」和「脚下的大块地面」：薄的东西只挡一小段弧，厚实的才挡一大段。两个角度分别落在地平线的哪一侧，就把那一侧从地平线到采样角之间的弧标成被挡。<br>· 位掩码。每段弧对应 32 位掩码里的若干位（gtao.slang:84 的 gtaoUpdateSectors），一个切片内所有采样点更新同一个掩码，彼此重叠的位自然只算一次，所以采样点的顺序和重复都不影响结果。<br>· 可见度。被挡的位数除以总位数，就是被挡的比例；可见度 = 1 − 这个比例（gtao.slang:217、gtao.slang:222），最后钳到不低于 0.03，避免完全变黑。<br><br><b>三、在本项目里</b><br>这是 M-ASG2（2026-11-25 收口，tag asg-m2）落地的内容，只在 nanite deferred 链上运行，--gtao 打开、缺省关闭；半径用 --gtao-radius 给，缺省 2 米（viewer_options.cpp:194）。一帧里的顺序如下。<br>① 法线：材质解析换成 MRT2 的变体入口 psMatResolveGtao（material.slang:379），第二个渲染目标写八面体编码的法线（material.slang:427），格式 RGBA16F（scene_meshlet.cpp:2259）；这个目标每帧清零，所以没写过的像素法线是零。<br>② 深度：把场景深度临时拷贝一份（scene_gi.cpp:906），拷贝时机在 ECS forward 叠画之后，所以深度里是完整场景。<br>③ 算 AO：半分辨率，8×8 线程组（scene_gi.cpp:916 的 dispatch），每线程一个半分辨率像素，去全分辨率的深度和法线里取数。法线为零的像素用右、上两个相邻像素反投影后的叉积估法线（gtao.slang:136 起）。<br>④ 降噪：3×3 的边缘感知双边滤波（gtao.slang:232），权重是 AO 相似度乘以深度差门——AO 差得越多、深度差越大的邻居权重越低（gtao.slang:256、gtao.slang:257），避免把墙角的暗抹到旁边的地上。<br>⑤ 合成：半分辨率 AO 手工双线性上采样，按强度调制后乘到离屏 HDR 上（gtao.slang:296），发生在 tonemap 之前。强度固定为 1（scene_gi.cpp:856）。<br>三个实现上的决定值得记住。<br>· 世界空间。算法原本在视空间做；本书的顶点拉取和 ECS 路径里，帧参数的视矩阵没有填（全零），曾经导致中心位置算出 NaN、所有采样被跳过、AO 恒等于 1。修法是把重建、视线、切片基全部改到世界空间，切片基（right / up / axis）和投影系数由逆视投影矩阵对几组 NDC 点做数值差分推导（scene_gi.cpp:801 起），彻底不碰视矩阵。<br>· 厚度按半径相对取值。厚度 = 半径 × 0.15（scene_gi.cpp:860）。用绝对的 0.15 米时，在 2600 米航拍下采样点间距离可达几十米到上千米，这个扰动低于单精度浮点的分辨率，两个地平线角算出来相等、被挡区间恒为零。<br>· 确定性。bevy 用逐帧变化的时间抖动加时间滤波；本书的回归基线要求同参数逐字节一致，所以噪声改成固定的像素哈希加 R2 低差异序列（gtao.slang:150），没有时间累积，只做空间降噪。<br>实测现状要如实说。验收卡 asg-m2 的机位在 2600 米外、半径设 60 米：开 / 关两张图相比，几乎每个像素的亮度都变成约 0.74 倍，开阔的草地和水面同样变暗，楼群边缘只是略深一点。也就是说在这个机位上它更像整幅画面均匀压暗，而不是只在接触处变暗。和这件事有关的三个代码事实：合成乘的是整张 HDR 颜色，含太阳直射光（gtao.slang:299）；着色器里没有按距离或屏幕半径淡出的逻辑，全书只有 gtao.slang:160 一处半径换算；半径 60 米在 2600 米外的最远采样偏移只有几十个像素。根因没有定位，这里不猜。<br><br><b>四、三处对照</b><br>UE：PostProcessAmbientOcclusion.usf 是一条更完整的 GTAO 管线——地平线搜索与积分分开，再做时间滤波、空间滤波和上采样，各有独立的 GPU 计时项（PostProcessAmbientOcclusion.cpp:22）；采样点数随画质档位从 4 到 20（PostProcessAmbientOcclusion.usf:704、PostProcessAmbientOcclusion.usf:724）；带厚度启发式和方差裁剪两个开关（PostProcessAmbientOcclusion.usf:25、PostProcessAmbientOcclusion.usf:27），以及半径按距离淡出（PostProcessAmbientOcclusion.cpp:129）和可调的采样角度数（r.GTAO.NumAngles，PostProcessAmbientOcclusion.cpp:142）。本书缺的是时间滤波和距离淡出这两块。<br>bevy：本体参照。同样是切片、位掩码、平方采样分布；差别在：它在视空间做（ssao.wesl:89 的 reconstruct_view_space_position），深度预先降采样成 mip 链，远采样点读粗一级的 mip 省带宽（ssao.wesl:185）；噪声来自 Hilbert 查表并可选逐帧抖动（ssao.wesl:39 的 load_noise）；降噪用预先算好的四邻域深度差（ssao.wesl:50），本书是降噪时直接比较深度。处理函数 updateSectors 和 processSample 与本书的 gtaoUpdateSectors、gtaoProcessSample 同构（ssao.wesl:101、ssao.wesl:113）。画质档位从 4 次到 54 次采样（mod.rs:172、mod.rs:175）。<br>Carrot：没有屏幕空间的地平线法 AO，走的是硬件光线追踪——沿法线半球取余弦分布方向、打 2 厘米短线（ao-base.slang:50、ao-base.slang:54），带硬件光追能力时用 HardwareCapability（ao-raytracing.slang:13），否则用空实现（ao-noraytracing.slang:12），之后过一遍降噪（denoise-ao.slang:22）。顺带更正一处记录：本书 gtao.slang 文件头注释写「Carrot 无 AO 实现；UE Renderer/Private 该目录无 GTAO 文件」，这句不准确——Carrot 有光线追踪 AO，UE 的 GTAO 在 CompositionLighting 子目录的 PostProcessAmbientOcclusion 里。<br><br><b>五、常见误区</b><br>①「GTAO 是精确解」：名字里的 Ground Truth 指的是它对「薄壳遮挡、无多次反弹」这个简化模型的积分比早期屏幕空间做法更接近解析值，不代表它等于真实的全局光照。<br>②「AO 只影响环境光」：算法本身只算几何可见度，乘到哪里由合成决定；本书目前乘整张 HDR，被太阳直射的地面也会在接触处变暗。<br>③「加了降噪就没有问题」：3×3 空间降噪只能抹平小尺度的噪声；半径在屏幕上只占很少像素时，结果是整片偏暗而不是噪声，降噪救不回来，需要按屏幕半径或距离淡出。<br>④「切片和采样越多越好」：采样数每翻一倍，耗时也近似翻倍；本书 4 × 6 = 48 次采样、半分辨率，是 XeGTAO 的起步档。",
+    refs: [
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 3,
+        note: "文件头：思路来源（XeGTAO v1.30 / bevy ssao.wesl）",
+        has: "XeGTAO v1.30"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 50,
+        note: "切片数 4",
+        has: "kGtaoSlices      = 4u"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 51,
+        note: "单侧采样数 6",
+        has: "kGtaoSamplesSide = 6u"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 84,
+        note: "gtaoUpdateSectors：把一段弧写进位掩码",
+        has: "uint gtaoUpdateSectors("
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 97,
+        note: "厚度：把采样点往后退一个厚度再算一次地平线角",
+        has: "deltaBack = deltaPos - viewVec * g_params.z"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 115,
+        note: "csGtao：地平线搜索入口",
+        has: "void csGtao("
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 136,
+        note: "读法线 RT；为零时走深度估法线的回退",
+        has: "g_normalRT.Load("
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 150,
+        note: "确定性噪声：固定像素哈希",
+        has: "const uint hIdx = halfPix.x * 1973u"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 160,
+        note: "世界半径换算成屏幕偏移",
+        has: "const float sampleScale = (0.5f * radius * g_params.w) / zv"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 190,
+        note: "采样距离平方分布（越近越密）",
+        has: "ss *= ss;"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 217,
+        note: "累计每个切片的被挡位数",
+        has: "occluded += countbits(bitmask)"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 222,
+        note: "可见度下限 0.03",
+        has: "clamp(visibility, 0.03f, 1.0f)"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 232,
+        note: "csGtaoDenoise：3×3 边缘感知降噪",
+        has: "void csGtaoDenoise("
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 256,
+        note: "AO 相似度权重",
+        has: "const float wAo = exp(-abs(an - c) * 12.0f)"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 257,
+        note: "深度差门（斜面容差）",
+        has: "const float wZ  = exp(-abs(zN - zC)"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 271,
+        note: "csGtaoCompose：上采样并乘进 HDR",
+        has: "void csGtaoCompose("
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 296,
+        note: "强度调制",
+        has: "const float aoApplied = 1.0f - (1.0f - ao) * g_params.y"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 299,
+        note: "AO 乘到整张离屏 HDR 颜色上",
+        has: "c.rgb *= aoApplied;"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 788,
+        note: "drawGtao：GTAO 全链入口",
+        has: "bool Scene::drawGtao("
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 801,
+        note: "常量与切片基：由逆视投影矩阵数值差分推导",
+        has: "数值推导切片基"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 855,
+        note: "半径（世界米，--gtao-radius，缺省 2.0）",
+        has: "dc[40] = params.gtaoRadius"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 856,
+        note: "强度固定为 1",
+        has: "dc[41] = 1.0f"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 860,
+        note: "厚度 = 半径 × 0.15",
+        has: "dc[42] = params.gtaoRadius * 0.15f"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 906,
+        note: "深度瞬态拷贝（ECS 叠画之后）",
+        has: "cmd->copyTexture(gtaoDepth_"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 916,
+        note: "半分辨率 dispatch（8×8 线程组）",
+        has: "cmd->dispatch((hw + 7u) / 8u, (hh + 7u) / 8u, 1u)"
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 379,
+        note: "psMatResolveGtao：MRT2 变体入口",
+        has: "psMatResolveGtao("
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 427,
+        note: "把法线做八面体编码写进第二个目标",
+        has: "const float2 octa = gbEncodeOcta(normalize(normal))"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 2259,
+        note: "法线目标的格式 RGBA16F",
+        has: "gtaoInfo.addColorFormat(nvrhi::Format::RGBA16_FLOAT)"
+      },
+      {
+        file: "viewer/viewer_options.cpp",
+        line: 194,
+        note: "--gtao-radius 旗标解析",
+        has: "--gtao-radius"
+      }
+    ],
+    see: ["ambient-occlusion", "material-resolve", "visibility-buffer", "ambient-light", "deferred-forward"],
+    ext: {
+      ue: "Runtime/Renderer/Private/CompositionLighting/PostProcessAmbientOcclusion.cpp",
+      ueshader: "Private/PostProcessAmbientOcclusion.usf",
+      bevy: "crates/bevy_pbr/src/ssao/ssao.wesl",
+      carrot: "engine/resources/shaders/lighting/ao-base.slang"
+    }
+  },
     {
       id: "post-chain",
       term: "Post-chain（后处理链）",
@@ -2622,21 +5263,230 @@ window.GLOSSARY = {
       cases: [{"ver": "s8.2", "note": "光追 present", "img": "example/s8.2/rt-dist-dx12.png"}, {"ver": "s8.3", "note": "当前主线帧", "img": "example/s8.3/mirror-scene-dx12.png"}],
     },
     {
-      id: "nvrhi",
-      term: "NVRHI",
-      aliases: ["nvrhi", "NVIDIA rendering framework", "抽象层"],
-      category: "arch",
-      brief: "NVIDIA 开源渲染抽象层，DX12/Vulkan 统一接口的底座；图形 API 符号只许出现在 renderer/。",
-      plain: "NVIDIA 开源的显卡接口「翻译层」：我们写一份代码，它翻译成 DX12 和 Vulkan 两家显卡 API。我们所有代码不直接碰 DX12/Vulkan，就是为了让这层包住。坑：它对 Vulkan 侧某些错误会静默放行，VK 跑通不等于真写对了。",
-      detail: "vendored。架构闸：NVRHI/ImGui 符号在 core/、viewer/ 零命中（靠 grep 审计）。" +
-        "<b>坑</b>：NVRHI 对 UAV 绑定硬查 isUAV——DX12 即死、VK 静默放行带病跑通，" +
-        "<b>VK 绿≠真对</b>（froxel 链实锤）。后端类 <code>Backend</code>（backend.hpp）对称双实现。",
-      refs: [
-        { file: "renderer/src/backend.hpp", line: 31, note: "Backend 抽象类 + createBackend 工厂" },
-        { file: "thirdparty/", note: "vendored 位置" },
-      ],
-      see: ["dual-backend", "slang", "backend-dx12-vk"],
-    },
+    id: "nvrhi",
+    term: "NVRHI（NVIDIA Rendering Hardware Interface：DX12 / Vulkan 抽象层）",
+    aliases: ["NVRHI", "nvrhi", "nvrhi.h", "NVIDIA Rendering Hardware Interface", "渲染硬件抽象层", "nvrhi::"],
+    category: "arch",
+    stage: "GPU 基础设施",
+    biz: "本书唯一的图形 API 抽象层：两个后端各建一次 NVRHI 设备（外面包一层校验层），之后资源、绑定、管线、绘制全经它下发；着色器是预先编译好的 DXIL / SPIR-V 再包成它的着色器对象。",
+    brief: "NVIDIA 开源的 DX12 / Vulkan 渲染抽象层（MIT）。本书用它的 2021 代接口快照：所有资源、绑定、管线、绘制都经 NVRHI 下发，屏障由它的状态跟踪自动插入；只有 renderer/ 目录碰得到它。",
+    plain: "写渲染代码时，DX12 和 Vulkan 的写法差别很大——创建一张纹理、把纹理交给着色器、发一条绘制命令，两边各有一套名字和规矩。如果引擎里到处直接写这两种写法，支持两个后端就要写两份。<b>NVRHI</b> 是夹在中间的一层翻译：引擎只跟它打交道，说「给我建一张这样这样的纹理」「把这个缓冲绑到第几号槽」「发一条绘制」，它负责翻成 DX12 或 Vulkan 的真实调用。它还顺手管了一件很麻烦的事——资源状态转换（屏障）：你只声明「这张纹理现在要当渲染目标画进去」，它自动在合适的位置插入必要的转换。<b>本书的规矩是只有渲染器目录能见到它</b>：场景逻辑、相机、界面这些代码只见一个叫 FrameParams 的参数包，完全不知道底下是 NVRHI，更不知道底下是 DX12 还是 Vulkan。着色器也不是交给它编译的：本书先用编译器把 Slang 源码编成两个后端各自的字节码，再交给 NVRHI 包成着色器对象。",
+    flow: [
+      {
+        t: "建原生设备和队列",
+        d: "每个后端自己先建 API 层的东西：DX12 后端用 D3D12CreateDevice 建原生设备，再建一条 DIRECT 类型的命令队列；Vulkan 后端建实例、物理设备、逻辑设备和图形 / 呈现队列。这些是 NVRHI 不替你做的部分。"
+      },
+      {
+        t: "包成 NVRHI 设备",
+        d: "把原生设备和队列填进 NVRHI 的设备描述，再调对应后端的 createDevice，得到一个 NVRHI 设备对象。错误回调也在这里挂上：NVRHI 之后报的每条消息都走这个回调。"
+      },
+      {
+        t: "套一层校验层",
+        d: "DX12 后端在设备外面再包一层 NVRHI 的校验层，用它校验用法；Vulkan 后端由于校验层不暴露部分接口，一些地方直接用裸设备。校验层报的错误和致命消息进本书的错误计数，验收时要求为 0。"
+      },
+      {
+        t: "建资源、绑定、管线",
+        d: "接下来引擎只用 NVRHI：填一个描述结构（纹理、缓冲、采样器）建资源；用绑定布局声明「有哪些槽、各是什么类型」，用绑定集把真实资源逐槽装进去；把着色器、绑定布局和固定功能状态打包成管线对象。"
+      },
+      {
+        t: "录命令并声明状态",
+        d: "每一帧在命令列表上录命令。用某个资源之前声明它此刻应该处于的状态，NVRHI 的状态跟踪会记下变化，在需要的位置自动插入屏障。本书的业务代码从不手写屏障。"
+      },
+      {
+        t: "提交执行",
+        d: "命令录完后提交给队列，GPU 执行。本书在途帧最多 2 帧，由各后端自己的围栏或信号量保证不会改到 GPU 还在用的数据。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 290' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-nvrhi' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>本书的分层：上面只见参数包，下面只见 NVRHI</text><rect x='20' y='38' width='160' height='46' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='100' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>viewer / core</text><text x='100' y='76' text-anchor='middle' font-size='12' fill='#3d4653'>只见 FrameParams</text><line x1='180' y1='61' x2='204' y2='61' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-nvrhi)'/><rect x='206' y='38' width='160' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='286' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>renderer::Backend</text><text x='286' y='76' text-anchor='middle' font-size='12' fill='#3d4653'>本书的封装 + 薄 RenderGraph</text><line x1='366' y1='61' x2='390' y2='61' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-nvrhi)'/><rect x='392' y='38' width='160' height='46' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='472' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>NVRHI 校验层</text><text x='472' y='76' text-anchor='middle' font-size='12' fill='#3d4653'>查用法是否合法</text><line x1='552' y1='61' x2='576' y2='61' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-nvrhi)'/><rect x='578' y='38' width='182' height='46' rx='6' fill='#e8f5ea' stroke='#3a9d5d' stroke-width='2'/><text x='669' y='58' text-anchor='middle' font-size='13' fill='#1b1f24'>NVRHI 设备与命令列表</text><text x='669' y='76' text-anchor='middle' font-size='12' fill='#3d4653'>资源 / 绑定 / 管线 / 状态跟踪</text><line x1='620' y1='84' x2='300' y2='132' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-nvrhi)'/><line x1='720' y1='84' x2='620' y2='132' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-nvrhi)'/><rect x='20' y='134' width='340' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='190' y='154' text-anchor='middle' font-size='13' fill='#1b1f24'>DX12 后端实现</text><text x='190' y='172' text-anchor='middle' font-size='12' fill='#3d4653'>翻成 D3D12 的调用</text><rect x='420' y='134' width='340' height='46' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='590' y='154' text-anchor='middle' font-size='13' fill='#1b1f24'>Vulkan 后端实现</text><text x='590' y='172' text-anchor='middle' font-size='12' fill='#3d4653'>翻成 Vulkan 的调用</text><text x='20' y='208' font-size='13' fill='#1b1f24'>NVRHI 提供而本书没有用的</text><rect x='20' y='216' width='220' height='50' rx='6' fill='#f4f5f7' stroke='#b8c0cc'/><text x='130' y='237' text-anchor='middle' font-size='13' fill='#6b7482'>着色器编译集成</text><text x='130' y='256' text-anchor='middle' font-size='12' fill='#8a96a8'>本书用 slangc 预编译</text><rect x='270' y='216' width='220' height='50' rx='6' fill='#f4f5f7' stroke='#b8c0cc'/><text x='380' y='237' text-anchor='middle' font-size='13' fill='#6b7482'>beginRenderPass</text><text x='380' y='256' text-anchor='middle' font-size='12' fill='#8a96a8'>本书用 setGraphicsState</text><rect x='520' y='216' width='240' height='50' rx='6' fill='#f4f5f7' stroke='#b8c0cc'/><text x='640' y='237' text-anchor='middle' font-size='13' fill='#6b7482'>D3D11 后端</text><text x='640' y='256' text-anchor='middle' font-size='12' fill='#8a96a8'>根构建脚本显式关掉</text></svg><b>一、口径与来源</b><br>NVRHI 的全称是 NVIDIA Rendering Hardware Interface，是 NVIDIA 开源的一层渲染硬件抽象：用同一套 C++ 接口写 DX12 和 Vulkan 的渲染代码。它在本书里是唯一的图形 API 抽象层，由渲染器目录独占使用（thirdparty/nvrhi/VENDOR.md:14）。来源与许可以入库的溯源文档为准：上游是 NVIDIA-SDK 在 GitHub 上的仓库，MIT 许可，许可证原文随库入库（thirdparty/nvrhi/VENDOR.md:12）。入库的是上游主分支的一份快照，没有版本号——NVRHI 不发布版本宏，文档里靠接口形态判断代际，这份属于 2021 年前后的接口（thirdparty/nvrhi/VENDOR.md:9）。它在构建里是纯源码静态库（CMakeLists.txt:171）。<br><br><b>二、原理：它抽象了什么</b><br>· 一族接口和配套的描述结构。设备是入口（nvrhi.h:3842），一切资源都从它创建；命令列表承载录制（nvrhi.h:3347）。资源有纹理和缓冲两种（描述结构在 nvrhi.h:489 和 nvrhi.h:761），另有采样器、输入布局、帧缓冲。绑定模型分两层：绑定布局声明「有哪些槽、每个槽是什么类型」（nvrhi.h:2091），绑定集把真实资源逐槽装进去（nvrhi.h:2497）。管线分图形和计算两种（nvrhi.h:2647、nvrhi.h:2689）。着色器在本书里是外部编译好的字节码，用设备的 createShader 包成着色器对象（scene_meshlet.cpp:47）。<br>· 状态跟踪与自动屏障。底层 API 要求资源在换用途时显式转换状态，写错或漏写就是难查的未定义行为。NVRHI 的做法是让使用者在用资源之前声明它此刻应当处于的状态，例如 setTextureState（nvrhi.h:3775）和 setBufferState（nvrhi.h:3781）；状态跟踪记下每次变化，在真正需要的位置插入屏障。还有 keepInitialState 一类的标志，让命令列表开始时自动把资源转回初始状态（nvrhi.h:530 的说明）。本书在帧首用 beginTrackingBufferState 告诉跟踪器几个帧间复用的缓冲此刻的状态（nvrhi.h:3765）。<br>· 校验层。库的 validation.h 提供一层包装设备，专门检查用法：绑定集和布局对不对、资源状态声明是否自洽、常量缓冲是否写过后才用。它不改变渲染结果，只在出错时发消息。<br>· 消息回调。设备描述里可以挂一个回调对象，NVRHI 的所有消息都从它的 message 函数出来（nvrhi.h:3248）。<br><br><b>三、在本项目里</b><br>· 建设备的两步。DX12 后端在 backend_dx12.cpp:138 填设备描述，把原生设备、命令队列和错误回调交进去，backend_dx12.cpp:148 调 createDevice 得到 NVRHI 设备；紧接着 backend_dx12.cpp:150 在外面套一层校验层，作为对外使用的设备。Vulkan 后端同理（backend_vulkan.cpp:1091、backend_vulkan.cpp:1103），但校验层的包装不暴露一部分接口，需要那些接口的地方直接用裸设备（backend_vulkan.cpp:1106 的说明）。<br>· 消息的去向。两个后端各有一个回调类（DX12 的在 backend_dx12.cpp:52）：错误和致命级别的消息走 deviceError（backend_dx12.cpp:59），计入本书的错误计数——验收时要求这个计数为 0，所以任何一条 NVRHI 报错都会让用例失败；警告进警告日志；其余进调试日志。<br>· 用量。2026-12-12 用 grep 数了渲染目录里的调用行数（含注释行，只看量级）：createBuffer 236、createBindingSet 191、createBindingLayout 168、createTexture 163、setTextureState 155、createShader 121、createComputePipeline 98、createGraphicsPipeline 79、beginTrackingBufferState 80、setComputeState 63、setGraphicsState 46、setBufferState 39、createFramebuffer 30、createSampler 28、createInputLayout 16、drawIndexedIndirect 11、setMeshletState 1。beginRenderPass 是 0——本书不开显式的渲染通道，一律用图形状态对象隐式管理。nvrhi:: 这个前缀出现在渲染目录的 22 个文件、四千多行里。core 目录里是 0 行；viewer 里只有两处，都是把二维图集纹理注册给界面时直接写了 NVRHI 的纹理指针类型（viewer_mode_scene.cpp:2076），属于这条「图形符号只许出现在渲染器目录」铁律的漏网点，而不是刻意设计。<br>· 用法上的几个特点。①着色器不交给 NVRHI 编译：本书用编译器把 Slang 源码编成 DXIL 和 SPIR-V 两份字节码，再包成着色器对象，NVRHI 自带的编译器集成没用上。②屏障全交给状态跟踪：业务代码里没有任何手写的底层屏障；帧内资源声明状态，跨帧复用的资源在帧首用 beginTrackingBufferState 交代状态，或者建资源时标 keepInitialState。③薄 RenderGraph 建在它上面：整帧的 12 个 pass 注册在一张图里，但图只管顺序，屏障仍由 NVRHI 的状态跟踪负责。④本书有几条自己的铁律与它相关，例如每条管线只配一个绑定集（因为 NVRHI 的 Vulkan 传统模式会把多个绑定布局拆成多个描述符集，第二个集的资源在 Vulkan 上绑不上）和「易变常量缓冲」靠每帧整块重写而不是永久映射。<br>· 已知限制。这份快照比较老：没有命令签名对象，所以没有多命令的间接绘制和间接分派；没有一次设置多个子资源的接口，立方图只能按六个独立的二维纹理建；上游后来加的三个屏障与跟踪接口在这份快照里不存在（resource-barrier 词条有对照）。<br>· 一处与说明不一致。溯源文档写「替换抽象层只需重写渲染器侧的后端文件」（thirdparty/nvrhi/VENDOR.md:23）。实际情形是 nvrhi:: 类型遍布渲染目录的 22 个文件，替换抽象层意味着重写整个渲染器，不只是两个后端文件。这句话写在这里，免得有人据此低估替换成本。<br><br><b>四、三处对照</b><br>UE：自己的 RHI 是一套更庞大的接口族。命令列表分好几层（RHICommandList.h:453 的基类、RHICommandList.h:3590 的图形命令列表），资源有纹理、缓冲、着色器、常量缓冲等（RHIResources.h:2167、RHIResources.h:1627），图形和计算管线是资源对象（RHIResources.h:1091），初始化用一个专门的描述结构（RHIResources.h:4655）。屏障是显式的：UE 的 Render Graph 用转换描述（RHITransition.h:118）表达资源状态变化，由图自动安排。NVRHI 把屏障藏在状态跟踪里，UE 把屏障摆到了图里。<br>bevy：底层是 wgpu，本书对应的封装是 RenderDevice（render_device.rs:20）和 RenderQueue（mod.rs:143）。设备的特性与限制通过 features 和 limits 两个函数查询（render_device.rs:41、render_device.rs:49），资源类型定义在 render_resource 模块里。wgpu 是更新的 API，屏障与资源状态模型和 NVRHI 不同。<br>Carrot：用的底层是 The Forge，同样是 DX12 / Vulkan 抽象层。它的引擎在帧的前后有专门给渲染器的动作（Engine.cpp:901、Engine.cpp:964），并用到了 Forge 的 VulkanRenderer（Engine.cpp:1749）。本书不经过 Forge，只接触 NVRHI。<br><br><b>五、常见误区</b><br>①「NVRHI 是 NVIDIA 显卡专用」：它是 MIT 开源的抽象层，库里同时有 D3D11、D3D12、Vulkan 三套后端，和显卡品牌无关；本书的根构建脚本把 D3D11 那套显式关掉（CMakeLists.txt:165），只编后两套。<br>②「有状态跟踪就不用懂资源状态」：跟踪只是替你插屏障，声明的状态如果和实际用法不一致，照样出错；校验层报的就是这一类问题。排查时仍要知道每种状态是什么意思。<br>③「必须用 beginRenderPass」：NVRHI 支持显式的通道，但本书一次都没用，全部走图形状态对象；两种方式在本书是同一条路径。<br>④「换抽象层很容易」：见上文那处不一致——渲染器里到处是它的类型，替换是大工程。",
+    refs: [
+      {
+        file: "thirdparty/nvrhi/VENDOR.md",
+        line: 9,
+        note: "版本：上游 master 快照，无版本字符串",
+        has: "上游 master 快照，无版本字符串"
+      },
+      {
+        file: "thirdparty/nvrhi/VENDOR.md",
+        line: 12,
+        note: "许可证 MIT",
+        has: "MIT"
+      },
+      {
+        file: "thirdparty/nvrhi/VENDOR.md",
+        line: 14,
+        note: "用途：唯一图形 API 抽象层，renderer/ 独占消费",
+        has: "唯一图形 API 抽象层"
+      },
+      {
+        file: "thirdparty/nvrhi/VENDOR.md",
+        line: 23,
+        note: "可替换性说明（与实际不一致，见正文）",
+        has: "替换抽象层只需重写 renderer 侧 backend 文件"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 171,
+        note: "纯源码静态库",
+        has: "add_subdirectory(thirdparty/nvrhi EXCLUDE_FROM_ALL)"
+      },
+      {
+        file: "CMakeLists.txt",
+        line: 165,
+        note: "显式关掉 NVRHI 的 D3D11 后端",
+        has: "set(NVRHI_WITH_DX11 OFF CACHE BOOL \"\" FORCE)"
+      },
+      {
+        file: "viewer/viewer_mode_scene.cpp",
+        line: 2076,
+        note: "漏网点：viewer 里直接写了 NVRHI 的纹理指针类型",
+        has: "if (nvrhi::ITexture* tex = renderer->spriteAtlasTexture(id)) {"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 489,
+        note: "TextureDesc",
+        has: "struct TextureDesc"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 761,
+        note: "BufferDesc",
+        has: "struct BufferDesc"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2091,
+        note: "BindingLayoutDesc",
+        has: "struct BindingLayoutDesc"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2497,
+        note: "BindingSetDesc",
+        has: "struct BindingSetDesc"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2647,
+        note: "GraphicsPipelineDesc",
+        has: "struct GraphicsPipelineDesc"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 2689,
+        note: "ComputePipelineDesc",
+        has: "struct ComputePipelineDesc"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3248,
+        note: "IMessageCallback",
+        has: "class IMessageCallback"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3347,
+        note: "ICommandList",
+        has: "class ICommandList : public IResource"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3765,
+        note: "beginTrackingBufferState",
+        has: "virtual void beginTrackingBufferState(IBuffer* buffer, ResourceStates stateBits) = 0;"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3775,
+        note: "setTextureState",
+        has: "virtual void setTextureState(ITexture* texture, TextureSubresourceSet subresources,"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3781,
+        note: "setBufferState",
+        has: "virtual void setBufferState(IBuffer* buffer, ResourceStates stateBits) = 0;"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 3842,
+        note: "IDevice",
+        has: "class IDevice : public IResource"
+      },
+      {
+        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
+        line: 530,
+        note: "keepInitialState 的说明",
+        has: "bool keepInitialState = false;"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 17,
+        note: "引入校验层头文件",
+        has: "#include <nvrhi/validation.h>"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 52,
+        note: "DX12 后端的消息回调类",
+        has: "class NvrhiMessageCallback final : public nvrhi::IMessageCallback {"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 59,
+        note: "错误与致命消息计入错误计数",
+        has: "nl::core::log::deviceError(\"NVRHI\", text);"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 138,
+        note: "填 NVRHI 设备描述",
+        has: "nvrhi::d3d12::DeviceDesc desc;"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 148,
+        note: "创建 NVRHI 设备",
+        has: "rawDevice_ = nvrhi::d3d12::createDevice(desc);"
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 150,
+        note: "套校验层",
+        has: "device_ = nvrhi::validation::createValidationLayer(rawDevice_);"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1091,
+        note: "Vulkan 后端填设备描述",
+        has: "nvrhi::vulkan::DeviceDesc desc;"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1103,
+        note: "创建 NVRHI 设备",
+        has: "nvrhi::vulkan::createDevice(desc);"
+      },
+      {
+        file: "renderer/src/backend_vulkan.cpp",
+        line: 1106,
+        note: "校验层不暴露部分接口，直接用裸设备",
+        has: "raw device"
+      },
+      {
+        file: "renderer/src/scene_meshlet.cpp",
+        line: 47,
+        note: "把预编译字节码包成 NVRHI 着色器对象",
+        has: "device->createShader(vsDesc, vsBlob.data(), vsBlob.size());"
+      }
+    ],
+    see: ["cb-srv-uav", "resource-barrier", "pso", "command-list", "frame-in-flight", "dual-backend", "backend-dx12-vk", "rendergraph"],
+    ext: {
+      ue: "Runtime/RHI/Public/RHICommandList.h",
+      bevy: "crates/bevy_render/src/renderer/render_device.rs",
+      carrot: "engine/engine/Engine.cpp"
+    }
+  },
     {
       id: "slang",
       term: "Slang / slangc（单源双目标）",
@@ -2701,28 +5551,13 @@ window.GLOSSARY = {
       ],
       see: ["nvrhi", "dual-backend"],
     },
-    {
-      id: "scene-constants",
-      term: "SceneConstants（160B 常量块）",
-      aliases: ["SceneConstants", "160B", "常量缓冲布局", "禁整块 memcpy"],
-      category: "arch",
-      brief: "全场景共享常量块 160 字节：禁整块 memcpy（逐成员写），布局改动全树感知。",
-      plain: "每帧传给显卡的「全局小抄」：相机位置、太阳方向等等，固定 160 字节。两个规矩：只许逐个字段写不许整块复制（内存对齐会出鬼）；改它所在的头文件必须全量重编（增量编译会新旧布局混链，崩得毫无规律）。",
-      detail: "SceneVertex 同文件（scene.hpp 头部）。160B 是跨链硬约束——改布局类头（含它）必须删全部 obj 全量重编，" +
-        "否则新旧对象布局混链=崩点漂移的假随机崩溃（M14C3 事故，见 build-hybrid-obj 词条）。" +
-        "CB 尺寸判定以 <code>dxc -dumpbin</code> 为准：小于声明=读 0 静默早退。",
-      refs: [
-        { file: "renderer/src/scene.hpp", line: 41, note: "SceneConstants 定义" },
-        { file: "docs/DEV-PITFALLS.md", note: "SceneConstants 160B / CB 尺寸 dxc 口径" },
-      ],
-      see: ["build-hybrid-obj", "cb-srv-uav"],
-    },
+
     {
     id: "cb-srv-uav",
-    term: "CB / SRV / UAV / BindingSet（绑定模型）",
-    aliases: ["CB", "SRV", "UAV", "BindingSet", "绑定布局", "register 槽位", "常量缓冲视图 CBV", "着色器资源视图 SRV", "无序访问视图 UAV", "BindingSetItem", "VulkanBindingOffsets"],
-    category: "arch",
-    brief: "资源的三种访问身份（CB 只读常量 / SRV 只读 / UAV 可读写）加装槽位的 BindingSet。Vulkan 平移 b256 / t0 / s128 / u384。",
+    term: "资源绑定模型（BindingSet：布局 → 绑定集 → 管线）",
+    aliases: ["CB / SRV / UAV / BindingSet", "资源绑定模型", "绑定模型", "BindingSet", "绑定布局", "register 槽位", "BindingSetItem", "VulkanBindingOffsets"],
+    category: "fund",
+    brief: "着色器怎么看到资源：着色器声明槽位，C++ 侧建绑定布局、再装绑定集，随管线一起生效。本项目全部经 NVRHI，Vulkan 平移 b256 / t0 / s128 / u384；常量缓冲、视图、描述符各有专门词条。",
     plain: "显卡干活要读数据，但 GPU 不能像 CPU 那样随便按地址取内存——每份资源都要先以某种「身份」登记到着色器能看到的槽位上。Direct3D 给了三种身份：CB（常量缓冲，一小组只读参数）、SRV（着色器资源视图，只读，贴图和只读缓冲都是它）、UAV（无序访问视图，可读写，compute 写结果靠它）。把若干「资源 + 槽号」装进一个包就是绑定集，画之前整包交给管线。本项目经 NVRHI 做绑定：着色器里写 register(b / t / s / u)，DX12 原样用；Vulkan 没有四套编号，编译时统一平移成一套 binding。",
     flow: [
       {
@@ -2746,7 +5581,7 @@ window.GLOSSARY = {
         d: "绘制或分派前把绑定集加进图形 / 计算状态，和 PSO 一起生效。项目铁律是每条管线恰好一个绑定集，需要更多资源就并进同一个布局。"
       }
     ],
-    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-cb-srv-uav' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>同一条 register，两种后端两种落点</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>shader：register(b/t/s/u)</text><text x='26' y='91' font-size='13' fill='#4a5b73'>四类命名空间各管各的</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-cb-srv-uav)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>DX12：原样用槽号</text><text x='284' y='91' font-size='13' fill='#4a5b73'>b0 / t0 / s0 / u0</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-cb-srv-uav)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>Vulkan：平移成 binding</text><text x='542' y='91' font-size='13' fill='#4a5b73'>b→256 t→0 s→128 u→384</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>C++ 侧：BindingSetItem</text><text x='26' y='206' font-size='13' fill='#4a5b73'>Texture_SRV(0, tex) 对应 t0</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>铁律：每管线一个 BindingSet</text><text x='414' y='206' font-size='13' fill='#4a5b73'>多 set 在 Vulkan 静默读 NaN</text></svg><b>一、官方口径</b><br>本词条是绑定模型的总览，没有单一官方术语。三种「访问身份」的出处是 Microsoft Learn 的 Direct3D 文档（转述）：视图（view）决定一份资源以什么格式、什么权限被着色器访问——<b>CBV</b>（Constant Buffer View）把一小块数据按常量缓冲的规则只读地提供给着色器；<b>SRV</b>（Shader Resource View）是只读的资源视图，贴图和只读缓冲都是它；<b>UAV</b>（Unordered Access View）允许读和写，多个线程并发写要配原子操作。Vulkan 侧对应的概念是描述符（descriptor）与描述符集（descriptor set），细节在 descriptor / descriptor-set 词条里；描述符怎么放进堆见 descriptor-heap，SRV 与 UAV 的对比见 srv-uav。<br><br><b>二、原理</b><br>①<b>四类寄存器空间</b>。HLSL 用 register 后面的字母区分四类资源：b 是常量缓冲、t 是只读资源（贴图和结构化缓冲）、s 是采样器、u 是可读写资源。DX12 上按寄存器类直接寻址，槽号原样可用。<br>②<b>Vulkan 只有一套编号</b>。Vulkan 的 binding 不分类，所以编译期要把四类平移到同一个集合里互不重叠：本项目用 b→256、t→0、s→128、u→384。平移值必须和 NVRHI 的默认偏移逐项相等，错一个就会读到别的资源。<br>③<b>布局 → 绑定集 → 管线</b>。绑定布局声明「有哪些槽、各是什么类型」，它是 PSO 的一部分；绑定集把具体资源句柄逐槽装进去；同一布局可以配多个绑定集，换资源只换集、不重建管线。<br>④<b>视图是「同一资源的不同身份」</b>。同一块缓冲可以在 compute 里是 UAV（可写），在绘制命令里是间接参数，在别的 pass 里是只读 SRV——切换身份时的屏障由抽象层的状态跟踪插入。<br>⑤<b>对齐约束</b>。把一块大缓冲的一段当作 SRV 绑定时，起点要对齐到设备的存储缓冲偏移要求，否则在 Vulkan 上非法。<br><br><b>三、在本项目里</b><br>本项目全部绑定经 NVRHI，按 grep 计数：<br>· <b>规模</b>。绑定项按类型——纹理 SRV 155 处、常量缓冲 114 处、结构化缓冲 SRV 91 处、纹理 UAV 50 处、结构化缓冲 UAV 35 处、采样器 30 处、光追加速结构 11 处；创建绑定布局与绑定集的调用共 193 行，最多的是 scene_probe.cpp（56 行）。<br>· <b>平移约定</b>。CMake 给所有 shader 统一加四个平移参数（`CMakeLists.txt:1048`，末尾的 0 是 set 号）；原因与对照表见 <code>docs/SHADER-CONVENTIONS.md</code> §2.5（`SHADER-CONVENTIONS.md:124`）；剔除着色器的注释印证 UAV = 384（`cull.slang:23`）。<b>准确口径是 b→256 / t→0 / s→128 / u→384</b>。<br>· <b>一条 compute 管线的完整绑定</b>（剔除）：着色器侧——b0 场景常量（`cull.slang:25`）、t1 / t2 只读输入（`cull.slang:33`）、u0 / u1 / u2 三个可读写缓冲（`cull.slang:35`、`cull.slang:36`、`cull.slang:37`）；C++ 侧——把三个 UAV 逐槽装进绑定集描述（`scene_meshlet.cpp:648` 到 `scene_meshlet.cpp:650`）、建绑定集（`scene_meshlet.cpp:651`）、建计算 PSO 并带上同一个布局（`scene_meshlet.cpp:654`、`scene_meshlet.cpp:656`）。<br>· <b>同一缓冲的两个身份</b>：<code>indirectArgs_</code> 在剔除 compute 里是 u1，必须带结构化步长（`scene_meshlet.cpp:544`、`scene_meshlet.cpp:549`）；在绘制命令里是间接参数，靠 <code>isDrawIndirectArgs</code> 标记（`scene_meshlet.cpp:548`）。<br>· <b>模型链的 register</b>：b0 场景常量（`model.slang:40`）、t0..t15 各类贴图、s0 采样器（`model.slang:186`）；逐入口隔离，各入口编译产物只带自己引用的槽。<br>· <b>铁律：每条管线一个 BindingSet</b>（<code>docs/SHADER-CONVENTIONS.md</code> §2.7，`SHADER-CONVENTIONS.md:139`）。本项目把所有资源编进 vk set 0；NVRHI 的 Vulkan 传统模式会把多个绑定布局拆成多个描述符集，第二个集里的资源在 Vulkan 上根本绑不上，读出垃圾（实测 NaN），而 DX12 没有描述符集概念所以完全正常——这类问题只在 Vulkan 爆，校验层也不报错。vis-resolve 两条链的槽位表见 §2.18（`SHADER-CONVENTIONS.md:261`、`SHADER-CONVENTIONS.md:282`）。<br>· <b>不去绑子范围</b>：同一块缓冲不拆成多个 SRV 子范围绑定，因为 Vulkan 的偏移要受最小存储缓冲偏移对齐约束（`SHADER-CONVENTIONS.md:163`）；ECS 场景改成每批次一块实例缓冲。<br>· <b>并存的例外</b>（M-RF5 起）：model 管线提交时挂了第二个绑定集——bindless 材质表（`scene.cpp:3429`）。它不是普通 t 槽，而是独立的 bindless 布局，slangc 产物自动落到另一个 set（`scene_material.cpp:159`）。详见 bindless 词条。<br><br><b>四、三处对照</b><br>UE：SRV 与 UAV 是 RHI 层的视图类（`RHIResources.h:3369`、`RHIResources.h:3359`）；着色器参数用三组宏分别声明纹理、SRV、UAV（`ShaderParameterMacros.h:1637`、`ShaderParameterMacros.h:1649`、`ShaderParameterMacros.h:1668`）。<br>bevy：对应物是绑定组 <code>BindGroup</code>（`bind_group.rs:43`），按绑定组布局逐槽装资源。<br>Carrot：有一个「命名绑定」结构，里面就是一条 Vulkan 描述符集布局绑定（`NamedBinding.h:8`、`NamedBinding.h:9`）；它的绑定模型细节这里不展开。<br><br><b>五、常见误区</b><br>①<b>记错平移值</b>。UAV 是 384、采样器是 128，两者容易写反；以 `CMakeLists.txt:1048` 和 `cull.slang:23` 为准。<br>②<b>以为 DX12 能跑 Vulkan 就能跑</b>。多绑定集在 DX12 完全正常，在 Vulkan 静默读垃圾（`SHADER-CONVENTIONS.md:139`）——绑定类改动必须双后端验证。<br>③<b>以为 UAV 可以随便当 SRV 用</b>。UAV 视角要带结构化步长，读写切换要屏障（`scene_meshlet.cpp:544`）。<br>④<b>以为布局只是个形式</b>。布局是 PSO 的一部分（`scene_meshlet.cpp:654`），声明的槽和着色器实际引用对不上，创建失败或读错。",
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-cb-srv-uav' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>同一条 register，两种后端两种落点</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>shader：register(b/t/s/u)</text><text x='26' y='91' font-size='13' fill='#4a5b73'>四类命名空间各管各的</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-cb-srv-uav)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>DX12：原样用槽号</text><text x='284' y='91' font-size='13' fill='#4a5b73'>b0 / t0 / s0 / u0</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-cb-srv-uav)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>Vulkan：平移成 binding</text><text x='542' y='91' font-size='13' fill='#4a5b73'>b→256 t→0 s→128 u→384</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>C++ 侧：BindingSetItem</text><text x='26' y='206' font-size='13' fill='#4a5b73'>Texture_SRV(0, tex) 对应 t0</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>铁律：每管线一个 BindingSet</text><text x='414' y='206' font-size='13' fill='#4a5b73'>多 set 在 Vulkan 静默读 NaN</text></svg><b>一、官方口径</b><br>本词条是绑定模型的总览，没有单一官方术语。三种「访问身份」的出处是 Microsoft Learn 的 Direct3D 文档（转述）：视图（view）决定一份资源以什么格式、什么权限被着色器访问——<b>CBV</b>（Constant Buffer View）把一小块数据按常量缓冲的规则只读地提供给着色器；<b>SRV</b>（Shader Resource View）是只读的资源视图，贴图和只读缓冲都是它；<b>UAV</b>（Unordered Access View）允许读和写，多个线程并发写要配原子操作。Vulkan 侧对应的概念是描述符（descriptor）与描述符集（descriptor set），细节在 descriptor / descriptor-set 词条里；描述符怎么放进堆见 descriptor-heap，SRV 与 UAV 的对比见 srv-uav。<br><br><b>二、原理</b><br>①<b>四类寄存器空间</b>。HLSL 用 register 后面的字母区分四类资源：b 是常量缓冲、t 是只读资源（贴图和结构化缓冲）、s 是采样器、u 是可读写资源。DX12 上按寄存器类直接寻址，槽号原样可用。<br>②<b>Vulkan 只有一套编号</b>。Vulkan 的 binding 不分类，所以编译期要把四类平移到同一个集合里互不重叠：本项目用 b→256、t→0、s→128、u→384。平移值必须和 NVRHI 的默认偏移逐项相等，错一个就会读到别的资源。<br>③<b>布局 → 绑定集 → 管线</b>。绑定布局声明「有哪些槽、各是什么类型」，它是 PSO 的一部分；绑定集把具体资源句柄逐槽装进去；同一布局可以配多个绑定集，换资源只换集、不重建管线。布局与集在两个后端上的形态（根签名 / 描述符集）见 descriptor-set，一条描述符怎么放进堆里见 descriptor-heap。<br>④<b>视图是「同一资源的不同身份」</b>。视图由什么构成、SRV 与 UAV 差在哪见 srv-uav；本项目里同一块缓冲切换身份的实例（间接参数缓冲）见下节。<br>⑤<b>对齐约束</b>。把一块大缓冲的一段当作 SRV 绑定时，起点要对齐到设备的存储缓冲偏移要求，否则在 Vulkan 上非法。<br><br><b>三、在本项目里</b><br>本项目全部绑定经 NVRHI，按 grep 计数：<br>· <b>规模</b>。绑定项按类型——纹理 SRV 155 处、常量缓冲 114 处、结构化缓冲 SRV 91 处、纹理 UAV 50 处、结构化缓冲 UAV 35 处、采样器 30 处、光追加速结构 11 处；创建绑定布局与绑定集的调用共 193 行，最多的是 scene_probe.cpp（56 行）。<br>· <b>平移约定</b>。CMake 给所有 shader 统一加四个平移参数（`CMakeLists.txt:1056`，末尾的 0 是 set 号）；原因与对照表见 <code>docs/SHADER-CONVENTIONS.md</code> §2.5（`SHADER-CONVENTIONS.md:124`）；剔除着色器的注释印证 UAV = 384（`cull.slang:23`）。<b>准确口径是 b→256 / t→0 / s→128 / u→384</b>。<br>· <b>一条 compute 管线的完整绑定</b>（剔除）：着色器侧——b0 场景常量（`cull.slang:25`）、t1 / t2 只读输入（`cull.slang:33`）、u0 / u1 / u2 三个可读写缓冲（`cull.slang:35`、`cull.slang:36`、`cull.slang:37`）；C++ 侧——把三个 UAV 逐槽装进绑定集描述（`scene_meshlet.cpp:648` 到 `scene_meshlet.cpp:650`）、建绑定集（`scene_meshlet.cpp:651`）、建计算 PSO 并带上同一个布局（`scene_meshlet.cpp:654`、`scene_meshlet.cpp:656`）。<br>· <b>同一缓冲的两个身份</b>：<code>indirectArgs_</code> 在剔除 compute 里是 u1，必须带结构化步长（`scene_meshlet.cpp:544`、`scene_meshlet.cpp:549`）；在绘制命令里是间接参数，靠 <code>isDrawIndirectArgs</code> 标记（`scene_meshlet.cpp:548`）。<br>· <b>模型链的 register</b>：b0 场景常量（`model.slang:40`）、t0..t15 各类贴图、s0 采样器（`model.slang:186`）；逐入口隔离，各入口编译产物只带自己引用的槽。<br>· <b>铁律：每条管线一个 BindingSet</b>（<code>docs/SHADER-CONVENTIONS.md</code> §2.7，`SHADER-CONVENTIONS.md:139`）。本项目把所有资源编进 vk set 0；NVRHI 的 Vulkan 传统模式会把多个绑定布局拆成多个描述符集，第二个集里的资源在 Vulkan 上根本绑不上，读出垃圾（实测 NaN），而 DX12 没有描述符集概念所以完全正常——这类问题只在 Vulkan 爆，校验层也不报错。vis-resolve 两条链的槽位表见 §2.18（`SHADER-CONVENTIONS.md:261`、`SHADER-CONVENTIONS.md:282`）。<br>· <b>不去绑子范围</b>：同一块缓冲不拆成多个 SRV 子范围绑定，因为 Vulkan 的偏移要受最小存储缓冲偏移对齐约束（`SHADER-CONVENTIONS.md:163`）；ECS 场景改成每批次一块实例缓冲。<br>· <b>并存的例外</b>（M-RF5 起）：model 管线提交时挂了第二个绑定集——bindless 材质表（`scene.cpp:3429`）。它不是普通 t 槽，而是独立的 bindless 布局，slangc 产物自动落到另一个 set（`scene_material.cpp:159`）。详见 bindless 词条。<br><br><b>四、三处对照</b><br>UE：SRV 与 UAV 是 RHI 层的视图类（`RHIResources.h:3369`、`RHIResources.h:3359`）；着色器参数用三组宏分别声明纹理、SRV、UAV（`ShaderParameterMacros.h:1637`、`ShaderParameterMacros.h:1649`、`ShaderParameterMacros.h:1668`）。<br>bevy：对应物是绑定组 <code>BindGroup</code>（`bind_group.rs:43`），按绑定组布局逐槽装资源。<br>Carrot：有一个「命名绑定」结构，里面就是一条 Vulkan 描述符集布局绑定（`NamedBinding.h:8`、`NamedBinding.h:9`）；它的绑定模型细节这里不展开。<br><br><b>五、常见误区</b><br>①<b>记错平移值</b>。UAV 是 384、采样器是 128，两者容易写反；以 `CMakeLists.txt:1056` 和 `cull.slang:23` 为准。<br>②<b>以为 DX12 能跑 Vulkan 就能跑</b>。多绑定集在 DX12 完全正常，在 Vulkan 静默读垃圾（`SHADER-CONVENTIONS.md:139`）——绑定类改动必须双后端验证。<br>③<b>以为 UAV 可以随便当 SRV 用</b>。UAV 视角要带结构化步长，读写切换要屏障（`scene_meshlet.cpp:544`）。<br>④<b>以为布局只是个形式</b>。布局是 PSO 的一部分（`scene_meshlet.cpp:654`），声明的槽和着色器实际引用对不上，创建失败或读错。",
     refs: [
       {
         file: "AGENTS.md",
@@ -2758,7 +5593,7 @@ window.GLOSSARY = {
       },
       {
         file: "CMakeLists.txt",
-        line: 1048,
+        line: 1056,
         note: "四类 register 的 Vulkan 平移参数（b 256 / t 0 / s 128 / u 384）"
       },
       {
@@ -2782,12 +5617,24 @@ window.GLOSSARY = {
         note: "§2.7 每管线一个 BindingSet 铁律"
       }
     ],
-    see: ["slang", "scene-constants", "srv-uav", "bindless", "pso", "descriptor-heap", "descriptor-set"],
+    see: [
+      "slang",
+      "constant-buffer",
+      "srv-uav",
+      "bindless",
+      "pso",
+      "descriptor-heap",
+      "descriptor-set"
+    ],
     ext: {
       ue: "Runtime/RenderCore/Public/ShaderParameterMacros.h",
       bevy: "crates/bevy_render/src/render_resource/bind_group.rs",
       carrot: "engine/engine/render/NamedBinding.h"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "本项目全部绑定经 NVRHI：布局声明槽位、绑定集装句柄、随管线生效；Vulkan 平移 b256 / t0 / s128 / u384，铁律是每条管线一个 BindingSet。"
   },
     {
       id: "spirv-dxil",
@@ -2818,22 +5665,7 @@ window.GLOSSARY = {
       ],
       see: ["slang", "dual-backend", "kartifacts", "backend-dx12-vk", "bytes-near-fail", "nvrhi"],
     },
-    {
-      id: "resource-lifetime",
-      term: "Resource Lifetime（GPU 资源生命周期 / shutdown 清单）",
-      aliases: ["resource lifetime", "资源生命周期", "shutdown 清单", "退出 139", "deviceError", "泄漏"],
-      category: "arch",
-      brief: "GPU 对象（buffer/texture/PSO/绑定集）谁建谁放、何时安全释放：铁律「Scene 新增 GPU 对象必进 shutdown 清单——漏=VK 退出 139」；deviceError 锁存是渲染错误的兜底通道；Tracy 内存钩（M-TR1）专查 CPU 侧泄漏。",
-      plain: "GPU 资源的生命周期管理是引擎崩溃的头号来源——本项目专门有一条铁律：<b>Scene 新增任何 GPU 对象，必须同时登记进 shutdown 清单</b>。为什么这么严？因为 Vulkan 退出时若还有未释放的对象/仍在被引用的资源，进程以 139 段错误收场——「平时跑得好好的，退出崩」就是清单漏登记的症状。清理顺序也有讲究：shutdownMirror/shutdownPip 按「set 与 PSO 的析构逆序」分账号管理（scene.cpp:6847/:7071 有专门注释讲谁管谁）。<br><br>错误的兜底通道是 deviceError：渲染期错误锁存后带 error 标记（deviceErrors=0 是每个里程碑验收的固定口径），selftest/回归都会断言它为 0——「画面看起来对」不够，错误通道必须干净。<br><br>CPU 侧泄漏由 Tracy 内存钩兜（M-TR1：全局 new/delete 挂 TracyAllocS/TracyFreeS——上游 Tracy 没有这钩，自实现），泄漏残留清单是它的产出。混合 obj 布局事故（build-hybrid-obj 词条）本质也是生命周期问题——旧对象按旧布局写新对象内存。",
-      detail: "<b>本项目锚点</b>：Scene::shutdownMirror（:6847）与 shutdownPip（:7071）双清理函数 + 「先放掉 fb 引用（S15：set/PSO 逆序）」注释；MEMORY 架构不变量「Vulkan：Scene 新增 GPU 对象必进 shutdown 清单（漏=VK 退出 139）」原文；deviceErrors=0 验收口径（M0.2 起每条台账）；M-TR1 内存钩（tracy 词条 + P8-TRACY-PLAN §7）。<b>生命周期三问</b>（新增资源时自查）：①谁最后用？（决定释放点）②跨帧吗？（决定要不要版本化——frame-in-flight）③会热更吗？（决定要不要进 hotLedger——shader-hot-reload）。三问答清，139/泄漏/旧参数三类事故全部避开。",
-      refs: [
-        { file: "renderer/src/scene.cpp", line: 6847, note: "shutdownMirror（set/PSO 逆序注释）" },
-        { file: "renderer/src/scene.cpp", line: 7071, note: "shutdownPip" },
-        { file: ".workbuddy/memory/MEMORY.md", note: "架构不变量：shutdown 清单铁律（VK 139）" },
-        { file: "docs/p8/P8-TRACY-PLAN.md", note: "M-TR1 内存钩与泄漏清单" },
-      ],
-      see: ["frame-in-flight", "shader-hot-reload", "tracy", "build-hybrid-obj", "gpu-timer", "selftest"],
-    },
+
     {
       id: "frame-in-flight",
       term: "Frame in Flight（飞行帧）",
@@ -2847,23 +5679,16 @@ window.GLOSSARY = {
         { file: "renderer/src/scene.cpp", note: "setMaxVersions(16) 环形常量（搜 setMaxVersions）" },
         { file: "modules/phys-tools/", note: "ecs-trace：两帧保活事件流验证工具" },
       ],
-      see: ["volatile-cb", "rendergraph", "nvrhi", "drive-track", "gpu-timer", "ping-pong"],
+      see: [
+      "constant-buffer",
+      "rendergraph",
+      "nvrhi",
+      "drive-track",
+      "gpu-timer",
+      "ping-pong"
+    ],
     },
-    {
-      id: "volatile-cb",
-      term: "Volatile CB / setMaxVersions(16)",
-      aliases: ["volatile", "setMaxVersions", "常量缓冲版本", "每帧全量"],
-      category: "arch",
-      brief: "每帧改写的 CB 用 volatile + 16 个 ring 版本，每帧全量上传——帧内飞行的安全网。",
-      plain: "每帧都变的数据（相机、时间）用「易变常量缓冲」，驱动层面给它开 16 个环形副本，帧与帧不互相踩。GPU 还没画完上一帧、CPU 就开始写下一帧的常量——16 份副本就是为这种飞行中交接准备的。",
-      detail: "frame-in-flight=2 但版本给 16 留余量（HUD/参数经常多写）。" +
-        "常量逐成员写（SceneConstants 禁整块 memcpy 的原因：布局对齐差异）。",
-      refs: [
-        { file: "renderer/src/scene.cpp", note: "setMaxVersions 调用处" },
-        { file: ".workbuddy/memory/MEMORY.md", note: "架构不变量节" },
-      ],
-      see: ["scene-constants"],
-    },
+
     {
     id: "gpu-timer",
     term: "GpuTimer（GPU 时间戳查询）",
@@ -2977,7 +5802,12 @@ window.GLOSSARY = {
         { file: "docs/MILESTONES.md", note: "tools-m2：cube sets 同步失效 + compareCube* shutdown 登记" },
         { file: "renderer/include/nl/renderer/renderer.hpp", note: "hotReload 相关门面声明" },
       ],
-      see: ["hot-reload", "shader-hot-reload", "texture-compression", "resource-lifetime", "hot-reload"],
+      see: [
+      "hot-reload",
+      "shader-hot-reload",
+      "texture-compression",
+      "gpu-resource"
+    ],
     },
     {
       id: "shader-hot-reload",
@@ -3034,7 +5864,10 @@ window.GLOSSARY = {
         { file: "AGENTS.md", note: "「构建与崩溃调试纪律」节（三件套：哨兵快照/cdb 数据断点/干净重建终审）" },
         { file: "scripts/wt.bat", note: "clean 入口（只删 exe）" },
       ],
-      see: ["scene-constants", "gpu-timer"],
+      see: [
+      "constant-buffer",
+      "gpu-timer"
+    ],
     },
     {
       id: "c1061-chain",
@@ -4422,8 +7255,8 @@ window.GLOSSARY = {
     {
       id: "msaa",
       term: "MSAA（多重采样抗锯齿）",
-      aliases: ["MSAA", "多重采样抗锯齿", "multisample anti-aliasing", "multisampling", "多重采样", "4x MSAA", "8x MSAA"],
-      category: "vis",
+      aliases: ["MSAA", "多重采样抗锯齿", "multisample anti-aliasing", "multisampling", "多重采样", "4x MSAA", "8x MSAA", "多重采样解析", "MSAA 解析", "解析附件", "Resolve Attachment", "深度模板解析附件"],
+      category: "fund",
       brief: "几何边缘每个像素取 N 个子样本、着色一次后 resolve 平均；4x/8x 平滑几何锯齿，显存 / 带宽 ×N。本项目未启用（全库 sampleCount=1），抗锯齿路线是 TSR（S16 计划内）。",
       plain: "锯齿是三角形边缘「一个像素要么全在、要么全不在」造成的台阶。MSAA 把每个像素切成 4/8 个子采样点，边缘覆盖几个点就按比例混合，台阶变成斜坡。它只修几何边缘——材质高频、镜面闪烁要靠时间性 AA（TAA/TSR）。代价是显存和带宽成倍，所以延迟 / 可见性缓冲管线很少开；本项目就走 TSR 路线。",
       flow: [
@@ -4433,50 +7266,37 @@ window.GLOSSARY = {
         { t: "msaa-resolve", d: "N 个样本按覆盖 / 颜色平均成单样本纹理；resolve 必须在后处理之前，后续链只认单样本。" },
         { t: "与时间性 AA 的关系", d: "MSAA 管几何边缘、TAA / TSR 管着色走样与镜面闪烁；两者叠加要避免重复平滑，现代管线通常二选一。" },
       ],
-      detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'>" +
-        "<rect x='0' y='0' width='340' height='240' fill='#f7f9fc'/>" +
-        "<text x='30' y='30' font-size='12' fill='#1b1f24'>一个像素被 4 个子样本切开</text>" +
-        "<rect x='30' y='55' width='160' height='150' fill='#eef2f8' stroke='#8fa6c2'/>" +
-        "<polygon points='30,55 30,205 190,205' fill='#dfe9f5'/>" +
-        "<line x1='30' y1='55' x2='190' y2='205' stroke='#2f6fd0' stroke-width='2'/>" +
-        "<circle cx='70' cy='95' r='5' fill='#ffffff' stroke='#2f6fd0' stroke-width='1.5'/>" +
-        "<circle cx='150' cy='95' r='5' fill='#ffffff' stroke='#2f6fd0' stroke-width='1.5'/>" +
-        "<circle cx='70' cy='165' r='5' fill='#d9a400' stroke='#8a6d00' stroke-width='1.5'/>" +
-        "<circle cx='150' cy='165' r='5' fill='#d9a400' stroke='#8a6d00' stroke-width='1.5'/>" +
-        "<text x='110' y='225' text-anchor='middle' font-size='10.5' fill='#4a5b73'>示例：4 个样本 2 个命中 → 50% A + 50% B</text>" +
-        "<rect x='340' y='0' width='440' height='240' fill='#ffffff'/>" +
-        "<text x='370' y='30' font-size='12' fill='#1b1f24'>它修什么、不修什么、代价</text>" +
-        "<circle cx='378' cy='76' r='4' fill='#2f9e6f'/>" +
-        "<text x='392' y='80' font-size='10.5' fill='#4a5b73'>修：几何边缘的台阶（三角形轮廓）</text>" +
-        "<circle cx='378' cy='108' r='4' fill='#c0392b'/>" +
-        "<text x='392' y='112' font-size='10.5' fill='#4a5b73'>不修：材质高频 / 镜面闪烁（要靠 TAA / TSR）</text>" +
-        "<circle cx='378' cy='140' r='4' fill='#d9a400'/>" +
-        "<text x='392' y='144' font-size='10.5' fill='#4a5b73'>代价：显存 ×N、带宽 ×N，G-buffer / vis buffer 每样本存不下</text>" +
-        "<circle cx='378' cy='172' r='4' fill='#8fa6c2'/>" +
-        "<text x='392' y='176' font-size='10.5' fill='#4a5b73'>本项目：全库 msaa 命中 0，sampleCount 恒 1（未启用）</text>" +
-        "<circle cx='378' cy='204' r='4' fill='#2f6fd0'/>" +
-        "<text x='392' y='208' font-size='10.5' fill='#4a5b73'>AA 路线：TSR（S16 计划内：jitter / velocity / history）</text>" +
-        "</svg>" +
-        "<b>一、原理：覆盖率采样</b><br>光栅化时，三角形对每个像素的覆盖不是二值：边缘像素里一部分面积在三角形内。MSAA 在像素内取 N 个子样本位置，判定每个样本是否被覆盖，最后按覆盖比例把三角形颜色与背景混合——台阶变成斜坡。样本数量决定抗锯齿质量的上限（4x 只有 4 级覆盖率）。它解决的是<b>几何边缘</b>的走样，不解决材质高频（纹理 minification）与镜面高光闪烁，后者要靠时间性 AA。<br><br>" +
-        "<b>二、MSAA / SSAA / 时间性 AA</b><br>SSAA 把整帧按更高分辨率渲染再缩回（每像素 N² 次着色，最贵最通用）；MSAA 只对几何覆盖多采样、着色仍每像素一次（显存 ×N、着色不 ×N）；TAA / TSR 不增加样本，用每帧亚像素 jitter + 运动矢量 + 历史累积，把多帧信息合成——它连着色走样一起修，但会引入拖影 / 闪烁，需要 velocity、history 拒绝等一整套设施。<br><br>" +
-        "<b>三、为什么现代管线少用</b><br>延迟渲染 / 可见性缓冲要在 G-buffer 或 vis buffer 里为每个样本存材质与深度，显存和带宽 ×N；UE 的 <code>RendererSettings.h</code> 与 <code>SceneUtils.h</code> 原文注明 MSAA「Only supported with forward shading」，<code>r.MSAACount</code> 的 0/1 档直接标注「MSAA disabled (Temporal AA enabled)」；部分路径（如光追调试）要求 MSAA 关（<code>RayTracingDebug.cpp:1939</code>「Disable MSAA or set r.MSAACount=1」）。<br><br>" +
-        "<b>四、本项目现状（如实）</b><br>全库 <code>msaa</code> 大小写不敏感命中 <b>0</b>；所有 RT / PSO 的 <code>sampleCount</code> 恒为 1（<code>scene_meshlet.cpp:2051</code> 的 <code>hdrInfo</code> 不设样本数、<code>scene.cpp:1014</code> / <code>scene_probe.cpp:1092</code> 显式写 1），viewer 无 <code>--msaa</code> 旗标。抗锯齿路线是 <b>TSR</b>（<code>docs/s16/S16-PLAN.md</code>：jitter 序列 + 双帧矩阵 + velocity + history，计划内 M16.0~M16.4）；未落地前不靠 MSAA 兜底。<br><br>" +
-        "<b>五、三处对照</b><br>UE：<code>r.MSAACount</code> 默认 4（2/4/8 档），但仅前向渲染启用，桌面默认走 Temporal AA / TSR（<code>SceneTextures.cpp:55-63</code>、<code>RendererSettings.h:869</code>）。bevy：<code>Msaa</code> 组件枚举 <code>Off=1 / Sample2 / Sample4（默认）/ Sample8</code>（<code>bevy_render/src/view/mod.rs:256</code>），并带 <code>msaa_writeback</code> 处理多采样后处理链。Carrot：管线 <code>rasterizationSamples = e1</code>（<code>render/resources/Pipeline.cpp:241</code>）、<code>Image.cpp:37 samples=e1</code>——未启用 MSAA。<br><br>" +
-        "<b>六、误区</b><br>①以为开了 MSAA 就没有锯齿——镜面高光 / 材质高频仍会闪；②透明物体不适用普通 MSAA（需 alpha-to-coverage 或单独处理）；③resolve 放在后处理之后 → 后续链看到多采样纹理，无效或报错；④4x MSAA 只给 4 级覆盖率，低对比边缘仍可能看到台阶；⑤把 MSAA 与「超采样 / 分辨率缩放」混为一谈——后者是 SSAA / 动态分辨率，不是多重采样。",
-      refs: [
-        { file: "docs/s16/S16-PLAN.md", note: "抗锯齿路线：TSR（jitter / 双帧矩阵 / velocity / history，计划内）" },
-        { file: "renderer/src/scene_meshlet.cpp", line: 2051, note: "hdrInfo 不设 sampleCount（=1）：管线无 MSAA" },
-        { file: "renderer/src/scene.cpp", line: 1014, note: "显式 sampleCount = 1（staging 例）" },
-        { file: "renderer/src/scene_probe.cpp", line: 1092, note: "显式 sampleCount = 1（探针 staging）" },
-      ],
-      see: ["tsr", "temporal-accum", "post-chain", "visibility-buffer", "hdr"],
+      detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><rect x='0' y='0' width='340' height='240' fill='#f7f9fc'/><text x='30' y='30' font-size='12' fill='#1b1f24'>一个像素被 4 个子样本切开</text><rect x='30' y='55' width='160' height='150' fill='#eef2f8' stroke='#8fa6c2'/><polygon points='30,55 30,205 190,205' fill='#dfe9f5'/><line x1='30' y1='55' x2='190' y2='205' stroke='#2f6fd0' stroke-width='2'/><circle cx='70' cy='95' r='5' fill='#ffffff' stroke='#2f6fd0' stroke-width='1.5'/><circle cx='150' cy='95' r='5' fill='#ffffff' stroke='#2f6fd0' stroke-width='1.5'/><circle cx='70' cy='165' r='5' fill='#d9a400' stroke='#8a6d00' stroke-width='1.5'/><circle cx='150' cy='165' r='5' fill='#d9a400' stroke='#8a6d00' stroke-width='1.5'/><text x='110' y='225' text-anchor='middle' font-size='10.5' fill='#4a5b73'>示例：4 个样本 2 个命中 → 50% A + 50% B</text><rect x='340' y='0' width='440' height='240' fill='#ffffff'/><text x='370' y='30' font-size='12' fill='#1b1f24'>它修什么、不修什么、代价</text><circle cx='378' cy='76' r='4' fill='#2f9e6f'/><text x='392' y='80' font-size='10.5' fill='#4a5b73'>修：几何边缘的台阶（三角形轮廓）</text><circle cx='378' cy='108' r='4' fill='#c0392b'/><text x='392' y='112' font-size='10.5' fill='#4a5b73'>不修：材质高频 / 镜面闪烁（要靠 TAA / TSR）</text><circle cx='378' cy='140' r='4' fill='#d9a400'/><text x='392' y='144' font-size='10.5' fill='#4a5b73'>代价：显存 ×N、带宽 ×N，G-buffer / vis buffer 每样本存不下</text><circle cx='378' cy='172' r='4' fill='#8fa6c2'/><text x='392' y='176' font-size='10.5' fill='#4a5b73'>本项目：全库 msaa 命中 0，sampleCount 恒 1（未启用）</text><circle cx='378' cy='204' r='4' fill='#2f6fd0'/><text x='392' y='208' font-size='10.5' fill='#4a5b73'>AA 路线：TSR（S16 计划内：jitter / velocity / history）</text></svg><b>一、原理：覆盖率采样</b><br>光栅化时，三角形对每个像素的覆盖不是二值：边缘像素里一部分面积在三角形内。MSAA 在像素内取 N 个子样本位置，判定每个样本是否被覆盖，最后按覆盖比例把三角形颜色与背景混合——台阶变成斜坡。样本数量决定抗锯齿质量的上限（4x 只有 4 级覆盖率）。它解决的是<b>几何边缘</b>的走样，不解决材质高频（纹理 minification）与镜面高光闪烁，后者要靠时间性 AA。<br><br><b>二、MSAA / SSAA / 时间性 AA</b><br>SSAA 把整帧按更高分辨率渲染再缩回（每像素 N² 次着色，最贵最通用）；MSAA 只对几何覆盖多采样、着色仍每像素一次（显存 ×N、着色不 ×N）；TAA / TSR 不增加样本，用每帧亚像素 jitter + 运动矢量 + 历史累积，把多帧信息合成——它连着色走样一起修，但会引入拖影 / 闪烁，需要 velocity、history 拒绝等一整套设施。<br><br><b>三、为什么现代管线少用</b><br>延迟渲染 / 可见性缓冲要在 G-buffer 或 vis buffer 里为每个样本存材质与深度，显存和带宽 ×N；UE 的 <code>RendererSettings.h</code> 与 <code>SceneUtils.h</code> 原文注明 MSAA「Only supported with forward shading」，<code>r.MSAACount</code> 的 0/1 档直接标注「MSAA disabled (Temporal AA enabled)」；部分路径（如光追调试）要求 MSAA 关（<code>RayTracingDebug.cpp:1939</code>「Disable MSAA or set r.MSAACount=1」）。<br><br><b>四、本项目现状（如实）</b><br>全库 <code>msaa</code> 大小写不敏感命中 <b>0</b>；所有 RT / PSO 的 <code>sampleCount</code> 恒为 1（<code>scene_meshlet.cpp:2051</code> 的 <code>hdrInfo</code> 不设样本数、<code>scene.cpp:1093</code> / <code>scene_probe.cpp:1092</code> 显式写 1），viewer 无 <code>--msaa</code> 旗标。抗锯齿路线是 <b>TSR</b>（<code>docs/s16/S16-PLAN.md</code>：jitter 序列 + 双帧矩阵 + velocity + history，计划内 M16.0~M16.4）；未落地前不靠 MSAA 兜底。<br><br><b>五、三处对照</b><br>UE：<code>r.MSAACount</code> 默认 4（2/4/8 档），但仅前向渲染启用，桌面默认走 Temporal AA / TSR（<code>SceneTextures.cpp:55-63</code>、<code>RendererSettings.h:869</code>）。bevy：<code>Msaa</code> 组件枚举 <code>Off=1 / Sample2 / Sample4（默认）/ Sample8</code>（<code>bevy_render/src/view/mod.rs:256</code>），并带 <code>msaa_writeback</code> 处理多采样后处理链。Carrot：管线 <code>rasterizationSamples = e1</code>（<code>render/resources/Pipeline.cpp:241</code>）、<code>Image.cpp:37 samples=e1</code>——未启用 MSAA。<br><br><b>六、误区</b><br>①以为开了 MSAA 就没有锯齿——镜面高光 / 材质高频仍会闪；②透明物体不适用普通 MSAA（需 alpha-to-coverage 或单独处理）；③resolve 放在后处理之后 → 后续链看到多采样纹理，无效或报错；④4x MSAA 只给 4 级覆盖率，低对比边缘仍可能看到台阶；⑤把 MSAA 与「超采样 / 分辨率缩放」混为一谈——后者是 SSAA / 动态分辨率，不是多重采样。<br><br><b>七、解析（Resolve）：把每像素的 N 个样本合成一个值</b><br><b>·官方口径</b>一、官方口径</b>出处：Khronos · Vulkan Specification glossary。Resolve Attachment 指子通道的附件点或图像视图，是子通道结束时对应颜色附件多重采样解析操作的目标；Depth/Stencil Resolve Attachment 同理，是深度 / 模板附件解析的目标。换句话说，解析是渲染通道声明的一部分：多采样附件与单采样附件成对出现，由实现负责在 pass 收尾时完成合成。<br><b>·原理</b>二、原理</b>解析只做「多对一」的压缩，不新增信息。颜色解析按样本覆盖做加权平均；深度解析不能平均，需要显式选择样本或取极值。解析的位置必须排在后处理之前，否则后续采样到的仍是多采样纹理。<br><b>·在本项目里</b>三、在本项目里</b>未使用。全库渲染目标与管线 <code>sampleCount</code> 恒为 1（<code>scene_probe.cpp:1092</code>），没有解析附件，也没有任何解析命令调用。代码里的 resolve 是另外三种含义：材质解析 pass（<code>scene_meshlet.cpp</code>，把可见性缓冲解成材质参数）、froxel 体积雾的解析步（<code>froxel.slang:234</code>，把体积数据投影并合成到颜色上）、GPU 计时里把查询结果搬到缓冲（<code>gpu_timer.hpp</code> 注释提到的 ResolveQueryData）——共同点只是「把多份信息收敛成一份」。替代做法：不靠 MSAA，几何边缘抗锯齿留给计划内的 TSR。",
+      refs:
+        [
+              { file: "docs/s16/S16-PLAN.md", note: "抗锯齿路线：TSR（jitter / 双帧矩阵 / velocity / history，计划内）" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2051, note: "hdrInfo 不设 sampleCount（=1）：管线无 MSAA" },
+              { file: "renderer/src/scene.cpp", line: 1093, note: "显式 sampleCount = 1（staging 例）", has: "sDesc.sampleCount = 1;" },
+              { file: "renderer/src/scene_probe.cpp", line: 1092, note: "显式 sampleCount = 1（探针 staging）" },
+              { file: "renderer/shaders/froxel.slang", line: 234, note: "同名的 resolve：froxel 体积雾解析步（不是 MSAA 解析）" }
+            ],
+      see: [
+      "tsr",
+      "temporal-accum",
+      "post-chain",
+      "visibility-buffer",
+      "hdr",
+      "material-resolve",
+      "volumetric-fog",
+      "render-pass"
+    ],
       ext: { ue: "Runtime/Renderer/Private/SceneTextures.cpp", bevy: "crates/bevy_render/src/view/mod.rs", carrot: "engine/engine/render/resources/Pipeline.cpp" },
-    },
+    
+    stage: "后处理与呈现"
+  ,
+    unused: true,
+    biz: "未启用（全库 sampleCount = 1）；抗锯齿路线是 TSR（S16 计划内）。"
+  },
 {
     id: "bindless",
     term: "无绑定（Bindless · 描述符直接索引）",
     aliases: ["bindless", "无绑定", "Bindless 材质表", "bindless texturing", "描述符索引 descriptor indexing", "ResourceDescriptorHeap 动态索引", "SM6.6 资源描述符堆", "descriptor indexing"],
-    category: "arch",
+    category: "fund",
     brief: "着色器用整数索引从一张大描述符表里取资源，换材质只换句柄、不重绑整套资源。本项目 model 链已用（M-RF5，1024 槽表）；vis buffer 链仍是固定槽数组。",
     plain: "传统做法是「画谁就给谁递一包资源」：每换一种材质，CPU 就把这套贴图、常量重新绑到管线的固定槽位上；材质一多，绑定的次数和每套绑定占的开销都跟着涨。bindless 把思路反过来：所有贴图放进一张公共的大表，材质数据里只记一个整数「句柄」——相当于储物柜的号码牌，着色器拿着号码牌自己去大表里取图。于是 CPU 不再为每个材质重绑资源，换材质只是换一个数。本项目 model 渲染链已经这样做（M-RF5，表上限 1024 槽，同一张图只占一槽）；vis buffer 链仍是固定槽数组加非均匀索引，两条链形态不同。",
     flow: [
@@ -4535,12 +7355,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/render_resource/bindless.rs",
       carrot: "engine/engine/render/MaterialSystem.h"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "model 材质链已用：1024 槽描述符表 + 按纹理去重的槽位（M-RF5）；可见性缓冲链仍是固定槽数组。"
   },
 {
     id: "pso",
     term: "管线状态对象（Pipeline State Object · PSO）",
     aliases: ["PSO", "管线状态对象", "Pipeline State Object", "PSO 管线状态对象", "GraphicsPipelineDesc", "ComputePipelineDesc", "管线缓存", "Pipeline Cache"],
-    category: "arch",
+    category: "fund",
     brief: "把着色器 + 光栅化 / 深度 / 混合等固定功能状态打包成不可变对象，创建一次、切换整包。本项目经 NVRHI 建 PSO 共 100 处创建调用，未使用管线缓存。",
     plain: "显卡画一批三角形之前，需要知道一大堆设置：用哪两段着色器、怎么剔除背面、深度测试开不开、颜色怎么混合、渲染目标是什么格式。现代图形 API 要求把这些设置提前打包成一个「不可变」的对象，这就是 PSO（管线状态对象）。它像一张已经冲洗好的底片：内容固定、不能局部修改，要换设置只能整卷换成另一张。好处是驱动可以在创建时把全部状态编译成硬件指令，运行时切换很便宜；代价是创建很慢，而且每种不同的组合都要单独一个——所以引擎会预先建好一堆，运行时只做「挑一个」。本项目经 NVRHI 有 100 处创建调用，没有做管线缓存。",
     flow: [
@@ -4565,7 +7389,7 @@ window.GLOSSARY = {
         d: "因为创建慢，成熟引擎会给 PSO 做缓存：按描述去重复用，或把驱动产物存盘下次加载。Vulkan 规范把 Pipeline Cache 列为术语；本项目未做，PSO 在初始化时建好并跨窗口缩放复用。"
       }
     ],
-    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-pso' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>状态打包一次，切换整包换</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>描述：GraphicsPipelineDesc</text><text x='26' y='91' font-size='13' fill='#4a5b73'>着色器 + 渲染状态 + 布局</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-pso)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>按帧缓冲格式建 PSO</text><text x='284' y='91' font-size='13' fill='#4a5b73'>createGraphicsPipeline</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-pso)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>每帧只挑一个句柄</text><text x='542' y='91' font-size='13' fill='#4a5b73'>setPipeline 整包生效</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>本工程：线框 × 背面剔除</text><text x='26' y='206' font-size='13' fill='#4a5b73'>= 4 个 PSO 四选一</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>建得慢 → 引擎做管线缓存</text><text x='414' y='206' font-size='13' fill='#4a5b73'>本项目未使用管线缓存</text></svg><b>一、官方口径</b><br>Direct3D（出处：Microsoft Learn · Direct3D 12 glossary · Pipeline State object）：PSO 保存 GPU 状态的一大部分——当前设置的各阶段着色器和若干固定功能状态对象；想改变其中的状态，唯一办法是换掉当前绑定的管线对象。<br>Vulkan（出处：Khronos Vulkan 规范术语表 · Pipeline）：管线是一个对象，控制图形或计算工作在设备上如何执行；它包含一个或多个着色器，以及控制各不可编程阶段的状态。<br>Vulkan（同上 · Pipeline Cache）：管线缓存对象在创建管线时收集、并可取回其中的信息；也可以预先填入以前取回的信息，用来加速后续创建。以上均为转述。<br><br><b>二、原理</b><br>①<b>为什么不可变</b>。逐项设置状态的旧式 API 里，驱动要等到绘制时才知道完整状态，每次都得把零散状态拼成硬件形式；PSO 把「拼」这一步提前到创建期，运行时只剩一次句柄切换。<br>②<b>状态有哪些维度</b>。着色器组合、顶点输入布局、绑定布局、图元类型、光栅化（剔除、填充模式、正面朝向）、深度模板、混合、渲染目标格式与采样数。组合数是各维度相乘——两个二值开关就是 4 个 PSO。<br>③<b>图形与计算</b>。计算管线只有一段计算着色器加绑定布局，没有任何固定功能状态，所以描述短得多。<br>④<b>帧缓冲格式为什么进 PSO</b>。像素着色器写颜色时要按附件格式编码，驱动必须知道格式才能生成这部分代码；所以同一份描述配不同格式是不同的 PSO。常见做法是「按格式信息建、不依赖真实纹理」，这样窗口缩放重建纹理时 PSO 可以复用。<br>⑤<b>创建慢 → 缓存</b>。创建 PSO 往往是毫秒级的阻塞，成熟引擎会按描述去重、异步编译，甚至把驱动产物存盘。<br>⑥<b>缺省值不等于关闭</b>。描述里没写的项取缺省值，而缺省值未必是你以为的「关」——PSO 是全量状态，该关的要显式关。<br><br><b>三、在本项目里</b><br>本项目经 NVRHI 建管线对象，不直接碰两个后端的 PSO：<br>· <b>接口</b>：<code>GraphicsPipelineDesc</code> / <code>ComputePipelineDesc</code> 描述，<code>createGraphicsPipeline</code> / <code>createComputePipeline</code> 创建；成员命名习惯是 <code>xxxPSO_</code>。按 grep 计数全库共 100 处创建调用（图形 39、计算 60、meshlet 1；2026-12-11 按 <code>create…Pipeline(</code> 计行），分布在 12 个源文件，最多的是 scene_probe.cpp（26 处）。<br>· <b>最小的图形例子</b>（HUD，`hud.cpp:221` 起）：图元类型、输入布局、VS / PS、绑定布局（`hud.cpp:222` 起四行）；关剔除、开剪刀；关深度测试与写入（`hud.cpp:233`）；alpha 混合；最后 <code>createGraphicsPipeline(desc, info)</code>（`hud.cpp:244`）。<br>· <b>最短的计算例子</b>（剔除）：两行——设计算着色器、加绑定布局，然后创建（`scene_meshlet.cpp:654`、`scene_meshlet.cpp:656`）。<br>· <b>格式进 PSO</b>：场景管线按帧缓冲信息建——颜色 RGBA32_FLOAT、深度 D32（`scene_meshlet.cpp:2051`、`scene_meshlet.cpp:2052`），离屏目标随视口懒建而 PSO 不依赖真实纹理；Hi-Z 预通道按 R32 + D32 另建（`scene_meshlet.cpp:2179`）。ECS 场景管线同样是按这份信息循环创建（`scene_meshlet.cpp:2072`、`scene_meshlet.cpp:2085`）。落码口径见 <code>docs/SHADER-CONVENTIONS.md</code>（`SHADER-CONVENTIONS.md:307`）。<br>· <b>运行时只切换</b>：线框 × 背面剔除 = 4 个预建 PSO，每帧按参数四选一（`scene.cpp:3144`）。<br>· <b>管线缓存：本项目未使用</b>。渲染源码里没有显式的管线缓存或磁盘缓存；唯一提到 pipeline cache 的地方是 Vulkan 后端的一行注释，说明 NVRHI 设备析构时会销毁它内部的管线缓存（`backend_vulkan.cpp:1327`）。<br>· <b>踩过的坑</b>：Hi-Z 可视化管线以为深度测试是关的，实际 NVRHI 的深度模板缺省状态是「开测试 + Less」，靠顶点着色器输出 z=0 才恰好工作（`scene_meshlet.cpp:2191`）。<br>· <b>热重载</b>：着色器热更后旧 PSO 失效、要重新链接，这条链在 shader-hot-reload 词条里讲，这里不展开。<br><br><b>四、三处对照</b><br>UE：管线状态的初始化参数是 RHI 层的一个类 <code>FGraphicsPipelineStateInitializer</code>（`RHIResources.h:4655`），构造时逐项给缺省（混合、光栅化、深度模板状态，渲染目标格式，深度目标格式及其 load / store 动作）；计算管线另有 <code>FComputePipelineStateInitializer</code>（`RHIResources.h:4899`）。两个后端各带缓存：D3D12 用管线库（Pipeline Library）承载可复用的创建产物（`WindowsD3D12PipelineState.cpp:540`），Vulkan 有分块管线缓存（`VulkanChunkedPipelineCache.cpp:469`）。<br>bevy：<code>PipelineCache</code> 是一个资源（`pipeline_cache.rs:219`），内部按描述缓存，并带一个可关闭异步管线编译的开关（`pipeline_cache.rs:228`）；取用分两步——先 <code>queue_render_pipeline</code> / <code>queue_compute_pipeline</code> 排队（`pipeline_cache.rs:432`、`pipeline_cache.rs:461`），之后 <code>get_render_pipeline</code> 按编号取（`pipeline_cache.rs:374`），取不到就是还没编完。<br>Carrot：管线是「模板 + 渲染时创建信息」两级——同一个模板按不同的附件格式组合各自建管线，用「创建信息 → 管线」的映射去重（<code>getOrCreatePipelineForRendering</code>，`Pipeline.cpp:498`、`Pipeline.cpp:499`），渲染目标格式挂在创建信息上（`Pipeline.cpp:513`），找不到才新建（`Pipeline.cpp:514`）。创建时传给 Vulkan 的缓存参数是空指针，计算管线同样（`ComputePipeline.cpp:206`）——只做内存去重，不做驱动级缓存。<br><br><b>五、常见误区</b><br>①<b>以为运行时可以改 PSO 里的某一项</b>。不行——想改任何一项都得换另一个 PSO，所以要预先把组合建齐（`scene.cpp:3144`）。<br>②<b>以为没写的状态就是关的</b>。缺省值由抽象层决定，本项目在 Hi-Z 可视化管线上踩过（`scene_meshlet.cpp:2191`）。<br>③<b>以为 PSO 和渲染目标无关</b>。格式与采样数是 PSO 的一部分；好处是可以只按格式信息建、跨窗口缩放复用（`scene_meshlet.cpp:2051`）。<br>④<b>把管线缓存当成必需品</b>。它只是加速创建的手段；本项目没有缓存也照常工作，代价是初始化时逐个创建。",
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-pso' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>状态打包一次，切换整包换</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>描述：GraphicsPipelineDesc</text><text x='26' y='91' font-size='13' fill='#4a5b73'>着色器 + 渲染状态 + 布局</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-pso)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>按帧缓冲格式建 PSO</text><text x='284' y='91' font-size='13' fill='#4a5b73'>createGraphicsPipeline</text><line x1='510' y1='74' x2='524' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-pso)'/><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>每帧只挑一个句柄</text><text x='542' y='91' font-size='13' fill='#4a5b73'>setPipeline 整包生效</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>本工程：线框 × 背面剔除</text><text x='26' y='206' font-size='13' fill='#4a5b73'>= 4 个 PSO 四选一</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>建得慢 → 引擎做管线缓存</text><text x='414' y='206' font-size='13' fill='#4a5b73'>本项目未使用管线缓存</text></svg><b>一、官方口径</b><br>Direct3D（出处：Microsoft Learn · Direct3D 12 glossary · Pipeline State object）：PSO 保存 GPU 状态的一大部分——当前设置的各阶段着色器和若干固定功能状态对象；想改变其中的状态，唯一办法是换掉当前绑定的管线对象。<br>Vulkan（出处：Khronos Vulkan 规范术语表 · Pipeline）：管线是一个对象，控制图形或计算工作在设备上如何执行；它包含一个或多个着色器，以及控制各不可编程阶段的状态。<br>Vulkan（同上 · Pipeline Cache）：管线缓存对象在创建管线时收集、并可取回其中的信息；也可以预先填入以前取回的信息，用来加速后续创建。以上均为转述。<br><br><b>二、原理</b><br>①<b>为什么不可变</b>。逐项设置状态的旧式 API 里，驱动要等到绘制时才知道完整状态，每次都得把零散状态拼成硬件形式；PSO 把「拼」这一步提前到创建期，运行时只剩一次句柄切换。<br>②<b>状态有哪些维度</b>。着色器组合、顶点输入布局、绑定布局、图元类型、光栅化（剔除、填充模式、正面朝向）、深度模板、混合、渲染目标格式与采样数。组合数是各维度相乘——两个二值开关就是 4 个 PSO。<br>③<b>图形与计算</b>。计算管线只有一段计算着色器加绑定布局，没有任何固定功能状态，所以描述短得多。<br>④<b>帧缓冲格式为什么进 PSO</b>。像素着色器写颜色时要按附件格式编码，驱动必须知道格式才能生成这部分代码；所以同一份描述配不同格式是不同的 PSO。常见做法是「按格式信息建、不依赖真实纹理」，这样窗口缩放重建纹理时 PSO 可以复用。<br>⑤<b>创建慢 → 缓存</b>。创建 PSO 往往是毫秒级的阻塞，成熟引擎会按描述去重、异步编译，甚至把驱动产物存盘。<br>⑥<b>缺省值不等于关闭</b>。描述里没写的项取缺省值，而缺省值未必是你以为的「关」——PSO 是全量状态，该关的要显式关。<br><br><b>三、在本项目里</b><br>本项目经 NVRHI 建管线对象，不直接碰两个后端的 PSO：<br>· <b>接口</b>：<code>GraphicsPipelineDesc</code> / <code>ComputePipelineDesc</code> 描述，<code>createGraphicsPipeline</code> / <code>createComputePipeline</code> 创建；成员命名习惯是 <code>xxxPSO_</code>。按 grep 计数全库共 100 处创建调用（图形 39、计算 60、meshlet 1；2026-12-11 按 <code>create…Pipeline(</code> 计行），分布在 12 个源文件，最多的是 scene_probe.cpp（26 处）。<br>· <b>最小的图形例子</b>（HUD，`hud.cpp:221` 起）：图元类型、输入布局、VS / PS、绑定布局（`hud.cpp:222` 起四行）；关剔除、开剪刀；关深度测试与写入（`hud.cpp:233`）；alpha 混合；最后 <code>createGraphicsPipeline(desc, info)</code>（`hud.cpp:244`）。<br>· <b>最短的计算例子</b>（剔除）：两行——设计算着色器、加绑定布局，然后创建（`scene_meshlet.cpp:654`、`scene_meshlet.cpp:656`）。<br>· <b>格式进 PSO</b>：场景管线按帧缓冲信息建——颜色 RGBA32_FLOAT、深度 D32（`scene_meshlet.cpp:2051`、`scene_meshlet.cpp:2052`），离屏目标随视口懒建而 PSO 不依赖真实纹理；Hi-Z 预通道按 R32 + D32 另建（`scene_meshlet.cpp:2179`）。ECS 场景管线同样是按这份信息循环创建（`scene_meshlet.cpp:2072`、`scene_meshlet.cpp:2085`）。落码口径见 <code>docs/SHADER-CONVENTIONS.md</code>（`SHADER-CONVENTIONS.md:307`）。<br>· <b>运行时只切换</b>：线框 × 背面剔除 = 4 个预建 PSO，每帧按参数四选一（`scene.cpp:2942`）。<br>· <b>管线缓存：本项目未使用</b>。渲染源码里没有显式的管线缓存或磁盘缓存；唯一提到 pipeline cache 的地方是 Vulkan 后端的一行注释，说明 NVRHI 设备析构时会销毁它内部的管线缓存（`backend_vulkan.cpp:1327`）。<br>· <b>踩过的坑</b>：Hi-Z 可视化管线以为深度测试是关的，实际 NVRHI 的深度模板缺省状态是「开测试 + Less」，靠顶点着色器输出 z=0 才恰好工作（`scene_meshlet.cpp:2191`）。<br>· <b>热重载</b>：着色器热更后旧 PSO 失效、要重新链接，这条链在 shader-hot-reload 词条里讲，这里不展开。<br><br><b>四、三处对照</b><br>UE：管线状态的初始化参数是 RHI 层的一个类 <code>FGraphicsPipelineStateInitializer</code>（`RHIResources.h:4655`），构造时逐项给缺省（混合、光栅化、深度模板状态，渲染目标格式，深度目标格式及其 load / store 动作）；计算管线另有 <code>FComputePipelineStateInitializer</code>（`RHIResources.h:4899`）。两个后端各带缓存：D3D12 用管线库（Pipeline Library）承载可复用的创建产物（`WindowsD3D12PipelineState.cpp:540`），Vulkan 有分块管线缓存（`VulkanChunkedPipelineCache.cpp:469`）。<br>bevy：<code>PipelineCache</code> 是一个资源（`pipeline_cache.rs:219`），内部按描述缓存，并带一个可关闭异步管线编译的开关（`pipeline_cache.rs:228`）；取用分两步——先 <code>queue_render_pipeline</code> / <code>queue_compute_pipeline</code> 排队（`pipeline_cache.rs:432`、`pipeline_cache.rs:461`），之后 <code>get_render_pipeline</code> 按编号取（`pipeline_cache.rs:374`），取不到就是还没编完。<br>Carrot：管线是「模板 + 渲染时创建信息」两级——同一个模板按不同的附件格式组合各自建管线，用「创建信息 → 管线」的映射去重（<code>getOrCreatePipelineForRendering</code>，`Pipeline.cpp:498`、`Pipeline.cpp:499`），渲染目标格式挂在创建信息上（`Pipeline.cpp:513`），找不到才新建（`Pipeline.cpp:514`）。创建时传给 Vulkan 的缓存参数是空指针，计算管线同样（`ComputePipeline.cpp:206`）——只做内存去重，不做驱动级缓存。<br><br><b>五、常见误区</b><br>①<b>以为运行时可以改 PSO 里的某一项</b>。不行——想改任何一项都得换另一个 PSO，所以要预先把组合建齐（`scene.cpp:2942`）。<br>②<b>以为没写的状态就是关的</b>。缺省值由抽象层决定，本项目在 Hi-Z 可视化管线上踩过（`scene_meshlet.cpp:2191`）。<br>③<b>以为 PSO 和渲染目标无关</b>。格式与采样数是 PSO 的一部分；好处是可以只按格式信息建、跨窗口缩放复用（`scene_meshlet.cpp:2051`）。<br>④<b>把管线缓存当成必需品</b>。它只是加速创建的手段；本项目没有缓存也照常工作，代价是初始化时逐个创建。",
     refs: [
       {
         file: "renderer/src/hud.cpp",
@@ -4584,7 +7408,7 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene.cpp",
-        line: 3144,
+        line: 2942,
         note: "线框 × 背面剔除四选一：PSO 预建、运行时只切换"
       ,
           has: "nvrhi::GraphicsPipelineHandle pipeline = params.wireframe"
@@ -4601,12 +7425,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/render_resource/pipeline_cache.rs",
       carrot: "engine/engine/render/resources/Pipeline.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "全库经 NVRHI 建管线 100 处（图形 39 / 计算 60 / meshlet 1），不做管线缓存；--cull 靠在预建管线间切换。"
   },
 {
     id: "draw-command",
     term: "绘制命令（Draw Command）",
     aliases: ["绘制命令", "draw command", "绘制调用", "draw call", "drawIndexed", "非索引绘制 draw", "dispatch 分派", "compute dispatch"],
-    category: "arch",
+    category: "fund",
     brief: "录进命令缓冲、真正让 GPU 画一批三角形的指令：直接绘制参数由 CPU 给，间接绘制参数由 GPU 写。本项目五种绘制 / 分派命令都在用。",
     plain: "前面所有准备——绑管线、绑资源、绑顶点缓冲——都只是在「摆台」；绘制命令才是那句「开画」。一条绘制命令告诉 GPU：从哪取顶点、画多少个、重复几遍（实例数）。按参数从哪来分两种：直接绘制是 CPU 当场把数字写进命令；间接绘制是让 GPU 从一块缓冲里自己读数字，数字可以是前一秒 compute 刚算出来的。不画三角形、只跑计算的对应指令叫 dispatch。本项目用 NVRHI 的 drawIndexed、draw、drawIndexedIndirect、drawIndirect、dispatch 五种，Scene 的绘制路径还带一个 draw call 计数器。",
     flow: [
@@ -4637,25 +7465,25 @@ window.GLOSSARY = {
         note: "一条 drawIndexedIndirect 画完全部簇（绘制命令的间接形态）"
       }
     ],
-    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-draw-command' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>一条绘制命令 = 状态 + 参数</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>先摆台：PSO + 绑定集</text><text x='26' y='91' font-size='13' fill='#4a5b73'>顶点 / 索引缓冲 + 视口</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-draw-command)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>直接绘制：CPU 给参数</text><text x='284' y='91' font-size='13' fill='#4a5b73'>drawIndexed(实例数)</text><text x='513' y='78' font-size='13' fill='#5b8def'>或</text><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>间接绘制：GPU 写参数</text><text x='542' y='91' font-size='13' fill='#4a5b73'>drawIndexedIndirect(args)</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>compute 侧对应：dispatch</text><text x='26' y='206' font-size='13' fill='#4a5b73'>dispatchIndirect 本项目未用</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>非索引：draw(3 个顶点)</text><text x='414' y='206' font-size='13' fill='#4a5b73'>全屏三角形 / 粒子</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan 规范术语表（转述）。<b>绘制命令</b>（Drawing Commands）：用图形管线引发工作的命令。<b>直接绘制命令</b>（Direct Drawing Commands）：全部参数都作为命令的直接实参给出，不从缓冲里的结构读取。<b>间接绘制命令</b>（Indirect Drawing Commands）：部分参数取自缓冲内存里的结构。<b>索引绘制命令</b>（Indexed Drawing Commands）：用索引缓冲作为索引值的来源去取顶点属性；<b>非索引绘制命令</b>（Non-Indexed）：顶点属性按线性顺序取自顶点输入，不使用索引缓冲。Khronos OpenGL wiki glossary 也收了「Drawing Command / Rendering command」两个词条，本节不引其原文。<br><br><b>二、原理</b><br>①<b>命令 = 状态快照 + 参数</b>。绘制命令是录进命令缓冲的，GPU 执行到它才动笔；它读到的是当时生效的管线、绑定集和顶点 / 索引缓冲，所以命令本身只需要很少的几个数。<br>②<b>参数从哪来</b>。直接绘制：CPU 当场把「索引数、实例数、起点」写进命令。间接绘制：这几个数放在一块缓冲里，GPU 执行命令时自己读——数可以是前一步 compute 刚写进去的。<br>③<b>实例数</b>。一条命令可以把自己重复 N 遍，每遍给顶点着色器一个不同的实例号；这是实例化绘制的底座（见 gpu-instancing）。<br>④<b>索引 / 非索引</b>。索引绘制多一次「索引 → 顶点」的查表，换来顶点复用；全屏三角形这类只有 3 个顶点的东西不需要索引缓冲。<br>⑤<b>compute 的对应物</b>。计算着色器不发绘制命令，而是 dispatch：给定线程组数。<br>⑥<b>条数为什么重要</b>。每条命令都有 CPU 录制和驱动开销，上千条小命令会把 CPU 卡成瓶颈；合批、实例化、间接绘制都是在减少条数，或者把「画多少」的决定权交给 GPU。<br><br><b>三、在本项目里</b><br>本项目用 NVRHI 的五种：<code>drawIndexed</code>（直接、索引）、<code>draw</code>（直接、非索引）、<code>drawIndexedIndirect</code>（间接、索引）、<code>drawIndirect</code>（间接、非索引）、<code>dispatch</code>（计算分派）。本工程没有 D3D12 原生 <code>ExecuteIndirect</code> 式的用法——NVRHI 不走命令签名（command signature）那套，参数缓冲靠 <code>BufferDesc</code> 的 <code>isDrawIndirectArgs</code> 标记（`scene_meshlet.cpp:548`）；<code>dispatchIndirect</code> 也未使用，compute 一律直接给线程组数。<br>· <b>一条完整的直接绘制</b>（阴影 pass，`scene.cpp:2559` 起四个动作）：索引数（`scene.cpp:2559`，drawIndexed 复用 vertexCount 字段表示索引数，见 `scene.cpp:2785`）、实例数（`scene.cpp:2560`）、计数（`scene.cpp:2561`）、下发 <code>drawIndexed(args)</code>（`scene.cpp:2562`）。<br>· <b>一条完整的间接绘制</b>（Hi-Z 预通道）：设管线、帧缓冲、绑定集、单位索引缓冲、视口，再挂上间接参数缓冲（`scene.cpp:3309`），提交图形状态后 <code>drawIndexedIndirect(0, 1)</code>（`scene.cpp:3312`）——两个参数是参数缓冲内偏移和最多执行几条命令，本项目恒为 0 和 1。<br>· <b>非索引</b>：全屏 pass 一条 <code>draw</code>（`scene_postfx.cpp:126`）；粒子也是一条 <code>draw</code>（`scene_particles.cpp:604`），顶点着色器靠顶点号和实例号自己算位置。<br>· <b>compute</b>：按线程数除以 128 向上取整得到组数（`scene.cpp:3222`）。<br>· <b>非索引间接</b>：VSM 阴影逐页 <code>drawIndirect</code>（`scene_shadow.cpp:1181`），参数按页号偏移。<br>· <b>计数</b>：<code>noteDraw()</code> 给 draw call 计数器加一（`scene.hpp:1188`），Scene 的绘制路径在发命令前调用它。<br>间接绘制的完整链路在 indirect-draw 词条里展开。<br><br><b>四、三处对照</b><br>UE：RHI 命令列表把几种绘制做成内联成员——非索引直接绘制（`RHICommandList.h:3745`，参数含基顶点、图元数、实例数）、索引直接绘制（`RHICommandList.h:3756`，参数含索引缓冲、基顶点、起始实例、顶点数、起始索引、图元数、实例数）、索引间接绘制（`RHICommandList.h:3921`，参数缓冲加偏移）；计算侧有间接分派（`RHICommandList.h:2709`）。Nanite 的剔除 / 光栅 pass 用间接参数访问标志声明参数缓冲（`NaniteCullRaster.cpp:665`）。<br>bevy：绘制统一走 <code>TrackedRenderPass</code> 封装（`draw_state.rs:137`），它会跟踪状态、跳过重复设置：<code>draw_indexed</code>（`draw_state.rs:398`）收索引区间、基顶点和实例区间——直接绘制和实例化合在同一条命令里；<code>draw_indexed_indirect</code>（`draw_state.rs:451`）收参数缓冲和偏移；网格任务网格有 <code>draw_mesh_tasks</code>（`draw_state.rs:288`）及其间接版（`draw_state.rs:314`）。meshlet 硬件光栅化路径用间接绘制提交（`visibility_buffer_raster_node.rs:592`）。<br>Carrot：把绘制命令按类型分「包」统一分发（`RenderPacket.cpp:237` 起）——索引实例化包：CPU 把多条 <code>DrawIndexedIndirectCommand</code> 拼进一块单帧缓冲，一条 <code>drawIndexedIndirect</code> 发完（`RenderPacket.cpp:249`）；非索引包同理用 <code>drawIndirect</code>（`RenderPacket.cpp:262`）；计算包逐条 <code>dispatch</code>（`RenderPacket.cpp:267`）；程序化包直接 <code>draw</code>（`RenderPacket.cpp:274`）。它用的是「CPU 预写参数的批量间接」，和本项目「GPU 剔除后自写参数」是同一条接口的两种用法。<br><br><b>五、常见误区</b><br>①<b>以为绘制命令自带状态</b>。状态是之前设好的，命令只带参数；管线或绑定集没设对，画出来就是错的（`scene.cpp:3309` 之前的那一串设置缺一不可）。<br>②<b>以为走间接绘制就一定更快</b>。它省的是「CPU 等结果再重新下发」这一步；本项目无剔除的 pulling 全簇路径同样走间接绘制（`scene.cpp:2854`），此时实例数恒等于总簇数（`scene_meshlet.cpp:542`）。<br>③<b>把 dispatch 当成绘制命令</b>。compute 不经过光栅化，线程组数和像素没有一一对应，要自己换算（`scene.cpp:3222`）。<br>④<b>以为索引数和顶点数是一回事</b>。NVRHI 的 drawIndexed 复用同一个字段表示索引数（`scene.cpp:2785`），看代码时别按字面理解。",
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-draw-command' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='14' y='24' font-size='13' fill='#1b1f24'>一条绘制命令 = 状态 + 参数</text><rect x='14' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='67' font-size='13' fill='#1b1f24'>先摆台：PSO + 绑定集</text><text x='26' y='91' font-size='13' fill='#4a5b73'>顶点 / 索引缓冲 + 视口</text><line x1='252' y1='74' x2='266' y2='74' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-draw-command)'/><rect x='272' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='284' y='67' font-size='13' fill='#1b1f24'>直接绘制：CPU 给参数</text><text x='284' y='91' font-size='13' fill='#4a5b73'>drawIndexed(实例数)</text><text x='513' y='78' font-size='13' fill='#5b8def'>或</text><rect x='530' y='36' width='236' height='76' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='542' y='67' font-size='13' fill='#1b1f24'>间接绘制：GPU 写参数</text><text x='542' y='91' font-size='13' fill='#4a5b73'>drawIndexedIndirect(args)</text><rect x='14' y='150' width='362' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='26' y='182' font-size='13' fill='#1b1f24'>compute 侧对应：dispatch</text><text x='26' y='206' font-size='13' fill='#4a5b73'>dispatchIndirect 本项目未用</text><rect x='402' y='150' width='364' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='414' y='182' font-size='13' fill='#1b1f24'>非索引：draw(3 个顶点)</text><text x='414' y='206' font-size='13' fill='#4a5b73'>全屏三角形 / 粒子</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan 规范术语表（转述）。<b>绘制命令</b>（Drawing Commands）：用图形管线引发工作的命令。<b>直接绘制命令</b>（Direct Drawing Commands）：全部参数都作为命令的直接实参给出，不从缓冲里的结构读取。<b>间接绘制命令</b>（Indirect Drawing Commands）：部分参数取自缓冲内存里的结构。<b>索引绘制命令</b>（Indexed Drawing Commands）：用索引缓冲作为索引值的来源去取顶点属性；<b>非索引绘制命令</b>（Non-Indexed）：顶点属性按线性顺序取自顶点输入，不使用索引缓冲。Khronos OpenGL wiki glossary 也收了「Drawing Command / Rendering command」两个词条，本节不引其原文。<br><br><b>二、原理</b><br>①<b>命令 = 状态快照 + 参数</b>。绘制命令是录进命令缓冲的，GPU 执行到它才动笔；它读到的是当时生效的管线、绑定集和顶点 / 索引缓冲，所以命令本身只需要很少的几个数。<br>②<b>参数从哪来</b>。直接绘制：CPU 当场把「索引数、实例数、起点」写进命令。间接绘制：这几个数放在一块缓冲里，GPU 执行命令时自己读——数可以是前一步 compute 刚写进去的。<br>③<b>实例数</b>。一条命令可以把自己重复 N 遍，每遍给顶点着色器一个不同的实例号；这是实例化绘制的底座（见 gpu-instancing）。<br>④<b>索引 / 非索引</b>。索引绘制多一次「索引 → 顶点」的查表，换来顶点复用；全屏三角形这类只有 3 个顶点的东西不需要索引缓冲。<br>⑤<b>compute 的对应物</b>。计算着色器不发绘制命令，而是 dispatch：给定线程组数。<br>⑥<b>条数为什么重要</b>。每条命令都有 CPU 录制和驱动开销，上千条小命令会把 CPU 卡成瓶颈；合批、实例化、间接绘制都是在减少条数，或者把「画多少」的决定权交给 GPU。<br><br><b>三、在本项目里</b><br>本项目用 NVRHI 的五种：<code>drawIndexed</code>（直接、索引）、<code>draw</code>（直接、非索引）、<code>drawIndexedIndirect</code>（间接、索引）、<code>drawIndirect</code>（间接、非索引）、<code>dispatch</code>（计算分派）。本工程没有 D3D12 原生 <code>ExecuteIndirect</code> 式的用法——NVRHI 不走命令签名（command signature）那套，参数缓冲靠 <code>BufferDesc</code> 的 <code>isDrawIndirectArgs</code> 标记（`scene_meshlet.cpp:548`）；<code>dispatchIndirect</code> 也未使用，compute 一律直接给线程组数。<br>· <b>一条完整的直接绘制</b>（阴影 pass，`scene.cpp:2280` 起四个动作）：索引数（`scene.cpp:2280`，drawIndexed 复用 vertexCount 字段表示索引数，见 `scene.cpp:3057`）、实例数（`scene.cpp:2281`）、计数（`scene.cpp:2282`）、下发 <code>drawIndexed(args)</code>（`scene.cpp:2283`）。<br>· <b>一条完整的间接绘制</b>（Hi-Z 预通道）：设管线、帧缓冲、绑定集、单位索引缓冲、视口，再挂上间接参数缓冲（`scene.cpp:3590`），提交图形状态后 <code>drawIndexedIndirect(0, 1)</code>（`scene.cpp:3593`）——两个参数是参数缓冲内偏移和最多执行几条命令，本项目恒为 0 和 1。<br>· <b>非索引</b>：全屏 pass 一条 <code>draw</code>（`scene_postfx.cpp:126`）；粒子也是一条 <code>draw</code>（`scene_particles.cpp:604`），顶点着色器靠顶点号和实例号自己算位置。<br>· <b>compute</b>：按线程数除以 128 向上取整得到组数（`scene.cpp:3503`）。<br>· <b>非索引间接</b>：VSM 阴影逐页 <code>drawIndirect</code>（`scene_shadow.cpp:1181`），参数按页号偏移。<br>· <b>计数</b>：<code>noteDraw()</code> 给 draw call 计数器加一（`scene.hpp:1196`），Scene 的绘制路径在发命令前调用它。<br>间接绘制的完整链路在 indirect-draw 词条里展开。<br><br><b>四、三处对照</b><br>UE：RHI 命令列表把直接绘制做成内联成员——非索引（`RHICommandList.h:3745`，参数含基顶点、图元数、实例数）与索引（`RHICommandList.h:3756`，参数含索引缓冲、基顶点、起始实例、顶点数、起始索引、图元数、实例数）；间接绘制与间接分派在 indirect-draw 词条里对照。<br>bevy：绘制统一走 <code>TrackedRenderPass</code> 封装（`draw_state.rs:137`），它会跟踪状态、跳过重复设置：<code>draw_indexed</code>（`draw_state.rs:398`）收索引区间、基顶点和实例区间——直接绘制和实例化合在同一条命令里；间接版与网格任务版分别见 indirect-draw、mesh-shader 词条。<br>Carrot：把绘制命令按类型分「包」统一分发（`RenderPacket.cpp:237` 起）——计算包逐条 <code>dispatch</code>（`RenderPacket.cpp:267`）、程序化包直接 <code>draw</code>（`RenderPacket.cpp:274`）；它的间接包（CPU 预写多条参数的批量间接）见 indirect-draw 词条。<br><br><b>五、常见误区</b><br>①<b>以为绘制命令自带状态</b>。状态是之前设好的，命令只带参数；管线或绑定集没设对，画出来就是错的（`scene.cpp:3590` 之前的那一串设置缺一不可）。<br>②<b>以为走间接绘制就一定更快</b>。它省的是「CPU 等结果再重新下发」这一步；本项目无剔除的 pulling 全簇路径同样走间接绘制（`scene.cpp:3134`），此时实例数恒等于总簇数（`scene_meshlet.cpp:542`）。<br>③<b>把 dispatch 当成绘制命令</b>。compute 不经过光栅化，线程组数和像素没有一一对应，要自己换算（`scene.cpp:3503`）。<br>④<b>以为索引数和顶点数是一回事</b>。NVRHI 的 drawIndexed 复用同一个字段表示索引数（`scene.cpp:3057`），看代码时别按字面理解。",
     refs: [
       {
         file: "renderer/src/scene.cpp",
-        line: 2562,
+        line: 2283,
         note: "drawIndexed(args)：直接索引绘制，参数由 CPU 给"
       ,
           has: "cmd->drawIndexed(args);"
         },
       {
         file: "renderer/src/scene.cpp",
-        line: 3312,
+        line: 3593,
         note: "drawIndexedIndirect(0, 1)：间接索引绘制，参数由 GPU 写"
       ,
           has: "cmd->drawIndexedIndirect(0, 1);"
         },
       {
         file: "renderer/src/scene.cpp",
-        line: 3309,
+        line: 3590,
         note: "setIndirectParams(indirectArgs_)：绘制前挂上间接参数缓冲"
       ,
           has: "pstate.setIndirectParams(indirectArgs_);"
@@ -4667,7 +7495,7 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene.hpp",
-        line: 1188,
+        line: 1196,
         note: "noteDraw：draw call 计数器（M-TR0 K1）"
       }
     ],
@@ -4677,69 +7505,12 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/render_phase/draw_state.rs",
       carrot: "engine/engine/render/RenderPacket.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "五种命令都在用：drawIndexed / draw / drawIndexedIndirect / drawIndirect / dispatch；可见性缓冲几何 pass 本身是一条间接绘制。"
   },
-{
-    id: "rasterization-rules",
-    term: "光栅化规则（Rasterization Rules）",
-    aliases: ["光栅化规则", "rasterization rules", "top-left rule", "左上规则", "左上填充约定", "像素中心规则", "菱形退出规则", "diamond-exit rule"],
-    category: "fund",
-    brief: "回答「三角形的边正好压过像素中心时这个像素算谁的」：D3D 用左上规则保证相邻三角形每个像素只画一次。本项目全走硬件光栅，只在光栅化状态里定绕序与剔除。",
-    plain: "屏幕上的像素是一格一格的，三角形的边却可以落在任何位置——边正好从某个格子正中穿过时，这个格子归左边还是右边的三角形？两边都认领，接缝会出现亮线（画了两遍，半透明物体会加深）；两边都不认领，会漏出背景色的缝。<b>光栅化规则</b>就是官方把这类擦边情况一次定死的小法律：D3D 规定只有<b>像素中心</b>落在三角形里才算被盖住；中心恰好压在边上时只认<b>上边</b>和<b>左边</b>。两个相邻三角形共享的那条边，对一个是左边、对另一个就是右边，所以永远恰好有一方认领，接缝不重不漏。线段和点也各有一套规则，线段用「菱形退出」判定。",
-    flow: [
-      {
-        t: "顶点吸附到像素网格",
-        d: "裁剪后的顶点位置先被吸附到定点数，让精度在整个渲染目标上分布均匀（官方在数据类型转换页举的定点格式例子是 16.8）；背面剔除等判定就在吸附后的坐标上做。"
-      },
-      {
-        t: "像素中心判定",
-        d: "逐个像素问：像素中心在不在三角形内？在内部就画；恰好压在边上时按左上规则裁决——严格水平且在最上方的边算上边、不水平且在左侧的边算左边，二者算内，下边和右边算外。"
-      },
-      {
-        t: "相邻三角形各画一次",
-        d: "共享边对一个三角形是左边、对另一个就是右边，于是恰好一方认领。多重采样时覆盖改为逐样本点判定，但像素着色器仍至少按 2×2 像素块执行，以便计算导数。"
-      }
-    ],
-    cases: [
-      {
-        ver: "m0.4",
-        note: "inner / inner-cullback：--cull none 看到内壁、--cull back 只剩背景——背面剔除的直观对照"
-      }
-    ],
-    detail: "<b>一、官方口径</b><br>官方定义（出处：Microsoft Learn · Rasterization rules、Introduction to rasterization rules）：光栅化规则规定<b>矢量数据如何映射成像素</b>——数据先吸附到整数位置再做剔除与裁剪（只画最少数量的像素），逐顶点属性再插值给每个像素；规则按图元类型（点 / 线 / 三角形）和是否多重采样分别制定，Win32 与 UWP 应用一视同仁。三角形：像素中心落在内部才算覆盖；中心压在边上时按<b>左上规则</b>——严格水平且在最上方的边是上边，不水平且在左侧的边是左边；上边、左边算内，下边、右边算外。线段：用菱形测试区，线段从起点走向终点时穿出菱形才画该像素。点：当成由两个三角形拼成的 1 像素方块，按三角形规则处理。<br><br><b>二、原理</b><br>① 共享边对两个相邻三角形必然「一个是左边、另一个是右边」或「一个上边、一个下边」，所以恰好一方认领，接缝不重不漏；② 裁剪后的顶点先吸附到定点数，使精度在渲染目标内均匀分布，背面剔除等判定在吸附后的坐标上做；③ 多重采样时覆盖改为逐样本点判定，但像素着色器仍至少按 2×2 像素块执行以支持导数计算。<br><br><b>三、在本项目里</b><br>全部走硬件光栅，不自己写覆盖判定，能动的只有光栅化状态。统一口径是「正面 = 逆时针、剔除背面」：mesh 光栅管线（<code>scene_meshlet.cpp:2022</code>）与 Hi-Z 预通道管线（<code>scene_meshlet.cpp:2175</code>）都先设 CCW 再设 Back；viewer 的 <code>--cull back|none</code> 可关剔除看内壁（<code>viewer_options.cpp:599</code>）。还有一处依赖规则的行为：padding 三角形的三个顶点被写成 NaN 裁剪坐标，让光栅化阶段整三角丢弃（<code>visbuf.slang:75</code>）。<br><br><b>四、三处对照</b><br>UE：RHI 把填充模式、剔除模式、深度偏置收进光栅化状态初始化结构，默认不剔除（<code>RHI.h:269-272</code>）。bevy：网格管线的剔除模式设为背面（<code>mesh.rs:3776</code>）。Carrot：管线光栅化状态写死顺时针为正面，cull 打开时剔的是正面（<code>Pipeline.cpp:228-229</code>）——字面口径与本项目相反，是否等价取决于各自的视口 Y 翻转约定，移植时绕序与剔除必须成对核对。<br><br><b>五、常见误区</b><br>① 以为「像素与三角形有交集就画」——非多重采样下只看像素中心，比一个像素中心还窄的三角形可以一个像素都不出；② 以为接缝亮线是精度问题——多数是两个三角形都被认领，左上规则正是为防它而设；③ 把本项目的 CCW 约定当成 API 强制——正面绕序是光栅化状态里的可配项，各引擎约定不同（Carrot 就与本项目相反）。",
-    refs: [
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2022,
-        note: "mesh 光栅管线：正面 = 逆时针（setFrontCounterClockwise）"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2024,
-        note: "同一条管线：剔除背面"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2175,
-        note: "Hi-Z 预通道管线：同一套 CCW + Back 口径"
-      },
-      {
-        file: "viewer/viewer_options.cpp",
-        line: 599,
-        note: "--cull back|none：背面剔除开关（none 看内壁）"
-      },
-      {
-        file: "renderer/shaders/visbuf.slang",
-        line: 75,
-        note: "padding 三角形写 NaN 裁剪坐标，光栅化阶段整三角丢弃"
-      }
-    ],
-    see: ["rasterization", "msaa", "back-face-culling", "graphics-pipeline", "pixel-shader"],
-    ext: {
-      ue: "Runtime/RHI/Public/RHI.h",
-      bevy: "crates/bevy_pbr/src/render/mesh.rs",
-      carrot: "engine/engine/render/resources/Pipeline.cpp"
-    }
-  },
+
 {
     id: "geometry-shader",
     term: "几何着色器与流输出阶段（Geometry Shader & Stream Output）",
@@ -4795,6 +7566,11 @@ window.GLOSSARY = {
       ue: "Runtime/Renderer/Private/MeshPassProcessor.cpp",
       ueshader: "Private/CopyShadowMaps.usf"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    unused: true,
+    biz: "未使用；「GPU 决定画多少几何」改由 compute 剔除 + 间接绘制 + 可选的 mesh shader 承担。"
   },
 {
     id: "overdraw",
@@ -4856,6 +7632,10 @@ window.GLOSSARY = {
       ueshader: "Private/QuadOverdraw.ush",
       bevy: "crates/bevy_pbr/src/meshlet/mod.rs"
     }
+  ,
+    stage: "剔除"
+  ,
+    biz: "靠三道闸压：Hi-Z 深度预通道、DAG 遍历时的遮挡剔除、簇级视锥剔除；可见性缓冲让材质只对可见像素算一次。"
   },
 {
     id: "flat-shading",
@@ -4918,6 +7698,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
       carrot: "engine/resources/shaders/forward-base.fragment.glsl"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "可见性缓冲光栅 pass 用 nointerpolation 传簇号与簇内三角号（visbuf.slang）；ECS 场景管线用它传材质位掩码。"
   },
 {
     id: "conservative-rasterization",
@@ -4958,10 +7742,19 @@ window.GLOSSARY = {
         note: "bevy 历史：SPD 下采样只在边长为 2 的幂时保守"
       }
     ],
-    see: ["rasterization", "rasterization-rules", "hiz-occlusion", "cluster-culling"],
+    see: [
+      "rasterization",
+      "hiz-occlusion",
+      "cluster-culling"
+    ],
     ext: {
       ue: "Runtime/D3D12RHI/Private/D3D12State.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    unused: true,
+    biz: "未使用；同一思想只出现在 Hi-Z 金字塔逐级取 max 的「宁粗勿漏」上。"
   },
 {
     id: "floating-point-rules",
@@ -5029,6 +7822,10 @@ window.GLOSSARY = {
       ueshader: "Private/Common.ush",
       bevy: "crates/bevy_image/src/image.rs"
     }
+  ,
+    stage: "着色器与 compute"
+  ,
+    biz: "着色器全用 32 位 float；精度靠格式分层：场景主 pass RGBA32F，环境贴图与探针辐照度 RGBA16F。"
   },
 {
     id: "screen-derivative",
@@ -5099,12 +7896,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_resolve.wesl",
       carrot: "engine/resources/shaders/modules/harfbuzz/hb_gpu_paint.slang"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "光栅 pass 用硬件导数喂 SampleGrad，全屏 pass 用解析导数；可见性缓冲的属性重建里手算屏幕导数。"
   },
 {
     id: "texture",
     term: "纹理（Texture）",
     aliases: ["纹理", "texture", "贴图", "纹理资源", "texture resource", "VkImage", "纹素网格"],
-    category: "material",
+    category: "fund",
     brief: "GPU 里按网格排列、可被着色器随机采样的图像数据，由尺寸、格式、mip 级数描述。本项目贴图统一走 NVRHI TextureDesc 创建，glTF 图片解码成 RGBA8。",
     plain: "纹理就是贴在模型表面的「图像数据」，但和硬盘上的图片不同：它住在显存里、按二维网格一格一格排好，着色器可以随时报一个坐标（UV）问「这个位置是什么颜色」。每一格叫一个<b>纹素</b>（texel），相当于纹理世界的「像素」。<code>UV=(0,0)</code> 在左上角、<code>(1,1)</code> 在右下角，坐标是比例，所以同一张贴图贴到大面或小面上都会自动拉伸。除了颜色，纹理还能存法线、粗糙度、深度等任何「按位置查」的数据——环境图、阴影图、查找表本质上都是纹理。本项目所有纹理都用 <code>nvrhi::TextureDesc</code>（宽高、格式、mip 级数、维度）描述后创建。",
     flow: [
@@ -5163,19 +7964,28 @@ window.GLOSSARY = {
         note: "Scene 成员 modelTexKeep_ 持有纹理句柄"
       }
     ],
-    see: ["texture-filtering", "texture-sampler", "texture-compression", "normal-map", "pixel-format"],
+    see: [
+      "texture-filtering",
+      "texture-sampler",
+      "texture-compression",
+      "normal-map"
+    ],
     ext: {
       ue: "Runtime/RHI/Public/RHIResources.h",
       ueshader: "Private/MaterialTexture.ush",
       bevy: "crates/bevy_render/src/texture/gpu_image.rs",
       carrot: "engine/engine/render/resources/Image.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "所有纹理经 nvrhi::TextureDesc 创建：PBR 贴图 RGBA8_UNORM、环境全景图 RGBA16F；bindless 表按纹理去重。"
   },
 {
     id: "gpu-buffer",
     term: "缓冲区（GPU Buffer · Buffer Object）",
     aliases: ["缓冲区", "GPU Buffer", "Buffer Object", "VkBuffer", "GPU 缓冲区", "缓冲区对象"],
-    category: "arch",
+    category: "fund",
     brief: "显存里一段连续的字节，是顶点、索引、常量、可读写数据的统一容器。本项目经 NVRHI BufferDesc 创建，meshlet 主线的几何与剔除产物全是缓冲区。",
     plain: "显卡干活要读数据、也要写数据，这些数据都放在显存里。<b>缓冲区</b>就是显存中一段首尾相接的字节——可以想成一排编号的抽屉：每个抽屉一样大，按编号取。往里面装什么由你决定：装顶点它就叫顶点缓冲，装索引就叫索引缓冲，装每次绘制都不变的小参数就叫常量缓冲，装着色器既要读又要写的大表就叫结构化缓冲 / SSBO。它和贴图的区别是「没有形状」：不分行列、没有 mip、不能过滤采样，只能按字节偏移取。本项目所有 GPU 数据的底座都是它：簇的顶点池、可见列表、可见性缓冲、间接绘制参数，全是同一类缓冲区换不同标签。",
     flow: [
@@ -5238,12 +8048,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/render_resource/buffer.rs",
       carrot: "engine/engine/render/resources/Buffer.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "meshlet 主线的几何与剔除产物全是缓冲：顶点池、局部索引、簇元数据、可见列表、间接参数。"
   },
 {
     id: "vertex-buffer",
     term: "顶点缓冲（Vertex Buffer · VBV）",
     aliases: ["顶点缓冲", "Vertex Buffer", "顶点缓冲区", "Vertex Buffer View", "VBV", "顶点缓冲视图"],
-    category: "arch",
+    category: "fund",
     brief: "装顶点数组的缓冲区：每格一个顶点、按步长切分，输入装配器按语义取给顶点着色器。本项目 HUD、调试线、ECS 场景在用；meshlet 主线不用，改走顶点拉取。",
     plain: "画一个三角形需要三个顶点的信息：位置、法线、贴图坐标。<b>顶点缓冲</b>就是把所有顶点按同样格式排成一排的数组，像一张表格：一行一个顶点，列固定是「位置 / 法线 / UV」。显卡的输入装配器照着一张「读表说明」（顶点输入布局）一行行读，把每一列送到顶点着色器对应的入口。好处是数据只写一遍、可以反复使用。本项目里界面、调试线这类简单几何走这条路；但 Nanite 主线不走——簇的顶点放在一整块结构化缓冲里，由顶点着色器自己按编号去取，连「顶点缓冲」这层手续都省了。",
     flow: [
@@ -5308,12 +8122,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_mesh/src/vertex.rs",
       carrot: "engine/engine/render/resources/Mesh.h"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "HUD、RmlUi、调试线、ECS 场景在用；meshlet 主线不用顶点缓冲，顶点着色器按编号从顶点池自取。"
   },
 {
     id: "index-buffer",
     term: "索引缓冲（Index Buffer · IBV）",
     aliases: ["索引缓冲", "Index Buffer", "索引缓冲区", "Index Buffer View", "IBV", "索引缓冲视图"],
-    category: "arch",
+    category: "fund",
     brief: "一串 16 / 32 位整数，指回顶点缓冲里的顶点，让共享顶点只存一份。本项目传统路径与 BLAS 构建用真索引；meshlet 主线绑恒等索引，真索引在结构化缓冲里。",
     plain: "一个正方体只有 8 个角，画出来却要用 12 个三角形、36 个顶点次。如果每个三角形都把三个顶点完整写一遍，同一个角要重复存四五次。<b>索引缓冲</b>就是解决办法：顶点只存 8 份，另开一张「点名册」写明每个三角形用第几号顶点——0 号、1 号、2 号……点名册就是索引缓冲，里面全是整数，显卡照着它去顶点缓冲里取人。它还带来一个好处：相邻三角形的公共顶点会被连续取到，显卡的顶点缓存容易命中。本项目的 Nanite 主线有点特别：为了让整条管线不碰传统顶点通路，点名册本身也放进了结构化缓冲，由着色器自己查。",
     flow: [
@@ -5378,12 +8196,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_mesh/src/index.rs",
       carrot: "engine/engine/render/resources/Mesh.h"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "传统路径与 BLAS 构建用真索引；meshlet 主线挂一份恒等索引，真索引放在结构化缓冲里由着色器查。"
   },
 {
     id: "vertex-input",
     term: "顶点输入布局（Vertex Input · Input Layout）",
     aliases: ["顶点输入布局", "Vertex Input", "Vertex Input Layout", "Vertex Input Binding", "Vertex Input Attribute", "Input Layout", "输入布局", "InputLayout"],
-    category: "arch",
+    category: "fund",
     brief: "「读表说明」：顶点缓冲里第几字节是什么语义、什么格式、隔几字节换下一个顶点。本项目用 NVRHI VertexAttributeDesc 描述；meshlet 主线无输入布局。",
     plain: "顶点缓冲只是一排字节，显卡并不知道「第 0 到 11 字节是位置、第 12 到 23 是法线」。<b>顶点输入布局</b>就是贴在这排字节上的读表说明：每一列叫什么名字（POSITION、NORMAL、TEXCOORD）、从第几字节开始、是什么格式、一行多长。画之前必须把这份说明和顶点着色器一起交给显卡核对——着色器要 POSITION，说明里就得有 POSITION，格式也得对得上。任何一侧改了字段而另一侧没跟着改，程序照样能编译、能运行，但顶点会读串行，画面变成一堆乱线或全黑。本项目里界面、调试线这类几何走这条路；Nanite 主线没有顶点输入，着色器自己从结构化缓冲取数。",
     flow: [
@@ -5442,12 +8264,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_mesh/src/vertex.rs",
       carrot: "engine/engine/render/resources/VertexFormat.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "HUD / 簇场景 / 粒子三条传统管线用 VertexAttributeDesc 声明输入布局；可见性缓冲几何 pass 不设输入布局。"
   },
 {
     id: "ssbo",
     term: "着色器存储缓冲（SSBO · Storage Buffer）",
     aliases: ["着色器存储缓冲", "SSBO", "Storage Buffer", "Shader Storage Buffer", "Shader Storage Buffer Object", "着色器存储缓冲（SSBO）", "RWStructuredBuffer", "Dynamic Storage Buffer"],
-    category: "arch",
+    category: "fund",
     brief: "着色器可读可写的缓冲：GL / Vulkan 叫 SSBO，D3D12 对应 UAV 形式的 RWStructuredBuffer。本项目剔除、可见性缓冲、世界缓存全靠它。",
     plain: "常量缓冲像贴在墙上的通知：所有人读到的都一样，而且谁也不能上去改。<b>着色器存储缓冲</b>更像一块公共白板——成千上万个线程既能看，也能往上写，还能「抢着改同一个格子」而不互相覆盖（靠原子操作）。它是 GPU 通用计算的主力容器：剔除结果写进去、光追缓存放进去、每像素的可见性信息也存进去。名字有两套：OpenGL 和 Vulkan 叫它 SSBO 或存储缓冲；Direct3D 不这么叫，而是把「着色器可读写的缓冲视图」叫 UAV，写成 <code>RWStructuredBuffer</code>。两边说的是同一件事。本项目 GPU 驱动管线一半以上的工序都靠它。",
     flow: [
@@ -5525,12 +8351,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/bindings.wesl",
       carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "剔除、可见性缓冲、世界缓存都靠可读写缓冲：RWStructuredBuffer 落 u 槽，Vulkan 侧由 slangc 平移。"
   },
 {
     id: "structured-buffer",
     term: "结构化缓冲（StructuredBuffer）",
     aliases: ["结构化缓冲", "StructuredBuffer", "Structured Buffer", "结构化缓冲区", "ByteAddressBuffer", "字节地址缓冲", "AppendStructuredBuffer", "结构化缓冲（StructuredBuffer）"],
-    category: "arch",
+    category: "fund",
     brief: "按固定步长切成等长元素的缓冲：每格一个结构体，着色器像数组一样按下标访问。本项目几何、材质、灯数据全用 StructuredBuffer，未用字节地址缓冲与 Append。",
     plain: "同样是往显存里放一张表，有两种放法。一种是「只给一长条字节，自己数到第几字节」；另一种是<b>结构化缓冲</b>——建表时就规定每格多大，比如每格 16 字节，于是第 3 格永远从第 48 字节开始，着色器写 <code>buf[3]</code> 就能取到。它像一张表格：列的顺序和每列的宽度在建表时定死，读写都按行号来，不用手工算偏移。只读的叫 <code>StructuredBuffer</code>，可写的叫 <code>RWStructuredBuffer</code>。本项目的簇元数据、顶点池、材质表、灯表全是它；UE 则更喜欢「只给一条字节」的字节地址缓冲，自己手工打包——所以照搬 UE 算法时要把字节偏移换算成下标。",
     flow: [
@@ -5597,19 +8427,29 @@ window.GLOSSARY = {
         note: "坑：剔除参数缓冲 structStride 必须 = 4，写 16 时 shader 索引错位 4 倍"
       }
     ],
-    see: ["ssbo", "constant-buffer", "vertex-pulling", "srv-uav", "resource-lifetime"],
+    see: [
+      "ssbo",
+      "constant-buffer",
+      "vertex-pulling",
+      "srv-uav",
+      "gpu-resource"
+    ],
     ext: {
       ue: "Runtime/RHI/Public/RHIUtilities.h",
       ueshader: "Private/Nanite/NaniteDataDecode.ush",
       bevy: "crates/bevy_render/src/render_resource/storage_buffer.rs",
       carrot: "engine/resources/shaders/compute/animation-skinning.slang"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "几何、材质、灯数据全是 StructuredBuffer（步长 4 的标量池与步长 16 的 float4 表）；未用字节地址缓冲。"
   },
 {
     id: "constant-buffer",
     term: "常量缓冲（Constant Buffer / UBO）",
-    aliases: ["常量缓冲", "Constant Buffer", "常量缓冲区", "UBO", "Uniform Buffer", "ConstantBuffer", "cbuffer", "常量缓冲视图"],
-    category: "arch",
+    aliases: ["常量缓冲", "Constant Buffer", "常量缓冲区", "UBO", "Uniform Buffer", "ConstantBuffer", "cbuffer", "常量缓冲视图", "SceneConstants", "160B 常量块", "160B", "常量缓冲布局", "禁整块 memcpy", "Volatile CB / setMaxVersions", "16", "volatile", "setMaxVersions", "常量缓冲版本", "每帧全量", "CB", "CBV"],
+    category: "fund",
     brief: "给着色器的小块只读参数：矩阵、灯光、开关，一次绘制内所有线程读同一份。本项目每个管线从 b0 起挂易变常量缓冲（16 版本轮换），每帧整块重写。",
     plain: "着色器算每个像素时都要用到一些「全场通用」的数：相机矩阵、太阳方向、当前是什么调试模式。这些数对一次绘制里的每个线程都一样，每次绘制前由 CPU 填好。<b>常量缓冲</b>就是装它们的小盒子：只读、很小、读取飞快。它像发给全班同一张考卷的「已知条件」——人手一份、内容相同、不许在上面改。与它相对的是可读写的存储缓冲，那是一块公共白板。Vulkan 里它叫 uniform buffer（UBO），HLSL 里写作 <code>cbuffer</code>。本项目每个管线从 b0 槽开始挂，用的是「易变常量缓冲」：CPU 每帧重写一版，底下有 16 个轮换的副本，保证 GPU 还在读上一帧时 CPU 可以接着写下一帧。",
     flow: [
@@ -5639,45 +8479,39 @@ window.GLOSSARY = {
       }
     ],
     detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-constant-buffer' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='30' font-size='13' fill='#1b1f24'>常量缓冲：每次一份的只读参数</text><rect x='20' y='64' width='200' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='120' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>CPU：填结构体</text><text x='120' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>逐成员写</text><text x='120' y='142' font-size='13' fill='#4a5b73' text-anchor='middle'>不整块 memcpy</text><rect x='280' y='64' width='190' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='375' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>GPU：常量缓冲</text><text x='375' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>b0 槽位</text><text x='375' y='142' font-size='13' fill='#4a5b73' text-anchor='middle'>易变 + 16 版本</text><rect x='550' y='64' width='210' height='96' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='655' y='94' font-size='13' fill='#1b1f24' text-anchor='middle'>着色器</text><text x='655' y='118' font-size='13' fill='#4a5b73' text-anchor='middle'>cbuffer</text><text x='655' y='142' font-size='13' fill='#4a5b73' text-anchor='middle'>只读</text><line x1='222' y1='112' x2='277' y2='112' stroke='#5b8def' marker-end='url(#ar-constant-buffer)'/><text x='250' y='100' font-size='13' fill='#4a5b73' text-anchor='middle'>上传</text><line x1='472' y1='112' x2='547' y2='112' stroke='#5b8def' marker-end='url(#ar-constant-buffer)'/><text x='510' y='100' font-size='13' fill='#4a5b73' text-anchor='middle'>只读绑定</text><line x1='375' y1='162' x2='375' y2='182' stroke='#5b8def' marker-end='url(#ar-constant-buffer)'/><rect x='20' y='185' width='740' height='52' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='207' font-size='13' fill='#1b1f24' text-anchor='middle'>容量小（最小 16 KiB）：放矩阵、灯光</text><text x='390' y='229' font-size='13' fill='#4a5b73' text-anchor='middle'>放不下的顶点表、可见列表走 SSBO</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念文档「Constant buffer view (CBV)」「Introduction to buffers」与「Direct3D 12 glossary」；Khronos · Vulkan Specification 术语表（Uniform Buffer / Dynamic Uniform Buffer / Inline Uniform Block）。Direct3D 12 术语表：常量缓冲装着色器常量数据，例如相机视图、投影矩阵和世界矩阵；「常量缓冲视图」是管线所见的、与格式相关的那一份缓冲视图。概念文档补了三点：常量缓冲的价值在于数据持久——放进去后任何 GPU 着色器都能访问，直到需要改；典型内容是一帧绘制期间保持不变的世界 / 投影 / 视图矩阵；<b>缓冲布局必须与 HLSL 的布局一致</b>（另见常量变量的打包规则）。Vulkan 术语表：uniform buffer 是一种代表缓冲、在着色器里<b>只读</b>的描述符类型；动态 uniform buffer 是偏移量在每次经描述符集绑定时才指定的那一类。规范的描述符章节点出它与推送常量的一个差别：内联 uniform 块里的同一份常量数据，可以在多段互不相邻的绘制 / 分发命令之间重用。<br><br><b>二、原理</b><br>①<b>打包规则</b>。HLSL 常量缓冲以 16 字节为一排：一个向量不能跨排；标量占一格、可以挤进同一排的空位；数组的每个元素独占一排并按 16 字节对齐。WGSL 的 std140 是同一套思路。这就是「C++ 结构体照抄过去却对不上」的根源。<br>②<b>容量小</b>。Direct3D 文档给的常用限制是每个常量缓冲最多 4096 个常量；Vulkan 只保证每次绑定 16384 字节。放不下的数据走存储缓冲。<br>③<b>只读 + 可广播</b>。一次绘制里所有线程读同一份，硬件可以放进专用的常量缓存。<br>④<b>怎么绑上去</b>。DX12 可以走描述符表，也可以走根描述符（直接给一段显存地址）；Vulkan 走描述符集，可用动态偏移在一块大缓冲里挪位置。<br>⑤<b>易变常量缓冲</b>（NVRHI 的叫法）。内容只活在当前命令列表内，每次写新的一版，底层用版本环保证 CPU 写下一版时 GPU 还能读上一版。<br>⑥<b>声明范围可小不可大</b>。着色器只声明缓冲的前缀是合法的；声明得比缓冲大就是越界读 0。<br><br><b>三、在本项目里</b><br><b>定义</b>：最基础的一块是 <code>SceneConstants</code>（<code>scene.hpp:46</code>）——40 个 float 共 160 字节，与着色器里的 <code>cbuffer SceneConstants : register(b0)</code> 逐字节对应，<code>static_assert</code> 锁死大小。<br><b>创建</b>：<code>scene_meshlet.cpp:56</code> 起，在同一种缓冲描述上置「是常量缓冲 + 易变 + 16 个版本」。<br><b>绑定</b>：<code>BindingSetItem::ConstantBuffer(slot, buf)</code>；NVRHI 按缓冲自身的易变标志自动决定绑成易变还是普通类型（<code>nvrhi.h:2330</code>），布局侧要对应写成易变常量缓冲项。Vulkan 侧 b 槽经编译期平移落到 binding 256（SRV 0、Sampler 128、UAV 384）。<br><b>约定</b>：禁整块 memcpy（帧参数结构体尾部还有别的字段，只能拷前 160 字节）；易变常量缓冲是全量覆写语义，每次绘制前整块重写，漏写一个因子就是首帧之后随机变色；绑定布局与绑定集必须同步扩槽位，漏扩的那一槽在 Vulkan 上读出 NaN；每条管线只用一个绑定集。<br><b>坑一</b>（SHADER-CONVENTIONS §2.21，<code>SHADER-CONVENTIONS.md:367</code>）：某块常量缓冲 CPU 侧分配了 64 字节，而着色器端的常量块实测 96 字节——着色器读到越界的 0，全线程提前返回，一个像素都不写，却没有任何校验错误。铁律：CPU 数组长度 = 着色器端实际字节 ÷ 4；新常量缓冲先反汇编核对大小与各字段偏移。<br><b>坑二</b>（SHADER-CONVENTIONS §2.20，<code>SHADER-CONVENTIONS.md:363</code>）：一块同时被计算与图形两个阶段使用的易变常量缓冲从 16 字节扩到 32 字节，两个后端先后设备丢失。推论：跨阶段共用的不许扩尺寸，要加参数就另开一个常量缓冲占新槽位。<br><b>现状</b>：着色器里的常量块占 b0~b7，尺寸从 16 字节到 288 字节不等，全部易变、每帧全量覆写。<br><br><b>四、三处对照</b><br><b>UE</b>：不叫常量缓冲而叫 uniform buffer——用宏声明全局着色器参数结构（<code>ShaderParameterMacros.h:1592</code>），最大的一块是每视图参数 <code>FViewUniformShaderParameters</code>（<code>SceneView.h:1157</code>）：把相机、视锥、光照等大量字段装在一块里，所有材质共享同一份。单个常量缓冲的上限是一个可查询的全局值（<code>RHIGlobals.h:327</code>）。<br><b>bevy</b>：Rust 侧 <code>UniformBuffer&lt;T&gt;</code>（文档注释：只读、适合小数据、每次绑定只保证 16 KB——<code>uniform_buffer.rs:20</code>、<code>uniform_buffer.rs:23</code>），自动按 std140 打包；多个对象共用一块大缓冲时用 <code>DynamicUniformBuffer</code>（<code>uniform_buffer.rs:176</code>），按设备的最小 uniform 偏移对齐（<code>uniform_buffer.rs:282</code>）排布，绑定时给动态偏移。<br><b>Carrot</b>：相机参数 <code>CameraBufferObject</code> 每帧在 CPU 侧逐字段更新（<code>CameraBufferObject.cpp:23</code>：视图矩阵、投影矩阵、抖动、视锥平面），着色器侧把它声明成常量缓冲类型，当前帧与上一帧各一份（<code>camera.slang:30</code>）；缓冲按 uniform 加传输目标用途分配（<code>Viewport.cpp:60</code>）。<br><br><b>五、常见误区</b><br>①<b>以为常量缓冲什么都能放</b>——它只读且有容量上限，要由 GPU 写的数据放存储缓冲。<br>②<b>以为 C++ 结构体照抄就自然对齐</b>——打包规则决定排布，标量与数组的对齐和 C++ 默认不同；本项目用 float4 数组排布并用 <code>static_assert</code> 锁大小。<br>③<b>以为分配小一点没关系</b>——越界读到的 0 常常让着色器走进「提前返回」的分支，画面静默出错（本项目 §2.21 实锤）。<br>④<b>想加参数就直接把缓冲扩大</b>——跨计算 / 图形共用的易变常量缓冲扩尺寸会导致设备丢失；正确做法是另开槽位。",
-    refs: [
-      {
-        file: "renderer/src/scene.hpp",
-        line: 46,
-        note: "SceneConstants：40 个 float = 160 B，与 model.slang 的 cbuffer 逐字节对应，static_assert 锁大小"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 56,
-        note: "易变常量缓冲创建：isConstantBuffer + isVolatile + maxVersions = 16"
-      },
-      {
-        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
-        line: 2330,
-        note: "BindingSetItem::ConstantBuffer 按缓冲自身的 isVolatile 自动选 Volatile / 普通 ConstantBuffer 类型"
-      },
-      {
-        file: "docs/SHADER-CONVENTIONS.md",
-        line: 367,
-        note: "§2.21 坑：分配 64 B 而着色器端 cbuffer 实测 96 B → 全线程静默早退；尺寸以 dxc -dumpbin 反汇编为准"
-      },
-      {
-        file: "docs/SHADER-CONVENTIONS.md",
-        line: 363,
-        note: "§2.20 坑：跨 compute / graphics 共用的易变常量缓冲扩尺寸 → 双后端 device removed"
-      }
+    refs:
+        [
+              { file: "renderer/src/scene.hpp", line: 46, note: "SceneConstants：40 个 float = 160 B，与 model.slang 的 cbuffer 逐字节对应，static_assert 锁大小" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 56, note: "易变常量缓冲创建：isConstantBuffer + isVolatile + maxVersions = 16" },
+              { file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h", line: 2330, note: "BindingSetItem::ConstantBuffer 按缓冲自身的 isVolatile 自动选 Volatile / 普通 ConstantBuffer 类型" },
+              { file: "docs/SHADER-CONVENTIONS.md", line: 367, note: "§2.21 坑：分配 64 B 而着色器端 cbuffer 实测 96 B → 全线程静默早退；尺寸以 dxc -dumpbin 反汇编为准" },
+              { file: "docs/SHADER-CONVENTIONS.md", line: 363, note: "§2.20 坑：跨 compute / graphics 共用的易变常量缓冲扩尺寸 → 双后端 device removed" },
+              { file: "renderer/src/scene.hpp", line: 41, note: "SceneConstants 定义" },
+              { file: "docs/DEV-PITFALLS.md", note: "SceneConstants 160B / CB 尺寸 dxc 口径" },
+              { file: "renderer/src/scene.cpp", note: "setMaxVersions 调用处" },
+              { file: ".workbuddy/memory/MEMORY.md", note: "架构不变量节" }
+            ],
+    see: [
+      "cb-srv-uav",
+      "ssbo",
+      "push-constants",
+      "build-hybrid-obj"
     ],
-    see: ["scene-constants", "volatile-cb", "cb-srv-uav", "ssbo", "push-constants"],
     ext: {
       ue: "Runtime/Engine/Public/SceneView.h",
       bevy: "crates/bevy_render/src/render_resource/uniform_buffer.rs",
       carrot: "engine/engine/render/Viewport.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "每个管线从 b0 起挂 SceneConstants（160 字节，static_assert 锁死）与易变常量缓冲（16 版本轮换、每帧整块重写）。"
   },
 {
     id: "push-constants",
     term: "推送常量（Push Constants）",
     aliases: ["推送常量", "Push Constants", "push constant", "PushConstantRange", "vkCmdPushConstants", "root constants", "PushConstant"],
-    category: "arch",
+    category: "fund",
     brief: "随命令写入的一小组着色器常量，不用建缓冲也不用改描述符集，适合逐次绘制变化的小参数。本项目未使用，改用易变常量缓冲。",
     plain: "常量缓冲要先建一块缓冲、再把数据上传进去、最后挂到管线上，手续不少。如果每次绘制只想改三四个数——比如「这一批画多少个实例」「用哪一级细节」——走这套手续太重。<b>推送常量</b>是条捷径：直接把几十字节的数据写进命令流，跟着绘制命令一起发给 GPU，着色器按固定布局读取。它像随订单一起附的一张便签：不用建档，订单发出去便签就生效。容量很小（规范只保证 128 字节），所以只放最要紧的几个数。Direct3D 12 没有同名机制，相近的是根常量；本项目两者都没用，统一走易变常量缓冲，由 NVRHI 在两个后端上抹平差异。",
     flow: [
@@ -5719,12 +8553,17 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_raster_node.rs",
       carrot: "engine/engine/render/ClusterManager.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    unused: true,
+    biz: "未使用；S0 阶段计划用推送常量，实现时改为易变常量缓冲（跨两个后端更稳）。"
   },
 {
     id: "buffer-device-address",
     term: "缓冲设备地址（Buffer Device Address · BDA）",
     aliases: ["缓冲设备地址", "Buffer Device Address", "BDA", "bufferDeviceAddress", "VK_KHR_buffer_device_address", "PhysicalStorageBuffer", "设备地址"],
-    category: "arch",
+    category: "fund",
     brief: "给缓冲一个 64 位 GPU 地址，着色器可以像用指针一样按地址读写。本项目只在 Vulkan 光追加速结构链路上启用它，着色器源码未使用；Carrot 大量使用。",
     plain: "平时着色器找数据要经过「描述符」——先在一张大目录里登记这块缓冲放在哪、能读还是能写，着色器再按目录去取。如果数据之间想互相「指路」，比如「这条记录指向那块顶点数据」，经目录转一手就很别扭。<b>缓冲设备地址</b>给了另一条路：给每块缓冲一个 64 位地址，着色器拿到地址就能直接读写，像 C 语言里的指针。它像在文档里直接贴超链接，而不用每次都去翻目录。代价是少了一层保护——地址算错没有任何东西拦你。它是 Vulkan 的扩展特性（已并入核心），Direct3D 12 的着色器里没有这种指针。本项目只在光追加速结构的构建链路上由 NVRHI 内部启用它；Carrot 则用它让簇记录直接指向顶点数据。",
     flow: [
@@ -5764,12 +8603,17 @@ window.GLOSSARY = {
       ue: "Runtime/VulkanRHI/Private/VulkanDevice.h",
       carrot: "engine/resources/shaders/modules/raytracing.slang"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    unused: true,
+    biz: "着色器源码未使用；只在 Vulkan 后端为光追加速结构构建打开这个特性，地址由 NVRHI 内部使用。"
   },
 {
     id: "lighting-model",
     term: "经典光照模型（Lighting Model · Phong 一族）",
     aliases: ["经典光照模型", "光照模型", "Lighting Model", "局部光照模型", "Phong 光照模型", "Blinn-Phong 光照模型", "经验光照模型"],
-    category: "material",
+    category: "fund",
     brief: "像素亮度 = 环境光 + 漫反射 + 镜面高光，三项相加的经验公式（Phong 一族）。本项目 mode 0 贴图与 mode 6 卡通是其变体，PBR 不用它。",
     plain: "给一个模型上色，最省事的办法不是去算光线怎么在场景里弹来弹去，而是当场列一个加法算式：这个点自己有多亮（环境光）、被灯照到多亮（漫反射）、有没有刺眼的亮斑（镜面高光），三样加起来就是最终颜色。这就像画石膏像：先铺一层淡淡的底色，再画受光面，最后点高光。Phong 在上世纪七十年代把这三步写成了公式，之后几十年游戏里的人物和场景都靠它。它便宜、好调，但不讲物理——同一个材质换一盏灯，明暗关系可能就不对了，所以现在的引擎主线都换成了基于物理的 BRDF，只在卡通、特效、低配路径上还留着这种加法模型。本项目的贴图路径和卡通路径就是它的两种简化版。",
     flow: [
@@ -5835,12 +8679,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/render/pbr_functions.wesl",
       carrot: "engine/resources/shaders/lighting/brdf.glsl"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "三条着色路线里两条是它的变体：mode 0 贴图路径（环境 + 漫反射）与 mode 6 卡通；PBR 路线不用它。"
   },
 {
     id: "light-types",
     term: "光源类型与属性（Light Types · Light Properties）",
-    aliases: ["光源类型与属性", "光源类型", "光源属性", "Light types", "Light properties", "SceneLightDesc", "LightComponent", "矩形面光源"],
-    category: "material",
+    aliases: ["光源类型与属性", "光源类型", "光源属性", "Light types", "Light properties", "SceneLightDesc", "LightComponent", "矩形面光源", "Punctual Light", "聚光", "方向光", "punctual light", "点光源", "聚光灯", "KHR_lights_punctual", "点射灯"],
+    category: "fund",
     brief: "灯分三类：方向光（太阳）、点光（灯泡，有位置和范围）、聚光（手电，有锥角）。本项目有方向光 / 点光 / 矩形面光，无聚光灯。",
     plain: "场景里的灯不是一种东西：太阳离得无穷远，所有光线平行，只需要一个方向；灯泡向四面八方发光，离得越远越暗，所以要知道它在哪、能照多远；手电筒只朝一个锥形范围发光，还要知道锥角多大、朝哪边。把它们抽象成数据，就是「类型 + 一组属性」：类型决定哪些属性有意义，属性描述这盏灯长什么样。渲染器拿着这份数据，对每个像素挑出照得到它的灯，按各自的公式算贡献。本项目的灯是场景里的一个纯数据组件，渲染侧再拷成一份定长结构打包上传给着色器；目前只有方向光、点光和后来加的矩形面光，手电筒那种聚光灯还没有。",
     flow: [
@@ -5872,49 +8720,46 @@ window.GLOSSARY = {
         img: "example/ltc-m0/shot-rect-DX12.png"
       }
     ],
-    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-light-types' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>同一份光源描述，三类灯各取所需</text><text x='420' y='28' font-size='13' fill='#c0392b'>（本项目无聚光灯）</text><rect x='20' y='46' width='740' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='71' font-size='13' fill='#1b1f24'>类型 · 方向 · 颜色 · 强度 · 位置</text><text x='36' y='92' font-size='13' fill='#1b1f24'>范围 · 阴影开关 · 光照组 · 面光轴向</text><line x1='135' y1='112' x2='135' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><line x1='390' y1='112' x2='390' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><line x1='645' y1='112' x2='645' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><rect x='20' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='30' y='176' font-size='13' fill='#1b1f24'>方向光</text><text x='30' y='198' font-size='13' fill='#4a5b73'>只读方向 / 颜色 / 强度</text><text x='30' y='220' font-size='13' fill='#4a5b73'>无位置、无衰减</text><rect x='275' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='176' font-size='13' fill='#1b1f24'>点光</text><text x='285' y='198' font-size='13' fill='#4a5b73'>读位置 + 范围</text><text x='285' y='220' font-size='13' fill='#4a5b73'>按距离衰减</text><rect x='530' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='540' y='176' font-size='13' fill='#1b1f24'>矩形面光</text><text x='540' y='198' font-size='13' fill='#4a5b73'>读位置 + 两条半轴</text><text x='540' y='220' font-size='13' fill='#4a5b73'>按面积积分</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 文档「Light types」与「Light properties」。灯分三类，计算开销依次上升：①方向光只有颜色和方向、没有位置，发射平行光，像太阳那样来自近乎无限远，不受衰减和范围影响，是最省的一类；②点光有颜色和位置、没有单一方向，向四面八方均匀发光，像灯泡，受衰减和范围影响——渲染时用灯的位置和被照点的位置推出「指向灯的向量」和「光走过的距离」，再连同法线算贡献；③聚光有颜色、位置和发光方向，由一个亮的内锥和一个更大的外锥组成，两锥之间强度递减，受衰减、范围和三个锥角参数影响，是三类里最贵的。属性方面：一盏灯带三种颜色（漫反射色、环境色、镜面色），分别与材质的对应属性相乘；方向只有方向光和聚光用，位置只有方向光不用，范围决定超过多远就不再受光。文档特别强调：不是所有灯都用得上所有属性。<br><br><b>二、原理</b><br>①类型的本质是「位置项失效 / 方向项失效」的组合：方向光把位置推到无穷远，于是距离和方向对场景里所有点都一样；点光把方向抹掉，于是每个点都有自己的 L；聚光在点光之上再加一个「朝向」。所以三类灯可以共用同一条漫反射 / 镜面公式，只是衰减与聚光因子不同（见 light-attenuation）。<br>②属性的单位：固定管线时代颜色分量是 0~1 的无单位值；现代 PBR 里点光的强度是光通量、方向光是照度、面光是亮度，各引擎各有一套换算，bevy 在提取聚光时就把强度除以 4π。<br>③数据布局：灯必须在 GPU 上以定长结构出现才能被索引，所以引擎都会把「组件里的灯」抽取成「渲染侧的紧凑数组」，类型字段用整数枚举或专门的标志位表达。<br><br><b>三、在本项目里</b><br>本项目的灯数据分两层，都是纯数据，不碰图形 API：<br>①场景层：ECS 组件 <code>LightComponent</code>，字段是 <code>type</code>（<code>Component.hpp:242</code>，0=方向光 / 1=点光）、<code>direction</code>（光的传播方向，不是指向光源）、<code>color</code>、<code>intensity</code>、<code>position</code>、<code>range</code>（衰减截断半径，缺省 12 米）、<code>shadow</code>、<code>group</code>。<br>②渲染层：公开头里的 POD <code>SceneLightDesc</code>（<code>renderer.hpp:625</code>），字段一一对应，另外为矩形面光追加了类型值 2 和四个几何字段（两条单位轴 + 两个半长）。<br>③上传：每盏灯打包成四个 float4，类型写在第二个 float4 的 w 分量（<code>scene.cpp:2094</code>）；缓冲头部两个 float4 存灯数、环境因子、方向灯强度和的倒数、点光数。<br>④类型现状：方向光、点光、矩形面光三种。没有聚光灯——着色器的灯循环里只有这三个分支；viewer 对实体灯的类型做白名单校验，不是 0 或 1 就报错退出（<code>viewer_mode_scene.cpp:591</code>），矩形面光 2 是 <code>--rect-light</code> 旗标在后面注入的测试灯，不走这条校验。glTF 资产内嵌的灯也只认方向光，遇到点光和聚光直接跳过（<code>mesh_io.cpp:817</code>）。<br>⑤类型带来的待遇差异：只有方向灯能投影（最多 4 盏）；方向灯的累加结果按组内强度和的倒数归一化，点光按绝对强度独立累加；物体按「光照组」只吃本组的灯。<br><br><b>四、三处对照</b><br>UE：类型枚举有方向光、点光、聚光、矩形光等，运行时按类型逐个分支——<code>LightSceneInfo.cpp:210</code> 是方向光分支，<code>LightSceneInfo.cpp:222</code> 是聚光分支；移动端只认矩形 / 点 / 聚光三类局部灯（<code>LightSceneInfo.cpp:87</code>）。着色器侧不传枚举而是展开成一组标志位，是不是聚光看 <code>bSpotLight</code>（<code>DeferredLightingCommon.ush:276</code>）。<br>bevy：每种灯一个组件结构——<code>PointLight</code>（<code>point_light.rs:49</code>）、<code>SpotLight</code>（<code>spot_light.rs:34</code>，多出内外锥角，外锥角见 <code>spot_light.rs:129</code>）、<code>DirectionalLight</code>（<code>directional_light.rs:73</code>）；提取阶段统一成一个点光结构（<code>light.rs:81</code>），聚光就是带角度参数的点光，强度在这里换算（<code>light.rs:700</code>）。<br>Carrot：枚举 <code>LightType</code> 只有 Point / Directional / Spot 三种（<code>Lights.h:18</code>），GPU 结构用 union 让三种类型共用内存——点光存三个衰减系数，聚光存方向和内外锥角余弦，方向光只存方向；着色器侧对应 <code>lights.glsl:8</code> 注释里的布局。<br><br><b>五、常见误区</b><br>①以为「加一种灯」只是多一个枚举值：类型牵动衰减公式、阴影路径、剔除与分簇、强度单位，本项目加一个矩形面光就动了灯缓冲布局、常量缓冲和一整段面光求值。<br>②把方向字段的方向搞反：本项目存的是「光的传播方向」，PBR 求值里用的是「指向光源」的向量，两套约定在代码里并存，glTF 资产灯提取时专门取反过一次。<br>③给点光配阴影：本项目的阴影图只做方向光，场景 JSON 里点光写 shadow 会被显式拒绝，而不是悄悄忽略。",
-    refs: [
-      {
-        file: "renderer/include/nl/renderer/renderer.hpp",
-        line: 625,
-        note: "SceneLightDesc：渲染侧光源 POD（类型 / 位置 / 范围 / 面光几何）"
-      },
-      {
-        file: "core/include/nl/scene/Component.hpp",
-        line: 242,
-        note: "LightComponent 的 type 字段（0=方向光 1=点光）"
-      },
-      {
-        file: "core/src/mesh_io.cpp",
-        line: 817,
-        note: "glTF 资产灯只取 directional，点光 / 聚光跳过"
-      },
-      {
-        file: "renderer/src/scene.cpp",
-        line: 2094,
-        note: "灯类型写进每灯第 2 个 float4 的 w 分量"
-      ,
-          has: "d1[3] = static_cast<float>(lights[i].type);"
-        },
-      {
-        file: "viewer/viewer_mode_scene.cpp",
-        line: 591,
-        note: "类型白名单校验：非方向光 / 点光即报错"
-      }
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-light-types' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='28' font-size='13' fill='#1b1f24'>同一份光源描述，三类灯各取所需</text><text x='420' y='28' font-size='13' fill='#c0392b'>（本项目无聚光灯）</text><rect x='20' y='46' width='740' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='71' font-size='13' fill='#1b1f24'>类型 · 方向 · 颜色 · 强度 · 位置</text><text x='36' y='92' font-size='13' fill='#1b1f24'>范围 · 阴影开关 · 光照组 · 面光轴向</text><line x1='135' y1='112' x2='135' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><line x1='390' y1='112' x2='390' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><line x1='645' y1='112' x2='645' y2='146' stroke='#5b8def' marker-end='url(#ar-light-types)'/><rect x='20' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='30' y='176' font-size='13' fill='#1b1f24'>方向光</text><text x='30' y='198' font-size='13' fill='#4a5b73'>只读方向 / 颜色 / 强度</text><text x='30' y='220' font-size='13' fill='#4a5b73'>无位置、无衰减</text><rect x='275' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='285' y='176' font-size='13' fill='#1b1f24'>点光</text><text x='285' y='198' font-size='13' fill='#4a5b73'>读位置 + 范围</text><text x='285' y='220' font-size='13' fill='#4a5b73'>按距离衰减</text><rect x='530' y='150' width='230' height='80' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='540' y='176' font-size='13' fill='#1b1f24'>矩形面光</text><text x='540' y='198' font-size='13' fill='#4a5b73'>读位置 + 两条半轴</text><text x='540' y='220' font-size='13' fill='#4a5b73'>按面积积分</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 文档「Light types」与「Light properties」。灯分三类，计算开销依次上升：①方向光只有颜色和方向、没有位置，发射平行光，像太阳那样来自近乎无限远，不受衰减和范围影响，是最省的一类；②点光有颜色和位置、没有单一方向，向四面八方均匀发光，像灯泡，受衰减和范围影响——渲染时用灯的位置和被照点的位置推出「指向灯的向量」和「光走过的距离」，再连同法线算贡献；③聚光有颜色、位置和发光方向，由一个亮的内锥和一个更大的外锥组成，两锥之间强度递减，受衰减、范围和三个锥角参数影响，是三类里最贵的。属性方面：一盏灯带三种颜色（漫反射色、环境色、镜面色），分别与材质的对应属性相乘；方向只有方向光和聚光用，位置只有方向光不用，范围决定超过多远就不再受光。文档特别强调：不是所有灯都用得上所有属性。<br><br><b>二、原理</b><br>①类型的本质是「位置项失效 / 方向项失效」的组合：方向光把位置推到无穷远，于是距离和方向对场景里所有点都一样；点光把方向抹掉，于是每个点都有自己的 L；聚光在点光之上再加一个「朝向」。所以三类灯可以共用同一条漫反射 / 镜面公式，只是衰减与聚光因子不同（见 light-attenuation）。<br>②属性的单位：固定管线时代颜色分量是 0~1 的无单位值；现代 PBR 里点光的强度是光通量、方向光是照度、面光是亮度，各引擎各有一套换算，bevy 在提取聚光时就把强度除以 4π。<br>③数据布局：灯必须在 GPU 上以定长结构出现才能被索引，所以引擎都会把「组件里的灯」抽取成「渲染侧的紧凑数组」，类型字段用整数枚举或专门的标志位表达。<br><br><b>三、在本项目里</b><br>本项目的灯数据分两层，都是纯数据，不碰图形 API：<br>①场景层：ECS 组件 <code>LightComponent</code>，字段是 <code>type</code>（<code>Component.hpp:242</code>，0=方向光 / 1=点光）、<code>direction</code>（光的传播方向，不是指向光源）、<code>color</code>、<code>intensity</code>、<code>position</code>、<code>range</code>（衰减截断半径，缺省 12 米）、<code>shadow</code>、<code>group</code>。<br>②渲染层：公开头里的 POD <code>SceneLightDesc</code>（<code>renderer.hpp:625</code>），字段一一对应，另外为矩形面光追加了类型值 2 和四个几何字段（两条单位轴 + 两个半长）。<br>③上传：每盏灯打包成四个 float4，类型写在第二个 float4 的 w 分量（<code>scene.cpp:2336</code>）；缓冲头部两个 float4 存灯数、环境因子、方向灯强度和的倒数、点光数。<br>④类型现状：方向光、点光、矩形面光三种。没有聚光灯——着色器的灯循环里只有这三个分支；viewer 对实体灯的类型做白名单校验，不是 0 或 1 就报错退出（<code>viewer_mode_scene.cpp:591</code>），矩形面光 2 是 <code>--rect-light</code> 旗标在后面注入的测试灯，不走这条校验。glTF 资产内嵌的灯也只认方向光，遇到点光和聚光直接跳过（<code>mesh_io.cpp:817</code>）。<br>⑤类型带来的待遇差异：只有方向灯能投影（最多 4 盏）；方向灯的累加结果按组内强度和的倒数归一化，点光按绝对强度独立累加；物体按「光照组」只吃本组的灯。<br><br><b>四、三处对照</b><br>UE：类型枚举有方向光、点光、聚光、矩形光等，运行时按类型逐个分支——<code>LightSceneInfo.cpp:210</code> 是方向光分支，<code>LightSceneInfo.cpp:222</code> 是聚光分支；移动端只认矩形 / 点 / 聚光三类局部灯（<code>LightSceneInfo.cpp:87</code>）。着色器侧不传枚举而是展开成一组标志位，是不是聚光看 <code>bSpotLight</code>（<code>DeferredLightingCommon.ush:276</code>）。<br>bevy：每种灯一个组件结构——<code>PointLight</code>（<code>point_light.rs:49</code>）、<code>SpotLight</code>（<code>spot_light.rs:34</code>，多出内外锥角，外锥角见 <code>spot_light.rs:129</code>）、<code>DirectionalLight</code>（<code>directional_light.rs:73</code>）；提取阶段统一成一个点光结构（<code>light.rs:81</code>），聚光就是带角度参数的点光，强度在这里换算（<code>light.rs:700</code>）。<br>Carrot：枚举 <code>LightType</code> 只有 Point / Directional / Spot 三种（<code>Lights.h:18</code>），GPU 结构用 union 让三种类型共用内存——点光存三个衰减系数，聚光存方向和内外锥角余弦，方向光只存方向；着色器侧对应 <code>lights.glsl:8</code> 注释里的布局。<br><br><b>五、常见误区</b><br>①以为「加一种灯」只是多一个枚举值：类型牵动衰减公式、阴影路径、剔除与分簇、强度单位，本项目加一个矩形面光就动了灯缓冲布局、常量缓冲和一整段面光求值。<br>②把方向字段的方向搞反：本项目存的是「光的传播方向」，PBR 求值里用的是「指向光源」的向量，两套约定在代码里并存，glTF 资产灯提取时专门取反过一次。<br>③给点光配阴影：本项目的阴影图只做方向光，场景 JSON 里点光写 shadow 会被显式拒绝，而不是悄悄忽略。<br><br><b>六、glTF 里的叫法：Punctual Light（KHR_lights_punctual）</b><br><b>·</b>本项目锚点</b>：pbr_shade.slangh:566 注释标注 Babylon 权威对照文件集 {pbr,brdf,punctual,ibl,material_info,tonemapping}；:828 修正历史误读（「只在 punctual 灯循环压暗」→ pbr.frag:563-564 实为另一处）；--sun 缺省 2.5 与 --sun 0 对齐口径（M-IBL2 根因链）；ECS 灯 updateEcsLights（renderer.cpp:910 族）+ shadow=true 灯喂 froxel 光柱（gi-vol 轨验收场景）。<b>物理口径</b>：方向光无衰减；点光平方反比衰减；聚光加锥形角衰减——衰减曲线参数（range/intensity/candela 单位）跟 KHR_lights_punctual 规范走。",
+    refs:
+        [
+              { file: "renderer/include/nl/renderer/renderer.hpp", line: 625, note: "SceneLightDesc：渲染侧光源 POD（类型 / 位置 / 范围 / 面光几何）" },
+              { file: "core/include/nl/scene/Component.hpp", line: 242, note: "LightComponent 的 type 字段（0=方向光 1=点光）" },
+              { file: "core/src/mesh_io.cpp", line: 817, note: "glTF 资产灯只取 directional，点光 / 聚光跳过" },
+              { file: "renderer/src/scene.cpp", line: 2336, note: "灯类型写进每灯第 2 个 float4 的 w 分量", has: "d1[3] = static_cast<float>(lights[i].type);" },
+              { file: "viewer/viewer_mode_scene.cpp", line: 591, note: "类型白名单校验：非方向光 / 点光即报错" },
+              { file: "renderer/shaders/pbr_shade.slangh", line: 566, note: "官方 glTF 查看器的权威对照集注释（列出 punctual / ibl 等参考着色器）", has: "// 权威 = source/Renderer/shaders/{pbr,brdf,punctual,ibl,material_info,t" },
+              { file: "renderer/src/renderer.cpp", line: 910, note: "updateEcsLights：动态灯门面", has: "bool Renderer::updateEcsLights(const SceneLightDesc* lights, std::uint" },
+              { file: ".workbuddy/memory/MEMORY.md", note: "M-IBL2 节：太阳 2.5 缺省 vs 官方无灯的对齐口径" }
+            ],
+    see: [
+      "light-attenuation",
+      "shadow-map",
+      "ecs-lite",
+      "lighting-model",
+      "ggx-ndf",
+      "charlie-sheen",
+      "ibl",
+      "aces",
+      "official-ibl",
+      "rendering-equation"
     ],
-    see: ["punctual-light", "light-attenuation", "shadow-map", "ecs-lite", "lighting-model"],
     ext: {
       ue: "Runtime/Renderer/Private/LightSceneInfo.cpp",
       ueshader: "Private/DeferredLightingCommon.ush",
       bevy: "crates/bevy_light/src/spot_light.rs",
       carrot: "engine/engine/render/lighting/Lights.h"
     }
+  ,
+    stage: "直光与阴影"
+  ,
+    biz: "灯数据分两层：ECS 组件 LightComponent（方向光 / 点光）与渲染层 SceneLightDesc，再写进灯缓冲；本项目无聚光灯。"
   },
 {
     id: "light-attenuation",
     term: "光衰减与聚光因子（Light Attenuation · Spotlight Factor）",
     aliases: ["光衰减与聚光因子", "光衰减", "距离衰减", "聚光因子", "Light Attenuation", "Distance Attenuation", "Spotlight Factor", "衰减半径 range"],
-    category: "material",
+    category: "fund",
     brief: "点光越远越暗的两个乘子：距离衰减 1/(d²+1) 与到 range 归零的半径窗口，聚光再乘内外锥之间的过渡因子。本项目点光用 UE 口径，聚光未实现。",
     plain: "灯泡照亮的东西，离得越远越暗——因为同样多的光摊在了更大的球面上，面积按距离的平方长，亮度就按平方跌。但真实世界里的「平方反比」永远不到零，一盏灯就得照亮全场景，太贵，所以游戏里都会给灯一个「范围」：到范围边缘强制淡出成零。衰减公式就是这两件事的乘积：物理的平方反比，再乘一个「到边归零」的圆滑窗口。手电筒还要再乘一层「聚光因子」：锥子中心最亮，往外逐渐变暗，出了外锥就是零。本项目的点光抄的是 UE 的写法，没有手电筒那种聚光灯。",
     flow: [
@@ -5974,18 +8819,27 @@ window.GLOSSARY = {
         note: "点光 range 必须 > 0，否则退出码 2"
       }
     ],
-    see: ["punctual-light", "light-types", "radiometry", "lighting-model", "ibl"],
+    see: [
+      "light-types",
+      "radiometry",
+      "lighting-model",
+      "ibl"
+    ],
     ext: {
       ueshader: "Private/DeferredLightingCommon.ush",
       bevy: "crates/bevy_pbr/src/render/pbr_lighting.wesl",
       carrot: "engine/resources/shaders/includes/lighting.glsl"
     }
+  ,
+    stage: "直光与阴影"
+  ,
+    biz: "点光衰减只有一处实现，在场景链的灯循环里（1/(d²+1) × 半径窗口²，UE 口径）；聚光未实现。"
   },
 {
     id: "ambient-light",
     term: "环境光（Ambient Light）",
     aliases: ["环境光", "Ambient Light", "Ambient Lighting", "环境光因子", "半球环境光", "flat ambient", "ambient 底亮"],
-    category: "material",
+    category: "fund",
     brief: "不来自任何方向、均匀照亮所有表面的底亮，用来顶替算不了的间接光。本项目有三种形态：贴图路径的常数、PBR 的半球天空色、环境贴图的辐照度。",
     plain: "阴天在户外拍照，脸上没有明显的亮面暗面，但也不是黑的——光从整个天空均匀地洒下来，这就是环境光的感觉。在渲染里它是一个更偷懒的东西：不去算天空和周围物体到底反弹了多少光过来，直接给每个像素加一个固定的底亮，保证没被灯照到的地方不至于漆黑一片。它便宜到只需要一次乘法，代价是物体看起来扁、没有体积感，所以它总是和漫反射搭配着用。本项目里它从一个单纯的数字进化成了「朝上的面亮一点、朝下的面暗一点」的半球色，有环境贴图时还会被真正的辐照度采样替换掉。",
     flow: [
@@ -6033,12 +8887,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/render/pbr_ambient.wesl",
       carrot: "engine/resources/shaders/includes/lighting.glsl"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "没有独立的环境光源类型，环境因子跟着灯数据走：贴图路径常数、PBR 半球天空色、环境贴图辐照度三种形态。"
   },
 {
     id: "diffuse-lighting",
     term: "漫反射光照（Diffuse Lighting）",
     aliases: ["漫反射光照", "Diffuse Lighting", "漫反射项", "兰伯特漫反射", "Lambert 漫反射", "漫反射模型", "NdotL 余弦项"],
-    category: "material",
+    category: "fund",
     brief: "粗糙表面把光均匀散开，亮度只看入射角余弦 N·L，与视线无关。本项目经典路径用 |N·L| 经验式，PBR 路径用 baseColor/π 乘 (1−F) 与 (1−金属度)。",
     plain: "拿一张白纸对着灯：正对着灯的那面很亮，慢慢把它侧过去，越来越暗，侧到与灯光平行时几乎全黑——但不管你的眼睛从哪个方向看，同一个位置的亮度都差不多。这就是漫反射：纸面粗糙，把照上来的光搅乱后朝四面八方均匀甩出去，所以亮度只和「灯照得多正」有关，和你站在哪无关。衡量「照得多正」的量是法线和光线方向夹角的余弦：正对是 1，擦边是 0。它是所有光照模型里最基础的一项，球有了它才看起来是球。",
     flow: [
@@ -6104,12 +8962,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/render/pbr_functions.wesl",
       carrot: "engine/resources/shaders/lighting/brdf.glsl"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "三条着色路线各有一份漫反射项：经典路径 |N·L| 经验式、PBR 路径 baseColor/π、场景链逐实例 Cook-Torrance。"
   },
 {
     id: "specular-lighting",
     term: "镜面光照（Specular Lighting）",
     aliases: ["镜面光照", "Specular Lighting", "镜面高光", "Blinn-Phong 高光", "镜面反射项", "半程向量", "Specular Term"],
-    category: "material",
+    category: "fund",
     brief: "光滑表面朝某个方向集中反射形成的亮斑，强弱取决于半程向量与法线的夹角，随视角变化。本项目卡通路径用 Blinn-Phong 二值高光，PBR 路径用 D·V·F 微表面。",
     plain: "乒乓球拍上那一点白亮的光斑、汽车车漆上倒映出的太阳，就是镜面高光。它和漫反射不一样：漫反射是「面把光均匀甩出去」，谁看都一样；镜面反射是「面像镜子把光弹向一个固定方向」，只有你的眼睛恰好站在那个方向附近才看得见亮斑，一转头它就跟着动。判断「你站得正不正」有个巧办法：把「光射来的方向」和「你看过去的方向」加起来取平均，得到一个夹在中间的半程向量，再看它和表面法线有多接近——越接近越亮。表面越光滑，这个亮斑越小越刺眼；越粗糙，摊得越大越柔和。",
     flow: [
@@ -6175,12 +9037,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/render/pbr_lighting.wesl",
       carrot: "engine/resources/shaders/includes/lighting.glsl"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "三份实现：卡通路径 Blinn-Phong 二值高光（为逐字节一致不用 pow）、PBR 路径 D·V·F 微表面。"
   },
 {
     id: "hlsl",
-    term: "HLSL（高级着色器语言）",
+    term: "高级着色器语言（HLSL）",
     aliases: ["HLSL", "高级着色器语言", "High-Level Shader Language", "HLSL 着色器语言", "HLSL 语义标注", "HLSL 兼容写法"],
-    category: "arch",
+    category: "fund",
     brief: "微软的着色器语言，各着色器阶段都用它写，编译产物是 DXIL 字节码。本项目不手写 .hlsl，但 Slang 源按 HLSL 兼容写法，DX12 后端走这条编译链。",
     plain: "着色器是在显卡上跑的小程序，总得用一种语言来写。HLSL 就是微软给 Direct3D 准备的那一种：语法长得像 C，多了向量和矩阵运算，也多了「这个变量是像素屏幕坐标」「这个缓冲放在几号槽位」这类专门给显卡用的标注。写完的源码不能直接跑，要先编译成字节码，再交给显卡驱动。本项目的着色器不是用 HLSL 写的，而是用 Slang——一种可以同时编出 Vulkan 和 Direct3D 两种字节码的语言；但 Slang 的语法本身就沿袭 HLSL，所以读本项目的着色器时看到的 cbuffer、register、SV_Position 这些写法，全是 HLSL 的血统。",
     detail: "<b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 12 术语表「High-Level Shader Language (HLSL)」。HLSL 是一种用来写着色器代码的计算机语言，与 C 相似但在很多方面不同；顶点、像素、几何、计算、域、壳着色器都用它写，编译器把 HLSL 源码转成二进制形式供显卡使用。<br><br><b>二、原理</b><br>①内置向量与矩阵类型（float4、float3x3），分量可重排（.xyz、.rgb）。<br>②语义标注：用冒号给输入输出贴标签（如 SV_Position），系统靠语义而非变量名接线。<br>③显式绑定：资源用 register(b0 / t0 / u0) 声明槽位，常量缓冲按 16 字节对齐——跨后端时最容易出事的地方。<br>④编译链：源码经 DXC 转成 DXIL 字节码，着色器模型版本（如 6.6）决定可用特性（见 spirv-dxil）。<br><br><b>三、在本项目里</b><br>本项目不手写 HLSL（着色器目录只有 .slang / .slangh），但 HLSL 以三种方式在场：<br>①写法约定：规范要求语法用 HLSL 兼容写法（<code>SHADER-CONVENTIONS.md:14</code>）；常量缓冲是典型 HLSL 形态，如 <code>cbuffer LightConstants : register(b1)</code>（<code>model.slang:54</code>），入口用 <code>SV_Position</code> 这类 HLSL 语义。<br>②编译目标：DX12 后端走 <code>-target dxil</code>（<code>renderer.cpp:430</code>），运行时按目标选产物（<code>renderer.cpp:320</code>）；网格着色器入口必须用库模式 6.6 编译（<code>CMakeLists.txt:991</code>）。<br>③编译链差异：DXIL 与 SPIR-V 对 pow 的快速数学重写有 1 ULP 分歧，要求逐字节一致处把幂写成乘法链。<br><br><b>四、三处对照</b><br>UE：着色器全是 HLSL（.usf / .ush），编译流程里有「HLSL Translation」统计项（<code>ShaderCore.h:113</code>）。<br>bevy：着色器用 WESL / WGSL 写，不用 HLSL；仅一处注释提到 naga 的 HLSL 后端未实现某 intrinsic（<code>rgb9e5.wesl:46</code>）。<br>Carrot：着色器用 Slang 与 GLSL，目标是 SPIR-V；仅第三方 harfbuzz 模块的注释称其片段着色器是 HLSL（<code>hb_gpu_draw.slang:26</code>）。<br><br><b>五、常见误区</b><br>①以为「用了 Slang 就和 HLSL 无关」：Slang 的语法、语义、寄存器绑定都是 HLSL 血统，DX12 后端的产物就是 HLSL 编译器的输出。<br>②把 HLSL 当成字节码：HLSL 是源语言，DXIL 才是字节码；着色器模型版本决定字节码能用哪些特性。<br>③往 Slang 源里塞后端专用写法：规范要求保持后端无关，同一份源才能出两个目标（见 slang、dual-backend）。",
@@ -6217,12 +9083,16 @@ window.GLOSSARY = {
       ueshader: "Private/BRDF.ush",
       carrot: "engine/resources/shaders/modules/harfbuzz/hb_gpu_draw.slang"
     }
+  ,
+    stage: "着色器与 compute"
+  ,
+    biz: "不手写 .hlsl，但 Slang 源按 HLSL 兼容写法（cbuffer、register、SV_ 语义），DX12 后端走 DXIL 这条编译链。"
   },
 {
     id: "mesh-shader",
     term: "网格着色器（Mesh Shader）",
     aliases: ["网格着色器", "Mesh Shader", "mesh shading", "mesh stage 入口", "网格着色阶段", "msVisRaster", "--mesh-raster"],
-    category: "arch",
+    category: "fund",
     brief: "用计算着色器风格的线程组在 GPU 上自己组装三角形并送光栅化的管线阶段，取代逐顶点拉取。本项目有缺省关的硬件分支（M-MS0，--mesh-raster）。",
     plain: "普通画法是「一个线程管一个顶点」：显卡帮你从索引缓冲里把三个顶点凑成一个三角形，着色器只管把顶点变换到屏幕上。网格着色器换了个思路：把这件事交给一个线程组，像写计算着色器那样，一组线程自己决定「我这批要吐出多少个顶点、多少个三角形」，自己从缓冲里取数据、自己做剔除，然后把结果直接交给光栅化器。好处是省掉了逐顶点重复取数据和中间的图元装配，特别适合本来就是一个个小块的模型。本项目的可见性缓冲光栅段有一条这样的硬件分支，缺省关闭，打开后和软件光栅的结果逐字节一致。",
     flow: [
@@ -6250,7 +9120,7 @@ window.GLOSSARY = {
         img: "example/ms-m0/ms-hw-triangle-dx12.png"
       }
     ],
-    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Mesh Shading Pipeline」「Mesh Tasks Drawing Commands」。网格着色管线指「图元在着色器阶段里被显式组装」的图形管线，与之相对的是输入图元由固定功能装配的图元着色管线。<br><br><b>二、原理</b><br>①把「取顶点、组图元」搬进可编程阶段：一个线程组共同产出一批顶点和一份索引表，组内可共享内存协作。<br>②天然适合网格簇：一个簇一个线程组，簇级处理和顶点去重都能在组内一次做完。<br>③代价：输出规模有上限，小三角形的瓶颈仍在光栅化，且各平台支持情况不同。<br><br><b>三、在本项目里</b><br>本项目有一条网格着色器硬件光栅分支（渲染轨 M-MS0，缺省关，<code>--mesh-raster</code> 打开）：<br>①入口声明 <code>[shader(\"mesh\")]</code>（<code>visbuf_ms.slang:104</code>），一组 128 线程处理一个可见簇，一个线程一个三角形。<br>②顶点按簇内局部号去重输出，再显式声明输出数量 <code>SetMeshOutputCounts</code>（<code>visbuf_ms.slang:145</code>），DXIL 校验层要求必须调用。<br>③无任务 / 放大着色器：可见簇列表由前一个计算通道产出，CPU 直接 <code>dispatchMesh</code>（<code>scene.cpp:2930</code>）；不支持则回落软件光栅（<code>scene.cpp:2911</code> 起）。<br>④网格阶段的 DXIL 必须用库模式 6.6 编译（<code>CMakeLists.txt:727</code>）。缺省路径仍是软件光栅写可见性缓冲，验收卡要求两条路径逐字节一致。<br><br><b>四、三处对照</b><br>UE：Nanite 把光栅硬件路径列成枚举，含三种网格着色器形态（<code>NaniteShared.h:356</code>）；基通道顶点着色器里有网格着色器分支并做顶点去重（<code>BasePassVertexShader.usf:290</code>）。<br>bevy：网格簇可见性缓冲的「硬件光栅」是顶点 / 片段着色器形态（<code>visibility_buffer_hardware_raster.wesl:28</code>），不是网格着色阶段；底层抽象有相关入口说明（<code>draw_state.rs:287</code>），未见管线使用。<br>Carrot：完整的「放大 + 网格」两段式——<code>[shader(\"amplification\")]</code>（<code>draw_virtual_geometry.slang:143</code>）加 <code>[shader(\"mesh\")]</code>（<code>draw_virtual_geometry.slang:177</code>），绘制走间接网格任务命令。<br><br><b>五、常见误区</b><br>①以为网格着色器一定更快：它省的是顶点取数与图元装配，光栅化瓶颈不变。<br>②忘了声明输出数量：DXIL 校验层把漏调 SetMeshOutputCounts 当编译错误。<br>③把它和「网格的着色器」混为一谈：bevy 代码里的 mesh shader 有时只指网格管线的着色器。",
+    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan 规范术语表「Mesh Shading Pipeline」「Mesh Tasks Drawing Commands」。网格着色管线指「图元在着色器阶段里被显式组装」的图形管线，与之相对的是输入图元由固定功能装配的图元着色管线。<br><br><b>二、原理</b><br>①把「取顶点、组图元」搬进可编程阶段：一个线程组共同产出一批顶点和一份索引表，组内可共享内存协作。<br>②天然适合网格簇：一个簇一个线程组，簇级处理和顶点去重都能在组内一次做完。<br>③代价：输出规模有上限，小三角形的瓶颈仍在光栅化，且各平台支持情况不同。<br><br><b>三、在本项目里</b><br>本项目有一条网格着色器硬件光栅分支（渲染轨 M-MS0，缺省关，<code>--mesh-raster</code> 打开）：<br>①入口声明 <code>[shader(\"mesh\")]</code>（<code>visbuf_ms.slang:104</code>），一组 128 线程处理一个可见簇，一个线程一个三角形。<br>②顶点按簇内局部号去重输出，再显式声明输出数量 <code>SetMeshOutputCounts</code>（<code>visbuf_ms.slang:145</code>），DXIL 校验层要求必须调用。<br>③无任务 / 放大着色器：可见簇列表由前一个计算通道产出，CPU 直接 <code>dispatchMesh</code>（<code>scene.cpp:3219</code>）；不支持则回落软件光栅（<code>scene.cpp:3191</code> 起）。<br>④网格阶段的 DXIL 必须用库模式 6.6 编译（<code>CMakeLists.txt:727</code>）。缺省路径仍是软件光栅写可见性缓冲，验收卡要求两条路径逐字节一致。<br><br><b>四、三处对照</b><br>UE：Nanite 把光栅硬件路径列成枚举，含三种网格着色器形态（<code>NaniteShared.h:356</code>）；基通道顶点着色器里有网格着色器分支并做顶点去重（<code>BasePassVertexShader.usf:290</code>）。<br>bevy：网格簇可见性缓冲的「硬件光栅」是顶点 / 片段着色器形态（<code>visibility_buffer_hardware_raster.wesl:28</code>），不是网格着色阶段；底层抽象有相关入口说明（<code>draw_state.rs:287</code>），未见管线使用。<br>Carrot：完整的「放大 + 网格」两段式——<code>[shader(\"amplification\")]</code>（<code>draw_virtual_geometry.slang:143</code>）加 <code>[shader(\"mesh\")]</code>（<code>draw_virtual_geometry.slang:177</code>），绘制走间接网格任务命令。<br><br><b>五、常见误区</b><br>①以为网格着色器一定更快：它省的是顶点取数与图元装配，光栅化瓶颈不变。<br>②忘了声明输出数量：DXIL 校验层把漏调 SetMeshOutputCounts 当编译错误。<br>③把它和「网格的着色器」混为一谈：bevy 代码里的 mesh shader 有时只指网格管线的着色器。",
     refs: [
       {
         file: "renderer/shaders/visbuf_ms.slang",
@@ -6264,12 +9134,14 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene.cpp",
-        line: 2930,
+        line: 3219,
         note: "CPU 直接 dispatchMesh，每线程组一个簇"
-      },
+      ,
+          has: "cmd->dispatchMesh(meshGroups, 1, 1);"
+        },
       {
         file: "renderer/src/scene.cpp",
-        line: 2911,
+        line: 3191,
         note: "分支入口与回落软件光栅的条件"
       ,
           has: "bool meshRasterActive = false;"
@@ -6297,12 +9169,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
       carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "有一条缺省关的硬件分支（M-MS0，--mesh-raster）：一组 128 线程处理一个可见簇，替代逐顶点拉取。"
   },
 {
     id: "variable-rate-shading",
     term: "可变速率着色（Variable Rate Shading）",
     aliases: ["可变速率着色", "Variable Rate Shading", "VRS", "着色速率", "Shading Rate", "Shading Rate Image", "片段密度", "Fragment Density"],
-    category: "arch",
+    category: "fund",
     brief: "让一块 2×2 或 4×4 的像素共用一次片元着色器调用的机制，不需要高频着色的区域可以少算。本项目未使用，所有管线逐像素着色。",
     plain: "画面并不是每个角落都值得花一样的力气：天空、远处的地面、快速运动时模糊掉的地方，一片区域里的像素颜色几乎一样，却还是一个一个地跑完整的着色器，算出来的结果也差不多。可变速率着色就是允许「一块小方格里的像素合伙算一次」——比如 2×2 的四个像素只跑一遍着色器，结果四个像素共用，着色开销直接省下四分之三。代价是细节变糊，所以一般只用在看不清的地方，比如视线焦点以外或对比度低的区域。本项目没有用这个机制，每个像素都完整着色一遍。",
     flow: [
@@ -6325,6 +9201,11 @@ window.GLOSSARY = {
     ext: {
       ue: "Runtime/RHI/Public/RHIDefinitions.h"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    unused: true,
+    biz: "未使用，所有管线逐像素着色；省着色开销走的是可见性缓冲拆几何与材质、簇剔除与遮挡剔除。"
   },
 {
     id: "coordinate-systems",
@@ -6383,13 +9264,22 @@ window.GLOSSARY = {
         note: "显式 column_major 声明，抵消 cbuffer 缺省的行主序解释"
       }
     ],
-    see: ["transform-pipeline", "camera-system", "transform-mvp", "ndc", "view-frustum"],
+    see: [
+      "transform-pipeline",
+      "camera-system",
+      "ndc",
+      "view-frustum"
+    ],
     ext: {
       ue: "Runtime/Core/Public/Math/Vector.h",
       ueshader: "Private/Nanite/NaniteHZBCull.ush",
       bevy: "crates/bevy_camera/src/components.rs",
       carrot: "engine/engine/render/Camera.cpp"
     }
+  ,
+    stage: "相机与常量"
+  ,
+    biz: "世界 Y 向上、右手系、相机看 −Z、深度 0..1，两个后端共用一套矩阵；glTF 原样接入不换轴。"
   },
 {
     id: "view-frustum",
@@ -6461,6 +9351,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/cull_shared.wesl",
       carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
     }
+  ,
+    stage: "剔除"
+  ,
+    biz: "cull.slang 的计算着色器里每线程一个簇做 5 平面球测试，通过者原子追加进可见列表；DAG 主线未做视锥剔除。"
   },
 {
     id: "primitives",
@@ -6532,6 +9426,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
       carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "几何主体是索引化三角形列表，但不走输入装配：恒等索引 + 顶点着色器按编号自取；点列表未使用。"
   },
 {
     id: "vertex-normal",
@@ -6601,6 +9499,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_mesh/src/mesh.rs",
       carrot: "engine/resources/shaders/material-pass.slang"
     }
+  ,
+    stage: "资产与离线构建"
+  ,
+    biz: "加载 glTF 时读法线、缺法线补零不重算；节点变换的逆转置在加载期烘焙进法线；切线基由屏幕导数现算，不读 TANGENT。"
   },
 {
     id: "vectors-quaternions",
@@ -6659,12 +9561,21 @@ window.GLOSSARY = {
         note: "关键帧采样后做球面插值并归一化"
       }
     ],
-    see: ["transform-pipeline", "normal-transform", "camera-system", "transform-mvp", "ecs-lite"],
+    see: [
+      "transform-pipeline",
+      "normal-transform",
+      "camera-system",
+      "ecs-lite"
+    ],
     ext: {
       ue: "Runtime/Core/Public/Math/Quat.h",
       bevy: "crates/bevy_transform/src/components/transform.rs",
       carrot: "engine/engine/math/Transform.cpp"
     }
+  ,
+    stage: "相机与常量"
+  ,
+    biz: "数学库是自写的 nl/math（零第三方依赖）；四元数只用于动画与层级变换，相机用 yaw / pitch。"
   },
 {
     id: "perspective-interpolation",
@@ -6743,12 +9654,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_resolve.wesl",
       carrot: "engine/resources/shaders/material-pass.slang"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "可见性缓冲不靠硬件插值；材质解析时 gbInterpolateVisTriangle 手算透视校正重心坐标与导数。"
   },
 {
     id: "fence",
     term: "围栏与信号量（Fence / Semaphore）",
     aliases: ["围栏与信号量", "fence", "GPU 围栏", "GPU 信号量", "Semaphore", "Timeline Semaphore", "时间线信号量", "VkFence"],
-    category: "arch",
+    category: "fund",
     brief: "CPU 与 GPU 互等的计数闸：GPU 走到某处把计数往前拨，CPU 在某个值上等。本项目 DX12 用围栏、Vulkan 用信号量门控，在途帧最多 2 帧。",
     plain: "CPU 和 GPU 是两个各干各的工人。CPU 把一帧的命令打包丢给 GPU 后并不等它画完，转头去准备下一帧——但有些时刻必须等：比如要往一块 GPU 还在画的画布上涂新颜色，就得先确认它画完了。<code>fence</code>（围栏）就是一个两边都能看的进度牌：GPU 每完成一段工作，就把牌上的数字加一；CPU 想等，就盯着牌子问「到 N 了吗」，没到就睡觉，到了再醒。Vulkan 里还分出<code>semaphore</code>（信号量）——它不是给 CPU 看的，而是让 GPU 内部两段工作互相等，比如「取到画布」通知「开始画」、「画完」通知「可以上屏」。",
     flow: [
@@ -6807,18 +9722,28 @@ window.GLOSSARY = {
         note: "注释原文：不再每帧 waitForIdle，在途帧由取图与呈现信号量门控"
       }
     ],
-    see: ["frame-in-flight", "swap-chain", "gpu-timer", "resource-lifetime", "command-queue"],
+    see: [
+      "frame-in-flight",
+      "swap-chain",
+      "gpu-timer",
+      "gpu-resource",
+      "command-queue"
+    ],
     ext: {
       ue: "Runtime/D3D12RHI/Private/D3D12Submission.cpp",
       bevy: "crates/bevy_render/src/renderer/render_device.rs",
       carrot: "engine/engine/Engine.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "在途帧最多 2 帧：DX12 后端用围栏、Vulkan 后端用信号量守同一条规则。"
   },
 {
     id: "graphics-device",
     term: "图形设备（Graphics Device）",
     aliases: ["图形设备", "Graphics Device", "Logical Device", "Physical Device", "逻辑设备", "物理设备", "nvrhi::DeviceHandle", "DeviceDesc"],
-    category: "arch",
+    category: "fund",
     brief: "显卡在 API 里的化身：物理设备是机器里的一块 GPU，逻辑设备是应用与它打交道的通行证，资源、队列、交换链都从它创建。本项目由两个 backend 各建一次 NVRHI 设备。",
     plain: "显卡是一块真实硬件，但程序不能直接跟芯片说话，得先向系统「开户」。第一步查机器里有哪些显卡（物理设备，独显和核显各算一个）；第二步挑一个，声明要用哪些功能，换回一张「通行证」——逻辑设备。之后创建缓冲、纹理、管线、命令队列，全都拿这张通行证去办。逻辑设备还是整个生命周期的根：它一关，从它那儿创建的所有东西都作废，所以释放顺序必须反过来——先放资源，最后放设备。本项目把 DX12 与 Vulkan 两套开户流程分别封装在两个 backend 里，对上只露出同一个 NVRHI 设备接口。",
     flow: [
@@ -6871,18 +9796,28 @@ window.GLOSSARY = {
         note: "Vulkan NVRHI 设备创建（内部初始化 dispatcher）"
       }
     ],
-    see: ["nvrhi", "backend-dx12-vk", "device-lost", "resource-lifetime", "command-queue"],
+    see: [
+      "nvrhi",
+      "backend-dx12-vk",
+      "device-lost",
+      "gpu-resource",
+      "command-queue"
+    ],
     ext: {
       ue: "Runtime/D3D12RHI/Private/D3D12Adapter.cpp",
       bevy: "crates/bevy_render/src/renderer/render_device.rs",
       carrot: "engine/engine/vulkan/VulkanDriver.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "两个后端各自建一次设备：DX12 取 0 号适配器、特性级别 12_0、DIRECT 队列；Vulkan 经 NVRHI 建设备。"
   },
 {
     id: "device-lost",
     term: "设备丢失（Device Lost / Device Removed）",
     aliases: ["设备丢失", "Device Lost", "Device Removed", "DXGI_ERROR_DEVICE_REMOVED", "VK_ERROR_DEVICE_LOST", "TDR", "Timeout Detection and Recovery", "设备被移除"],
-    category: "arch",
+    category: "fund",
     brief: "GPU 出错后设备进入不可恢复状态，之后所有调用只返回错误码（Device Removed / Device Lost）。本项目不重建设备，靠排查纪律找根因。",
     plain: "显卡执行命令时如果卡死或驱动内部出错，系统的看门狗会把这块 GPU 上正在跑的工作强行掐掉并复位，这就是「设备丢失」。之后程序手里的那个逻辑设备就成了废票：再调任何接口都只会得到一个错误码，画面定格或黑屏。它不是普通的「某一帧画错了」，而是整个设备作废，理论上唯一的出路是销毁全部资源、重建设备。实时引擎大多不去实现重建，而是把它当作致命错误的信号：真正要查的不是「怎么恢复」，而是「哪条命令把 GPU 搞挂了」——本项目就是这个路子，台账里的三起事故最后全查到了自己的用法上。",
     flow: [
@@ -6935,18 +9870,28 @@ window.GLOSSARY = {
         note: "GPU 资源排查纪律：先读全量日志，GBV → VK → WARP 三炮"
       }
     ],
-    see: ["graphics-device", "resource-lifetime", "backend-dx12-vk", "regression-flow", "bytes-near-fail"],
+    see: [
+      "graphics-device",
+      "gpu-resource",
+      "backend-dx12-vk",
+      "regression-flow",
+      "bytes-near-fail"
+    ],
     ext: {
       ue: "Runtime/D3D12RHI/Private/D3D12Submission.cpp",
       bevy: "crates/bevy_render/src/renderer/render_device.rs",
       carrot: "engine/engine/Engine.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "不实现设备重建，设备丢失按致命错误处理；台账里三起实测事故都是自己的用法非法。"
   },
 {
     id: "swap-chain",
     term: "交换链（Swap Chain）",
     aliases: ["交换链", "swap chain", "swapchain", "交换链后缓冲", "vkQueuePresentKHR", "DXGI_SWAP_EFFECT_FLIP_DISCARD", "呈现 Present"],
-    category: "arch",
+    category: "fund",
     brief: "一排轮换的后台缓冲，画完一张交给显示器、再换下一张：交换链决定「哪张图现在归我画、哪张正在上屏」。本项目 DX12 用 2 张且不等垂直同步，Vulkan 用先进先出模式。",
     plain: "显示器每个瞬间只显示一张完整的图，而程序总在画「下一张」。如果直接往正在显示的那张图上涂改，观众就会看到半帧新半帧旧的撕裂。交换链就是解决它的排队机制：准备两三张画布排成一圈，程序每次领到一张没人看的画布来画，画完举手说「这张可以了」，系统在合适的时刻把它换成屏幕上那张，旧的那张回到圈里等下次用。「换」这个动作叫呈现。它顺带决定了要不要等显示器的垂直同步——等，画面稳但帧率被刷新率锁住；不等，帧率高但可能撕裂。",
     flow: [
@@ -7005,12 +9950,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/view/window/mod.rs",
       carrot: "engine/engine/Window.cpp"
     }
+  ,
+    stage: "后处理与呈现"
+  ,
+    biz: "DX12 后端 2 张后台缓冲、不等垂直同步；Vulkan 后端固定先进先出——两个后端在呈现上不对称。"
   },
 {
     id: "render-pass",
     term: "渲染通道与子通道（Render Pass / Subpass）",
     aliases: ["渲染通道与子通道", "render pass", "RenderPass", "渲染通道", "子通道", "subpass", "RHIBeginRenderPass"],
-    category: "arch",
+    category: "fund",
     brief: "一段「只往固定几张附件里画」的区间：开始时声明附件怎么加载与保存，中间全是绘制，结束时统一收尾。本项目不直接开通道，由 NVRHI 的 setGraphicsState 隐式管理。",
     plain: "往屏幕上画东西之前要先说清楚几件事：这次画到哪几张图上、图里原来的内容要不要保留、画完要不要存下来。渲染通道就是把这一组声明打包成一个「括号」：括号里连续画一批三角形，它们共享同一组目标；括号一合，目标就不再可写。Vulkan 还能把一个大通道切成几个「子通道」——比如先写材质数据、紧接着读它来算光照，中间的数据可以留在芯片的高速缓存里不落显存。驱动看到整个括号的结构，就能提前安排显存怎么用。",
     flow: [
@@ -7051,12 +10000,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/renderer/render_context.rs",
       carrot: "engine/engine/render/RenderPass.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "不直接开关通道：把管线、帧缓冲、绑定集、视口装进 NVRHI 图形状态，通道边界由 NVRHI 内部处理。"
   },
 {
     id: "framebuffer",
     term: "帧缓冲（Framebuffer）",
     aliases: ["帧缓冲", "framebuffer", "Framebuffer", "FramebufferDesc", "nvrhi::FramebufferHandle", "帧缓冲附件", "VkFramebuffer"],
-    category: "arch",
+    category: "fund",
     brief: "一次绘制实际绑定的那几张图的集合：若干颜色附件加一个深度模板附件。本项目每个交换链槽一个 NVRHI 帧缓冲，管线也按它的格式来建。",
     plain: "渲染通道说的是「我打算怎么用附件」，帧缓冲说的是「这一次具体用哪几张图」——好比岗位说明书和排班表。同一个通道描述可以配不同的帧缓冲：屏幕大小的、阴影图大小的、后处理用的半分辨率小图，只要附件的格式和数量对得上。把它单独做成对象的好处是，驱动可以提前算好「这些图合在一起怎么接到渲染硬件上」，绘制时一条绑定就全部生效。本项目里屏幕用的帧缓冲是「当前交换链那张图 + 共享的深度图」，窗口改尺寸时它们要整体重建。",
     flow: [
@@ -7101,12 +10054,16 @@ window.GLOSSARY = {
       ue: "Runtime/RHI/Public/RHIResources.h",
       bevy: "crates/bevy_render/src/view/mod.rs"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "每个交换链槽一个 NVRHI 帧缓冲（该槽后台缓冲 + 共享深度），场景管线按它的格式创建。"
   },
 {
     id: "stencil-buffer",
     term: "模板缓冲与 DSV（Stencil Buffer · Depth Stencil View）",
     aliases: ["模板缓冲", "模板缓冲与 DSV", "Stencil Buffer", "stencil buffer", "模板测试", "深度模板视图", "DSV", "Depth Stencil View"],
-    category: "vis",
+    category: "fund",
     brief: "与深度同住一张纹理的逐像素整数标记，按「参考值 & 掩码」比较决定像素许不许画。本项目未使用：全链 D32 无模板平面，区域遮罩靠 shader 的 discard。",
     plain: "喷漆时常用一块挖好形状的漏印板：油漆只落在镂空处，板子挡住的地方一律不沾。模板缓冲就是屏幕上的这块板子——每个像素配一个 0~255 的小整数标签，画东西之前先比一下：这个像素的标签符合条件才许画，不符合就整像素丢弃。标签可以边画边改（加一、减一、清零、换成参考值），所以能用「先画一遍做标记、再画一遍只画在标记区里」的办法拼出特效：墙上的贴花、物体描边、按图案淡入淡出、老式阴影体积。它和深度缓冲存在同一张纹理的两个平面上，接口合称「深度模板视图（DSV）」。本项目没有用它：深度格式是不带模板平面的 D32，相关调用都是把模板测试显式关掉；需要「只画某些像素」的地方改在着色器里判断。",
     flow: [
@@ -7160,6 +10117,11 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/texture/texture_attachment.rs",
       carrot: "engine/engine/render/resources/Pipeline.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    unused: true,
+    biz: "未使用：全链 D32 纯深度、没有模板平面，清模板标志恒为 false；区域遮罩靠着色器 discard。"
   },
 {
     id: "blending",
@@ -7230,12 +10192,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/render/mesh.rs",
       carrot: "engine/engine/render/resources/Pipeline.cpp"
     }
+  ,
+    stage: "后处理与呈现"
+  ,
+    biz: "3D 场景主通道与后处理链不开混合；HUD、RmlUi、粒子、透明物体各用自己的混合配方。"
   },
 {
     id: "frame-rate",
     term: "帧率与刷新率（Frame Rate · Refresh Rate）",
     aliases: ["帧率与刷新率", "帧率", "Frame Rate", "frame rate", "刷新率", "Refresh Rate", "图像呈现速率", "Image Present Rate"],
-    category: "arch",
+    category: "fund",
     brief: "帧率是每秒呈现的图像数，刷新率是显示器每秒刷新次数，两者靠垂直同步对齐。本项目 HUD 实时显示 FPS；DX12 后端呈现不等垂直同步，Vulkan 后端固定 FIFO。",
     plain: "动画是一张张静止画面快速连播。显卡每秒能「画完并交出去」多少张，叫帧率；显示器每秒把整块屏幕重画多少次，叫刷新率（60Hz 约每 16.7 毫秒一次）。这两件事各管各的：显卡画得再快，显示器没到刷新点也显示不出来；显卡画得慢，同一个画面就会停满两个刷新周期，看起来就是卡顿。中间靠「画好的后台缓冲与正在显示的前台缓冲互换」衔接，可以选「等刷新点再换」（垂直同步，画面不撕裂但可能多等一帧），也可以选「画完就换」（延迟低但可能撕裂）。本项目的窗口程序在 HUD 上实时打印 FPS；离屏截图模式下则把时序数字固定下来，保证基线图逐字节可比。",
     flow: [
@@ -7281,53 +10247,17 @@ window.GLOSSARY = {
       bevy: "crates/bevy_winit/src/winit_config.rs",
       carrot: "engine/engine/Window.cpp"
     }
+  ,
+    stage: "后处理与呈现"
+  ,
+    biz: "HUD 实时显示 FPS；交互模式每帧休眠 16ms，自动化模式不节流、到帧数即退。"
   },
-{
-    id: "msaa-resolve",
-    term: "多重采样解析（Resolve）",
-    aliases: ["多重采样解析", "MSAA 解析", "解析附件", "Resolve Attachment", "深度模板解析附件"],
-    category: "vis",
-    brief: "把多采样纹理里每像素的 N 个样本合成一个值、写进单采样纹理，是 MSAA 进入后处理之前的必经一步。本项目未使用：全库 sampleCount=1，没有解析附件。",
-    plain: "开了多重采样抗锯齿以后，每个像素里存着 4 份颜色和 4 份深度，像一格记了四笔的账本。可是后面的处理——泛光、色调映射、各种全屏特效——只会读「一格一笔」的普通纹理。所以中间得有人把四笔合成一笔，这一步就叫解析（resolve）。颜色一般按覆盖比例取平均，锯齿边缘就是这样变平滑的；深度不能随手平均——把墙和天的深度平均一下会得到一个根本不存在的表面——所以要先规定好取最大、最小还是第几个样本。本项目没有多重采样，所有纹理都是单样本，所以不存在解析这一步；代码里出现的「resolve」是另外的意思。",
-    flow: [
-      {
-        t: "多采样通道结束",
-        d: "MSAA 下颜色与深度 / 模板附件每像素有 N 个样本；这些多采样附件不能直接被当作普通纹理采样，必须先合成成单样本。"
-      },
-      {
-        t: "合成单样本",
-        d: "通道末尾由硬件做解析：颜色按覆盖平均写入解析附件；深度 / 模板要单独指定解析附件与取值规则（例如取最大值或最小值的那个样本）。"
-      },
-      {
-        t: "后续链只认单样本",
-        d: "解析出的单采样纹理才能交给后处理链去采样；多采样纹理若后面还要继续往上画，可以用「回写」把解析结果拷回多采样附件，再接着绘制。"
-      }
-    ],
-    detail: "<b>一、官方口径</b><br>出处：Khronos · Vulkan Specification glossary。Resolve Attachment 指子通道的附件点或图像视图，是子通道结束时对应颜色附件多重采样解析操作的目标；Depth/Stencil Resolve Attachment 同理，是深度 / 模板附件解析的目标。换句话说，解析是渲染通道声明的一部分：多采样附件与单采样附件成对出现，由实现负责在 pass 收尾时完成合成。<br><br><b>二、原理</b><br>解析只做「多对一」的压缩，不新增信息。颜色解析按样本覆盖做加权平均；深度解析不能平均，需要显式选择样本或取极值。解析的位置必须排在后处理之前，否则后续采样到的仍是多采样纹理。<br><br><b>三、在本项目里</b><br>未使用。全库渲染目标与管线 <code>sampleCount</code> 恒为 1（<code>scene_probe.cpp:1092</code>），没有解析附件，也没有任何解析命令调用。代码里的 resolve 是另外三种含义：材质解析 pass（<code>scene_meshlet.cpp</code>，把可见性缓冲解成材质参数）、froxel 体积雾的解析步（<code>froxel.slang:234</code>，把体积数据投影并合成到颜色上）、GPU 计时里把查询结果搬到缓冲（<code>gpu_timer.hpp</code> 注释提到的 ResolveQueryData）——共同点只是「把多份信息收敛成一份」。替代做法：不靠 MSAA，几何边缘抗锯齿留给计划内的 TSR。<br><br><b>四、三处对照</b><br>UE 在 RHI 层为解析留了专门的纹理创建标志（<code>RHIDefinitions.h:1094</code>、<code>RHIDefinitions.h:1152</code>），MSAA 由 <code>r.MSAACount</code> 控制（<code>SceneTextures.cpp:49</code>）。bevy 的颜色附件带可选的解析目标字段（<code>texture_attachment.rs</code>）。Carrot 管线光栅化样本数固定为 1（<code>Pipeline.cpp:241</code>），与本项目一样没有解析。<br><br><b>五、常见误区</b><br>① 以为解析是「缩小」——它只把 N 个样本合成 1 个，分辨率不变。② 对深度做平均解析——会产生不存在的深度值。③ 把本项目的材质解析 / froxel 解析当成 MSAA 解析——只是同名。",
-    refs: [
-      {
-        file: "renderer/src/scene_probe.cpp",
-        line: 1092,
-        note: "渲染目标显式单样本：无 MSAA、无解析附件"
-      },
-      {
-        file: "renderer/shaders/froxel.slang",
-        line: 234,
-        note: "同名的 resolve：froxel 体积雾解析步（不是 MSAA 解析）"
-      }
-    ],
-    see: ["msaa", "material-resolve", "volumetric-fog", "post-chain", "render-pass"],
-    ext: {
-      ue: "Runtime/RHI/Public/RHIDefinitions.h",
-      bevy: "crates/bevy_render/src/texture/texture_attachment.rs",
-      carrot: "engine/engine/render/resources/Pipeline.cpp"
-    }
-  },
+
 {
     id: "texture-blending",
     term: "纹理混合与多重纹理（Texture Blending · Multitexturing）",
     aliases: ["纹理混合与多重纹理", "纹理混合", "多重纹理", "Texture Blending", "texture blending", "多 pass 纹理混合", "Multipass Texture Blending", "纹理混合级联"],
-    category: "material",
+    category: "fund",
     brief: "把多张纹理按算式合成到同一表面：老办法是固定功能「纹理级联」或多 pass 叠画，现代全在像素着色器里完成。本项目单 pass 采样多张材质贴图、按 matFlags 开关合成。",
     plain: "一面墙既要表现出砖的照片，又要带上光照的明暗，可是一张贴图只有一种信息。最早的解决办法是在显卡里固定装一排「搅拌机」，每台吃两个输入——一张纹理、上一台的结果或者一个常数——做一个写死的动作（相乘、相加……），结果再流给下一台，像瀑布一样一级级往下，这叫纹理级联，也叫单 pass 多重纹理。搅拌机不够用时就换个笨办法：同一面墙画两遍，第一遍画光照，第二遍靠「和已有颜色混合」把砖的照片叠上去，这叫多 pass 纹理混合。可编程着色器出现后，这些搅拌机全被一行行算式取代，想要什么合成方式自己写。本项目就是现代做法：材质需要的几张贴图在一次绘制里一起采样、按公式合成。",
     flow: [
@@ -7363,12 +10293,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/render/pbr_bindings.wesl",
       carrot: "engine/resources/shaders/material-pass.slang"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "单 pass 里按材质位掩码决定采哪几张贴图（有才采、缺图走中性兜底），因子与纹素相乘。"
   },
 {
     id: "lightmap",
     term: "光照贴图（Lightmap）",
     aliases: ["光照贴图", "Lightmap", "light map", "光照图", "Light Mapping", "烘焙光照贴图"],
-    category: "material",
+    category: "fund",
     brief: "离线算好、存在纹理里的静态光照结果，运行时按专用 UV 采样即得间接光。本项目未使用：已钉死「烘焙只烘 BaseColor/Emissive，光照实时算」，GI 走 Lumen。",
     plain: "算一间屋子里光线怎么弹来弹去很费时间——墙上的光有一大半是别处弹过来的。如果房间和灯都不动，就没必要每一帧重算：提前离线算好，把「每个点接受了多少光」画成一张贴图贴到墙上，运行时读一下就行。这张贴图叫光照贴图。它便宜、柔和，能表现墙把红色映到旁边地板上这类多次弹射的效果；代价是东西一动或灯一变就失效，还得给模型另备一套不重叠的展开坐标（光照 UV），精细度也被贴图分辨率锁死。所以它适合墙壁、地板这种静态场景，会动的角色和会变的灯要另找办法。本项目选择了另一条路：光照全部实时算。",
     flow: [
@@ -7399,12 +10333,17 @@ window.GLOSSARY = {
       ueshader: "Private/LightmapCommon.ush",
       bevy: "crates/bevy_pbr/src/lightmap/mod.rs"
     }
+  ,
+    stage: "全局光照"
+  ,
+    unused: true,
+    biz: "未使用，已钉死「烘焙只烘 BaseColor / Emissive、光照实时算」；间接光走 Lumen 路线的动态 GI。"
   },
 {
     id: "alpha-texture",
     term: "Alpha 通道纹理（Alpha Texture）",
     aliases: ["Alpha 通道纹理", "Alpha Texture", "alpha texture", "alpha 通道", "透明贴图", "1 位 alpha 纹理", "Alpha Channel Texture"],
-    category: "material",
+    category: "fund",
     brief: "RGBA 纹理的第四个通道，逐纹素记录透明度（0 全透、1 全不透），可硬切可软混合。本项目只实现 glTF 的 BLEND 路线，MASK / alphaCutoff 未使用。",
     plain: "一张贴图除了红、绿、蓝，还可以带第四个通道，叫 alpha，记录「这个像素有多不透明」。画树叶最典型：叶子所在的地方 alpha 是 1，叶子之间的空隙 alpha 是 0，于是一张方方正正的贴片也能画出镂空的树冠。用它有两条路：硬切——alpha 低于某个阈值就把整个像素扔掉，要么在、要么不在，边缘干净但没有半透明；软混合——按 alpha 的比例和背景颜色混合，得到烟雾、玻璃、球网那种若隐若现的效果。存储上可以很省：只留 1 位（非 0 即 1），或者 4 位、8 位保留过渡。本项目读取 glTF 模型时，只把标了 BLEND 的材质送进透明混合管线，其余一律当不透明画。",
     flow: [
@@ -7451,12 +10390,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/material.rs",
       carrot: "engine/resources/shaders/material-pass.slang"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "只实现 glTF 的 BLEND 路线：alphaMode = BLEND 的材质进透明批次，透明管线把 alpha 透传给混合。"
   },
 {
     id: "predication",
     term: "谓词化绘制（Predication）",
     aliases: ["谓词化绘制", "谓词化", "Predication", "GPU 谓词", "条件渲染", "Conditional Rendering", "遮挡谓词"],
-    category: "vis",
+    category: "fund",
     brief: "让 GPU 自己根据一个查询结果决定后续绘制 / 复制 / 分发要不要执行，省掉 CPU 等回读。本项目未使用；替代做法是计算着色器剔除后压紧可见列表、一次间接绘制。",
     plain: "想知道一个物体是不是被墙完全挡住了，最快的办法是让 GPU 画一画它的包围盒，数数有多少像素通过了深度测试。可是结果留在 GPU 里，CPU 想用就得停下来等——这一等往往就是一帧的卡顿。谓词化绘制的思路是：CPU 不等，提前把绘制命令全部录好，再附一句「这条命令执不执行，看刚才那个查询的结果」。于是 GPU 执行到那里时自己判断：通过的像素是零，就直接跳过，不用把结果传回 CPU。它适合「一个大物体可能整块被挡」的场合，比如大件道具、粒子系统、贴花；判断依据通常是上一帧的可见性，会晚一拍。本项目没有走这条路，而是让 GPU 在计算着色器里先把看不见的簇删掉、只提交看得见的。",
     flow: [
@@ -7497,12 +10440,17 @@ window.GLOSSARY = {
       ue: "Runtime/RHI/Public/DynamicRHI.h",
       bevy: "crates/bevy_render/src/occlusion_culling/mod.rs"
     }
+  ,
+    stage: "剔除"
+  ,
+    unused: true,
+    biz: "未使用；替代做法是 compute 剔除后压紧可见列表、一次间接绘制。"
   },
 {
     id: "texture-filtering",
     term: "纹理过滤（Texture filtering）",
     aliases: ["纹理过滤", "texture filtering", "双线性过滤", "bilinear filtering", "三线性过滤", "trilinear filtering", "各向异性过滤", "anisotropic filtering"],
-    category: "material",
+    category: "fund",
     brief: "UV 落在纹素之间、或屏幕像素盖住多个纹素时如何取出一个颜色。本项目采样器全线性加 4 级各向异性，bindless 路径用解析导数驱动 SampleGrad。",
     plain: "屏幕上的一个像素，对应到贴图上可能是不到一个纹素（贴图被放大），也可能盖住一大片纹素（贴图被缩小）。<b>过滤</b>就是「遇到这种对不上的情况取什么颜色」的规则。<b>最近点</b>直接取最近的那个纹素，快但有马赛克；<b>双线性</b>取周围 4 个纹素按距离加权，平滑；<b>三线性</b>再在相邻两级 mip 之间混合；<b>各向异性</b>照顾的是「斜着看」——地板远处的像素在贴图上是一个被拉长的细条，只取 4 个纹素会糊成一片，各向异性沿细条方向多采几次再平均。本项目所有采样器都是「最小 / 放大 / mip 三项全线性」，主场景再加 4 级各向异性。材质走 bindless 索引时硬件导数不可靠，所以项目自己算出 UV 的屏幕导数，再用 <code>SampleGrad</code> 采样。",
     flow: [
@@ -7527,7 +10475,7 @@ window.GLOSSARY = {
         d: "比较采样不返回颜色，而返回「通过 / 不通过」的比例，用来做硬件 PCF 阴影；此外还可以把结果换成最小值或最大值，叫归约类型。"
       }
     ],
-    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture-filtering' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='24' y='30' font-size='13' fill='#1b1f24'>屏幕像素与纹素对不上时怎么办</text><rect x='24' y='56' width='340' height='140' rx='6' fill='#eef3ff' stroke='#5b8def'/><polygon points='56,88 88,88 88,120 56,120' fill='#5b8def'/><polygon points='56,176 100,140 114,154 70,190' fill='#c0392b'/><text x='150' y='108' font-size='13' fill='#1b1f24'>正对：一个像素盖住一小块</text><text x='150' y='172' font-size='13' fill='#1b1f24'>斜视：脚印被拉成细条</text><text x='24' y='224' font-size='13' fill='#4a5b73'>脚印 = 像素在贴图上盖住的范围</text><rect x='420' y='56' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='83' font-size='13' fill='#1b1f24'>量脚印：UV 的屏幕导数</text><line x1='590' y1='102' x2='590' y2='113' stroke='#5b8def' marker-end='url(#ar-texture-filtering)'/><rect x='420' y='116' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='143' font-size='13' fill='#1b1f24'>选 mip：脚印大就取小图</text><line x1='590' y1='162' x2='590' y2='173' stroke='#5b8def' marker-end='url(#ar-texture-filtering)'/><rect x='420' y='176' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='203' font-size='13' fill='#1b1f24'>取值：双线性 / 各向异性</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 概念文档把纹理过滤拆成几个基本形态：最近点采样（取离 UV 最近的那个纹素）、双线性过滤（取周围 4 个纹素按距离加权）、各向异性过滤（斜视时沿足迹方向多次取样），以及带 mip 的过滤（先按缩小程度选 mip 级、再在该级上过滤）。出处：Microsoft Learn · Texture filtering / Nearest-point sampling / Bilinear texture filtering / Anisotropic texture filtering / Texture filtering with mipmaps。<br>需要区分一点：Vulkan 术语表里的 Point Sampling 讲的是<b>光栅化</b>阶段「多边形是否盖住样本点」的判定规则（出处：Khronos · Vulkan spec glossary），与纹理过滤不是一回事。<br><br><b>二、原理</b><br>①<b>放大与缩小是两个开关</b>：像素足迹小于一个纹素叫放大，大于一个纹素叫缩小，两者可以分别选点或线性；mip 之间还可以再选一种过滤方式，三项都线性就是三线性。<br>②<b>mip 级由导数决定</b>：硬件在一个 2×2 像素方块内比较相邻像素的 UV 变化率得到足迹，足迹长边换算成 mip 级，所以同一张贴图近处用大图、远处用小图。<br>③<b>各向异性</b>：足迹通常是斜的细长四边形，按最小边选 mip 再双线性会把细条方向的高频抹掉；各向异性沿长边取多组样本再平均，采样器里的级数是上限。<br>④<b>显式导数与显式级</b>：<code>SampleGrad</code> 由调用方提供 UV 导数，<code>SampleLevel</code> 由调用方直接指定 mip 级，两者都绕开硬件导数，在分支不一致的和 compute 着色里必须用。<br>⑤<b>比较采样</b>：采样器设成比较模式后返回的是「参考值与纹素值比较」的结果，配线性过滤就是 2×2 的硬件 PCF。<br><br><b>三、在本项目里</b><br>采样器一律三项全线性、Wrap 寻址（<code>scene.cpp:1396</code>），主场景另设 4 级各向异性（<code>scene.cpp:1401</code>）。注释记录了原因：对齐官方 glTF 查看器的实况（各向异性 4 级、三线性），此前恒为 1，斜视下法线 / MR / 基色贴图偏糊。后处理链的懒建采样器不设各向异性，保持缺省 1；全库没有点采样（nearest）的采样器。<br>过滤所需的导数分两条路：bindless 材质路径上 materialId 逐像素不同，硬件四边形导数不可靠，项目在 GBuffer 阶段用三角形重心坐标解析地算出 UV 的屏幕导数（<code>gbuffer_common.slangh:113</code>），着色时用 <code>SampleGrad</code>（<code>direct_shade.slangh:50</code>）；非 bindless 路径直接 <code>Sample</code>，走硬件隐式导数。需要自己选 mip 的地方用 <code>SampleLevel</code>，例如 IBL 预滤波按粗糙度选级。全库没有 <code>CalculateLevelOfDetail</code> 调用。<br>比较采样：阴影的硬件 PCF 用 <code>SamplerReductionType::Comparison</code>（<code>scene_meshlet.cpp:4232</code>），双线性比较即 2×2 核；只在 DXIL 编译树启用，Vulkan 树回落手工 3×3。<br><br><b>四、三处对照</b><br><b>UE</b>：采样器叫 SamplerState，初始化器一次给出过滤方式、三个方向的寻址、mip 偏移、最大各向异性、mip 级上下限和边框色（<code>RHI.h:221</code>）；过滤方式还可以按纹理组配置（<code>SceneRendering.h:1945</code>）。着色器侧有统一的包装函数，显式级是 <code>Common.ush:348</code>，显式导数是 <code>Common.ush:360</code>。<br><b>bevy</b>：绑定组的兜底资源里预备三种采样器——可过滤、不可过滤（三项全为 Nearest，<code>material_bind_groups.rs:2343</code>）和比较采样。<br><b>Carrot</b>：驱动层预先建好「最近点 + 重复」和「线性 + 重复」两个采样器，各向异性开到 16（<code>VulkanDriver.cpp:229</code>）；着色器里用 GLSL 的组合写法把纹理和采样器配成对。<br><br><b>五、常见误区</b><br>①<b>以为开了线性过滤就不会闪</b>：双线性只管放大时的平滑，缩小走样必须靠 mip 链。<br>②<b>在分支不一致的地方用普通 Sample</b>：硬件导数跨 2×2 像素，各像素走的分支不同时足迹是错的，会花屏或过糊，应改用显式导数或显式级。<br>③<b>把各向异性级数当画质旋钮拧到最大</b>：它有真实成本，而且要三项过滤全线性才生效，本项目按对齐目标取 4 级。",
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture-filtering' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0L8,4L0,8z' fill='#5b8def'/></marker></defs><text x='24' y='30' font-size='13' fill='#1b1f24'>屏幕像素与纹素对不上时怎么办</text><rect x='24' y='56' width='340' height='140' rx='6' fill='#eef3ff' stroke='#5b8def'/><polygon points='56,88 88,88 88,120 56,120' fill='#5b8def'/><polygon points='56,176 100,140 114,154 70,190' fill='#c0392b'/><text x='150' y='108' font-size='13' fill='#1b1f24'>正对：一个像素盖住一小块</text><text x='150' y='172' font-size='13' fill='#1b1f24'>斜视：脚印被拉成细条</text><text x='24' y='224' font-size='13' fill='#4a5b73'>脚印 = 像素在贴图上盖住的范围</text><rect x='420' y='56' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='83' font-size='13' fill='#1b1f24'>量脚印：UV 的屏幕导数</text><line x1='590' y1='102' x2='590' y2='113' stroke='#5b8def' marker-end='url(#ar-texture-filtering)'/><rect x='420' y='116' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='143' font-size='13' fill='#1b1f24'>选 mip：脚印大就取小图</text><line x1='590' y1='162' x2='590' y2='173' stroke='#5b8def' marker-end='url(#ar-texture-filtering)'/><rect x='420' y='176' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='203' font-size='13' fill='#1b1f24'>取值：双线性 / 各向异性</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 概念文档把纹理过滤拆成几个基本形态：最近点采样（取离 UV 最近的那个纹素）、双线性过滤（取周围 4 个纹素按距离加权）、各向异性过滤（斜视时沿足迹方向多次取样），以及带 mip 的过滤（先按缩小程度选 mip 级、再在该级上过滤）。出处：Microsoft Learn · Texture filtering / Nearest-point sampling / Bilinear texture filtering / Anisotropic texture filtering / Texture filtering with mipmaps。<br>需要区分一点：Vulkan 术语表里的 Point Sampling 讲的是<b>光栅化</b>阶段「多边形是否盖住样本点」的判定规则（出处：Khronos · Vulkan spec glossary），与纹理过滤不是一回事。<br><br><b>二、原理</b><br>①<b>放大与缩小是两个开关</b>：像素足迹小于一个纹素叫放大，大于一个纹素叫缩小，两者可以分别选点或线性；mip 之间还可以再选一种过滤方式，三项都线性就是三线性。<br>②<b>mip 级由导数决定</b>：硬件在一个 2×2 像素方块内比较相邻像素的 UV 变化率得到足迹，足迹长边换算成 mip 级，所以同一张贴图近处用大图、远处用小图。<br>③<b>各向异性</b>：足迹通常是斜的细长四边形，按最小边选 mip 再双线性会把细条方向的高频抹掉；各向异性沿长边取多组样本再平均，采样器里的级数是上限。<br>④<b>显式导数与显式级</b>：<code>SampleGrad</code> 由调用方提供 UV 导数，<code>SampleLevel</code> 由调用方直接指定 mip 级，两者都绕开硬件导数，在分支不一致的和 compute 着色里必须用。<br><br><b>三、在本项目里</b><br>采样器一律三项全线性、Wrap 寻址（<code>scene.cpp:1396</code>），主场景另设 4 级各向异性（<code>scene.cpp:1401</code>）。注释记录了原因：对齐官方 glTF 查看器的实况（各向异性 4 级、三线性），此前恒为 1，斜视下法线 / MR / 基色贴图偏糊。后处理链的懒建采样器不设各向异性，保持缺省 1；全库没有点采样（nearest）的采样器。<br>过滤所需的导数分两条路：bindless 材质路径上 materialId 逐像素不同，硬件四边形导数不可靠，项目在 GBuffer 阶段用三角形重心坐标解析地算出 UV 的屏幕导数（<code>gbuffer_common.slangh:113</code>），着色时用 <code>SampleGrad</code>（<code>direct_shade.slangh:50</code>）；非 bindless 路径直接 <code>Sample</code>，走硬件隐式导数。需要自己选 mip 的地方用 <code>SampleLevel</code>，例如 IBL 预滤波按粗糙度选级。全库没有 <code>CalculateLevelOfDetail</code> 调用。<br>比较采样：阴影的硬件 PCF 用 <code>SamplerReductionType::Comparison</code>（<code>scene_meshlet.cpp:4239</code>），双线性比较即 2×2 核；只在 DXIL 编译树启用，Vulkan 树回落手工 3×3。<br><br><b>四、三处对照</b><br><b>UE</b>：采样器叫 SamplerState，初始化器一次给出过滤方式、三个方向的寻址、mip 偏移、最大各向异性、mip 级上下限和边框色（<code>RHI.h:221</code>）；过滤方式还可以按纹理组配置（<code>SceneRendering.h:1945</code>）。着色器侧有统一的包装函数，显式级是 <code>Common.ush:348</code>，显式导数是 <code>Common.ush:360</code>。<br><b>bevy</b>：绑定组的兜底资源里预备三种采样器——可过滤、不可过滤（三项全为 Nearest，<code>material_bind_groups.rs:2343</code>）和比较采样。<br><b>Carrot</b>：驱动层预先建好「最近点 + 重复」和「线性 + 重复」两个采样器，各向异性开到 16（<code>VulkanDriver.cpp:229</code>）；着色器里用 GLSL 的组合写法把纹理和采样器配成对。<br><br><b>五、常见误区</b><br>①<b>以为开了线性过滤就不会闪</b>：双线性只管放大时的平滑，缩小走样必须靠 mip 链。<br>②<b>在分支不一致的地方用普通 Sample</b>：硬件导数跨 2×2 像素，各像素走的分支不同时足迹是错的，会花屏或过糊，应改用显式导数或显式级。<br>③<b>把各向异性级数当画质旋钮拧到最大</b>：它有真实成本，而且要三项过滤全线性才生效，本项目按对齐目标取 4 级。",
     refs: [
       {
         file: "renderer/src/scene.cpp",
@@ -7555,7 +10503,7 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene_meshlet.cpp",
-        line: 4232,
+        line: 4239,
         note: "阴影比较采样器（硬件 PCF）",
         has: "cmpDesc.setReductionType(nvrhi::SamplerReductionType::Comparison);"
       }
@@ -7567,13 +10515,17 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/material_bind_groups.rs",
       carrot: "engine/engine/vulkan/VulkanDriver.cpp"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "采样器全线性 + 4 级各向异性（对齐官方 glTF 查看器）；全库没有点采样。"
   },
 {
     id: "srv-uav",
-    term: "SRV 与 UAV（Shader Resource View / Unordered Access View）",
-    aliases: ["SRV 与 UAV", "着色器资源视图", "Shader Resource View", "无序访问视图", "Unordered Access View", "存储图像（Storage Image）", "SRV UAV"],
-    category: "arch",
-    brief: "着色器看资源的两种视图：SRV 只读可采样，UAV 可读写可原子操作但不保证顺序。本项目剔除、Hi-Z、GI 都靠 UAV 写结果。",
+    term: "资源视图：SRV 与 UAV（Shader Resource View / Unordered Access View）",
+    aliases: ["SRV 与 UAV", "着色器资源视图", "Shader Resource View", "无序访问视图", "Unordered Access View", "存储图像（Storage Image）", "SRV UAV", "资源视图", "Texture views", "Buffer View", "texture view", "纹理视图", "image view", "VkImageView", "buffer view", "缓冲视图", "SRV", "UAV"],
+    category: "fund",
+    brief: "着色器看资源的两种视图：SRV 只读可采样，UAV 可读写可原子操作但不保证顺序。本项目剔除、Hi-Z、GI 都靠 UAV 写结果。同一块纹理也可以开多个视图，各看不同的 mip 层。",
     plain: "显卡里的贴图、缓冲只是一块内存。着色器要读它，得有人告诉 GPU「这块内存是什么格式、从哪开始、多宽多高」，这张「说明书 + 取景框」就是视图。SRV 是只读的那种：像看橱窗，只能看，可以隔着玻璃用放大镜（采样器）看。UAV 是能伸手进去改的那种：每个线程都能往里写，还能做「原子加一」这种不会互相覆盖的操作。代价是「无序」——一千个线程同时写，GPU 不保证谁先谁后，要顺序得自己想办法（原子操作、拆 pass）。本项目的 GPU 剔除、Hi-Z 金字塔、时域累积都是着色器往 UAV 里写结果；同一张纹理常常上一刻当 SRV 读、下一刻当 UAV 写。",
     flow: [
       {
@@ -7607,52 +10559,45 @@ window.GLOSSARY = {
         note: "M7.0 可见性缓冲：像素着色器以 InterlockedMin 往 64 位 UAV 写打包值"
       }
     ],
-    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-srv-uav' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>一个资源，两种视图</text><rect x='20' y='52' width='160' height='150' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='100' y='116' font-size='13' text-anchor='middle' fill='#1b1f24'>同一块显存</text><text x='100' y='140' font-size='13' text-anchor='middle' fill='#4a5b73'>纹理或缓冲</text><rect x='250' y='42' width='210' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='355' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>SRV · 只读视图</text><text x='355' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>t 槽 · 可采样</text><rect x='250' y='142' width='210' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='355' y='170' font-size='13' text-anchor='middle' fill='#1b1f24'>UAV · 读写视图</text><text x='355' y='193' font-size='13' text-anchor='middle' fill='#4a5b73'>u 槽 · 可原子操作</text><rect x='540' y='42' width='220' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='650' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>采样或 Load</text><text x='650' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>不写、可过滤</text><rect x='540' y='142' width='220' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='650' y='170' font-size='13' text-anchor='middle' fill='#1b1f24'>Store 或原子操作</text><text x='650' y='193' font-size='13' text-anchor='middle' fill='#4a5b73'>线程之间无序</text><line x1='180' y1='104' x2='250' y2='77' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='180' y1='150' x2='250' y2='177' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='460' y1='77' x2='540' y2='77' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='460' y1='177' x2='540' y2='177' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><text x='20' y='236' font-size='13' fill='#4a5b73'>写完过屏障，再切回 SRV 读</text></svg><b>一、官方口径</b><br>Microsoft Learn 的图形概念文档把两者放在一起讲：着色器资源视图（SRV）通常就是把一张纹理包成着色器能访问的格式，最简单的是包一张纹理，复杂些的可以是一组子资源（数组里的某几层、某个平面、某几级 mip），用途是<b>只读</b>；无序访问视图（UAV）功能相似，但允许对纹理或其他资源<b>按任意次序读写</b>，代价是性能上略贵。Direct3D 12 术语表补了范围：UAV 可以指向缓冲、纹理、纹理数组（不含多重采样纹理），多个线程可以同时读写而不产生内存访问冲突。Khronos 的 Vulkan 规范术语表里，可写的那一侧叫 storage image（存储图像）：一种代表图像视图的描述符类型，支持着色器里不经过滤的 load、store 与原子操作。注意「无序」说的是<b>访问次序没有保证</b>，不是数据会丢。出处：Microsoft Learn · Shader resource view (SRV) and Unordered Access view (UAV)；Direct3D 12 glossary；Khronos · Vulkan API Specification glossary。<br><br><b>二、原理</b><br>①<b>视图 = 资源 + 格式 + 子资源范围</b>。同一块显存可以开多个视图：换一种格式解释、只看某几级 mip、某个数组切片或某个平面。UE 的 <code>FD3D12ViewRange</code> 就把视图覆盖的 array / plane / mip 三段范围存在一起（<code>D3D12View.h:66</code>）。<br>②<b>读的方式不同</b>。SRV 可以配采样器，有过滤、寻址模式、自动选 mip；也可以用 <code>Load</code> 按整数坐标直取。UAV 没有采样器这一说，只能按整数坐标 load / store，没有过滤也没有隐式 LOD。<br>③<b>写与原子</b>。UAV 能 store，还能做 <code>InterlockedAdd</code> / <code>Min</code> / <code>Max</code> / <code>CompareExchange</code> 这类原子操作，这是 GPU 剔除「并发追加可见列表」的基础。纹理要支持原子操作，格式与资源都得在创建时声明（UE 给 Nanite 的深度与 vis buffer 加了原子兼容标志，<code>NaniteCullRaster.cpp:6607</code>）。<br>④<b>「无序」的两层含义</b>。一是同一个 dispatch 里线程之间谁先谁后不确定；二是 UAV 写入对别的线程、后续 draw 什么时候可见，要靠屏障保证。想要确定的顺序有三条路：把算法改成与顺序无关（原子操作）、拆成先后两个 pass、或者用光栅化有序视图强制按图元顺序执行（见 rov 词条）。<br>⑤<b>状态互斥</b>。同一资源在同一时刻不能既是只读又是可写。想「读自己写自己」，要么分 pass 中间下屏障，要么保证每个线程只碰自己那一个 texel。<br><br><b>三、在本项目里</b><br>本项目不直接建 SRV / UAV，而是把资源句柄交给 NVRHI：布局里用 <code>BindingLayoutItem::StructuredBuffer_SRV</code> / <code>StructuredBuffer_UAV</code> 声明「哪个槽是什么类型」（<code>scene_meshlet.cpp:641</code>），绑定集里用 <code>BindingSetItem::StructuredBuffer_UAV(0, visibleList_)</code> 填实际资源（<code>scene_meshlet.cpp:648</code>）。全库 <code>BindingSetItem::</code> 的用法统计是 Texture_SRV 155、ConstantBuffer 114、StructuredBuffer_SRV 91、Texture_UAV 50、StructuredBuffer_UAV 35、Sampler 30（grep 实测），只读远多于可写。<br>着色器侧以类型区分：cull.slang 里 <code>StructuredBuffer&lt;uint&gt; g_clusterMeta</code> 落 t1 是只读（<code>cull.slang:33</code>），<code>RWStructuredBuffer&lt;uint&gt; g_visibleList</code> 落 u0 是可写（<code>cull.slang:35</code>）。剔除用 UAV 的原子操作解决无序：<code>InterlockedAdd(g_cullArgs[1], 1u, slot)</code> 先原子领号，再把簇号写进自己那一格（<code>cull.slang:76</code>）。<br>三处典型形态：①<b>一张纹理两个视图</b>：Hi-Z 金字塔降采样时，上一级 mip 以 <code>g_hizPyramid : register(t0)</code> 读（<code>hiz.slang:58</code>），下一级 mip 以 <code>g_hizDst : register(u0)</code> 写（<code>hiz.slang:127</code>）。②<b>一张纹理既是渲染目标又是 UAV</b>：Hi-Z 金字塔创建时同时打开 <code>isRenderTarget</code>（<code>scene_meshlet.cpp:2833</code>）与 <code>isUAV</code>（<code>scene_meshlet.cpp:2834</code>），mip0 由深度预通道当颜色渲染目标写，mip 及以上由 compute 写；离屏场景色 <code>hdrSceneColor_</code> 同理，它挂在帧缓冲里当颜色附件（<code>scene_gi.cpp:677</code>），又在 GI 合成里以 <code>Texture_UAV(3, hdrSceneColor_</code> 绑定去写（<code>scene_gi.cpp:476</code>）。③<b>像素着色器写 UAV</b>：可见性缓冲是 <code>RWStructuredBuffer&lt;uint64_t&gt; g_visUAV : register(u0)</code>（<code>visbuf.slang:55</code>），像素着色器用 <code>InterlockedMin</code> 写入（<code>visbuf.slang:128</code>）。<br>两个踩过的坑。其一，资源创建时必须声明 UAV 能力：缓冲是 <code>canHaveUAVs</code>（<code>scene_meshlet.cpp:610</code>），纹理是 <code>isUAV</code>；NVRHI 校验层对这件事硬查，没开标志就报「cannot be used as a UAV because it does not have the isUAV flag set」（<code>validation-device.cpp:1634</code>）。其二，本项目的 DX12 后端挂了校验层（<code>backend_dx12.cpp:150</code>），Vulkan 后端因为信号量接口用的是裸设备（<code>backend_vulkan.cpp:1106</code>），所以同一个错在 DX12 当场报错，在 Vulkan 上可能带病跑通，「VK 绿不等于真对」。register 槽位到 Vulkan binding 的平移规则见 cb-srv-uav 与 scene-constants，这里不重复。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层有独立的视图类，<code>FRHIShaderResourceView</code>（<code>RHIResources.h:3369</code>）与 <code>FRHIUnorderedAccessView</code>（<code>RHIResources.h:3359</code>）都派生自 <code>FRHIView</code>（<code>RHIResources.h:3304</code>）；资源状态拆成位掩码，<code>SRVCompute</code>（<code>RHIAccess.h:21</code>）与 <code>UAVCompute</code>（<code>RHIAccess.h:29</code>）各占一位。渲染图（RDG）用参数宏声明每个 pass 要什么：Nanite 光栅输出写 <code>SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D&lt;uint&gt;</code>（<code>NaniteCullRaster.h:15</code>），只读数据写 <code>SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer</code>（<code>NaniteShared.h:383</code>）。值得对照的是：Nanite 的深度与 vis buffer 不是固定管线的渲染目标，而是建纹理时带 <code>TexCreate_ShaderResource | TexCreate_UAV | TexCreate_AtomicCompatible</code>（<code>NaniteCullRaster.cpp:6607</code>），由 compute 入口的光栅化器（<code>NaniteRasterizer.usf:2420</code>）调用 <code>InterlockedMax( OutDepthBuffer[ PixelPos ], DepthInt )</code>（<code>NaniteWritePixel.ush:28</code>）以原子方式写 UAV。<br><b>bevy</b>：wgpu 语义里只读是 <code>texture_2d&lt;f32&gt;</code> / <code>texture_depth_2d</code>，可读写是 <code>texture_storage_2d</code>。solari 的绑定声明文件里两者并存：输出 <code>view_output</code> 是 <code>texture_storage_2d&lt;rgba16float, read_write&gt;</code>（<code>bindings.wesl:8</code>），gbuffer 是 <code>texture_2d&lt;u32&gt;</code>（<code>bindings.wesl:11</code>），深度是 <code>texture_depth_2d</code>（<code>bindings.wesl:12</code>）。CPU 侧在布局里逐条声明类型：存储纹理写 <code>texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite)</code>（<code>node.rs:491</code>），采样纹理写 <code>texture_2d(TextureSampleType::Uint)</code>（<code>node.rs:494</code>）；建纹理时用 <code>usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING</code> 同时开两种能力（<code>prepare.rs:258</code>）。<br><b>Carrot</b>：直接写 Vulkan，GLSL 里只读是 <code>uniform readonly image2D</code>（<code>temporal-denoise.compute.glsl:19</code>），只写是 <code>uniform writeonly image2D</code>（<code>temporal-denoise.compute.glsl:22</code>）。用途标志由渲染图按「谁怎么用」自动累加：被读一次加 <code>eSampled</code>（<code>RenderGraph.cpp:58</code>），作为存储目标加 <code>eStorage</code>（<code>RenderGraph.cpp:165</code>）。可见性缓冲走的是 <code>createStorageTarget</code>（<code>VisibilityBuffer.cpp:64</code>），即存储图像而不是颜色附件，与 UE Nanite 同一口径。<br><br><b>五、常见误区</b><br>①把 UAV 当成「更快的 SRV」。UAV 不能采样：没有过滤、没有寻址回绕、没有自动 mip 选择，要采样必须切回 SRV 状态。<br>②以为「多个线程往 UAV 写会丢数据」。各写各的地址不会丢，只有写同一个地址才需要原子操作或排序；「无序」指的是先后次序不确定，不是数据会丢。<br>③同一张纹理同时绑成 SRV 和 UAV 自己读自己。这需要屏障，或者保证线程间写入不重叠；而且资源创建时没开 UAV 标志的话，DX12 校验层会拒绝，Vulkan 却可能静默放行。",
-    refs: [
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 641,
-        note: "cullComputeLayout_：b0 + t1/t2 只读 + u0/u1/u2 可写的布局",
-        has: "cullComputeLayout_ = device->createBindingLayout(cLayoutDesc)"
-      },
-      {
-        file: "renderer/shaders/cull.slang",
-        line: 35,
-        note: "g_visibleList：RWStructuredBuffer 落 u 槽（UAV 声明）",
-        has: "RWStructuredBuffer<uint> g_visibleList"
-      },
-      {
-        file: "renderer/shaders/cull.slang",
-        line: 76,
-        note: "InterlockedAdd 原子领号：无序写入的顺序无关解法",
-        has: "InterlockedAdd(g_cullArgs[1], 1u, slot)"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2834,
-        note: "HizPyramid：同一张纹理同时开 isRenderTarget 与 isUAV（mip0 当渲染目标，其余 mip 走 compute）",
-        has: "pDesc.isUAV = true;"
-      },
-      {
-        file: "thirdparty/nvrhi/src/validation/validation-device.cpp",
-        line: 1634,
-        note: "校验层硬查：没开 isUAV 的纹理不许绑成 UAV",
-        has: "cannot be used as a UAV because it does not have the isUAV flag set"
-      }
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-srv-uav' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>一个资源，两种视图</text><rect x='20' y='52' width='160' height='150' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='100' y='116' font-size='13' text-anchor='middle' fill='#1b1f24'>同一块显存</text><text x='100' y='140' font-size='13' text-anchor='middle' fill='#4a5b73'>纹理或缓冲</text><rect x='250' y='42' width='210' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='355' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>SRV · 只读视图</text><text x='355' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>t 槽 · 可采样</text><rect x='250' y='142' width='210' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='355' y='170' font-size='13' text-anchor='middle' fill='#1b1f24'>UAV · 读写视图</text><text x='355' y='193' font-size='13' text-anchor='middle' fill='#4a5b73'>u 槽 · 可原子操作</text><rect x='540' y='42' width='220' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='650' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>采样或 Load</text><text x='650' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>不写、可过滤</text><rect x='540' y='142' width='220' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='650' y='170' font-size='13' text-anchor='middle' fill='#1b1f24'>Store 或原子操作</text><text x='650' y='193' font-size='13' text-anchor='middle' fill='#4a5b73'>线程之间无序</text><line x1='180' y1='104' x2='250' y2='77' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='180' y1='150' x2='250' y2='177' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='460' y1='77' x2='540' y2='77' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><line x1='460' y1='177' x2='540' y2='177' stroke='#5b8def' marker-end='url(#ar-srv-uav)'/><text x='20' y='236' font-size='13' fill='#4a5b73'>写完过屏障，再切回 SRV 读</text></svg><b>一、官方口径</b><br>Microsoft Learn 的图形概念文档把两者放在一起讲：着色器资源视图（SRV）通常就是把一张纹理包成着色器能访问的格式，最简单的是包一张纹理，复杂些的可以是一组子资源（数组里的某几层、某个平面、某几级 mip），用途是<b>只读</b>；无序访问视图（UAV）功能相似，但允许对纹理或其他资源<b>按任意次序读写</b>，代价是性能上略贵。Direct3D 12 术语表补了范围：UAV 可以指向缓冲、纹理、纹理数组（不含多重采样纹理），多个线程可以同时读写而不产生内存访问冲突。Khronos 的 Vulkan 规范术语表里，可写的那一侧叫 storage image（存储图像）：一种代表图像视图的描述符类型，支持着色器里不经过滤的 load、store 与原子操作。注意「无序」说的是<b>访问次序没有保证</b>，不是数据会丢。出处：Microsoft Learn · Shader resource view (SRV) and Unordered Access view (UAV)；Direct3D 12 glossary；Khronos · Vulkan API Specification glossary。<br><br><b>二、原理</b><br>①<b>视图 = 资源 + 格式 + 子资源范围</b>。同一块显存可以开多个视图：换一种格式解释、只看某几级 mip、某个数组切片或某个平面。UE 的 <code>FD3D12ViewRange</code> 就把视图覆盖的 array / plane / mip 三段范围存在一起（<code>D3D12View.h:66</code>）。<br>②<b>读的方式不同</b>。SRV 可以配采样器，有过滤、寻址模式、自动选 mip；也可以用 <code>Load</code> 按整数坐标直取。UAV 没有采样器这一说，只能按整数坐标 load / store，没有过滤也没有隐式 LOD。<br>③<b>写与原子</b>。UAV 能 store，还能做 <code>InterlockedAdd</code> / <code>Min</code> / <code>Max</code> / <code>CompareExchange</code> 这类原子操作，这是 GPU 剔除「并发追加可见列表」的基础。纹理要支持原子操作，格式与资源都得在创建时声明（UE 给 Nanite 的深度与 vis buffer 加了原子兼容标志，<code>NaniteCullRaster.cpp:6607</code>）。<br>④<b>「无序」的两层含义</b>。一是同一个 dispatch 里线程之间谁先谁后不确定；二是 UAV 写入对别的线程、后续 draw 什么时候可见，要靠屏障保证。想要确定的顺序有三条路：把算法改成与顺序无关（原子操作）、拆成先后两个 pass、或者用光栅化有序视图强制按图元顺序执行（见 rov 词条）。<br>⑤<b>状态互斥</b>。同一资源在同一时刻不能既是只读又是可写。想「读自己写自己」，要么分 pass 中间下屏障，要么保证每个线程只碰自己那一个 texel。<br><br><b>三、在本项目里</b><br>本项目不直接建 SRV / UAV，而是把资源句柄交给 NVRHI：布局里用 <code>BindingLayoutItem::StructuredBuffer_SRV</code> / <code>StructuredBuffer_UAV</code> 声明「哪个槽是什么类型」（<code>scene_meshlet.cpp:641</code>），绑定集里用 <code>BindingSetItem::StructuredBuffer_UAV(0, visibleList_)</code> 填实际资源（<code>scene_meshlet.cpp:648</code>）。全库 <code>BindingSetItem::</code> 的用法统计是 Texture_SRV 155、ConstantBuffer 114、StructuredBuffer_SRV 91、Texture_UAV 50、StructuredBuffer_UAV 35、Sampler 30（grep 实测），只读远多于可写。<br>着色器侧以类型区分：cull.slang 里 <code>StructuredBuffer&lt;uint&gt; g_clusterMeta</code> 落 t1 是只读（<code>cull.slang:33</code>），<code>RWStructuredBuffer&lt;uint&gt; g_visibleList</code> 落 u0 是可写（<code>cull.slang:35</code>）。剔除用 UAV 的原子操作解决无序：<code>InterlockedAdd(g_cullArgs[1], 1u, slot)</code> 先原子领号，再把簇号写进自己那一格（<code>cull.slang:76</code>）。<br>三处典型形态：①<b>一张纹理两个视图</b>：Hi-Z 金字塔降采样时，上一级 mip 以 <code>g_hizPyramid : register(t0)</code> 读（<code>hiz.slang:58</code>），下一级 mip 以 <code>g_hizDst : register(u0)</code> 写（<code>hiz.slang:127</code>）。②<b>一张纹理既是渲染目标又是 UAV</b>：Hi-Z 金字塔创建时同时打开 <code>isRenderTarget</code>（<code>scene_meshlet.cpp:2833</code>）与 <code>isUAV</code>（<code>scene_meshlet.cpp:2834</code>），mip0 由深度预通道当颜色渲染目标写，mip 及以上由 compute 写；离屏场景色 <code>hdrSceneColor_</code> 同理，它挂在帧缓冲里当颜色附件（<code>scene_gi.cpp:685</code>），又在 GI 合成里以 <code>Texture_UAV(3, hdrSceneColor_</code> 绑定去写（<code>scene_gi.cpp:476</code>）。③<b>像素着色器写 UAV</b>：可见性缓冲是 <code>RWStructuredBuffer&lt;uint64_t&gt; g_visUAV : register(u0)</code>（<code>visbuf.slang:55</code>），像素着色器用 <code>InterlockedMin</code> 写入（<code>visbuf.slang:128</code>）。<br>两个踩过的坑。其一，资源创建时必须声明 UAV 能力：缓冲是 <code>canHaveUAVs</code>（<code>scene_meshlet.cpp:610</code>），纹理是 <code>isUAV</code>；NVRHI 校验层对这件事硬查，没开标志就报「cannot be used as a UAV because it does not have the isUAV flag set」（<code>validation-device.cpp:1634</code>）。其二，本项目的 DX12 后端挂了校验层（<code>backend_dx12.cpp:150</code>），Vulkan 后端因为信号量接口用的是裸设备（<code>backend_vulkan.cpp:1106</code>），所以同一个错在 DX12 当场报错，在 Vulkan 上可能带病跑通，「VK 绿不等于真对」。register 槽位到 Vulkan binding 的平移规则见 cb-srv-uav 与 scene-constants，这里不重复。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层有独立的视图类，<code>FRHIShaderResourceView</code>（<code>RHIResources.h:3369</code>）与 <code>FRHIUnorderedAccessView</code>（<code>RHIResources.h:3359</code>）都派生自 <code>FRHIView</code>（<code>RHIResources.h:3304</code>）；资源状态拆成位掩码，<code>SRVCompute</code>（<code>RHIAccess.h:21</code>）与 <code>UAVCompute</code>（<code>RHIAccess.h:29</code>）各占一位。渲染图（RDG）用参数宏声明每个 pass 要什么：Nanite 光栅输出写 <code>SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D&lt;uint&gt;</code>（<code>NaniteCullRaster.h:15</code>），只读数据写 <code>SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer</code>（<code>NaniteShared.h:383</code>）。值得对照的是：Nanite 的深度与 vis buffer 不是固定管线的渲染目标，而是建纹理时带 <code>TexCreate_ShaderResource | TexCreate_UAV | TexCreate_AtomicCompatible</code>（<code>NaniteCullRaster.cpp:6607</code>），由 compute 入口的光栅化器（<code>NaniteRasterizer.usf:2420</code>）调用 <code>InterlockedMax( OutDepthBuffer[ PixelPos ], DepthInt )</code>（<code>NaniteWritePixel.ush:28</code>）以原子方式写 UAV。<br><b>bevy</b>：wgpu 语义里只读是 <code>texture_2d&lt;f32&gt;</code> / <code>texture_depth_2d</code>，可读写是 <code>texture_storage_2d</code>。solari 的绑定声明文件里两者并存：输出 <code>view_output</code> 是 <code>texture_storage_2d&lt;rgba16float, read_write&gt;</code>（<code>bindings.wesl:8</code>），gbuffer 是 <code>texture_2d&lt;u32&gt;</code>（<code>bindings.wesl:11</code>），深度是 <code>texture_depth_2d</code>（<code>bindings.wesl:12</code>）。CPU 侧在布局里逐条声明类型：存储纹理写 <code>texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite)</code>（<code>node.rs:491</code>），采样纹理写 <code>texture_2d(TextureSampleType::Uint)</code>（<code>node.rs:494</code>）；建纹理时用 <code>usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING</code> 同时开两种能力（<code>prepare.rs:258</code>）。<br><b>Carrot</b>：直接写 Vulkan，GLSL 里只读是 <code>uniform readonly image2D</code>（<code>temporal-denoise.compute.glsl:19</code>），只写是 <code>uniform writeonly image2D</code>（<code>temporal-denoise.compute.glsl:22</code>）。用途标志由渲染图按「谁怎么用」自动累加：被读一次加 <code>eSampled</code>（<code>RenderGraph.cpp:58</code>），作为存储目标加 <code>eStorage</code>（<code>RenderGraph.cpp:165</code>）。可见性缓冲走的是 <code>createStorageTarget</code>（<code>VisibilityBuffer.cpp:64</code>），即存储图像而不是颜色附件，与 UE Nanite 同一口径。<br><br><b>五、常见误区</b><br>①把 UAV 当成「更快的 SRV」。UAV 不能采样：没有过滤、没有寻址回绕、没有自动 mip 选择，要采样必须切回 SRV 状态。<br>②以为「多个线程往 UAV 写会丢数据」。各写各的地址不会丢，只有写同一个地址才需要原子操作或排序；「无序」指的是先后次序不确定，不是数据会丢。<br>③同一张纹理同时绑成 SRV 和 UAV 自己读自己。这需要屏障，或者保证线程间写入不重叠；而且资源创建时没开 UAV 标志的话，DX12 校验层会拒绝，Vulkan 却可能静默放行。<br><br><b>六、纹理视图：同一张纹理的不同看法</b><br><b>·官方口径</b>一、官方口径</b>Microsoft Learn 的 Texture views 一文说明：操作纹理时要带上视图信息，同一张纹理可以按不同方式查看；Khronos Vulkan 术语表把 Image View 定义为代表一张图像某段子资源范围、并带有控制内容如何解释的状态的对象。出处：Microsoft Learn · Texture views；Khronos · Vulkan spec glossary。<br><b>·在本项目里</b>三、在本项目里</b>NVRHI 没有独立的视图对象，绑定项的参数就是视图（<code>nvrhi.h:2260</code>）。典型用法是金字塔降采样：同一张 HIZ 纹理，只读视图绑 mip L-1（<code>scene_meshlet.cpp:2873</code>），可写视图绑 mip L（<code>scene_meshlet.cpp:2878</code>）。当渲染目标则靠描述里的 <code>isRenderTarget</code>（<code>scene.cpp:1524</code>）。<br><b>·三处对照</b>四、三处对照</b>UE：创建视图前校验视图格式与资源格式的块字节数一致（<code>RHI.cpp:1647</code>）。bevy：每个 GpuImage 建一张视图（<code>gpu_image.rs:152</code>）。Carrot：按格式和 aspect 自建 vk::ImageView（<code>Image.cpp:527</code>）。<br><b>·常见误区</b>五、常见误区</b>①以为视图会复制数据——它只是标签；②重解释时换成块大小不同的格式——非法；③降采样时不把读写拆成两个单 mip 视图——读写落在同一份数据上。本项目未用 typeless 重解释。",
+    refs:
+        [
+              { file: "renderer/src/scene_meshlet.cpp", line: 641, note: "cullComputeLayout_：b0 + t1/t2 只读 + u0/u1/u2 可写的布局", has: "cullComputeLayout_ = device->createBindingLayout(cLayoutDesc)" },
+              { file: "renderer/shaders/cull.slang", line: 35, note: "g_visibleList：RWStructuredBuffer 落 u 槽（UAV 声明）", has: "RWStructuredBuffer<uint> g_visibleList" },
+              { file: "renderer/shaders/cull.slang", line: 76, note: "InterlockedAdd 原子领号：无序写入的顺序无关解法", has: "InterlockedAdd(g_cullArgs[1], 1u, slot)" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2834, note: "HizPyramid：同一张纹理同时开 isRenderTarget 与 isUAV（mip0 当渲染目标，其余 mip 走 compute）", has: "pDesc.isUAV = true;" },
+              { file: "thirdparty/nvrhi/src/validation/validation-device.cpp", line: 1634, note: "校验层硬查：没开 isUAV 的纹理不许绑成 UAV", has: "cannot be used as a UAV because it does not have the isUAV flag set" },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2873, note: "HIZ 金字塔：只读视图绑 mip L-1", has: "sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, hizPyramid_," },
+              { file: "renderer/src/scene_meshlet.cpp", line: 2878, note: "同一张纹理：可写视图绑 mip L", has: "nvrhi::Format::R32_FLOAT," },
+              { file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h", line: 2260, note: "绑定项带格式 / 子资源范围 / 维度 / 分量映射", has: "static BindingSetItem Texture_SRV(uint32_t slot, ITexture* texture, Format format = Format::UNKNOWN," },
+              { file: "renderer/src/scene.cpp", line: 1524, note: "渲染目标身份靠描述里的 isRenderTarget", has: "d.isRenderTarget = true;" }
+            ],
+    see: [
+      "cb-srv-uav",
+      "compute-shader",
+      "rov",
+      "descriptor-set",
+      "descriptor",
+      "render-target",
+      "resource-barrier",
+      "nvrhi"
     ],
-    see: ["cb-srv-uav", "compute-shader", "rov", "descriptor-set", "descriptor"],
     ext: {
       ue: "Runtime/Renderer/Private/Nanite/NaniteCullRaster.h",
       ueshader: "Private/Nanite/NaniteCulling.ush",
       bevy: "crates/bevy_solari/src/realtime/bindings.wesl",
       carrot: "engine/resources/shaders/lighting/temporal-denoise.compute.glsl"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "不直接建视图：布局里声明 SRV / UAV 槽位、绑定集里填句柄；剔除、Hi-Z、GI 都靠 UAV 写结果。"
   },
 {
     id: "render-target",
     term: "渲染目标与 RTV（Render Target View）",
     aliases: ["渲染目标与 RTV", "渲染目标视图", "Render Target View", "RTV 视图", "颜色附件（Color Attachment）", "离屏渲染目标"],
-    category: "arch",
+    category: "fund",
     brief: "像素着色器输出的「画布」：纹理建 RTV 后由输出合并阶段写入，之后转成 SRV 给后处理读。本项目场景先渲进离屏 HDR（RT + UAV 双用途）再 tonemap 上屏。",
     plain: "画图总得有纸。渲染目标就是显卡这一遍绘制要往上面画的「纸」——一张纹理，只是这一刻不当纹理用，而是让像素着色器把算出来的颜色按坐标写进去。要让一张纹理能当画布，建它的时候就得声明「可以当渲染目标」（RTV）；画完之后还要把它的身份切换回「可以被采样」，后面的色调映射才能读。本项目不是直接画到窗口上：场景先画到一张离屏的高精度画布上，整帧画完再统一做后处理输出，所以「画布 ↔ 纹理」的身份切换每帧都在发生。",
     flow: [
@@ -7687,7 +10632,7 @@ window.GLOSSARY = {
         note: "T0 post-chain：tonemap 读离屏 HDR 场景色，复合 bloom 后输出"
       }
     ],
-    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-render-target' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>渲染目标：像素着色器的画布</text><rect x='20' y='42' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='110' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>像素着色器</text><text x='110' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>输出 SV_Target</text><rect x='250' y='42' width='280' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>渲染目标（RTV）</text><text x='390' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>离屏场景色 · RGBA32F</text><rect x='580' y='42' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='670' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>tonemap</text><text x='670' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>当作 SRV 读</text><line x1='200' y1='77' x2='250' y2='77' stroke='#5b8def' marker-end='url(#ar-render-target)'/><line x1='530' y1='77' x2='580' y2='77' stroke='#5b8def' marker-end='url(#ar-render-target)'/><rect x='20' y='150' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='110' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>RenderTarget 态</text><text x='110' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>固定管线写入</text><rect x='250' y='150' width='280' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>状态切换 = 资源屏障</text><text x='390' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>同一张纹理轮流用</text><rect x='580' y='150' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='670' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>ShaderResource 态</text><text x='670' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>着色器只读</text><line x1='200' y1='185' x2='250' y2='185' stroke='#5b8def' marker-end='url(#ar-render-target)'/><line x1='530' y1='185' x2='580' y2='185' stroke='#5b8def' marker-end='url(#ar-render-target)'/><text x='20' y='242' font-size='13' fill='#4a5b73'>离屏 HDR 再 tonemap 上屏</text></svg><b>一、官方口径</b><br>Microsoft Learn 的图形概念文档说，渲染目标让一个场景先画进一块临时的中间缓冲，而不是直接画到要上屏的后备缓冲；这样画出来的结果可以再用一次，比如当作反射纹理，或者在场景里叠更多像素着色器效果，然后再上屏。Khronos 的 Vulkan 规范术语表把对应物叫 color attachment（颜色附件）：子通道的一个附件点，或者一个图像视图，是片元颜色输出与混合的目标。两个叫法侧重不同：RTV 强调「视图」，同一张纹理可以按不同 mip、不同数组切片分别建 RTV；颜色附件强调「挂在渲染通道上」。出处：Microsoft Learn · Render target view (RTV)；Khronos · Vulkan API Specification glossary。<br><br><b>二、原理</b><br>①<b>它是视图，不是资源</b>。渲染目标本质上是一张纹理，「当渲染目标」只是它的一种身份。DX12 里 RTV 是一种描述符，放在专门的 RTV 堆里，而这个堆<b>不对着色器可见</b>：NVRHI 建 RTV 堆时着色器可见开关传的是 false（<code>d3d12-device.cpp:243</code>），只有输出合并阶段拿它当写入目标。<br>②<b>能力要在建纹理时声明</b>。DX12 的资源状态里「渲染目标」与「像素着色器资源」是两个互斥状态：NVRHI 把 <code>ResourceStates::RenderTarget</code> 翻成 <code>D3D12_RESOURCE_STATE_RENDER_TARGET</code>（<code>d3d12-constants.cpp:257</code>），Vulkan 侧对应 <code>eColorAttachmentOptimal</code> 布局（<code>vulkan-constants.cpp:246</code>）。一张纹理既要被画又要被采样，就得在两种状态间来回切，每次切换是一次屏障。<br>③<b>挂进帧缓冲才能画</b>。颜色附件和深度附件组合成帧缓冲（Framebuffer），管线按这组附件的格式创建。清不清屏、这一遍画完结果留不留下，也都是附件级的加载 / 存储动作（UE 的 <code>ERenderTargetLoadAction</code>，<code>RHIResources.h:4098</code>）。<br>④<b>写入的是输出合并阶段</b>。像素着色器的每个输出（<code>SV_Target0..N</code>）对应一个颜色附件，结果经混合后写入；同时挂几个颜色附件有上限（UE 用固定长度数组 <code>ColorRenderTargets</code> 存放，<code>RHIResources.h:5356</code>）。<br>⑤<b>渲染目标与 UAV 的分工</b>。渲染目标走固定管线：有混合、写入按图元提交顺序，但只能由像素着色器写；UAV 任何着色器阶段都能写、能原子操作，但没有混合。「像素着色器往一张纹理里写」不一定是渲染目标：UE Nanite 和本项目的可见性缓冲都是写 UAV（见 srv-uav）。<br><br><b>三、在本项目里</b><br>本项目不自己建 RTV 描述符，全部交给 NVRHI：纹理描述里打开 <code>isRenderTarget</code>，挂进 <code>Framebuffer</code>，管线按帧缓冲信息创建，RTV 由 NVRHI 内部生成（它建 RTV 堆时默认开 1024 个槽，<code>d3d12.h:126</code>）。全库 <code>isRenderTarget</code> 与 <code>isUAV</code> 各二十余处（grep 实测）。<br>两个最基础的渲染目标是窗口和深度，都在后端里建：交换链的每个后备缓冲被包成 <code>isRenderTarget = true</code> 的纹理（<code>backend_dx12.cpp:980</code>），再与深度附件一起挂成帧缓冲（<code>backend_dx12.cpp:1097</code>、<code>backend_dx12.cpp:1099</code>）；深度纹理同样带渲染目标标志与清屏值 1.0（<code>backend_dx12.cpp:1003</code>、<code>backend_dx12.cpp:1006</code>）。Vulkan 后端是同构的（<code>backend_vulkan.cpp:1261</code>、<code>backend_vulkan.cpp:1429</code>）。<br>离屏目标走一遍完整流程。①<b>建纹理</b>：GTAO 的法线 RT 建成 RGBA16F 渲染目标（<code>scene_gi.cpp:637</code>）；②<b>挂帧缓冲</b>：<code>gtaoFb_</code> 同时挂场景色与法线两张颜色附件（<code>scene_gi.cpp:677</code>、<code>scene_gi.cpp:678</code>、<code>scene_gi.cpp:679</code>），是多渲染目标的实例；速度预通道的帧缓冲则是「速度 + 深度」（<code>scene_probe.cpp:594</code>、<code>scene_probe.cpp:595</code>）；③<b>画</b>：blit 把画面画进只含场景色的 <code>hdrColorFb_</code>（<code>scene_postfx.cpp:121</code>），管线按这个帧缓冲的格式信息建（<code>scene_postfx.cpp:104</code>、<code>scene_postfx.cpp:117</code>）；tonemap 则画到窗口帧缓冲（<code>scene_postfx.cpp:191</code>）；④<b>切状态</b>：blit 前先登记上一帧末态是 SRV（<code>scene_postfx.cpp:101</code>），再切到渲染目标状态（<code>scene_postfx.cpp:102</code>）。<br>两条踩过的坑。其一，真正当附件写的目标贴图创建时必须带 <code>setClearValue</code>，且与每帧清屏色一致，否则 D3D12 调试层每帧报信息级消息、被计进设备错误（<code>SHADER-CONVENTIONS.md:146</code>）；反过来，只走拷贝和采样、从不当附件的纹理不许设清屏值（<code>scene_gi.cpp:645</code>）。其二，深度格式即使只当拷贝目标与着色器资源，也必须带渲染目标标志，否则创建报 E_INVALIDARG（<code>scene_probe.cpp:1437</code>）。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层的 <code>FRHIRenderTargetView</code>（<code>RHIResources.h:4089</code>）除了纹理与 mip，还带这个附件自己的加载动作（<code>RHIResources.h:4098</code>）。纹理创建标志 <code>RenderTargetable</code>（<code>RHIDefinitions.h:1092</code>）与访问状态 <code>RTV</code>（<code>RHIAccess.h:31</code>）分开管：前者是「能不能当」，后者是「现在是不是」。场景纹理的创建标志在一处统一算出，带 <code>TexCreate_RenderTargetable | TexCreate_ShaderResource</code>（<code>SceneTextures.cpp:100</code>），与本项目的双用途同一思路。渲染图里有现成的清屏 pass <code>AddClearRenderTargetPass</code>（<code>RenderGraphUtils.h:789</code>）；深度预通道按加载动作决定清不清（<code>DeferredShadingRenderer.cpp:2459</code>）。Nanite 的材质 pass 直接接 BasePass 的渲染目标（<code>NaniteShading.cpp:1768</code>）；着色器侧就是普通的像素着色器输出，例如 tonemap 的 <code>out float4 OutColor : SV_Target0</code>（<code>PostProcessTonemap.usf:622</code>）。<br><b>bevy</b>：wgpu 把「能不能当渲染目标」做成纹理用途位 <code>TextureUsages::RENDER_ATTACHMENT</code>，没有单独的 RTV 对象。相机主纹理组件默认同时开渲染附件、纹理绑定和拷贝源三种用途（<code>camera.rs:1052</code>、<code>camera.rs:1057</code>）；速度缓冲在需要被存储着色器写时额外加 STORAGE_BINDING（<code>core_3d/mod.rs:908</code>、<code>core_3d/mod.rs:913</code>）。tonemapping 的片元着色器读 HDR 纹理（<code>tonemapping_frag.wesl:16</code>），输出声明成 <code>@location(0) vec4&lt;f32&gt;</code>（<code>tonemapping_frag.wesl:22</code>），输出位置号与颜色附件一一对应。<br><b>Carrot</b>：Vulkan 原生做法，图像用途位决定「能不能当颜色附件」。渲染图按目标类型自动加标志：<code>createTarget</code> 先按是否存储图像分流（<code>RenderGraph.cpp:143</code>），普通渲染目标加 <code>eColorAttachment</code>（<code>RenderGraph.cpp:170</code>）。G-buffer 以 <code>eColorAttachmentOptimal</code> 布局写进 pass（<code>VisibilityBuffer.cpp:162</code>），图像布局切换函数里专门处理这个布局（<code>Image.cpp:436</code>）。Carrot 用动态渲染（<code>RenderPass.cpp:183</code> 的 <code>beginRendering</code>）而不是预建渲染通道对象，附件存储动作写死为 eStore（<code>RenderPass.cpp:158</code>）。<br><br><b>五、常见误区</b><br>①以为「建了纹理就能往上画」。必须创建时声明可当渲染目标（本项目的 <code>isRenderTarget</code>、UE 的 <code>RenderTargetable</code>、Vulkan 与 Carrot 的 <code>eColorAttachment</code>、bevy 的 <code>RENDER_ATTACHMENT</code>），事后补不了。<br>②画完直接当纹理采样。资源此时还处于渲染目标状态，必须先下屏障切回可采样状态，否则读到的是未定义内容：DX12 调试层会报布局不匹配，Vulkan 没开校验层时可能静默出错。<br>③把「像素着色器往一张纹理里写」都叫渲染目标。由输出合并阶段、经帧缓冲附件写的才是渲染目标；着色器直接 store 的是 UAV。UE Nanite 与本项目的可见性缓冲、bevy solari 的 <code>view_output</code> 都是后者，它们不走混合。",
+    detail: "<svg viewBox='0 0 780 250' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-render-target' markerWidth='8' markerHeight='8' refX='8' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>渲染目标：像素着色器的画布</text><rect x='20' y='42' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='110' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>像素着色器</text><text x='110' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>输出 SV_Target</text><rect x='250' y='42' width='280' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>渲染目标（RTV）</text><text x='390' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>离屏场景色 · RGBA32F</text><rect x='580' y='42' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='670' y='70' font-size='13' text-anchor='middle' fill='#1b1f24'>tonemap</text><text x='670' y='93' font-size='13' text-anchor='middle' fill='#4a5b73'>当作 SRV 读</text><line x1='200' y1='77' x2='250' y2='77' stroke='#5b8def' marker-end='url(#ar-render-target)'/><line x1='530' y1='77' x2='580' y2='77' stroke='#5b8def' marker-end='url(#ar-render-target)'/><rect x='20' y='150' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='110' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>RenderTarget 态</text><text x='110' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>固定管线写入</text><rect x='250' y='150' width='280' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='390' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>状态切换 = 资源屏障</text><text x='390' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>同一张纹理轮流用</text><rect x='580' y='150' width='180' height='70' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='670' y='178' font-size='13' text-anchor='middle' fill='#1b1f24'>ShaderResource 态</text><text x='670' y='201' font-size='13' text-anchor='middle' fill='#4a5b73'>着色器只读</text><line x1='200' y1='185' x2='250' y2='185' stroke='#5b8def' marker-end='url(#ar-render-target)'/><line x1='530' y1='185' x2='580' y2='185' stroke='#5b8def' marker-end='url(#ar-render-target)'/><text x='20' y='242' font-size='13' fill='#4a5b73'>离屏 HDR 再 tonemap 上屏</text></svg><b>一、官方口径</b><br>Microsoft Learn 的图形概念文档说，渲染目标让一个场景先画进一块临时的中间缓冲，而不是直接画到要上屏的后备缓冲；这样画出来的结果可以再用一次，比如当作反射纹理，或者在场景里叠更多像素着色器效果，然后再上屏。Khronos 的 Vulkan 规范术语表把对应物叫 color attachment（颜色附件）：子通道的一个附件点，或者一个图像视图，是片元颜色输出与混合的目标。两个叫法侧重不同：RTV 强调「视图」，同一张纹理可以按不同 mip、不同数组切片分别建 RTV；颜色附件强调「挂在渲染通道上」。出处：Microsoft Learn · Render target view (RTV)；Khronos · Vulkan API Specification glossary。<br><br><b>二、原理</b><br>①<b>它是视图，不是资源</b>。渲染目标本质上是一张纹理，「当渲染目标」只是它的一种身份。DX12 里 RTV 是一种描述符，放在专门的 RTV 堆里，而这个堆<b>不对着色器可见</b>：NVRHI 建 RTV 堆时着色器可见开关传的是 false（<code>d3d12-device.cpp:243</code>），只有输出合并阶段拿它当写入目标。<br>②<b>能力要在建纹理时声明</b>。DX12 的资源状态里「渲染目标」与「像素着色器资源」是两个互斥状态：NVRHI 把 <code>ResourceStates::RenderTarget</code> 翻成 <code>D3D12_RESOURCE_STATE_RENDER_TARGET</code>（<code>d3d12-constants.cpp:257</code>），Vulkan 侧对应 <code>eColorAttachmentOptimal</code> 布局（<code>vulkan-constants.cpp:246</code>）。一张纹理既要被画又要被采样，就得在两种状态间来回切，每次切换是一次屏障。<br>③<b>挂进帧缓冲才能画</b>。颜色附件和深度附件组合成帧缓冲（Framebuffer），管线按这组附件的格式创建。清不清屏、这一遍画完结果留不留下，也都是附件级的加载 / 存储动作（UE 的 <code>ERenderTargetLoadAction</code>，<code>RHIResources.h:4098</code>）。<br>④<b>写入的是输出合并阶段</b>。像素着色器的每个输出（<code>SV_Target0..N</code>）对应一个颜色附件，结果经混合后写入；同时挂几个颜色附件有上限（UE 用固定长度数组 <code>ColorRenderTargets</code> 存放，<code>RHIResources.h:5356</code>）。<br>⑤<b>渲染目标与 UAV 的分工</b>。渲染目标走固定管线：有混合、写入按图元提交顺序，但只能由像素着色器写；UAV 任何着色器阶段都能写、能原子操作，但没有混合。「像素着色器往一张纹理里写」不一定是渲染目标：UE Nanite 和本项目的可见性缓冲都是写 UAV（见 srv-uav）。<br><br><b>三、在本项目里</b><br>本项目不自己建 RTV 描述符，全部交给 NVRHI：纹理描述里打开 <code>isRenderTarget</code>，挂进 <code>Framebuffer</code>，管线按帧缓冲信息创建，RTV 由 NVRHI 内部生成（它建 RTV 堆时默认开 1024 个槽，<code>d3d12.h:126</code>）。全库 <code>isRenderTarget</code> 与 <code>isUAV</code> 各二十余处（grep 实测）。<br>两个最基础的渲染目标是窗口和深度，都在后端里建：交换链的每个后备缓冲被包成 <code>isRenderTarget = true</code> 的纹理（<code>backend_dx12.cpp:980</code>），再与深度附件一起挂成帧缓冲（<code>backend_dx12.cpp:1097</code>、<code>backend_dx12.cpp:1099</code>）；深度纹理同样带渲染目标标志与清屏值 1.0（<code>backend_dx12.cpp:1003</code>、<code>backend_dx12.cpp:1006</code>）。Vulkan 后端是同构的（<code>backend_vulkan.cpp:1261</code>、<code>backend_vulkan.cpp:1429</code>）。<br>离屏目标走一遍完整流程。①<b>建纹理</b>：GTAO 的法线 RT 建成 RGBA16F 渲染目标（<code>scene_gi.cpp:637</code>）；②<b>挂帧缓冲</b>：<code>gtaoFb_</code> 同时挂场景色与法线两张颜色附件（<code>scene_gi.cpp:685</code>、<code>scene_gi.cpp:686</code>、<code>scene_gi.cpp:687</code>），是多渲染目标的实例；速度预通道的帧缓冲则是「速度 + 深度」（<code>scene_probe.cpp:594</code>、<code>scene_probe.cpp:595</code>）；③<b>画</b>：blit 把画面画进只含场景色的 <code>hdrColorFb_</code>（<code>scene_postfx.cpp:121</code>），管线按这个帧缓冲的格式信息建（<code>scene_postfx.cpp:104</code>、<code>scene_postfx.cpp:117</code>）；tonemap 则画到窗口帧缓冲（<code>scene_postfx.cpp:277</code>）；④<b>切状态</b>：blit 前先登记上一帧末态是 SRV（<code>scene_postfx.cpp:101</code>），再切到渲染目标状态（<code>scene_postfx.cpp:102</code>）。<br>两条踩过的坑。其一，真正当附件写的目标贴图创建时必须带 <code>setClearValue</code>，且与每帧清屏色一致，否则 D3D12 调试层每帧报信息级消息、被计进设备错误（<code>SHADER-CONVENTIONS.md:146</code>）；反过来，只走拷贝和采样、从不当附件的纹理不许设清屏值（<code>scene_gi.cpp:653</code>）。其二，深度格式即使只当拷贝目标与着色器资源，也必须带渲染目标标志，否则创建报 E_INVALIDARG（<code>scene_probe.cpp:1437</code>）。<br><br><b>四、三处对照</b><br><b>UE</b>：RHI 层的 <code>FRHIRenderTargetView</code>（<code>RHIResources.h:4089</code>）除了纹理与 mip，还带这个附件自己的加载动作（<code>RHIResources.h:4098</code>）。纹理创建标志 <code>RenderTargetable</code>（<code>RHIDefinitions.h:1092</code>）与访问状态 <code>RTV</code>（<code>RHIAccess.h:31</code>）分开管：前者是「能不能当」，后者是「现在是不是」。场景纹理的创建标志在一处统一算出，带 <code>TexCreate_RenderTargetable | TexCreate_ShaderResource</code>（<code>SceneTextures.cpp:100</code>），与本项目的双用途同一思路。渲染图里有现成的清屏 pass <code>AddClearRenderTargetPass</code>（<code>RenderGraphUtils.h:789</code>）；深度预通道按加载动作决定清不清（<code>DeferredShadingRenderer.cpp:2459</code>）。Nanite 的材质 pass 直接接 BasePass 的渲染目标（<code>NaniteShading.cpp:1768</code>）；着色器侧就是普通的像素着色器输出，例如 tonemap 的 <code>out float4 OutColor : SV_Target0</code>（<code>PostProcessTonemap.usf:622</code>）。<br><b>bevy</b>：wgpu 把「能不能当渲染目标」做成纹理用途位 <code>TextureUsages::RENDER_ATTACHMENT</code>，没有单独的 RTV 对象。相机主纹理组件默认同时开渲染附件、纹理绑定和拷贝源三种用途（<code>camera.rs:1052</code>、<code>camera.rs:1057</code>）；速度缓冲在需要被存储着色器写时额外加 STORAGE_BINDING（<code>core_3d/mod.rs:908</code>、<code>core_3d/mod.rs:913</code>）。tonemapping 的片元着色器读 HDR 纹理（<code>tonemapping_frag.wesl:16</code>），输出声明成 <code>@location(0) vec4&lt;f32&gt;</code>（<code>tonemapping_frag.wesl:22</code>），输出位置号与颜色附件一一对应。<br><b>Carrot</b>：Vulkan 原生做法，图像用途位决定「能不能当颜色附件」。渲染图按目标类型自动加标志：<code>createTarget</code> 先按是否存储图像分流（<code>RenderGraph.cpp:143</code>），普通渲染目标加 <code>eColorAttachment</code>（<code>RenderGraph.cpp:170</code>）。G-buffer 以 <code>eColorAttachmentOptimal</code> 布局写进 pass（<code>VisibilityBuffer.cpp:162</code>），图像布局切换函数里专门处理这个布局（<code>Image.cpp:436</code>）。Carrot 用动态渲染（<code>RenderPass.cpp:183</code> 的 <code>beginRendering</code>）而不是预建渲染通道对象，附件存储动作写死为 eStore（<code>RenderPass.cpp:158</code>）。<br><br><b>五、常见误区</b><br>①以为「建了纹理就能往上画」。必须创建时声明可当渲染目标（本项目的 <code>isRenderTarget</code>、UE 的 <code>RenderTargetable</code>、Vulkan 与 Carrot 的 <code>eColorAttachment</code>、bevy 的 <code>RENDER_ATTACHMENT</code>），事后补不了。<br>②画完直接当纹理采样。资源此时还处于渲染目标状态，必须先下屏障切回可采样状态，否则读到的是未定义内容：DX12 调试层会报布局不匹配，Vulkan 没开校验层时可能静默出错。<br>③把「像素着色器往一张纹理里写」都叫渲染目标。由输出合并阶段、经帧缓冲附件写的才是渲染目标；着色器直接 store 的是 UAV。UE Nanite 与本项目的可见性缓冲、bevy solari 的 <code>view_output</code> 都是后者，它们不走混合。",
     refs: [
       {
         file: "renderer/src/backend_dx12.cpp",
@@ -7697,7 +10642,7 @@ window.GLOSSARY = {
       },
       {
         file: "renderer/src/scene_gi.cpp",
-        line: 677,
+        line: 685,
         note: "gtaoFb_：场景色 + GTAO 法线两张颜色附件（多渲染目标）",
         has: "fb.addColorAttachment(hdrSceneColor_);"
       },
@@ -7727,12 +10672,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_core_pipeline/src/tonemapping/tonemapping_frag.wesl",
       carrot: "engine/engine/render/RenderPass.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "不自己建 RTV：纹理描述打开 isRenderTarget 挂进帧缓冲；场景先渲进离屏 HDR 再 tonemap 上屏。"
   },
 {
     id: "rov",
     term: "光栅化器有序视图（Rasterizer Ordered View）",
     aliases: ["光栅化器有序视图", "光栅化有序视图", "Rasterizer Ordered View", "Rasterizer Order View", "光栅化器顺序视图", "ROV 视图"],
-    category: "arch",
+    category: "fund",
     brief: "带顺序保证的 UAV：像素着色器对它的读写，同一像素及重叠像素按图元提交顺序执行，用来做次序无关透明。本项目未使用，可见性缓冲用原子最小值代替排序。",
     plain: "普通 UAV 是「大家同时往里写、不排队」。透明物体叠在一起时就出问题：烟在栅栏前、栅栏在玻璃前，三个像素着色器同时改同一格，谁先谁后不确定，结果可能每帧不一样。光栅化器有序视图（ROV）就是给 UAV 加一条排队规则：同一个像素、以及互相重叠的像素上的读写，按三角形提交的先后一次一个地执行。这样透明叠加可以在像素着色器里按顺序算对，不用先在 CPU 或 compute 里排序。代价是硬件要串行化，重叠越多越慢。本项目没有用它；可见性缓冲的写入口换了个思路：把深度放进 64 位键的高位，用原子最小值直接留最近的，根本不需要排序。",
     flow: [
@@ -7763,78 +10712,13 @@ window.GLOSSARY = {
       ue: "Runtime/Renderer/Private/OIT/OITParameters.h",
       ueshader: "Private/OITCommon.ush"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    unused: true,
+    biz: "未使用；可见性缓冲把深度放在 64 位键高位、用 InterlockedMin 留最近的，不需要排序。"
   },
-{
-    id: "transform-mvp",
-    term: "变换：世界 / 观察 / 投影（World · View · Projection Transform）",
-    aliases: ["变换（世界 / 观察 / 投影）", "World transform", "View transform", "Projection transform", "Transform overview", "Model-View-Projection", "模型视图投影矩阵"],
-    category: "fund",
-    brief: "把顶点从自身坐标依次带到世界、相机、裁剪空间的三个矩阵。本项目在 CPU 侧先乘成 viewProj×model，着色器一次 mul 就得到裁剪坐标。",
-    plain: "模型里的顶点一开始只知道自己「相对于自身」的位置。要把它画到屏幕上，得依次回答三个问题：它被摆在世界的哪里（世界变换）？相机站在哪儿、朝哪看（观察变换）？近大远小怎么算（投影变换）？这三步各写成一个 4×4 的数字表格（矩阵），顶点依次乘过去就换了三次「说话的坐标系」。打个比方：同一件行李，先按航班放到机场的传送带上（世界），再从安检员的视角描述它在左前方两米（观察），最后换算成监控画面里的第几行第几列（投影）。本项目的特殊之处是相机和物体的矩阵都由 CPU 算好，进着色器时通常只剩一个乘好的矩阵，顶点着色器一行就把它送到裁剪空间。",
-    flow: [
-      {
-        t: "模型（世界）变换",
-        d: "把顶点从自身坐标搬到世界坐标：摆放位置、旋转、缩放。本项目带实例变换的模型批次用 <code>g_model</code>；簇路径更省事——节点变换在构建期已经烘进顶点，顶点本来就是世界坐标。"
-      },
-      {
-        t: "观察变换",
-        d: "把世界「搬到相机脚下」：相机放到原点、视线转成正前方。本项目的 <code>lookAt</code> 由 eye / center / up 三个量构造，右手系、看向 −Z。"
-      },
-      {
-        t: "投影变换",
-        d: "把三维压成带透视的裁剪坐标：近大远小靠把 x、y 除以深度实现，只是这里先不除，而是把深度存进第四个分量 w，留给后面统一除。<code>perspectiveZO</code> 同时把深度映射到 0..1。"
-      },
-      {
-        t: "连乘与上传",
-        d: "三个矩阵按「先模型、再观察、后投影」连乘。本项目相机侧用 <code>multiply(perspectiveZO, lookAt)</code> 得到 viewProj，列主序、按 mul(M, v) 使用，两个后端共用同一套数。"
-      },
-      {
-        t: "顶点着色器一行搞定",
-        d: "<code>mul(g_mvp, float4(pos, 1))</code> 输出裁剪空间坐标，后面的除以 w、裁剪、视口映射都由 GPU 固定功能完成；世界坐标另乘一次 <code>g_model</code>，留给着色阶段使用。"
-      }
-    ],
-    cases: [
-      {
-        ver: "s5-proj",
-        note: "三机位下把簇的世界误差经投影换算成像素误差，验证 LOD 阈值"
-      }
-    ],
-    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-transform-mvp' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,0 L10,5 L0,10 z' fill='#5b8def'/></marker></defs><text x='10' y='30' font-size='13' fill='#1b1f24'>顶点要连乘三个矩阵才到屏幕</text><rect x='10' y='70' width='160' height='66' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='90' y='97' text-anchor='middle' font-size='13' fill='#1b1f24'>g_model</text><text x='90' y='117' text-anchor='middle' font-size='13' fill='#4a5b73'>局部→世界</text><line x1='176' y1='103' x2='203' y2='103' stroke='#5b8def' marker-end='url(#ar-transform-mvp)'/><rect x='210' y='70' width='160' height='66' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='290' y='97' text-anchor='middle' font-size='13' fill='#1b1f24'>lookAt</text><text x='290' y='117' text-anchor='middle' font-size='13' fill='#4a5b73'>世界→观察</text><line x1='376' y1='103' x2='403' y2='103' stroke='#5b8def' marker-end='url(#ar-transform-mvp)'/><rect x='410' y='70' width='160' height='66' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='490' y='97' text-anchor='middle' font-size='13' fill='#1b1f24'>perspectiveZO</text><text x='490' y='117' text-anchor='middle' font-size='13' fill='#4a5b73'>观察→裁剪</text><line x1='576' y1='103' x2='603' y2='103' stroke='#5b8def' marker-end='url(#ar-transform-mvp)'/><rect x='610' y='70' width='160' height='66' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='690' y='97' text-anchor='middle' font-size='13' fill='#1b1f24'>÷ w + 视口映射</text><text x='690' y='117' text-anchor='middle' font-size='13' fill='#4a5b73'>裁剪→像素</text><text x='90' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>物体的摆放</text><text x='290' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>相机放到原点</text><text x='490' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>近大远小+深度</text><text x='690' y='162' text-anchor='middle' font-size='13' fill='#4a5b73'>GPU 固定功能</text><text x='10' y='200' font-size='13' fill='#1b1f24'>本工程 CPU 侧先乘好 g_mvp</text><text x='410' y='200' font-size='13' fill='#1b1f24'>矩阵统一列主序，两个后端共用</text><text x='10' y='224' font-size='13' fill='#4a5b73'>着色器一行：mul(g_mvp, float4(pos, 1))</text><text x='410' y='224' font-size='13' fill='#4a5b73'>近 / 远平面随取景距离自适应</text></svg><b>一、官方口径</b><br>出处：Microsoft Learn · Direct3D 概念文档「Transform overview」「World transform」「View transform」「Projection transform」。转述：D3D 把「顶点从模型走到屏幕」拆成三级。世界变换把模型从自身的局部坐标搬到世界坐标，一个物体一份，决定它的摆放、旋转和缩放；观察变换把世界改用相机做原点、视线做轴向的坐标系来描述，同一帧里所有物体共用一份；投影变换把观察坐标系里的三维场景压成带透视效果的二维投影，同时保留深度，其结果就是裁剪空间坐标。三级可以预先连乘，顶点只需乘一次。<br><br><b>二、原理</b><br>① 列向量约定下 p_clip = P · V · M · p_local，从右往左读：先模型、再观察、后投影。存储分「行主序 / 列主序」，同一串 16 个数在两种约定下含义相反，是移植矩阵时最常见的 bug 来源。<br>② 观察矩阵就是相机自身位姿的逆：相机在世界里先平移 t 再旋转 R，观察矩阵就做「先转 R 的逆、再平移 −t」。知道 eye、center、up 三个量即可构造出相机的右 / 上 / 后三根轴。<br>③ 投影矩阵把「除以深度」藏进第四个分量：透视投影后 w 等于视空间深度的负值，GPU 在下一步统一做 x/w、y/w，于是近处的物体显得大。正交投影的 w 恒为 1，没有近大远小。<br>④ 深度范围由图形 API 决定：D3D / Vulkan / Metal 的 NDC 深度是 0..1，OpenGL 是 −1..1，跨后端要么各造一套矩阵，要么选一套约定。另有「反向 Z」（近 = 1、远 = 0）把映射方向调换，用来改善远处的深度精度。<br>⑤ 法线不能照搬模型矩阵：带非均匀缩放时要乘逆转置矩阵（见 normal-transform）。<br><br><b>三、在本项目里</b><br>投影：<code>core/src/camera.cpp:29</code> 的 <code>perspectiveZO</code>，上方注释写明右手系、看向 −Z、深度范围 [0,1]，D3D12 与 Vulkan 共用一套矩阵，不用反向 Z。缺省竖直视场角 45°（可调 20°..120°）；近 / 远平面随取景距离自适应——远平面不小于取景距离的 3 倍，取景很远时近裁面也会抬高；加载 glTF 自带相机时直接采用它的视场角与近 / 远平面。<br>观察与连乘：同一文件里的 <code>lookAt</code> 由 eye / center / up 构造；<code>core/src/camera.cpp:162</code> 的 <code>OrbitCamera::viewProjection()</code> 做 <code>multiply(perspectiveZO(…), lookAt(…))</code>，矩阵乘法按列主序 <code>mul(M, v)</code> 定义。<br>上传：<code>renderer/src/scene.hpp:222</code> 的 <code>SceneConstants.viewProj[4][16]</code> 是 4 个视口槽的「观察 × 投影」；同一结构体里还有给阴影用的 <code>lightMvp</code> 与给探针反投用的 <code>invViewProj</code>，均为列主序。渲染器的帧参数 <code>FrameParams</code> 则直接提供 <code>mvp[16]</code> 与 <code>model[16]</code> 两个字段，由调用方算好传入。<br>着色器：常量缓冲里没有独立的 V、P，只有 <code>g_mvp</code>（注释写明是 view-projection × model）和 <code>g_model</code>。<code>renderer/shaders/model.slang:273</code> 一行 <code>mul(g_mvp, float4(input.position, 1.0f))</code> 得到裁剪坐标；<code>renderer/shaders/model.slang:276</code> 再乘 <code>g_model</code> 得到世界坐标供着色使用。带实例变换的模型批次走这条路；Nanite 簇路径的节点变换在构建期已烘进顶点（顶点本来就是世界空间），法线在 CPU 侧由 <code>transformNormal</code> 做逆转置。<br>消费端：剔除着色器直接从 <code>g_mvp</code> 的行抽视锥平面（见 viewport-clipping）；屏幕误差与 Hi-Z 球投影只取投影矩阵的 [1][1]，即 <code>projYScale</code> = 1/tan(fovY/2)。<br><br><b>四、三处对照</b><br>UE：矩阵按「从哪到哪」命名，<code>NaniteCullingCommon.ush:530</code> 的一次调用里能看到 <code>LocalToTranslatedWorld</code>、<code>TranslatedWorldToClip</code> 与 <code>ViewToClip</code>——最后一个就是投影矩阵；名字里的 TranslatedWorld 表示在世界与裁剪空间之间多了一层「平移后的世界」坐标（本次只核对了命名与调用参数，未追其实现）。投影用反向 Z 版本构造（<code>SceneCaptureRendering.cpp:605</code>）。<br>bevy：<code>ViewUniform</code> 里是 <code>clip_from_world</code>、<code>world_from_clip</code> 等（<code>mod.rs:709</code>、<code>mod.rs:711</code>），命名统一成「A_from_B」；相机提供 <code>world_to_ndc</code>（<code>camera.rs:740</code>）与 <code>ndc_to_world</code>（<code>camera.rs:767</code>）。<code>PerspectiveProjection</code> 缺省视场角 45°、near 0.1、far 1000（<code>projection.rs:417</code>）。<code>ndc_to_world</code> 特意分两步相乘，注释说明是为了避免把仿射变换与投影变换预先合成所带来的精度损失。<br>Carrot：<code>glm::perspective</code> 造出投影后把 [1][1] 取负以换到 Vulkan 坐标（<code>Camera.cpp:14</code>、<code>Camera.cpp:15</code>）；观察矩阵用 <code>glm::lookAt</code>（<code>Camera.cpp:38</code>）；模型矩阵 = 实例变换 × 节点变换（<code>ModelRenderer.cpp:446</code>）。<br><br><b>五、常见误区</b><br>① 乘法顺序写反（先投影后模型），画面整个消失或镜像。记法：离顶点近的先乘。<br>② 行主序 / 列主序混用：把别家的 16 个数原样搬过来等于转置了一次。本项目统一列主序 <code>mul(M, v)</code>。<br>③ 以为深度范围各家一样：0..1 与 −1..1、常规 Z 与反向 Z 各不相同，读深度缓冲做位置重建前先确认约定。<br>④ 模型矩阵直接乘法线：非均匀缩放时法线会歪，应使用逆转置。",
-    refs: [
-      {
-        file: "core/src/camera.cpp",
-        line: 29,
-        note: "perspectiveZO：右手系、看向 -Z、深度 0..1 的透视投影（D3D12 / Vulkan 共用）"
-      },
-      {
-        file: "core/src/camera.cpp",
-        line: 162,
-        note: "OrbitCamera::viewProjection() = 投影 × 观察（列主序连乘，近 / 远平面随距离自适应）"
-      },
-      {
-        file: "renderer/src/scene.hpp",
-        line: 222,
-        note: "SceneConstants.viewProj[4][16]：4 个视口槽的观察 × 投影矩阵"
-      },
-      {
-        file: "renderer/shaders/model.slang",
-        line: 273,
-        note: "顶点着色器一次 mul(g_mvp, pos) 得到裁剪空间坐标"
-      },
-      {
-        file: "renderer/shaders/model.slang",
-        line: 276,
-        note: "同一顶点再乘 g_model 得到世界坐标 worldPos"
-      }
-    ],
-    see: ["transform-pipeline", "camera-system", "coordinate-systems", "normal-transform", "screen-error"],
-    ext: {
-      ue: "Runtime/Renderer/Private/SceneCaptureRendering.cpp",
-      ueshader: "Private/Nanite/NaniteCullingCommon.ush",
-      bevy: "crates/bevy_camera/src/camera.rs",
-      carrot: "engine/engine/render/Camera.cpp"
-    }
-  },
+
 {
     id: "ndc",
     term: "归一化设备坐标（Normalized Device Coordinates · NDC）",
@@ -7898,19 +10782,28 @@ window.GLOSSARY = {
         note: "perspectiveZO 把 z 映射到 0..1（不是 OpenGL 的 -1..1）"
       }
     ],
-    see: ["viewport-clipping", "transform-mvp", "transform-pipeline", "perspective-interpolation", "depth-buffer"],
+    see: [
+      "viewport-clipping",
+      "transform-pipeline",
+      "perspective-interpolation",
+      "depth-buffer"
+    ],
     ext: {
       ue: "Runtime/Renderer/Private/SceneCaptureRendering.cpp",
       ueshader: "Private/Nanite/NaniteHZBCull.ush",
       bevy: "crates/bevy_pbr/src/meshlet/cull_shared.wesl",
       carrot: "engine/engine/render/Camera.cpp"
     }
+  ,
+    stage: "相机与常量"
+  ,
+    biz: "常规 Z（0 近 1 远，不用反向 Z）；Hi-Z 剔除里手写了一次 NDC 到纹素的换算。"
   },
 {
     id: "thread-group",
     term: "线程组与分派（Thread Group / Dispatch）",
     aliases: ["线程组与分派", "Thread Group", "线程组分派", "Thread Group Size", "Workgroup", "线程组尺寸", "Local Workgroup", "groupshared"],
-    category: "arch",
+    category: "fund",
     brief: "计算着色器的派工单：一次分派铺出几组、每组多少线程，每个线程凭编号领一份活。本项目 2D 图像类用 8×8 组，列表类用 64~1024。",
     plain: "要让几千个小核心同时干活，得先把活切成小块、再给每块编上号。计算着色器用两级编号：整个任务被铺成一张「组」的网格，每组里面又是固定数量的线程，像一栋楼——几单元几层是组的编号，门牌号是组内线程的编号。CPU 只说一句「给我铺 X 组 × Y 组」，每个线程启动后自己算「我在整张图的哪个位置」，然后只处理那个位置的数据。分得太细，管理开销大；分得太粗，尾巴上很多线程闲着。组内线程还有一个特权：能共用一小块高速的片上内存，配合「全组到齐」的栏杆做归约、前缀和这类需要互相看结果的算法。",
     flow: [
@@ -7970,12 +10863,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_solari/src/realtime/restir.wesl",
       carrot: "engine/resources/shaders/compute/skeleton-skinning.compute.glsl"
     }
+  ,
+    stage: "着色器与 compute"
+  ,
+    biz: "几十处 [numthreads]：2D 图像类 8×8、froxel 4×4、列表类 64~1024；剔除是一组 128 线程、一线程一簇。"
   },
 {
     id: "uniform-branch",
     term: "一致控制流（Uniform Control Flow）",
     aliases: ["一致控制流", "Uniform Control Flow", "Dynamically Uniform", "一致分支", "uniform 分支", "Uniform Branch", "组内一致"],
-    category: "arch",
+    category: "fund",
     brief: "同一个判断对一组线程结果都相同就叫一致：整组齐步走同一条路，不浪费算力，也是组屏障与导数类操作的前提。本项目按「批次级常量」写一致分支，未用束内建函数。",
     plain: "GPU 把一小批线程绑在一起、同一步执行同一条指令。如果这批线程遇到一个判断，有的该走左边、有的该走右边，硬件只能两边都走一遍，让不该走的线程把结果丢掉——这叫分支发散，速度直接减半。反过来，如果判断条件对整批线程都一样（比如「这个开关开了吗」），大家齐步走一边，另一边完全不执行，这就叫一致控制流。所以着色器里「按材质开关整批启用某效果」通常很便宜，「每个像素各自随机决定」就很贵。还有一层硬性要求：组同步、屏幕导数这类操作，规定只能在一致的控制流里调用。",
     flow: [
@@ -7992,7 +10889,7 @@ window.GLOSSARY = {
         d: "组屏障、屏幕导数、束内建函数这类操作要求调用点对全组线程一致；放进部分线程不会走的分支里调用它们，就是未定义行为，两个后端的表现还可能不同。"
       }
     ],
-    detail: "<b>一、官方口径</b><br>Khronos 的 Vulkan 术语表里这两条都指向 SPIR-V 规范的「术语」一节：<b>动态一致</b>（Dynamically Uniform）指一个值对一组调用内的所有调用都相同；<b>一致控制流</b>（Uniform Control Flow）指该组内所有调用执行同一条控制流路径。同页的<b>调用组</b>（Invocation Group）说得更直白：它是「并行执行、且必须走相同控制流路径才算动态一致的一组着色器调用」——一个工作组、或片元着色器里相邻的一小组像素，都算调用组。出处：Khronos · Vulkan Glossary（转引 SPIR-V Specification）。<br><br><b>二、原理</b><br>①硬件把线程按束锁步执行（见 gpu-warp 词条）。判断条件对整束相同时，只有命中的那一侧被执行；不同时，两侧都要执行一遍，让不该走的线程把结果丢掉，耗时取两条路之和。<br>②「一致」是相对某一组而言的：来自常量缓冲、批次旗标的值对整个绘制都一致；来自线程编号或顶点属性的值只对这个线程自己一致。<br>③有些操作只能在一致控制流里调用：组屏障要求全组到齐；屏幕导数要读相邻像素，相邻像素必须都还活着。在发散的分支里调用它们是未定义行为。<br>④编译器对一致分支可以整体裁剪或改成跳转；对「逐像素不同」的分支则只能保留两条路。<br><br><b>三、在本项目里</b><br><b>束内建函数</b>（Wave 系列、子组系列）在全库 0 命中——本项目未使用。一致分支靠「批次级常量」实现：<code>scene_shade.slangh:230</code> 的场景卡通分支注释写明是 uniform 分支，缺省不进时逐字节保形；<code>scene_shade.slangh:242</code> 的材质旗标按「批次级常量、一次绘制内全实例同值」处理；<code>particles.slang:109</code> 的贴图采样分支同样是全像素一致的分支，注释说明了保留原表达式的理由——编译器把插值展开成乘加会造成正负 1 个最低位的漂移。硬性要求的例子在网格着色器入口：<code>visbuf_ms.slang:141</code> 的注释注明「全线程同值调用」，这类调用不能放进部分线程不走的分支。<br><br><b>四、三处对照</b><br><b>UE</b>：<code>ComputeShaderOutputCommon.ush:275</code> 用束内首线程读到的索引去取材质常量；<code>bend_sss_gpu.ush:370</code> 用「束内是否有任意线程满足条件」决定整束是否提前退出。<br><b>bevy</b>：<code>visibility_buffer_software_raster.wesl:111</code> 用子组投票判断束内是否有线程命中大三角形，让整束走同一条光栅路径；<code>lightmap.wesl:63</code> 的注释提到控制流一致性问题。<br><b>Carrot</b>：未找到对应实现（着色器里没有子组或束内建函数）。<br><br><b>五、常见误区</b><br>①以为写了 if 就一定慢。条件对整束一致的分支几乎免费。<br>②把「uniform」当「均匀」。本项目探针注释里的「uniform 探针」指均匀分布的天空探针，与一致控制流无关。<br>③在发散的分支里调屏障、导数或束内建函数。",
+    detail: "<b>一、官方口径</b><br>Khronos 的 Vulkan 术语表里这两条都指向 SPIR-V 规范的「术语」一节：<b>动态一致</b>（Dynamically Uniform）指一个值对一组调用内的所有调用都相同；<b>一致控制流</b>（Uniform Control Flow）指该组内所有调用执行同一条控制流路径。同页的<b>调用组</b>（Invocation Group）说得更直白：它是「并行执行、且必须走相同控制流路径才算动态一致的一组着色器调用」——一个工作组、或片元着色器里相邻的一小组像素，都算调用组。出处：Khronos · Vulkan Glossary（转引 SPIR-V Specification）。<br><br><b>二、原理</b><br>①硬件把线程按束锁步执行（见 gpu-warp 词条）。判断条件对整束相同时，只有命中的那一侧被执行；不同时，两侧都要执行一遍，让不该走的线程把结果丢掉，耗时取两条路之和。<br>②「一致」是相对某一组而言的：来自常量缓冲、批次旗标的值对整个绘制都一致；来自线程编号或顶点属性的值只对这个线程自己一致。<br>③有些操作只能在一致控制流里调用：组屏障要求全组到齐；屏幕导数要读相邻像素，相邻像素必须都还活着。在发散的分支里调用它们是未定义行为。<br>④编译器对一致分支可以整体裁剪或改成跳转；对「逐像素不同」的分支则只能保留两条路。<br><br><b>三、在本项目里</b><br><b>束内建函数</b>（Wave 系列、子组系列）在全库 0 命中——本项目未使用。一致分支靠「批次级常量」实现：<code>scene_shade.slangh:230</code> 的场景卡通分支注释写明是 uniform 分支，缺省不进时逐字节保形；<code>scene_shade.slangh:242</code> 的材质旗标按「批次级常量、一次绘制内全实例同值」处理；<code>particles.slang:109</code> 的贴图采样分支同样是全像素一致的分支，注释说明了保留原表达式的理由——编译器把插值展开成乘加会造成正负 1 个最低位的漂移。硬性要求的例子在网格着色器入口：<code>visbuf_ms.slang:141</code> 的注释注明「全线程同值调用」，这类调用不能放进部分线程不走的分支。<br><br><b>四、三处对照</b><br>依赖一致控制流的束内操作——UE 用束内投票取首线程读到的值、bevy 用子组投票让整束走同一条路——在 gpu-warp 词条的三处对照里逐条列出，这里不重复。只补一条它没覆盖的：<code>lightmap.wesl:63</code> 的注释直接提到控制流一致性问题。Carrot 未找到相关实现（着色器里没有子组或束内建函数）。<br><br><b>五、常见误区</b><br>①以为写了 if 就一定慢。条件对整束一致的分支几乎免费。<br>②把「uniform」当「均匀」。本项目探针注释里的「uniform 探针」指均匀分布的天空探针，与一致控制流无关。<br>③在发散的分支里调屏障、导数或束内建函数。",
     refs: [
       {
         file: "renderer/shaders/scene_shade.slangh",
@@ -8020,6 +10917,10 @@ window.GLOSSARY = {
       ueshader: "Private/ComputeShaderOutputCommon.ush",
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_software_raster.wesl"
     }
+  ,
+    stage: "着色器与 compute"
+  ,
+    biz: "束内建函数未使用；一致分支靠批次级常量实现（卡通分支、材质旗标、粒子采样分支）。"
   },
 {
     id: "viewport-clipping",
@@ -8084,13 +10985,22 @@ window.GLOSSARY = {
         note: "frustum_planes：离线对拍，CPU 侧同一套投影与平面提取"
       }
     ],
-    see: ["view-frustum", "ndc", "transform-mvp", "transform-pipeline", "cluster-culling"],
+    see: [
+      "view-frustum",
+      "ndc",
+      "transform-pipeline",
+      "cluster-culling"
+    ],
     ext: {
       ue: "Runtime/RHI/Public/RHICommandList.h",
       ueshader: "Private/Nanite/NaniteHZBCull.ush",
       bevy: "crates/bevy_render/src/render_phase/draw_state.rs",
       carrot: "engine/engine/render/RenderPacket.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "视口与裁剪矩形经 NVRHI 的图形状态一次设好（addViewportAndScissorRect），裁剪交给 GPU 固定功能。"
   },
 {
     id: "aabb",
@@ -8161,12 +11071,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/cull_shared.wesl",
       carrot: "engine/engine/pathfinding/NavMeshBuilder.cpp"
     }
+  ,
+    stage: "资产与离线构建"
+  ,
+    biz: "簇级存的是包围球 + 法线锥，不是 AABB；AABB 只作 Ritter 包围球的起点和场景级阴影灯的粗判定。"
   },
 {
     id: "texture-addressing",
     term: "纹理寻址模式（Texture addressing modes）",
     aliases: ["纹理寻址模式", "texture addressing mode", "texture addressing", "纹理寻址", "寻址模式", "addressing mode", "UV 寻址", "纹理环绕模式", "镜像重复寻址", "采样器寻址"],
-    category: "material",
+    category: "fund",
     brief: "UV 出界时怎么取值的规则：Wrap 取模平铺、Clamp 钳到边缘、Mirror 镜像翻折。本项目只用 Wrap 与 Clamp，不读 glTF 的 sampler 设置。",
     plain: "一块地板的 UV 可以从 0 铺到 8，等于同一张贴图重复 8 次；可纹理本身只有 0~1 这么大，UV=3.4 该去哪取值？<b>寻址模式</b>就是这条规则。<b>Wrap（重复）</b>：把 UV 按 1 取模，3.4 当成 0.4，贴图无缝铺开，地板、砖墙都用它。<b>Clamp（钳制）</b>：超出去就贴着最边上的像素，外面全是边缘色拉出来的「抹布」，适合不该重复的渐变图、界面图。<b>Mirror（镜像）</b>：出去一次翻折一次，接缝比 Wrap 更不显眼。U、V、W 三个方向各自独立设置。本项目场景贴图走 Wrap，界面、后处理和粒子走 Clamp，并且不读取 glTF 资产自带的寻址设置。",
     flow: [
@@ -8227,6 +11141,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_image/src/image.rs",
       carrot: "engine/engine/vulkan/VulkanDriver.cpp"
     }
+  ,
+    stage: "材质解析与着色"
+  ,
+    biz: "场景贴图一律 Wrap，界面 / 粒子 / 二维精灵用 Clamp（NVRHI 缺省就是 Clamp）；不用 Mirror / Border。"
   },
 {
     id: "back-face-culling",
@@ -8292,146 +11210,18 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/render/mesh.rs",
       carrot: "engine/engine/render/resources/Pipeline.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "约定逆时针为正面、实心管线剔背面；按（实心 / 线框）×（剔 / 不剔）预建四套管线，--cull 与 C 键切换。"
   },
-{
-    id: "pixel-format",
-    term: "像素格式（Pixel format · VkFormat / DXGI_FORMAT）",
-    aliases: ["像素格式", "pixel format", "纹理格式", "DXGI 格式", "VkFormat", "texel block format"],
-    category: "arch",
-    brief: "每个纹素的位怎么分给 R/G/B/A/D/S 各分量、数值按什么规则解释、能做哪些事。本项目统一写 nvrhi::Format，颜色贴图用 UNORM 加着色器手工解码。",
-    plain: "同样是 32 位，可以是一个像素的 R、G、B、A 各 8 位，也可以是一个 32 位的浮点数——<b>像素格式</b>就是这份「说明书」：一个纹素占几个字节、分给哪几个分量、数值怎么解释。解释方式很关键：同样是 0~255 的 8 位数，<b>UNORM</b> 表示按直线刻度换算到 0~1，<b>SRGB</b> 表示先按伽马曲线解码，<b>FLOAT</b> 能存比 1 还大的亮度。颜色贴图是按 sRGB 编码的，当成 UNORM 直接拿去算光照，中灰就会偏亮。格式还决定能力：有的能当渲染目标，有的能被线性过滤，块压缩格式要按 4×4 的块来算大小。本项目颜色贴图用 UNORM 上传，sRGB 解码放在着色器里手工做。",
-    flow: [
-      {
-        t: "数位数和通道",
-        d: "先看格式名：RGBA8 是 4 个分量各 8 位，RG16F 是 2 个半浮点分量，R32 是单个 32 位数。分量可以是颜色 R、G、B、A，也可以是深度 D 和模板 S，一个格式里同一分量还可以出现多次。"
-      },
-      {
-        t: "看数值语义",
-        d: "同样的位宽还分 UNORM、SNORM、FLOAT、UINT、SRGB 几种读法。着色器读出来统一是 0~1 或浮点数，换算由硬件完成；读法选错，颜色就会整体偏亮或偏暗。"
-      },
-      {
-        t: "算内存占用",
-        d: "纹素总数乘每纹素字节数，再把各级 mip 累加起来。块压缩格式按块计：BC7 每 4×4 纹素占 16 字节，折合每纹素 1 字节，是未压缩 RGBA8 的四分之一。"
-      },
-      {
-        t: "查格式能力",
-        d: "一个格式不是什么都能做：能否当渲染目标、能否线性过滤、能否用 compute 写，取决于硬件和后端。深度比较采样就要求相应的视图是深度格式。"
-      },
-      {
-        t: "核对合法性",
-        d: "尺寸、mip 级数和格式要互相匹配：1×1 的纹理不能带 12 级 mip。复制别的纹理的描述时如果把 mip 级数一起继承过来，会被驱动直接判为非法。"
-      }
-    ],
-    cases: [
-      {
-        ver: "pbr-direct",
-        note: "pbr 卡走正确 sRGB 路径；naive 卡对照 UNORM 直读的差异"
-      },
-      {
-        ver: "bake-bc7-m0",
-        note: "BC7 块压缩格式：真实贴图烘焙成 KTX2 容器并回读闭环"
-      }
-    ],
-    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><text x='24' y='30' font-size='13' fill='#1b1f24'>像素格式 = 分量布局 + 数值语义</text><rect x='24' y='56' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='83' font-size='13' fill='#1b1f24'>RGBA8_UNORM：4 字节，R G B A 各 8 位</text><rect x='24' y='116' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='143' font-size='13' fill='#1b1f24'>RGBA16_FLOAT：8 字节，每分量半浮点</text><rect x='24' y='176' width='340' height='44' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='36' y='203' font-size='13' fill='#1b1f24'>BC7：每 4×4 纹素 16 字节（压缩）</text><rect x='420' y='56' width='356' height='164' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='436' y='84' font-size='13' fill='#1b1f24'>同样的位模式，两种读法</text><text x='436' y='108' font-size='13' fill='#4a5b73'>_UNORM：当线性数值读</text><text x='436' y='132' font-size='13' fill='#4a5b73'>_SRGB：先解码伽马曲线</text><text x='436' y='156' font-size='13' fill='#4a5b73'>_FLOAT：能存大于 1 的亮度</text><text x='436' y='180' font-size='13' fill='#4a5b73'>本项目颜色贴图走 UNORM +</text><text x='436' y='204' font-size='13' fill='#4a5b73'>着色器里手工做 sRGB 解码</text></svg><b>一、官方口径</b><br>Khronos Vulkan 术语表围绕格式给了一组定义：<b>分量</b>是格式的组成部分，颜色用 R、G、B、A 表示，深度和模板用 D、S 表示；<b>打包格式</b>把各分量装在一个纹素块里并规定各自的相对位置；<b>aspect</b> 指图像里用途不同、可能分开存储的那几类数据（颜色、深度、模板）；<b>格式特性</b> 是一个格式在各种操作下可用的能力集合，受平铺模式影响；此外还有「可作颜色渲染目标的格式」「深度 / 模板格式」「多平面格式」等条目。Direct3D 侧的对应词是 DXGI 格式。出处：Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>①<b>布局 + 语义</b>。格式名先说有几个分量、各占几位（布局），后缀说数值怎么解释（语义）。UNORM 把整数线性映射到 0~1，SNORM 映射到 −1~1，FLOAT 是浮点，UINT / SINT 是不做换算的整数（常用来存 ID 和计数），SRGB 在 UNORM 之上再套一条伽马解码曲线。<br>②<b>sRGB 是「带解释的颜色」</b>。图片文件为了在暗部多留精度而按伽马编码；用带 sRGB 的格式采样时硬件自动解码成线性值，拿来算光照才是对的。也可以用 UNORM 存、在着色器里手工解码，结果等价。<br>③<b>位宽、精度与范围</b>。8 位只有 256 级，16 位浮点能表示很大的动态范围但精度有限，32 位浮点最准也最占显存。<br>④<b>块压缩</b>。BC 系列把 4×4 纹素压成 8 或 16 字节，显存省四到八倍，但只能整块解码，一般不能当渲染目标，见 texture-compression。<br>⑤<b>格式特性</b>。同一个格式在不同后端上的能力可能不同，项目必须挑两边都支持的格式组合，双后端才能一致。<br>⑥<b>同一块位，不同读法</b>。资源可以按一种不带语义的类型创建，再用不同但块字节数相同的格式建视图去解释——深度缓冲既当深度附件、又能当普通浮点纹理读，靠的就是这个；块字节数对不上就是非法的。<br><br><b>三、在本项目里</b><br>格式统一写 <code>nvrhi::Format</code>，由 NVRHI 映射成 DXGI 格式与 VkFormat。按 C++ 源码里的出现次数：<code>RGBA8_UNORM</code> 33 处、R32 族（<code>R32_UINT</code> 19 + <code>R32_FLOAT</code> 14）33 处、<code>RGBA32_FLOAT</code> 25 处、<code>RGB32_FLOAT</code> 16 处、<code>D32</code> 13 处、<code>RG32_FLOAT</code> 11 处、<code>RGBA16_FLOAT</code> 10 处，另有少量 BGRA8、R8、RG16F 和 BC7。<br>有一个项目特有的做法：<b>颜色贴图按 <code>RGBA8_UNORM</code> 上传，sRGB 解码放在着色器里手工完成</b>（贴图创建见 <code>scene_meshlet.cpp:1782</code>，解码见 <code>pbr_shade.slangh:526</code>）；CPU 预烤 mip 链时同样是先解码到线性、平均、再编码回去。代价是每处采样都要记得解码——pbr-direct 版本里的对照卡专门演示把 UNORM 直读当颜色用时的差异（结果偏亮）。<br>其它几类：compute 可写的调试输出目标用 <code>RGBA32_FLOAT</code>（<code>scene.cpp:1507</code>），VSM 页池这类存深度的数据用 <code>R32_FLOAT</code>（<code>scene_shadow.cpp:320</code>），BC7 按 4×4 纹素一块、每块 16 字节计（<code>ktx2.cpp:53</code>），深度缓冲用 <code>D32</code>。<br><br><b>四、三处对照</b><br><b>UE</b>：用 <code>EPixelFormat</code> 加一张全局格式表 <code>GPixelFormats</code>，创建视图时拿表里的块尺寸校验视图格式与资源格式是否一致（<code>RHI.cpp:1648</code>）。<b>bevy</b>：直接用 wgpu 的 <code>TextureFormat</code>，兜底贴图用 <code>Rgba8UnormSrgb</code>（<code>fallback_image.rs:154</code>）；上传时按格式的块尺寸计算数据布局（<code>gpu_image.rs:184</code>）。<b>Carrot</b>：在图像的创建信息里直接填 <code>vk::Format</code>（<code>Image.cpp:33</code>）。<br><br><b>五、常见误区</b><br>①<b>把 UNORM 当 sRGB 用</b>：不解码直接算光照，暗部偏亮、对比度不对；反过来解码两次则会偏暗。<br>②<b>以为位宽相同就能互换</b>：R8G8B8A8 与 R32 都占 32 位，但分量数、语义和能力完全不同。<br>③<b>复制纹理描述时忘了 mip 级数</b>：给 1×1 的占位纹理继承了别的纹理的 12 级 mip，D3D12 直接判为非法描述，见 docs/DEV-PITFALLS.md 第 9 节。",
-    refs: [
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 1782,
-        note: "材质贴图：RGBA8_UNORM",
-        has: "texDesc.format = nvrhi::Format::RGBA8_UNORM;"
-      },
-      {
-        file: "renderer/src/scene.cpp",
-        line: 1507,
-        note: "compute 可写的调试输出目标：RGBA32_FLOAT",
-        has: "tDesc.format = nvrhi::Format::RGBA32_FLOAT;"
-      },
-      {
-        file: "renderer/shaders/pbr_shade.slangh",
-        line: 526,
-        note: "UNORM 贴图由着色器手工做 sRGB 解码",
-        has: "csSrgbToLinear(baseTex.rgb)"
-      },
-      {
-        file: "renderer/src/scene_shadow.cpp",
-        line: 320,
-        note: "VSM 页池：R32_FLOAT",
-        has: "poolDesc.format = nvrhi::Format::R32_FLOAT;"
-      },
-      {
-        file: "core/src/ktx2.cpp",
-        line: 53,
-        note: "BC7 每 4×4 纹素一块、每块 16 字节",
-        has: "return blocks * 16u * faces;"
-      }
-    ],
-    see: ["texture", "gamma-srgb", "hdr", "texture-compression", "srv-uav"],
-    ext: {
-      ue: "Runtime/RHI/Private/RHI.cpp",
-      bevy: "crates/bevy_render/src/texture/gpu_image.rs",
-      carrot: "engine/engine/render/resources/Image.cpp"
-    }
-  },
-{
-    id: "texture-views",
-    term: "资源视图（Texture views · Image / Buffer View）",
-    aliases: ["资源视图", "texture view", "纹理视图", "image view", "VkImageView", "buffer view", "缓冲视图"],
-    category: "arch",
-    brief: "同一块纹理显存换一种看法：指定子资源范围、格式、维度后用于读、写或渲染。NVRHI 没有独立视图对象，视图参数写在绑定项里。",
-    plain: "一张纹理建好以后，不同的使用场合看到的样子可以不一样：降采样时上一级 mip 当输入、下一级 mip 当输出；同一块显存既当深度附件、又当着色器里的只读纹理。这种「看哪几级 mip、按什么格式解释、当什么维度」的描述就是<b>视图</b>。它不复制数据，只是一扇窗。Vulkan 把它做成独立对象，Direct3D 12 里叫 SRV / UAV / RTV / DSV；本项目用的 NVRHI 更省事——没有单独的视图对象，把格式和子资源范围当作参数写在绑定项里。",
-    flow: [
-      {
-        t: "选子资源",
-        d: "指明从哪一级 mip 开始、一共几级，以及从哪一层开始、一共几层。什么都不填时，默认就是整张纹理的全部 mip 级和全部数组层，这样一个视图也可以只盯住金字塔的某一级。"
-      },
-      {
-        t: "选格式",
-        d: "一般沿用纹理自己的格式；重解释时可以换一个大小兼容的格式，条件是每个纹素块的字节数与原格式完全相同，否则驱动会拒绝创建。"
-      },
-      {
-        t: "选用途",
-        d: "视图参数配合绑定类型决定用途：只读采样、可写、当渲染目标或深度附件。读写同一张纹理的不同 mip 级时，各开一个只指向单级的视图。"
-      }
-    ],
-    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-texture-views' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#d9a400'/></marker><marker id='ar2-texture-views' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#3a9d5d'/></marker></defs><text x='24' y='28' font-size='13' fill='#1b1f24'>同一张纹理，可开多个视图</text><rect x='24' y='52' width='300' height='164' rx='6' fill='#f7f9fc' stroke='#8a96a8'/><text x='36' y='72' font-size='13' fill='#1b1f24'>同一张纹理（一块显存）</text><rect x='40' y='82' width='268' height='20' rx='3' fill='#e3ecff' stroke='#5b8def'/><text x='48' y='97' font-size='13' fill='#1b1f24'>mip 0</text><rect x='40' y='106' width='200' height='20' rx='3' fill='#e3ecff' stroke='#5b8def'/><text x='48' y='121' font-size='13' fill='#1b1f24'>mip 1</text><rect x='40' y='130' width='134' height='20' rx='3' fill='#e3ecff' stroke='#5b8def'/><text x='48' y='145' font-size='13' fill='#1b1f24'>mip 2</text><rect x='40' y='154' width='100' height='20' rx='3' fill='#fff1c9' stroke='#d9a400'/><text x='48' y='169' font-size='13' fill='#1b1f24'>mip L-1</text><rect x='40' y='178' width='68' height='20' rx='3' fill='#d9f3df' stroke='#3a9d5d'/><text x='48' y='193' font-size='13' fill='#1b1f24'>mip L</text><line x1='144' y1='164' x2='416' y2='92' stroke='#d9a400' stroke-width='1.5' marker-end='url(#ar-texture-views)'/><line x1='108' y1='188' x2='416' y2='178' stroke='#3a9d5d' stroke-width='1.5' marker-end='url(#ar2-texture-views)'/><rect x='420' y='64' width='336' height='56' rx='6' fill='#fff8e6' stroke='#d9a400'/><text x='436' y='86' font-size='13' fill='#1b1f24'>视图 A：只读（SRV）</text><text x='436' y='106' font-size='13' fill='#1b1f24'>只覆盖 mip L-1 这一层</text><rect x='420' y='150' width='336' height='56' rx='6' fill='#eafbef' stroke='#3a9d5d'/><text x='436' y='172' font-size='13' fill='#1b1f24'>视图 B：可写（UAV）</text><text x='436' y='192' font-size='13' fill='#1b1f24'>只覆盖 mip L 这一层</text><text x='24' y='244' font-size='13' fill='#1b1f24'>视图 = 子资源范围 + 格式，只是标签、不占显存</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Texture views 一文说明：操作纹理时要带上视图信息，同一张纹理可以按不同方式查看；Khronos Vulkan 术语表把 Image View 定义为代表一张图像某段子资源范围、并带有控制内容如何解释的状态的对象。出处：Microsoft Learn · Texture views；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>视图 = 子资源范围 + 格式 + 维度。它不占显存，只是贴在同一块数据上的标签；换一张标签，同一段位就能被当成别的东西读，前提是新旧格式每个块的字节数相同。<br><br><b>三、在本项目里</b><br>NVRHI 没有独立的视图对象，绑定项的参数就是视图（<code>nvrhi.h:2260</code>）。典型用法是金字塔降采样：同一张 HIZ 纹理，只读视图绑 mip L-1（<code>scene_meshlet.cpp:2873</code>），可写视图绑 mip L（<code>scene_meshlet.cpp:2878</code>）。当渲染目标则靠描述里的 <code>isRenderTarget</code>（<code>scene.cpp:1524</code>）。<br><br><b>四、三处对照</b><br>UE：创建视图前校验视图格式与资源格式的块字节数一致（<code>RHI.cpp:1647</code>）。bevy：每个 GpuImage 建一张视图（<code>gpu_image.rs:152</code>）。Carrot：按格式和 aspect 自建 vk::ImageView（<code>Image.cpp:527</code>）。<br><br><b>五、常见误区</b><br>①以为视图会复制数据——它只是标签；②重解释时换成块大小不同的格式——非法；③降采样时不把读写拆成两个单 mip 视图——读写落在同一份数据上。本项目未用 typeless 重解释。",
-    refs: [
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2873,
-        note: "HIZ 金字塔：只读视图绑 mip L-1",
-        has: "sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, hizPyramid_,"
-      },
-      {
-        file: "renderer/src/scene_meshlet.cpp",
-        line: 2878,
-        note: "同一张纹理：可写视图绑 mip L",
-        has: "nvrhi::Format::R32_FLOAT,"
-      },
-      {
-        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
-        line: 2260,
-        note: "绑定项带格式 / 子资源范围 / 维度 / 分量映射",
-        has: "static BindingSetItem Texture_SRV(uint32_t slot, ITexture* texture, Format format = Format::UNKNOWN,"
-      },
-      {
-        file: "renderer/src/scene.cpp",
-        line: 1524,
-        note: "渲染目标身份靠描述里的 isRenderTarget",
-        has: "d.isRenderTarget = true;"
-      }
-    ],
-    see: ["srv-uav", "render-target", "resource-barrier", "nvrhi", "descriptor"],
-    ext: {
-      ue: "Runtime/RHI/Private/RHI.cpp",
-      bevy: "crates/bevy_render/src/texture/gpu_image.rs",
-      carrot: "engine/engine/render/resources/Image.cpp"
-    }
-  },
+
+
 {
     id: "texture-tiling",
     term: "纹理平铺布局与 swizzle（Texture tiling）",
     aliases: ["纹理平铺布局", "texture tiling", "swizzle", "线性布局", "linear tiling", "optimal tiling"],
-    category: "arch",
+    category: "fund",
     brief: "纹素在显存里的物理排布：线性（一行接一行）还是平铺加 swizzle（相邻纹素地址相近）。本项目不选布局，全交给驱动。",
     plain: "一张图在硬盘里是从左到右、从上到下一行一行存的，这叫<b>线性布局</b>。但 GPU 采样时相邻像素往往读相邻纹素，按行存的话换一行就跳到很远的地址，缓存命中率低。于是显卡驱动把纹理切成小块、再把相邻小块的地址排到一起，甚至把地址位打乱（<b>swizzle</b>），让二维上相邻的纹素在内存里也相邻。代价是只有驱动知道具体排法，CPU 不能直接按行读写这种纹理。所以截图回读要先拷到一块线性布局的中转区，再按驱动给的「每行字节数」去读。本项目从不指定布局，只在回读和上传时和行距打交道。",
     detail: "<svg viewBox='0 0 780 270' xmlns='http://www.w3.org/2000/svg'><text x='24' y='28' font-size='13' fill='#1b1f24'>同一块 8×4 纹素，两种显存排法</text><text x='24' y='56' font-size='13' fill='#1b1f24'>线性布局：一行接一行</text><text x='420' y='56' font-size='13' fill='#1b1f24'>平铺布局：按 2×2 小块排</text><rect x='24' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='40' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>0</text><rect x='56' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='72' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>1</text><rect x='88' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='104' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>2</text><rect x='120' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='136' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>3</text><rect x='152' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='168' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>4</text><rect x='184' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='200' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>5</text><rect x='216' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='232' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>6</text><rect x='248' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='264' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>7</text><rect x='24' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='40' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>8</text><rect x='56' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='72' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>9</text><rect x='88' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='104' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>10</text><rect x='120' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='136' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>11</text><rect x='152' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='168' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>12</text><rect x='184' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='200' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>13</text><rect x='216' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='232' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>14</text><rect x='248' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='264' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>15</text><rect x='24' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='40' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>16</text><rect x='56' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='72' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>17</text><rect x='88' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='104' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>18</text><rect x='120' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='136' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>19</text><rect x='152' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='168' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>20</text><rect x='184' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='200' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>21</text><rect x='216' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='232' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>22</text><rect x='248' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='264' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>23</text><rect x='24' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='40' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>24</text><rect x='56' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='72' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>25</text><rect x='88' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='104' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>26</text><rect x='120' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='136' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>27</text><rect x='152' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='168' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>28</text><rect x='184' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='200' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>29</text><rect x='216' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='232' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>30</text><rect x='248' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='264' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>31</text><rect x='420' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='436' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>0</text><rect x='452' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='468' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>1</text><rect x='484' y='68' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='500' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>4</text><rect x='516' y='68' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='532' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>5</text><rect x='548' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='564' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>8</text><rect x='580' y='68' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='596' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>9</text><rect x='612' y='68' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='628' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>12</text><rect x='644' y='68' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='660' y='85' font-size='13' fill='#1b1f24' text-anchor='middle'>13</text><rect x='420' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='436' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>2</text><rect x='452' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='468' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>3</text><rect x='484' y='92' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='500' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>6</text><rect x='516' y='92' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='532' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>7</text><rect x='548' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='564' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>10</text><rect x='580' y='92' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='596' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>11</text><rect x='612' y='92' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='628' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>14</text><rect x='644' y='92' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='660' y='109' font-size='13' fill='#1b1f24' text-anchor='middle'>15</text><rect x='420' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='436' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>16</text><rect x='452' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='468' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>17</text><rect x='484' y='116' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='500' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>20</text><rect x='516' y='116' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='532' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>21</text><rect x='548' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='564' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>24</text><rect x='580' y='116' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='596' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>25</text><rect x='612' y='116' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='628' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>28</text><rect x='644' y='116' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='660' y='133' font-size='13' fill='#1b1f24' text-anchor='middle'>29</text><rect x='420' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='436' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>18</text><rect x='452' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='468' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>19</text><rect x='484' y='140' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='500' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>22</text><rect x='516' y='140' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='532' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>23</text><rect x='548' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='564' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>26</text><rect x='580' y='140' width='32' height='24' fill='#eef3ff' stroke='#9db8ea'/><text x='596' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>27</text><rect x='612' y='140' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='628' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>30</text><rect x='644' y='140' width='32' height='24' fill='#fdf1e3' stroke='#9db8ea'/><text x='660' y='157' font-size='13' fill='#1b1f24' text-anchor='middle'>31</text><rect x='420' y='68' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='484' y='68' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='548' y='68' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='612' y='68' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='420' y='116' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='484' y='116' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='548' y='116' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><rect x='612' y='116' width='64' height='48' fill='none' stroke='#5b8def' stroke-width='2'/><text x='24' y='190' font-size='13' fill='#1b1f24'>线性：一行末尾到下一行开头，地址差一整行</text><text x='420' y='190' font-size='13' fill='#1b1f24'>平铺：同一个小块的 4 个纹素排在一起</text><text x='24' y='226' font-size='13' fill='#1b1f24'>二维上挨着的纹素地址也挨着，GPU 取一个缓存行就能带出一片</text><text x='24' y='250' font-size='13' fill='#1b1f24'>（真实硬件的小块形状与地址交错方式因厂商而异）</text></svg><b>一、官方口径</b><br>Microsoft Learn 的 Direct3D 12 术语表这样解释 swizzle：把多维数据安排到内存里，使维度上相邻的数据地址也相邻，一行的数据并不整段连续排在下一行之前。Khronos Vulkan 术语表把缓冲和以线性平铺创建的图像称为线性资源。出处：Microsoft Learn · Direct3D 12 glossary；Khronos · Vulkan spec glossary。<br><br><b>二、原理</b><br>线性布局按行连续，CPU 读写方便、GPU 缓存不友好；平铺布局把纹理切成固定大小的块并在块内交错地址位，GPU 访存局部性好，但排法与硬件相关，CPU 不能直接按行读。<br><br><b>三、在本项目里</b><br>本工程代码不设置布局，NVRHI 的纹理描述里也没有布局选项，只有平铺资源才显式写 64KB 的 swizzle 布局（<code>d3d12-texture.cpp:330</code>）。能见到线性布局的地方是缓冲和回读：缓冲按行主序布局创建（<code>d3d12-buffer.cpp:87</code>），截图回读先把画面拷到 staging 纹理再映射，拿到的行距可能大于「宽 × 4」（<code>backend_dx12.cpp:826</code>）。<br><br><b>四、三处对照</b><br>UE：交换链后缓冲的布局留空交给驱动（<code>D3D12Viewport.cpp:94</code>），保留资源用 64KB 的未定义 swizzle 布局（<code>D3D12Texture.cpp:346</code>）。Carrot：图像创建信息里不写平铺模式（<code>Image.cpp:30</code>）。bevy：未找到对应实现。<br><br><b>五、常见误区</b><br>①以为纹理在显存里是按行存的；②回读时把「宽 × 4」当行距——必须用驱动返回的行距；③以为布局能随意切换——同一块显存通常只能有一种布局。",
@@ -8452,18 +11242,29 @@ window.GLOSSARY = {
         note: "回读时由 staging 映射拿到真实行距"
       }
     ],
-    see: ["nvrhi", "pixel-format", "upload-readback", "gpu-resource", "tiled-resources"],
+    see: [
+      "nvrhi",
+      "texture-compression",
+      "upload-readback",
+      "gpu-resource",
+      "tiled-resources"
+    ],
     ext: {
       ue: "Runtime/D3D12RHI/Private/D3D12Texture.cpp",
       carrot: "engine/engine/render/resources/Image.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    unused: true,
+    biz: "本项目不选布局，全交给驱动；只有回读时能见到线性布局（行距可能大于宽 × 4）。"
   },
 {
     id: "gpu-resource",
     term: "GPU 资源（GPU Resource · 纹理与缓冲）",
-    aliases: ["GPU 资源", "GPU resource", "Resource types", "TextureDesc", "BufferDesc"],
-    category: "arch",
-    brief: "纹理与缓冲这类显存对象的统称：一块数据加用途声明。本项目全经 NVRHI 的 TextureDesc / BufferDesc 创建，业务层零 D3D12 / Vulkan 类型。",
+    aliases: ["GPU 资源", "GPU resource", "Resource types", "TextureDesc", "BufferDesc", "Resource Lifetime", "GPU 资源生命周期", "shutdown 清单", "resource lifetime", "资源生命周期", "退出 139"],
+    category: "fund",
+    brief: "纹理与缓冲这类显存对象的统称：一块数据加用途声明。本项目全经 NVRHI 的 TextureDesc / BufferDesc 创建，业务层零 D3D12 / Vulkan 类型。释放要按创建的逆序做，本项目用 shutdown 清单保证。",
     plain: "显存里的「货」：模型的顶点、贴图、深度图、计算着色器的输出，全是资源。它不只是一块内存——创建时就要交代清楚「多大、什么格式、打算怎么用」，之后不能反悔。打个比方：资源像仓库里的一件货，描述符是入库单（尺寸、规格、允许的操作），视图是不同角度贴的标签（有人当贴图读、有人当写入目标）。入库单写错一件，后面全乱。本项目所有资源都经 NVRHI 这层创建，用 TextureDesc / BufferDesc 两张「入库单」。",
     flow: [
       {
@@ -8487,51 +11288,46 @@ window.GLOSSARY = {
         d: "谁建谁放，并登记进 shutdown 清单——本项目铁律：Scene 新增 GPU 对象必进清单，漏了 Vulkan 退出时段错误。仍在飞行帧里被引用的资源要等 GPU 用完才能复用或释放，见 resource-lifetime。"
       }
     ],
-    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-resource' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='26' font-size='13' fill='#1b1f24'>填描述符 → 创建 → 得到资源</text><rect x='20' y='44' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='70' font-size='13' fill='#1b1f24'>TextureDesc</text><text x='32' y='92' font-size='13' fill='#4a5b73'>尺寸 / 格式 / mip 链</text><rect x='20' y='136' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='162' font-size='13' fill='#1b1f24'>BufferDesc</text><text x='32' y='184' font-size='13' fill='#4a5b73'>字节数 / 用途 / 初始状态</text><rect x='250' y='90' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='262' y='116' font-size='13' fill='#1b1f24'>createTexture</text><text x='262' y='138' font-size='13' fill='#4a5b73'>createBuffer</text><rect x='490' y='44' width='270' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='502' y='70' font-size='13' fill='#1b1f24'>纹理 Texture（NVRHI TextureHandle）</text><text x='502' y='92' font-size='13' fill='#4a5b73'>显存里的一块数据 + 用途声明</text><rect x='490' y='136' width='270' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='502' y='162' font-size='13' fill='#1b1f24'>缓冲 Buffer（NVRHI BufferHandle）</text><text x='502' y='184' font-size='13' fill='#4a5b73'>用途：顶点 / 索引 / 常量 / UAV</text><line x1='190' y1='76' x2='244' y2='110' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='190' y1='168' x2='244' y2='134' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='420' y1='110' x2='484' y2='76' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='420' y1='134' x2='484' y2='168' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><text x='20' y='228' font-size='13' fill='#4a5b73'>资源是存储；视图决定它怎样被读</text></svg><b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary 对「资源（resource）」的定义是：给管线提供数据、决定场景里渲染什么的实体，可以来自制作好的美术资源，也可以在运行时动态创建，典型的有纹理数据、顶点数据与给着色器读的数据。DirectX 图形概念文档把资源分成两大类——<b>缓冲</b>（一维排布的原始字节）与<b>纹理</b>（按 1D / 2D / 3D / 数组组织的像素格），选哪一类取决于数据怎么被访问。Khronos · Vulkan Specification glossary 的「Aliased Range」条目补充了另一点：资源与内存可以解耦——同一段设备内存允许同时绑定给多个资源。<br><br><b>二、原理</b><br>①<b>资源 = 存储数据 + 用途声明</b>。创建时就要说清尺寸、格式、mip 层级数，以及打算怎么用它（能不能当渲染目标、能不能被计算着色器写、能不能做拷贝源）。D3D12 里缓冲和纹理是同一种资源接口；Vulkan 里分成 buffer 与 image 两个对象，再各自绑定设备内存。<br>②<b>存储与视图分离</b>。资源本身只是数据；着色器看到的是「视图」（SRV / UAV / RTV），同一块存储可以建多个不同格式、不同子资源范围的视图。视图与描述符见 <code>srv-uav</code>、<code>descriptor</code>。<br>③<b>用途创建后不可追加</b>。创建时没声明的用法，后面不能补——这是现代 API 去掉驱动猜测、换取可预测性能的代价。<br>④<b>描述符复用要重算字段</b>。拿一份现成描述符复制后只改一两个字段去建另一个资源，是常见写法，也是常见事故源：继承下来的 mip 链长、数组层数、格式可能与新尺寸不匹配。<br><br><b>三、在本项目里</b><br>所有 GPU 资源都经 NVRHI 创建，业务代码不出现任何 D3D12 / Vulkan 资源类型：填 <code>nvrhi::TextureDesc</code>（<code>scene.cpp:59</code>）或 <code>nvrhi::BufferDesc</code>（<code>scene_probe.cpp:2614</code>，回读证据缓冲），再交给 <code>device-&gt;createTexture</code>（<code>scene.cpp:66</code>）或 <code>device-&gt;createBuffer</code>（声明见 <code>nvrhi.h:3868</code>）。常用字段：纹理的 <code>width / height / format / mipLevels</code>，两者都有的 <code>initialState</code>（创建后的资源状态，见 <code>resource-barrier</code>）与 <code>debugName</code>（RenderDoc 与校验层里认人用）；缓冲的 <code>byteSize</code>、<code>isVertexBuffer / isIndexBuffer / isConstantBuffer</code>，常量缓冲还有 <code>isVolatile + maxVersions</code>（见 <code>volatile-cb</code>）。<br>描述符复用陷阱在本项目真发生过：<code>ensureEnvResources</code> 里用 atlas 的描述符复制出立方体环境图，注释写明 mip 链必须重算成 9——继承 atlas 的 10 会超限导致创建失败（<code>scene.cpp:86</code>）；项目纪律里另记了一次「描述符整体复制后只改宽高、忘了重算 mipLevels」被调试层点名的 TDR 事故。<br>用途声明同样踩过坑：要被计算着色器写的纹理必须在描述符里打开 <code>isUAV</code>——DX12 校验强制、VK 宽松，漏了会「VK 绿 ≠ 真对」（见 <code>nvrhi</code> 词条）。资源谁建谁放、登记 shutdown 清单的规则见 <code>resource-lifetime</code>。<br><br><b>四、三处对照</b><br>UE：RHI 层的资源基类是 <code>FRHIResource</code>（<code>RHIResources.h:53</code>），缓冲 <code>FRHIBuffer</code>（<code>RHIResources.h:1627</code>）与纹理 <code>FRHITexture</code>（<code>RHIResources.h:2167</code>）都挂在「可建视图的资源」这一中间类下，D3D12RHI / VulkanRHI 各有平台实现。<br>bevy：对 wgpu 类型的薄封装——<code>Buffer</code>（<code>buffer.rs:13</code>）与 <code>Texture</code>（<code>texture.rs:32</code>）把 wgpu 资源和它的描述符包在一起；带初始数据的创建走 <code>RenderDevice</code> 的 <code>create_buffer_with_data</code>（<code>render_device.rs:224</code>）与 <code>create_texture_with_data</code>（<code>render_device.rs:233</code>）。<br>Carrot：Vulkan 原生，<code>Buffer</code> / <code>Image</code> 在构造函数里直接 <code>createBufferUnique</code>（<code>Buffer.cpp:42</code>）/ <code>createImageUnique</code>（<code>Image.cpp:56</code>），显存统一交给 <code>ResourceAllocator</code>。<br><br><b>五、常见误区</b><br>①把「资源」与「视图 / 描述符」当成一回事：资源是存储，视图才是着色器的入口，一张纹理可以有多个视图。<br>②复制描述符建新资源时不重算 mipLevels / arraySize / 格式：轻则创建失败，重则调试层报非法描述符——本项目两种都出过。<br>③以为用途可以事后追加：创建时没声明 UAV 能力，后面绑成 UAV 会被校验层拒绝；而且 DX12 会拦、VK 可能静默放行，带病跑通更危险。<br>④以为资源只住在显存里：上传 / 回读用的资源放在 CPU 可访问的内存中，见 <code>heap-types</code>。",
-    refs: [
-      {
-        file: "renderer/src/scene.cpp",
-        line: 59,
-        note: "ensureEnvResources：定义 nvrhi::TextureDesc 并逐字段填写",
-        has: "nvrhi::TextureDesc d;"
-      },
-      {
-        file: "renderer/src/scene.cpp",
-        line: 66,
-        note: "device->createTexture(d)：描述符交给 NVRHI 创建环境图",
-        has: "envEquirect_ = device->createTexture(d);"
-      },
-      {
-        file: "renderer/src/scene.cpp",
-        line: 86,
-        note: "描述符复制陷阱实例：c.mipLevels 必须重算，继承 atlas 的层级数会创建失败",
-        has: "c.mipLevels = 9;"
-      },
-      {
-        file: "renderer/src/scene_probe.cpp",
-        line: 2614,
-        note: "M-GIV2a 验收证据回读缓冲：nvrhi::BufferDesc 逐字段填写",
-        has: "nvrhi::BufferDesc r;"
-      },
-      {
-        file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h",
-        line: 3868,
-        note: "NVRHI 设备接口 createBuffer(const BufferDesc&) 声明",
-        has: "createBuffer(const BufferDesc& d)"
-      }
+    detail: "<svg viewBox='0 0 780 240' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-gpu-resource' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='26' font-size='13' fill='#1b1f24'>填描述符 → 创建 → 得到资源</text><rect x='20' y='44' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='70' font-size='13' fill='#1b1f24'>TextureDesc</text><text x='32' y='92' font-size='13' fill='#4a5b73'>尺寸 / 格式 / mip 链</text><rect x='20' y='136' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='32' y='162' font-size='13' fill='#1b1f24'>BufferDesc</text><text x='32' y='184' font-size='13' fill='#4a5b73'>字节数 / 用途 / 初始状态</text><rect x='250' y='90' width='170' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='262' y='116' font-size='13' fill='#1b1f24'>createTexture</text><text x='262' y='138' font-size='13' fill='#4a5b73'>createBuffer</text><rect x='490' y='44' width='270' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='502' y='70' font-size='13' fill='#1b1f24'>纹理 Texture（NVRHI TextureHandle）</text><text x='502' y='92' font-size='13' fill='#4a5b73'>显存里的一块数据 + 用途声明</text><rect x='490' y='136' width='270' height='64' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='502' y='162' font-size='13' fill='#1b1f24'>缓冲 Buffer（NVRHI BufferHandle）</text><text x='502' y='184' font-size='13' fill='#4a5b73'>用途：顶点 / 索引 / 常量 / UAV</text><line x1='190' y1='76' x2='244' y2='110' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='190' y1='168' x2='244' y2='134' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='420' y1='110' x2='484' y2='76' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><line x1='420' y1='134' x2='484' y2='168' stroke='#5b8def' stroke-width='2' marker-end='url(#ar-gpu-resource)'/><text x='20' y='228' font-size='13' fill='#4a5b73'>资源是存储；视图决定它怎样被读</text></svg><b>一、官方口径</b><br>Microsoft Learn · Direct3D 12 glossary 对「资源（resource）」的定义是：给管线提供数据、决定场景里渲染什么的实体，可以来自制作好的美术资源，也可以在运行时动态创建，典型的有纹理数据、顶点数据与给着色器读的数据。DirectX 图形概念文档把资源分成两大类——<b>缓冲</b>（一维排布的原始字节）与<b>纹理</b>（按 1D / 2D / 3D / 数组组织的像素格），选哪一类取决于数据怎么被访问。Khronos · Vulkan Specification glossary 的「Aliased Range」条目补充了另一点：资源与内存可以解耦——同一段设备内存允许同时绑定给多个资源。<br><br><b>二、原理</b><br>①<b>资源 = 存储数据 + 用途声明</b>。创建时就要说清尺寸、格式、mip 层级数，以及打算怎么用它（能不能当渲染目标、能不能被计算着色器写、能不能做拷贝源）。D3D12 里缓冲和纹理是同一种资源接口；Vulkan 里分成 buffer 与 image 两个对象，再各自绑定设备内存。<br>②<b>存储与视图分离</b>。资源本身只是数据；着色器看到的是「视图」（SRV / UAV / RTV），同一块存储可以建多个不同格式、不同子资源范围的视图。视图与描述符见 <code>srv-uav</code>、<code>descriptor</code>。<br>③<b>用途创建后不可追加</b>。创建时没声明的用法，后面不能补——这是现代 API 去掉驱动猜测、换取可预测性能的代价。<br>④<b>描述符复用要重算字段</b>。拿一份现成描述符复制后只改一两个字段去建另一个资源，是常见写法，也是常见事故源：继承下来的 mip 链长、数组层数、格式可能与新尺寸不匹配。<br><br><b>三、在本项目里</b><br>所有 GPU 资源都经 NVRHI 创建，业务代码不出现任何 D3D12 / Vulkan 资源类型：填 <code>nvrhi::TextureDesc</code>（<code>scene.cpp:59</code>）或 <code>nvrhi::BufferDesc</code>（<code>scene_probe.cpp:2614</code>，回读证据缓冲），再交给 <code>device-&gt;createTexture</code>（<code>scene.cpp:66</code>）或 <code>device-&gt;createBuffer</code>（声明见 <code>nvrhi.h:3868</code>）。常用字段：纹理的 <code>width / height / format / mipLevels</code>，两者都有的 <code>initialState</code>（创建后的资源状态，见 <code>resource-barrier</code>）与 <code>debugName</code>（RenderDoc 与校验层里认人用）；缓冲的 <code>byteSize</code>、<code>isVertexBuffer / isIndexBuffer / isConstantBuffer</code>，常量缓冲还有 <code>isVolatile + maxVersions</code>（见 <code>volatile-cb</code>）。<br>描述符复用陷阱在本项目真发生过：<code>ensureEnvResources</code> 里用 atlas 的描述符复制出立方体环境图，注释写明 mip 链必须重算成 9——继承 atlas 的 10 会超限导致创建失败（<code>scene.cpp:86</code>）；项目纪律里另记了一次「描述符整体复制后只改宽高、忘了重算 mipLevels」被调试层点名的 TDR 事故。<br>用途声明同样踩过坑：要被计算着色器写的纹理必须在描述符里打开 <code>isUAV</code>——DX12 校验强制、VK 宽松，漏了会「VK 绿 ≠ 真对」（见 <code>nvrhi</code> 词条）。资源谁建谁放、登记 shutdown 清单的规则见 <code>resource-lifetime</code>。<br><br><b>四、三处对照</b><br>UE：RHI 层的资源基类是 <code>FRHIResource</code>（<code>RHIResources.h:53</code>），缓冲 <code>FRHIBuffer</code>（<code>RHIResources.h:1627</code>）与纹理 <code>FRHITexture</code>（<code>RHIResources.h:2167</code>）都挂在「可建视图的资源」这一中间类下，D3D12RHI / VulkanRHI 各有平台实现。<br>bevy：对 wgpu 类型的薄封装——<code>Buffer</code>（<code>buffer.rs:13</code>）与 <code>Texture</code>（<code>texture.rs:32</code>）把 wgpu 资源和它的描述符包在一起；带初始数据的创建走 <code>RenderDevice</code> 的 <code>create_buffer_with_data</code>（<code>render_device.rs:224</code>）与 <code>create_texture_with_data</code>（<code>render_device.rs:233</code>）。<br>Carrot：Vulkan 原生，<code>Buffer</code> / <code>Image</code> 在构造函数里直接 <code>createBufferUnique</code>（<code>Buffer.cpp:42</code>）/ <code>createImageUnique</code>（<code>Image.cpp:56</code>），显存统一交给 <code>ResourceAllocator</code>。<br><br><b>五、常见误区</b><br>①把「资源」与「视图 / 描述符」当成一回事：资源是存储，视图才是着色器的入口，一张纹理可以有多个视图。<br>②复制描述符建新资源时不重算 mipLevels / arraySize / 格式：轻则创建失败，重则调试层报非法描述符——本项目两种都出过。<br>③以为用途可以事后追加：创建时没声明 UAV 能力，后面绑成 UAV 会被校验层拒绝；而且 DX12 会拦、VK 可能静默放行，带病跑通更危险。<br>④以为资源只住在显存里：上传 / 回读用的资源放在 CPU 可访问的内存中，见 <code>heap-types</code>。<br><br><b>六、生命周期与释放（Resource Lifetime）</b><br><b>·</b>本项目锚点</b>：Scene::shutdownMirror（:6847）与 shutdownPip（:7071）双清理函数 + 「先放掉 fb 引用（S15：set/PSO 逆序）」注释；MEMORY 架构不变量「Vulkan：Scene 新增 GPU 对象必进 shutdown 清单（漏=VK 退出 139）」原文；deviceErrors=0 验收口径（M0.2 起每条台账）；M-TR1 内存钩（tracy 词条 + P8-TRACY-PLAN §7）。<b>生命周期三问</b>（新增资源时自查）：①谁最后用？（决定释放点）②跨帧吗？（决定要不要版本化——frame-in-flight）③会热更吗？（决定要不要进 hotLedger——shader-hot-reload）。三问答清，139/泄漏/旧参数三类事故全部避开。",
+    refs:
+        [
+              { file: "renderer/src/scene.cpp", line: 59, note: "ensureEnvResources：定义 nvrhi::TextureDesc 并逐字段填写", has: "nvrhi::TextureDesc d;" },
+              { file: "renderer/src/scene.cpp", line: 66, note: "device->createTexture(d)：描述符交给 NVRHI 创建环境图", has: "envEquirect_ = device->createTexture(d);" },
+              { file: "renderer/src/scene.cpp", line: 86, note: "描述符复制陷阱实例：c.mipLevels 必须重算，继承 atlas 的层级数会创建失败", has: "c.mipLevels = 9;" },
+              { file: "renderer/src/scene_probe.cpp", line: 2614, note: "M-GIV2a 验收证据回读缓冲：nvrhi::BufferDesc 逐字段填写", has: "nvrhi::BufferDesc r;" },
+              { file: "thirdparty/nvrhi/include/nvrhi/nvrhi.h", line: 3868, note: "NVRHI 设备接口 createBuffer(const BufferDesc&) 声明", has: "createBuffer(const BufferDesc& d)" },
+              { file: "renderer/src/scene_demo.cpp", line: 828, note: "shutdownMirror（set/PSO 逆序注释）", has: "void Scene::shutdownMirror() {" },
+              { file: "renderer/src/scene_demo.cpp", line: 1052, note: "shutdownPip", has: "void Scene::shutdownPip() {" },
+              { file: ".workbuddy/memory/MEMORY.md", note: "架构不变量：shutdown 清单铁律（VK 139）" },
+              { file: "docs/p8/P8-TRACY-PLAN.md", note: "M-TR1 内存钩与泄漏清单" }
+            ],
+    see: [
+      "nvrhi",
+      "srv-uav",
+      "upload-readback",
+      "heap-types",
+      "frame-in-flight",
+      "shader-hot-reload",
+      "tracy",
+      "build-hybrid-obj",
+      "gpu-timer",
+      "selftest"
     ],
-    see: ["nvrhi", "resource-lifetime", "srv-uav", "upload-readback", "heap-types"],
     ext: {
       ue: "Runtime/RHI/Public/RHIResources.h",
       bevy: "crates/bevy_render/src/render_resource/texture.rs",
       carrot: "engine/engine/render/resources/Image.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "所有资源经 nvrhi::TextureDesc / BufferDesc 创建，业务层零 D3D12 / Vulkan 资源类型；释放按 shutdown 清单逆序。"
   },
 {
     id: "upload-readback",
     term: "上传与回读（Upload / Readback · Staging）",
     aliases: ["上传与回读", "upload / readback", "upload heap", "readback heap", "Staging Texture", "mapStagingTexture", "回读缓冲", "中转纹理"],
-    category: "arch",
+    category: "fund",
     brief: "显存与 CPU 之间搬数据的两条路：上传（CPU 写、GPU 读）与回读（GPU 写、CPU 读），都要经 CPU 可访问的中转资源并等 GPU 完成。本项目截图与剔除统计靠它。",
     plain: "CPU 和 GPU 各有自己的内存，互相不能直接读对方的「工作区」。想给显卡送数据（上传），或把显卡算出来的结果拿回来看（回读），都得经过一块双方都能碰的「中转站」。回读像取快递：显卡先把货放进中转站（一条拷贝命令），你得等它真放好了（GPU 是异步的，可能要等一两帧）才能去取；取的时候还要按货架的实际行距一排排搬，不能假设货物紧密码放。本项目截图基线、剔除统计数字、探针对拍数据，全是回读出来的；因为每帧回读会卡住 CPU，正常渲染路径只在诊断时用它。",
     flow: [
@@ -8595,18 +11391,27 @@ window.GLOSSARY = {
         has: "mapStagingTexture(placeReadbackStaging_[slot][level]"
       }
     ],
-    see: ["gpu-resource", "resource-barrier", "frame-in-flight", "device-lost", "resource-lifetime"],
+    see: [
+      "gpu-resource",
+      "resource-barrier",
+      "frame-in-flight",
+      "device-lost"
+    ],
     ext: {
       ue: "Runtime/RHI/Public/RHIGPUReadback.h",
       bevy: "crates/bevy_render/src/gpu_readback.rs",
       carrot: "engine/engine/render/resources/ResourceAllocator.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "上传统一用 writeBuffer / writeTexture；回读有截图暂存纹理与探针证据缓冲两条路。"
   },
 {
     id: "resource-barrier",
     term: "资源屏障与资源状态（Resource Barrier · Hazard Tracking）",
     aliases: ["资源屏障、状态与依赖", "resource barrier", "hazard tracking", "ResourceStates", "setTextureState", "资源状态", "pipeline barrier"],
-    category: "arch",
+    category: "fund",
     brief: "告诉驱动「这个资源换用法了」的同步点，管执行顺序与内存可见性。本项目业务层不写底层屏障，全由 NVRHI 状态跟踪代插；薄图只管排序。",
     plain: "GPU 不是老实排队干活的：几千个线程各自跑，前后两个 pass 可能同时执行。前一个 pass 刚往一张纹理里写完，后一个 pass 就去读——中间没人打招呼，读到的可能是没写完的半成品。资源屏障就是这声「打招呼」：先申报这张纹理现在是「写入态」、要变成「可读态」，驱动在两个 pass 之间插一道闸，等写落地、缓存处理完再放行。现代引擎不让程序员手写屏障：只要如实申报「每个资源在每个 pass 里是读还是写」，剩下的由渲染图或抽象层代插。本项目走的就是这条路——申报归 NVRHI 管，薄图只负责排 pass 的先后。",
     flow: [
@@ -8671,12 +11476,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_core_pipeline/src/core_3d/mod.rs",
       carrot: "engine/engine/render/RenderPass.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "业务层从不手写屏障，由 NVRHI 状态跟踪代插（创建时写 initialState，换用法时 setTextureState）。"
   },
 {
     id: "command-allocator",
     term: "命令分配器与命令池（Command Allocator / Command Pool）",
     aliases: ["命令分配器与命令池", "command allocator", "Command Pool", "命令分配器", "命令池", "ID3D12CommandAllocator", "VkCommandPool"],
-    category: "arch",
+    category: "fund",
     brief: "命令列表背后的内存：录进去的每条命令都落在分配器 / 命令池里。多线程录制必须每线程一个，GPU 执行期间不能重置。本项目全交给 NVRHI，业务层不直接碰。",
     plain: "命令列表像一盘磁带，可你只负责按录制键——磁带本身是谁的？这就是命令分配器：它在背后提供存放命令的内存。为什么要单独拎出来讲？因为它的规矩很硬：一盘磁带同一时间只能给一台录音机用（多线程各要各的分配器）；还在播放的磁带不能拿去洗掉重录（GPU 没执行完就不能重置）。违反任何一条，录进去的命令就会被改得乱七八糟，画面错乱甚至崩溃。本项目把这些全交给 NVRHI 管——业务代码里连「分配器」三个字都搜不到，只在每帧末尾叫一次垃圾回收。",
     flow: [
@@ -8734,17 +11543,26 @@ window.GLOSSARY = {
         has: "nvrhi::CommandListHandle cmd = nvrhiDevice_->createCommandList();"
       }
     ],
-    see: ["frame-in-flight", "resource-lifetime", "command-queue", "command-list"],
+    see: [
+      "frame-in-flight",
+      "gpu-resource",
+      "command-queue",
+      "command-list"
+    ],
     ext: {
       ue: "Runtime/D3D12RHI/Private/D3D12CommandList.h",
       carrot: "engine/engine/vulkan/VulkanDriver.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "业务层不碰命令分配器，全交给 NVRHI；DX12 后端建命令列表时成对创建。"
   },
 {
     id: "tiled-resources",
     term: "平铺资源 / 稀疏资源（Tiled resources · Sparse resources）",
     aliases: ["平铺资源", "tiled resources", "稀疏资源", "sparse resources", "保留资源", "reserved resources", "流式资源", "streaming resources"],
-    category: "arch",
+    category: "fund",
     brief: "把大纹理切成固定大小的 tile（显存页），按需映射到物理显存，没映射的区域读作零。本项目未启用，虚拟纹理也已决定跳过。",
     plain: "想一张 8192×8192 的巨大地面贴图，但画面里每次只看得到其中一小块，为整张图把显存占满很不划算。<b>平铺资源</b>的思路和操作系统的虚拟内存一样：逻辑上纹理还是那么大，但被切成固定大小的小块（tile），只有真正用到的小块才在物理显存里占位置，其余小块指向空。硬件采样到空块时读到零，不会出错。程序还可以放一个「反馈」通道，让 GPU 报告哪些位置被采到了，据此再决定加载哪些块——这就是<b>虚拟纹理</b>。Vulkan 里对应的功能叫稀疏绑定。本项目没有用这套硬件机制：文档明确写了跳过虚拟纹理；阴影那边的虚拟阴影贴图是用页表加页池在软件层做的。",
     cases: [
@@ -8785,12 +11603,17 @@ window.GLOSSARY = {
       ue: "Runtime/Renderer/Private/VT/VirtualTextureFeedback.h",
       ueshader: "Private/VirtualTextureCommon.ush"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    unused: true,
+    biz: "未启用，虚拟纹理也已决定跳过；相近思想见虚拟阴影贴图的页表 + 页池。"
   },
 {
     id: "command-list",
     term: "命令列表与命令缓冲（Command List / Command Buffer）",
     aliases: ["命令列表与命令缓冲", "command list", "command buffer", "命令列表", "命令缓冲", "createCommandList"],
-    category: "arch",
+    category: "fund",
     brief: "录 GPU 命令的容器：先在 CPU 上录，再提交给队列执行。本项目 DX12 后端常驻复用一条帧命令列表，Vulkan 后端每帧新建——两后端语义不对称，各自落档。",
     plain: "你给显卡下的每一条指令——清屏、画这批三角形、跑一次计算——不是当场执行的。它们先被「录」进一份叫命令列表的清单，录完整份交给命令队列，显卡才按清单干活。好处是 CPU 可以提前录、多个线程各录各的，最后拼起来。要注意两点：一是 DirectX 12 的命令列表不带记忆，每次开始录都要把所有状态重新设一遍；二是这份清单用完怎么处理有讲究——本项目两个后端做法就不一样：DX12 那边一条清单反复用，Vulkan 那边每帧重开一份，硬改成一样反而会崩。",
     flow: [
@@ -8854,12 +11677,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/renderer/render_context.rs",
       carrot: "engine/engine/render/RenderPass.h"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "帧命令列表只在一个地方开关（两后端的 recordFrame）：DX12 常驻复用一条，Vulkan 每帧新建。"
   },
 {
     id: "command-queue",
     term: "命令队列与队列族（Command Queue / Queue Family）",
     aliases: ["命令队列与队列族", "command queue", "queue family", "命令队列", "队列族", "executeCommandLists", "multiengine"],
-    category: "arch",
+    category: "fund",
     brief: "GPU 执行命令的入口：命令列表必须提交到队列才会跑，同一队列内按提交先后执行。本项目只开一条图形队列（DIRECT），未用异步计算 / 拷贝队列。",
     plain: "命令队列就是显卡的「取号机」：CPU 录好一叠命令列表，按顺序塞进队列，显卡按塞进去的先后一件件做。一张显卡其实不止一条队列——画图的、做通用计算的、纯搬数据的各有各的硬件引擎，几条队列可以同时跑，这叫多引擎。但队列一多，新麻烦就来了：两条队列同时碰同一份资源时谁先谁后？所以要用围栏和信号量打招呼。本项目没有开异步队列，只用一条图形队列；帧与帧之间靠「提交后发一个围栏值、下次轮到同一张后台缓冲前先等它」来保证不踩自己上一帧的数据。",
     flow: [
@@ -8923,12 +11750,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/renderer/mod.rs",
       carrot: "engine/engine/vulkan/SynchronizedQueue.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "只开一条图形队列（DIRECT），未用异步计算 / 拷贝队列。"
   },
 {
     id: "heap-types",
     term: "堆与内存类型（Heap Types · Memory Types）",
     aliases: ["堆与内存类型", "heap type", "default heap", "堆类型", "内存类型", "CpuAccessMode"],
-    category: "arch",
+    category: "fund",
     brief: "资源所在的那块内存属于哪一类：D3D12 分默认 / 上传 / 回读三种堆，Vulkan 分若干内存类型。本项目业务层不直接选，只经 NVRHI 的 cpuAccess 间接指定。",
     plain: "同样是「放资源的一块内存」，在显卡世界里分成好几种，区别只有一件事：CPU 能不能碰。默认堆在显存里，GPU 读写最快，但 CPU 看不见；上传堆 CPU 能写，用来给显卡送数据；回读堆 CPU 能读，用来把显卡算的结果取回来。后两种在独立显卡的机器上其实位于系统内存，显卡要过 PCIe 总线来取，慢得多。所以规矩是：日常用的资源放默认堆，CPU 与 GPU 之间搬数据才走另外两种，而且只做中转。Vulkan 的说法不一样——不给堆类型，而是列出一组内存类型，每种带若干属性（设备本地、主机可见、主机一致等），由引擎自己挑。",
     flow: [
@@ -8977,6 +11808,10 @@ window.GLOSSARY = {
       ue: "Runtime/D3D12RHI/Private/D3D12Buffer.cpp",
       carrot: "engine/engine/render/resources/Image.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "业务层不选堆类型，只经 NVRHI 描述符的 cpuAccess（目前只用了 Read：回读证据缓冲、截图暂存纹理）。"
   },
 {
     id: "graphics-pipeline",
@@ -9088,12 +11923,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/pipelines.rs",
       carrot: "engine/engine/render/resources/Pipeline.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "管线经 NVRHI 的 GraphicsPipelineDesc 创建；本项目几何 pass 只开 VS + PS 两段，且不设输入布局。"
   },
 {
     id: "gpu",
-    term: "GPU（图形处理器）",
+    term: "图形处理器（GPU）",
     aliases: ["GPU（图形处理器）", "GPU", "Graphics Processing Unit", "图形处理器", "显示适配器", "显卡硬件", "GPU 设备"],
-    category: "arch",
+    category: "fund",
     brief: "大规模并行数值计算的处理器：成千上万个轻量核用同一套指令处理海量数据。本项目经 NVRHI 驱动 DX12 / Vulkan 双后端，compute 管线比图形管线还多。",
     plain: "GPU 是「人海战术」芯片。CPU 像几位专家，什么事都能处理得又快又周全；GPU 像几千个只会上算术课的学生，每人只会做同样的简单运算，但让全班同时算一百万个像素，速度反而压倒前者。它不擅长安排复杂的流程，擅长「把同一件事对海量数据重复做」，而画 3D 恰好是这种活：每个顶点做同样的矩阵乘法，每个像素做同样的光照。CPU 的角色是下命令：把要做的事写进命令队列，GPU 排队执行，两边各干各的、互不等待。本项目通过 NVRHI 这层抽象给 GPU 下命令，同一份代码要在 DX12 和 Vulkan 两种接口上都跑对，而且画面要逐字节一致。",
     flow: [
@@ -9170,7 +12009,7 @@ window.GLOSSARY = {
       },
       {
         file: "CMakeLists.txt",
-        line: 984,
+        line: 991,
         note: "需要 64 位原子的产物按 SM 6.6 编译",
         has: "set(_DXIL_PROFILE -profile sm_6_6)"
       }
@@ -9181,12 +12020,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/renderer/mod.rs",
       carrot: "engine/engine/vulkan/VulkanDriver.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "经 NVRHI 驱动 DX12 / Vulkan 双后端；compute 管线（60 处）比图形管线（39 处）还多。"
   },
 {
     id: "shader",
     term: "着色器与着色器阶段（Shader）",
     aliases: ["着色器与着色器阶段", "Shader", "着色器", "着色器阶段", "Shader stage", "可编程着色阶段", "着色器入口", "Slang 入口属性"],
-    category: "arch",
+    category: "fund",
     brief: "在 GPU 上跑的小程序；挂在管线不同阶段就叫不同着色器：顶点 / 像素 / compute。本项目一份 .slang 多入口，按入口 × 双目标各编一份，运行时登记阶段与产物。",
     plain: "着色器就是「你写给 GPU 的小程序」。整条图形流水线里只有几道工序允许你自己写代码，写出来的程序就叫着色器——给顶点用的叫顶点着色器，给像素用的叫像素着色器，不画图只算数的叫 compute 着色器。同一个程序文件里可以写好几个入口函数，编译时指定「编哪个入口、当哪个阶段用」，一个文件就能编出好几份产物。本项目所有着色器用 Slang 语言写，一次源码编出 Vulkan 用的 SPIR-V 和 DX12 用的 DXIL 两份；名字里带「着色」只是历史原因——它们其实什么都算，不只是上色。",
     flow: [
@@ -9200,7 +12043,7 @@ window.GLOSSARY = {
       },
       {
         t: "编译：入口 × 目标",
-        d: "CMake 对每个「源文件 + 入口 + 阶段」组合跑两次 slangc：-target spirv 产 .spv，-target dxil 产 .dxil（CMakeLists.txt:1048-1056）；产物名是 源名.后缀.spv / .dxil，两后端各加载各的。"
+        d: "CMake 对每个「源文件 + 入口 + 阶段」组合跑两次 slangc：-target spirv 产 .spv，-target dxil 产 .dxil（CMakeLists.txt:1054-1067）；产物名是 源名.后缀.spv / .dxil，两后端各加载各的。"
       },
       {
         t: "加载：登记阶段 + 入口名",
@@ -9211,7 +12054,7 @@ window.GLOSSARY = {
         d: "shader 对象放进管线描述的对应槽位：setVertexShader / setFragmentShader / setComputeShader。源码重新编译后，热更账本上的 shader 会重建，并用 hotPsoLink 把引用它的 PSO 成批置空重建（scene_meshlet.cpp:1623）。"
       }
     ],
-    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-shader' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='12' y='22' font-size='13' fill='#1b1f24'>一份源码，编出多份产物</text><rect x='12' y='60' width='150' height='110' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='87' y='84' text-anchor='middle' font-size='13' fill='#1b1f24'>visbuf.slang</text><text x='87' y='108' text-anchor='middle' font-size='13' fill='#4a5b73'>vsVisRaster</text><text x='87' y='130' text-anchor='middle' font-size='13' fill='#4a5b73'>psVisRaster</text><text x='87' y='152' text-anchor='middle' font-size='13' fill='#4a5b73'>（另有 2 个入口）</text><text x='216' y='44' font-size='13' fill='#1b1f24'>入口 + 阶段</text><rect x='216' y='52' width='156' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>vsVisRaster · vertex</text><rect x='216' y='102' width='156' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='125' text-anchor='middle' font-size='13' fill='#1b1f24'>psVisRaster · pixel</text><rect x='216' y='150' width='156' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='172' text-anchor='middle' font-size='13' fill='#1b1f24'>csCull · compute</text><text x='440' y='64' font-size='13' fill='#1b1f24'>编译目标</text><rect x='440' y='77' width='150' height='36' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='515' y='100' text-anchor='middle' font-size='13' fill='#1b1f24'>.spv（Vulkan）</text><rect x='440' y='127' width='150' height='36' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='515' y='150' text-anchor='middle' font-size='13' fill='#1b1f24'>.dxil（DX12）</text><rect x='630' y='77' width='138' height='86' rx='6' fill='#fff6e0' stroke='#d9a400'/><text x='699' y='110' text-anchor='middle' font-size='13' fill='#1b1f24'>管线槽位</text><text x='699' y='134' text-anchor='middle' font-size='13' fill='#4a5b73'>VS / PS / CS</text><line x1='164' y1='110' x2='214' y2='120' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='70' x2='438' y2='93' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='120' x2='438' y2='120' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='167' x2='438' y2='147' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='592' y1='95' x2='628' y2='108' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='592' y1='145' x2='628' y2='150' stroke='#5b8def' marker-end='url(#ar-shader)'/><text x='12' y='204' font-size='13' fill='#1b1f24'>编译：-entry 选入口</text><text x='420' y='204' font-size='13' fill='#1b1f24'>-stage 阶段 -target 目标</text><text x='12' y='224' font-size='13' fill='#1b1f24'>加载：ShaderType 登记阶段</text><text x='420' y='224' font-size='13' fill='#1b1f24'>入口名统一传 main</text><text x='12' y='244' font-size='13' fill='#2f6fd0'>热更后引用它的 PSO 重建</text><text x='420' y='244' font-size='13' fill='#2f6fd0'>NVRHI 槽位：VS / PS / CS</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan Specification · Glossary（术语 Shader / Shader Stage / Shader Module / Shader Code / Shader Call / Built-In Variable / User-Defined Variable Interface）。逐条转述：<b>着色器（Shader）</b>是从着色器模块里经入口点选出的一组指令，在某个着色器阶段执行；<b>着色器阶段（Shader Stage）</b>是图形或计算管线中执行着色器代码的阶段；<b>着色器模块（Shader Module）</b>是着色器代码的集合，可以包含多个函数与多个入口点，用来在管线里创建着色器；<b>着色器代码（Shader Code）</b>是描述着色器操作的指令流；<b>着色器调用（Shader Call）</b>指可能让执行转到另一个着色器阶段继续的指令，也就是相邻阶段之间的衔接；<b>内建变量（Built-In Variable）</b>是带修饰的变量，取值由执行环境提供或由固定功能阶段生成；与之相对的是<b>用户自定义变量接口</b>——入口点上不带内建修饰的输入 / 输出变量。D3D 侧同样按「着色器阶段」组织，每个阶段一份 HLSL 源码按对应的着色器目标编译（出处：Microsoft Learn · Direct3D graphics pipeline）。<br><br><b>二、原理</b><br>①<b>着色器 = 入口函数 + 阶段标签</b>：源码本身不决定阶段。同一个函数按不同阶段编译就是不同的着色器；本工程的 CMake 就是用「入口名」和「阶段」两个参数分别编译。②<b>输入输出靠「语义」对接</b>：上一阶段的输出变量经插值成为下一阶段的输入；<code>SV_</code> 前缀是系统值（<code>SV_Position</code> / <code>SV_VertexID</code> / <code>SV_InstanceID</code> / <code>SV_Target</code>），自定义语义名（本工程的 <code>CLUSTERID</code> / <code>TRIID</code>）是用户变量。③<b>插值方式由输出端声明</b>：缺省是线性 + 透视校正；<code>nointerpolation</code>（即 flat）不插值、整图元同值。④<b>阶段决定能做什么</b>：VS 一次只看一个顶点，PS 一次只看一个像素，compute 没有光栅化、要自己算「我负责哪个像素」。⑤<b>一份源码两份产物</b>：SPIR-V 给 Vulkan、DXIL 给 DX12，是双后端纪律在编译层的落点（见 spirv-dxil）。<br><br><b>三、在本项目里</b><br><b>入口属性的真实写法</b>：全库是 <code>[shader(…)]</code> 后跟阶段名字符串的形式，计数 compute ×41、pixel ×11、vertex ×3、mesh ×1；常被简写成 <code>[vertexshader]</code> / <code>[fragmentshader]</code> / <code>[compute]</code> 的那三种写法在本仓 0 命中（本轮 grep）。mesh 入口另带输出拓扑与线程组声明（<code>visbuf_ms.slang:104-107</code>）。<b>多数图形入口不带属性</b>：<code>visbuf.slang</code> 的四个入口都是普通函数（<code>visbuf.slang:71</code>、<code>visbuf.slang:120</code>、<code>visbuf.slang:142</code>、<code>visbuf.slang:152</code>），阶段由编译命令的 <code>-stage</code> 指定。<b>编译</b>：每个「源文件 + 入口 + 阶段」跑两次 slangc（<code>CMakeLists.txt:1048-1056</code>），登记表 <code>NL_SLANG_TABLE</code>（<code>CMakeLists.txt:1003</code>）记录源名 / 产物名 / 入口 / 阶段 / profile；普通产物按 SM 6.6（<code>CMakeLists.txt:984</code>），mesh shader 用 lib 6.6 的库 profile（<code>CMakeLists.txt:992</code>）。<b>加载</b>：运行时读产物字节，<code>ShaderDesc</code> 登记「阶段 + 入口名」后建对象（<code>scene_meshlet.cpp:1613-1616</code>），入口名统一传 <code>main</code>（<code>scene_meshlet.cpp:1591</code>）——因为 SPIR-V 入口恒为 main、Vulkan 把入口名写进 <code>pName</code>，而 DX12 忽略入口名直接用 blob；这条「两阶段规则」见 <code>SHADER-CONVENTIONS.md:90-96</code>。<b>挂进管线</b>：<code>GraphicsPipelineDesc</code> 有 VS / HS / DS / GS / PS 五个槽（<code>nvrhi.h:2653-2657</code>），<code>ComputePipelineDesc</code> 只有 CS（<code>nvrhi.h:2689</code>）；<code>setPixelShader</code> 与 <code>setFragmentShader</code> 是同一个 PS 槽的两个别名（<code>nvrhi.h:2673-2674</code>），本工程统一用后者（37 处，前者仅 1 处）。<b>热更</b>：<code>hotShaderRegister</code> 登记 + <code>hotPsoLink</code>（46 处）在 shader 重建后把相关 PSO 成批置空（<code>scene_meshlet.cpp:1623</code>），详见 shader-hot-reload。<b>系统值使用面</b>（本轮 grep）：<code>SV_Position</code> 55、<code>SV_Target</code> 45、<code>SV_DispatchThreadID</code> 56、<code>SV_VertexID</code> 24、<code>SV_InstanceID</code> 18、<code>nointerpolation</code> 14；<code>noperspective</code> 与 <code>centroid</code> 0。<br><br><b>四、三处对照</b><br>UE：阶段由 <code>EShaderFrequency</code> 枚举表达（<code>RHIDefinitions.h:188</code>）；一份 <code>.usf</code> 源码在 C++ 侧用宏按阶段分别登记——BasePass 的顶点源文件登记为 <code>SF_Vertex</code>（<code>BasePassRendering.cpp:184</code>）、像素源文件登记为 <code>SF_Pixel</code>（<code>BasePassRendering.cpp:188</code>），同一份像素源文件还登记了 compute 变体（<code>BasePassRendering.cpp:192</code>）。bevy：WGSL / WESL 把阶段写进源码——入口函数上方标 <code>@vertex</code> / <code>@fragment</code> / <code>@compute</code>（如 <code>visibility_buffer_hardware_raster.wesl:28-29</code>）。Carrot：同样用 Slang，入口属性计数 compute ×27、pixel ×18、vertex ×7、mesh ×1、amplification ×1（如 <code>draw_virtual_geometry.slang:143</code>）；C++ 侧按 Vulkan 阶段标志登记（<code>Pipeline.cpp:418</code> 为 compute，<code>Pipeline.cpp:194</code> 为 vertex + fragment）。<br><br><b>五、常见误区</b><br>①「一个文件 = 一个着色器」：一个文件可以有多个入口、编出多份产物；阶段由编译参数或属性决定，与文件名无关。②「着色器只用来上色」：compute 着色器做剔除、GI、后处理；本工程 compute 入口 41 个，是顶点入口的十几倍。③「<code>[vertexshader]</code> 这类写法是 Slang 的标准属性」：本仓与 Carrot 的真实写法都是 <code>[shader(…)]</code> 加阶段名字符串；本工程多数图形入口干脆不带属性。④「Vulkan 侧可以传真实入口名」：本工程 SPIR-V 入口恒为 main，加载时必须传 main，传 vsMain 之类会找不到入口。",
+    detail: "<svg viewBox='0 0 780 260' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-shader' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='12' y='22' font-size='13' fill='#1b1f24'>一份源码，编出多份产物</text><rect x='12' y='60' width='150' height='110' rx='6' fill='#f1f3f6' stroke='#8a96a8'/><text x='87' y='84' text-anchor='middle' font-size='13' fill='#1b1f24'>visbuf.slang</text><text x='87' y='108' text-anchor='middle' font-size='13' fill='#4a5b73'>vsVisRaster</text><text x='87' y='130' text-anchor='middle' font-size='13' fill='#4a5b73'>psVisRaster</text><text x='87' y='152' text-anchor='middle' font-size='13' fill='#4a5b73'>（另有 2 个入口）</text><text x='216' y='44' font-size='13' fill='#1b1f24'>入口 + 阶段</text><rect x='216' y='52' width='156' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>vsVisRaster · vertex</text><rect x='216' y='102' width='156' height='36' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='125' text-anchor='middle' font-size='13' fill='#1b1f24'>psVisRaster · pixel</text><rect x='216' y='150' width='156' height='34' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='294' y='172' text-anchor='middle' font-size='13' fill='#1b1f24'>csCull · compute</text><text x='440' y='64' font-size='13' fill='#1b1f24'>编译目标</text><rect x='440' y='77' width='150' height='36' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='515' y='100' text-anchor='middle' font-size='13' fill='#1b1f24'>.spv（Vulkan）</text><rect x='440' y='127' width='150' height='36' rx='6' fill='#e8f7ef' stroke='#2f9e6f'/><text x='515' y='150' text-anchor='middle' font-size='13' fill='#1b1f24'>.dxil（DX12）</text><rect x='630' y='77' width='138' height='86' rx='6' fill='#fff6e0' stroke='#d9a400'/><text x='699' y='110' text-anchor='middle' font-size='13' fill='#1b1f24'>管线槽位</text><text x='699' y='134' text-anchor='middle' font-size='13' fill='#4a5b73'>VS / PS / CS</text><line x1='164' y1='110' x2='214' y2='120' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='70' x2='438' y2='93' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='120' x2='438' y2='120' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='374' y1='167' x2='438' y2='147' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='592' y1='95' x2='628' y2='108' stroke='#5b8def' marker-end='url(#ar-shader)'/><line x1='592' y1='145' x2='628' y2='150' stroke='#5b8def' marker-end='url(#ar-shader)'/><text x='12' y='204' font-size='13' fill='#1b1f24'>编译：-entry 选入口</text><text x='420' y='204' font-size='13' fill='#1b1f24'>-stage 阶段 -target 目标</text><text x='12' y='224' font-size='13' fill='#1b1f24'>加载：ShaderType 登记阶段</text><text x='420' y='224' font-size='13' fill='#1b1f24'>入口名统一传 main</text><text x='12' y='244' font-size='13' fill='#2f6fd0'>热更后引用它的 PSO 重建</text><text x='420' y='244' font-size='13' fill='#2f6fd0'>NVRHI 槽位：VS / PS / CS</text></svg><b>一、官方口径</b><br>出处：Khronos Vulkan Specification · Glossary（术语 Shader / Shader Stage / Shader Module / Shader Code / Shader Call / Built-In Variable / User-Defined Variable Interface）。逐条转述：<b>着色器（Shader）</b>是从着色器模块里经入口点选出的一组指令，在某个着色器阶段执行；<b>着色器阶段（Shader Stage）</b>是图形或计算管线中执行着色器代码的阶段；<b>着色器模块（Shader Module）</b>是着色器代码的集合，可以包含多个函数与多个入口点，用来在管线里创建着色器；<b>着色器代码（Shader Code）</b>是描述着色器操作的指令流；<b>着色器调用（Shader Call）</b>指可能让执行转到另一个着色器阶段继续的指令，也就是相邻阶段之间的衔接；<b>内建变量（Built-In Variable）</b>是带修饰的变量，取值由执行环境提供或由固定功能阶段生成；与之相对的是<b>用户自定义变量接口</b>——入口点上不带内建修饰的输入 / 输出变量。D3D 侧同样按「着色器阶段」组织，每个阶段一份 HLSL 源码按对应的着色器目标编译（出处：Microsoft Learn · Direct3D graphics pipeline）。<br><br><b>二、原理</b><br>①<b>着色器 = 入口函数 + 阶段标签</b>：源码本身不决定阶段。同一个函数按不同阶段编译就是不同的着色器；本工程的 CMake 就是用「入口名」和「阶段」两个参数分别编译。②<b>输入输出靠「语义」对接</b>：上一阶段的输出变量经插值成为下一阶段的输入；<code>SV_</code> 前缀是系统值（<code>SV_Position</code> / <code>SV_VertexID</code> / <code>SV_InstanceID</code> / <code>SV_Target</code>），自定义语义名（本工程的 <code>CLUSTERID</code> / <code>TRIID</code>）是用户变量。③<b>插值方式由输出端声明</b>：缺省是线性 + 透视校正；<code>nointerpolation</code>（即 flat）不插值、整图元同值。④<b>阶段决定能做什么</b>：VS 一次只看一个顶点，PS 一次只看一个像素，compute 没有光栅化、要自己算「我负责哪个像素」。⑤<b>一份源码两份产物</b>：SPIR-V 给 Vulkan、DXIL 给 DX12，是双后端纪律在编译层的落点（见 spirv-dxil）。<br><br><b>三、在本项目里</b><br><b>入口属性的真实写法</b>：全库是 <code>[shader(…)]</code> 后跟阶段名字符串的形式，计数 compute ×41、pixel ×11、vertex ×3、mesh ×1；常被简写成 <code>[vertexshader]</code> / <code>[fragmentshader]</code> / <code>[compute]</code> 的那三种写法在本仓 0 命中（本轮 grep）。mesh 入口另带输出拓扑与线程组声明（<code>visbuf_ms.slang:104-107</code>）。<b>多数图形入口不带属性</b>：<code>visbuf.slang</code> 的四个入口都是普通函数（<code>visbuf.slang:71</code>、<code>visbuf.slang:120</code>、<code>visbuf.slang:142</code>、<code>visbuf.slang:152</code>），阶段由编译命令的 <code>-stage</code> 指定。<b>编译</b>：每个「源文件 + 入口 + 阶段」跑两次 slangc（<code>CMakeLists.txt:1054-1067</code>），登记表 <code>NL_SLANG_TABLE</code>（<code>CMakeLists.txt:1003</code>）记录源名 / 产物名 / 入口 / 阶段 / profile；普通产物按 SM 6.6（<code>CMakeLists.txt:984</code>），mesh shader 用 lib 6.6 的库 profile（<code>CMakeLists.txt:992</code>）。<b>加载</b>：运行时读产物字节，<code>ShaderDesc</code> 登记「阶段 + 入口名」后建对象（<code>scene_meshlet.cpp:1613-1616</code>），入口名统一传 <code>main</code>（<code>scene_meshlet.cpp:1591</code>）——因为 SPIR-V 入口恒为 main、Vulkan 把入口名写进 <code>pName</code>，而 DX12 忽略入口名直接用 blob；这条「两阶段规则」见 <code>SHADER-CONVENTIONS.md:90-96</code>。<b>挂进管线</b>：<code>GraphicsPipelineDesc</code> 有 VS / HS / DS / GS / PS 五个槽（<code>nvrhi.h:2653-2657</code>），<code>ComputePipelineDesc</code> 只有 CS（<code>nvrhi.h:2689</code>）；<code>setPixelShader</code> 与 <code>setFragmentShader</code> 是同一个 PS 槽的两个别名（<code>nvrhi.h:2673-2674</code>），本工程统一用后者（37 处，前者仅 1 处）。<b>热更</b>：<code>hotShaderRegister</code> 登记 + <code>hotPsoLink</code>（46 处）在 shader 重建后把相关 PSO 成批置空（<code>scene_meshlet.cpp:1623</code>），详见 shader-hot-reload。<b>系统值使用面</b>（本轮 grep）：<code>SV_Position</code> 55、<code>SV_Target</code> 45、<code>SV_DispatchThreadID</code> 56、<code>SV_VertexID</code> 24、<code>SV_InstanceID</code> 18、<code>nointerpolation</code> 14；<code>noperspective</code> 与 <code>centroid</code> 0。<br><br><b>四、三处对照</b><br>UE：阶段由 <code>EShaderFrequency</code> 枚举表达（<code>RHIDefinitions.h:188</code>）；一份 <code>.usf</code> 源码在 C++ 侧用宏按阶段分别登记——BasePass 的顶点源文件登记为 <code>SF_Vertex</code>（<code>BasePassRendering.cpp:184</code>）、像素源文件登记为 <code>SF_Pixel</code>（<code>BasePassRendering.cpp:188</code>），同一份像素源文件还登记了 compute 变体（<code>BasePassRendering.cpp:192</code>）。bevy：WGSL / WESL 把阶段写进源码——入口函数上方标 <code>@vertex</code> / <code>@fragment</code> / <code>@compute</code>（如 <code>visibility_buffer_hardware_raster.wesl:28-29</code>）。Carrot：同样用 Slang，入口属性计数 compute ×27、pixel ×18、vertex ×7、mesh ×1、amplification ×1（如 <code>draw_virtual_geometry.slang:143</code>）；C++ 侧按 Vulkan 阶段标志登记（<code>Pipeline.cpp:418</code> 为 compute，<code>Pipeline.cpp:194</code> 为 vertex + fragment）。<br><br><b>五、常见误区</b><br>①「一个文件 = 一个着色器」：一个文件可以有多个入口、编出多份产物；阶段由编译参数或属性决定，与文件名无关。②「着色器只用来上色」：compute 着色器做剔除、GI、后处理；本工程 compute 入口 41 个，是顶点入口的十几倍。③「<code>[vertexshader]</code> 这类写法是 Slang 的标准属性」：本仓与 Carrot 的真实写法都是 <code>[shader(…)]</code> 加阶段名字符串；本工程多数图形入口干脆不带属性。④「Vulkan 侧可以传真实入口名」：本工程 SPIR-V 入口恒为 main，加载时必须传 main，传 vsMain 之类会找不到入口。",
     refs: [
       {
         file: "renderer/shaders/visbuf.slang",
@@ -9227,7 +12070,7 @@ window.GLOSSARY = {
       },
       {
         file: "CMakeLists.txt",
-        line: 1048,
+        line: 1055,
         note: "slangc 编译命令：-entry 选入口、-stage 定阶段，SPIR-V 与 DXIL 各编一次",
         has: "-target spirv -entry"
       },
@@ -9263,19 +12106,19 @@ window.GLOSSARY = {
       },
       {
         file: "CMakeLists.txt",
-        line: 1003,
+        line: 1010,
         note: "NL_SLANG_TABLE：源名 / 产物名 / 入口 / 阶段 / profile 登记表",
         has: "string(APPEND NL_SLANG_TABLE"
       },
       {
         file: "CMakeLists.txt",
-        line: 984,
+        line: 991,
         note: "普通产物的着色器模型档位 SM 6.6",
         has: "set(_DXIL_PROFILE -profile sm_6_6)"
       },
       {
         file: "CMakeLists.txt",
-        line: 992,
+        line: 999,
         note: "mesh shader 用 lib 6.6 库 profile",
         has: "set(_DXIL_PROFILE -profile lib_6_6)"
       },
@@ -9322,6 +12165,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
       carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
     }
+  ,
+    stage: "着色器与 compute"
+  ,
+    biz: "一份 .slang 多入口（compute 41 / pixel 11 / vertex 3 / mesh 1），按入口 × 双目标编译，运行时登记 kArtifacts。"
   },
 {
     id: "input-assembler",
@@ -9401,6 +12248,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
       carrot: "engine/engine/render/resources/Pipeline.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "可见性缓冲几何 pass 绕开它（顶点拉取）；只有 HUD / ECS 场景等传统管线保留输入布局。"
   },
 {
     id: "vertex-shader",
@@ -9528,6 +12379,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/visibility_buffer_hardware_raster.wesl",
       carrot: "engine/resources/shaders/raster/draw_virtual_geometry.slang"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "几何 pass 的 VS 是 vsVisRaster：无顶点输入，按编号从四个缓冲拉数据，只输出位置和两个编号。"
   },
 {
     id: "pixel-shader",
@@ -9643,6 +12498,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/meshlet_mesh_material.wesl",
       carrot: "engine/resources/shaders/material-pass.slang"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "几何 pass 的 PS 是 psVisRaster：不算颜色，只把编号与深度用 InterlockedMin 写进可见性缓冲。"
   },
 {
     id: "output-merger",
@@ -9754,6 +12613,10 @@ window.GLOSSARY = {
       bevy: "crates/bevy_pbr/src/meshlet/pipelines.rs",
       carrot: "engine/engine/render/resources/Pipeline.cpp"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    biz: "正向 Z：清 1.0、Less、D32；模板未启用；几何 pass 开深度测试与写入，混合只在少数管线打开。"
   },
 {
     id: "tessellation",
@@ -9797,12 +12660,17 @@ window.GLOSSARY = {
       ueshader: "Private/LocalVertexFactory.ush",
       bevy: "crates/bevy_pbr/src/meshlet/pipelines.rs"
     }
+  ,
+    stage: "几何 pass（可见性缓冲）"
+  ,
+    unused: true,
+    biz: "未使用；按距离调 LOD 的需求由 Nanite 式簇 DAG + 屏幕误差承担。"
   },
 {
     id: "descriptor",
     term: "描述符（Descriptor）",
     aliases: ["描述符", "Descriptor", "资源描述符", "GPU 描述符", "描述符类型"],
-    category: "arch",
+    category: "fund",
     brief: "GPU 格式的一小条「资源说明」：绑定的最小单位，一条描述符对应一个资源的一种看法。本项目不手写描述符，由 NVRHI 从 BindingSet 逐槽位生成。",
     plain: "显卡不认识「贴图」这个词，它只认一块块内存。着色器说「给我 0 号纹理」，驱动得告诉它：那是哪块内存、什么格式、从第几级 mip 开始、有几层数组。把这几样打包成 GPU 自己格式的一小条数据，就是描述符。可以把它想成图书馆的一张索引卡：书（显存）很大，索引卡很小，写着「某架某排某本、怎么读」。绑定资源，其实就是把索引卡放进一个着色器能查到的架子上。一个资源可以有多张索引卡（当只读纹理一张、当可写纹理另一张），所以描述符比资源多得多。本项目不直接写索引卡，而是把资源句柄交给 NVRHI，由它按绑定布局逐槽位生成。",
     flow: [
@@ -9860,12 +12728,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/render_resource/bind_group.rs",
       carrot: "engine/engine/render/ComputePipeline.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "不手写描述符：CPU 只写绑定布局与绑定集，描述符由 NVRHI 逐槽位生成。"
   },
 {
     id: "descriptor-heap",
     term: "描述符堆与描述符表（Descriptor Heap / Descriptor Table）",
     aliases: ["描述符堆与描述符表", "描述符堆", "Descriptor Heap", "描述符表", "Descriptor Table", "着色器可见堆"],
-    category: "arch",
+    category: "fund",
     brief: "描述符堆是描述符的连续数组，DX12 分四类，只有 CBV/SRV/UAV 堆与采样器堆对着色器可见。本项目堆大小取 NVRHI 默认值，只为 bindless 开了堆直索引。",
     plain: "描述符是一张张索引卡，总得有个卡盒按顺序插起来。描述符堆就是那个卡盒：一大块连续的格子，一格放一条描述符。DX12 有四个卡盒：放渲染目标的、放深度模板的、放着色器资源（常量、只读纹理、可写缓冲）的、放采样器的。只有后两个对着色器开着窗，着色器才能按序号取到卡；前两个只给固定管线用。描述符表不是另一个卡盒，只是其中连续的一段：从第几格起、数几格。本项目的描述符表由 NVRHI 代管，自己只定了一件事：给材质贴图留一张 1024 格的表，让着色器按编号直接取贴图。",
     flow: [
@@ -9929,12 +12801,16 @@ window.GLOSSARY = {
       bevy: "crates/bevy_render/src/render_resource/bindless.rs",
       carrot: "engine/engine/render/MaterialSystem.cpp"
     }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "堆大小全取 NVRHI 默认值（CBV/SRV/UAV 堆 16384 等），只为 bindless 打开堆直接索引。"
   },
 {
     id: "descriptor-set",
     term: "描述符集与根签名（Descriptor Set / Root Signature）",
     aliases: ["描述符集与根签名（绑定布局）", "描述符集", "Descriptor Set", "根签名", "Root Signature", "描述符集布局", "描述符池", "Pipeline Layout"],
-    category: "arch",
+    category: "fund",
     brief: "绑定布局的两种后端形态：Vulkan 是描述符集，DX12 是根签名加描述符表。本项目经 NVRHI 统一写，一个管线只配一个 BindingSet。",
     plain: "着色器要用十样东西，逐样去绑太慢，于是打包。先写一张装箱单：第 0 格放常量、第 1 格放只读纹理、第 2 格放可写缓冲，这叫布局。再照单把真实资源装进一个箱子，Vulkan 里这个箱子叫描述符集。每次绘制只需要说「用 3 号箱子」，一次绑一整包。DX12 的说法不同：先有一份根签名，规定哪几样直接随身带、哪几样去描述符堆的某一段找。本项目两套后端都要跑，所以不直接写任何一边，而是用 NVRHI 的布局与绑定集：写一次，它在 DX12 上变成根签名，在 Vulkan 上变成描述符集。有一条硬规矩：一个管线只配一个绑定集。",
     flow: [
@@ -9997,6 +12873,237 @@ window.GLOSSARY = {
       ue: "Runtime/D3D12RHI/Private/D3D12RootSignature.h",
       bevy: "crates/bevy_solari/src/realtime/node.rs",
       carrot: "engine/engine/render/ComputePipeline.cpp"
+    }
+  ,
+    stage: "GPU 基础设施"
+  ,
+    biz: "不直接写根签名 / 描述符集，统一用 NVRHI 的布局 + 绑定集 + 管线三件套；铁律是每条管线一个 BindingSet。"
+  },
+{
+    id: "basics-overview",
+    overview: true,
+    roadmap: true,
+    term: "图形学基础总览（Graphics Fundamentals · 总览）",
+    aliases: ["图形学基础", "基础总览", "图形学基础路线", "graphics fundamentals", "基础概念"],
+    category: "fund",
+    stage: "总览",
+    biz: "基础概念在本书里的总入口：先看每一帧在做什么，再按环节找到对应的概念；逐条细表见「路线」分页。",
+    brief: "本书图形学基础概念的总入口：按本项目一帧的真实环节组织（资产 → 相机 → 剔除 → 几何 pass → 材质 → 光照 → 呈现，外加贯穿各步的 GPU 基础设施），每个概念都标明在本书里用在哪、为什么用或不用。",
+    plain: "这份字典里的图形学基础概念不是一堆散词，而是挂在本书引擎的一帧上的。打开一帧来看：离线工具先把模型切成簇、建成 DAG（资产与离线构建）；运行时相机算出矩阵、把参数装进常量缓冲（相机与常量）；compute 着色器把看不见的簇剔掉（剔除）；剩下的簇由一条间接绘制送进图形管线，光栅化后只往可见性缓冲里写编号（几何 pass）；再有一遍全屏 pass 按编号把材质算出来（材质解析与着色）；直光、阴影、GI 在这一步合进去；最后经过后处理送到交换链（后处理与呈现）。支撑这一切的，是纹理和缓冲这些资源、把资源交给着色器的绑定、以及让 CPU 和 GPU 不互相踩的同步（GPU 基础设施）。<b>每个基础词条开头都有一行「在本项目里」</b>，写明它落在上面哪一步、在本书里是用了还是没用——没用到的概念标了「本项目未用」，并且会说明本书用什么办法绕开了它。",
+    flow: [
+      {
+        t: "① 数据与几何（资产 → 相机）",
+        d: "离线构建阶段：模型被切成簇、算好包围球与法线锥、建 DAG；运行时的相机矩阵、视锥体、NDC 约定也归这里。从「坐标变换管线」读起。"
+      },
+      {
+        t: "② GPU 与着色器执行",
+        d: "贯穿各步：着色器是什么、怎么按入口编译、compute 的线程组与束怎么回事、浮点规则。从「GPU（图形处理器）」读起。"
+      },
+      {
+        t: "③ 资源：缓冲与纹理",
+        d: "数据放在显存的什么形态里：顶点缓冲、索引缓冲、常量缓冲、结构化缓冲、纹理与压缩、渲染目标、上传与回读。从「GPU 资源」读起。"
+      },
+      {
+        t: "④ 绑定、管线与同步",
+        d: "把资源交给着色器、把状态打成管线、让 CPU 与 GPU 按顺序走：绑定模型、描述符、bindless、管线状态对象、命令列表与队列、围栏。从「资源绑定模型」读起。"
+      },
+      {
+        t: "⑤ 剔除、绘制与图形管线各阶段",
+        d: "一帧的几何主干：剔除后一条间接绘制，顶点着色器拉顶点，光栅化，像素着色器写可见性缓冲，输出合并做深度测试。本书不用的阶段也列在这里并标明。从「图形管线」读起。"
+      },
+      {
+        t: "⑥ 纹理采样",
+        d: "材质解析时怎么取贴图：采样器、过滤、寻址、mip 链、屏幕导数、多张贴图的合成。从「纹理采样器」读起。"
+      },
+      {
+        t: "⑦ 光照与全局光照",
+        d: "灯的数据与衰减、漫反射与镜面、环境光，以及本书的动态 GI 用的单位口径。从「经典光照模型」读起。"
+      },
+      {
+        t: "⑧ 显示输出",
+        d: "画面怎么离开显存：混合、交换链、帧率；MSAA 在本书未用，抗锯齿走 TSR。从「颜色混合」读起。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 300' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-basics-overview' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#6b7482'/></marker></defs><text x='24' y='26' font-size='13' fill='#1b1f24'>本书的一帧：每个环节用到的基础概念</text><rect x='24' y='52' width='84' height='58' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='66' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>资产·离线</text><text x='66' y='96' text-anchor='middle' font-size='13' fill='#2f6fed'>①</text><rect x='114' y='52' width='84' height='58' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='156' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>相机·常量</text><text x='156' y='96' text-anchor='middle' font-size='13' fill='#2f6fed'>①</text><rect x='204' y='52' width='84' height='58' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='246' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>剔除</text><text x='246' y='96' text-anchor='middle' font-size='13' fill='#2f6fed'>①⑤</text><rect x='294' y='52' width='84' height='58' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='336' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>几何 pass</text><text x='336' y='96' text-anchor='middle' font-size='13' fill='#2f6fed'>④⑤</text><rect x='384' y='52' width='84' height='58' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='426' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>材质解析</text><text x='426' y='96' text-anchor='middle' font-size='13' fill='#2f6fed'>⑤⑥⑦</text><rect x='474' y='52' width='84' height='58' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='516' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>光照</text><text x='516' y='96' text-anchor='middle' font-size='13' fill='#2f6fed'>⑦</text><rect x='564' y='52' width='84' height='58' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='606' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>后处理</text><text x='606' y='96' text-anchor='middle' font-size='13' fill='#2f6fed'>⑧</text><rect x='654' y='52' width='84' height='58' rx='6' fill='#fff3cd' stroke='#d9a400'/><text x='696' y='75' text-anchor='middle' font-size='13' fill='#1b1f24'>呈现</text><text x='696' y='96' text-anchor='middle' font-size='13' fill='#b25e09'>⑧</text><line x1='108' y1='81' x2='112' y2='81' stroke='#6b7482' stroke-width='1.5' marker-end='url(#ar-basics-overview)'/><line x1='198' y1='81' x2='202' y2='81' stroke='#6b7482' stroke-width='1.5' marker-end='url(#ar-basics-overview)'/><line x1='288' y1='81' x2='292' y2='81' stroke='#6b7482' stroke-width='1.5' marker-end='url(#ar-basics-overview)'/><line x1='378' y1='81' x2='382' y2='81' stroke='#6b7482' stroke-width='1.5' marker-end='url(#ar-basics-overview)'/><line x1='468' y1='81' x2='472' y2='81' stroke='#6b7482' stroke-width='1.5' marker-end='url(#ar-basics-overview)'/><line x1='558' y1='81' x2='562' y2='81' stroke='#6b7482' stroke-width='1.5' marker-end='url(#ar-basics-overview)'/><line x1='648' y1='81' x2='652' y2='81' stroke='#6b7482' stroke-width='1.5' marker-end='url(#ar-basics-overview)'/><rect x='24' y='138' width='714' height='50' rx='8' fill='#f1f3f6' stroke='#8a96a8'/><text x='38' y='159' font-size='13' fill='#1b1f24'>贯穿各步的 GPU 基础设施</text><text x='38' y='179' font-size='13' fill='#3d4653'>资源 · 绑定 · 管线 · 同步 · 着色器执行（②③④）</text><text x='24' y='216' font-size='13' fill='#1b1f24'>每条基础词条开头都有一行「在本项目里」</text><text x='24' y='240' font-size='13' fill='#1b1f24'>写明落在哪一格、用了还是没用（灰字 = 本项目未用）</text><text x='24' y='264' font-size='13' fill='#6b7482'>逐条细表见本词条的「路线」分页</text></svg><b>一、这张图怎么读</b><br>上面这张图是本书引擎的一帧，不是教科书的通用管线。从左到右八个格子是每一帧真实走过的环节；底下那条灰色横带是贯穿所有环节的 GPU 基础设施。格子里的圈码是本分类的小节编号——比如「几何 pass」下面写着 ④⑤，意思是读这一格要用的概念在目录表的第 ④ 小节（绑定、管线与同步）和第 ⑤ 小节（剔除、绘制与图形管线各阶段）。<b>每个基础词条的详情页最上面都有一条蓝色的「在本项目里」</b>，写明它落在哪一格、一句话说清在本书里怎么用；本书没有用的概念，这一条是灰色的，并带「本项目未使用」标记，同时说明本书用什么办法绕开了它。列表里这一行直接印在词条名下面，不用点进去就能看到。<br><br><b>二、本书的一帧与八个小节</b><br>· <b>资产与离线构建 → ① 数据与几何</b>：离线工具把模型切成簇、算包围球与法线锥、建 DAG（见 cluster-meshlet、cluster-dag）；加载 glTF 时读法线、缺法线补零不重算（vertex-normal）。<br>· <b>相机与常量 → ①</b>：投影与观察矩阵在 <code>core/src/camera.cpp</code>，连乘后写进 SceneConstants（constant-buffer）；视锥体的六个平面也从这里的矩阵取（view-frustum）。<br>· <b>剔除 → ①⑤</b>：compute 着色器里每个线程一个簇做 5 平面球测试，入口声明在 <code>cull.slang:63</code>，通过的簇原子追加进可见列表；DAG 遍历时再用 Hi-Z 做遮挡剔除（overdraw、hiz-occlusion）。<br>· <b>几何 pass → ⑤</b>：一条间接绘制把可见簇送进图形管线（graphics-pipeline、indirect-draw）；顶点着色器按编号从缓冲拉顶点（vertex-shader，<code>visbuf.slang:71</code>），光栅化后像素着色器只把编号写进可见性缓冲（pixel-shader，<code>visbuf.slang:120</code>）。输入装配、曲面细分、几何着色器在这一格都是空的。<br>· <b>材质解析与着色 → ⑤⑥⑦</b>：按编号重算属性（perspective-interpolation）、采贴图（texture-sampler、texture-filtering）、算漫反射与镜面（diffuse-lighting、specular-lighting）。<br>· <b>光照 → ⑦</b>：灯数据从 LightComponent 到灯缓冲（light-types），点光衰减照 UE 口径（light-attenuation）；间接光走动态 GI，不用光照贴图（lightmap 标「未用」）。<br>· <b>后处理与呈现 → ⑧</b>：混合只在少数管线开（blending），画面经交换链上屏（swap-chain，<code>backend_dx12.cpp:841</code>）。<br>· <b>整帧的编排</b>：以上环节由 <code>Renderer::renderFrame</code> 串起来（<code>renderer.cpp:807</code>），逐环节的说明见 frame-overview。<br>· <b>GPU 基础设施 → ②③④</b>：贯穿所有格子。着色器怎么写、怎么编（shader、hlsl、compute-shader、thread-group）；数据放在哪（gpu-buffer、texture、gpu-resource）；怎么交给着色器（cb-srv-uav、srv-uav、descriptor、bindless）；怎么让 CPU 与 GPU 不互相踩（command-list、command-queue、fence、resource-barrier）。<br><br><b>三、本书刻意不用的东西</b><br>目录里有 14 条标了「本项目未用」。它们留着是因为读别的引擎、读官方文档时会遇到，但在本书里要么被别的办法替代，要么已经决定不做：曲面细分 → 按距离调密度由簇 DAG + 屏幕误差承担；几何着色器 → compute 剔除 + 间接绘制 + 可选的 mesh shader；谓词化 → 间接绘制；保守光栅化 → Hi-Z 金字塔取 max 的「宁粗勿漏」；光栅化器有序视图 → 可见性缓冲的原子最小值；模板缓冲 → 着色器 discard；MSAA → 抗锯齿路线是 TSR；可变速率着色 → 可见性缓冲把几何与材质拆开；光照贴图 → 动态 GI；推送常量 → 易变常量缓冲；缓冲设备地址 → 只在 Vulkan 光追加速结构构建里由 NVRHI 内部使用；平铺资源与虚拟纹理 → 已决定跳过；Warp 束内建函数 → 共享内存 + 组屏障；纹理平铺布局 → 交给驱动。逐条见「路线」分页里的灰色条目。<br><br><b>四、怎么顺着读</b><br>第一次读：先读 ⑤ 的入口「图形管线」把一帧的几何部分走通，再读 ③ 的入口「GPU 资源」理解数据放在哪，然后按目录表的顺序补 ①②④⑥⑦⑧。带着问题读：想知道剔除为什么快，看 ⑤ 里的 indirect-draw 与 overdraw；想知道贴图为什么糊，看 ⑥ 的 texture-filtering；想知道 Vulkan 和 DX12 为什么表现不一样，看 ④ 的 cb-srv-uav（Vulkan 平移、每条管线一个 BindingSet 的铁律）。每条详情页顶部的「上一条 / 下一条」按目录顺序走，不会迷路。<br><br><b>五、常见误区</b><br>①「教科书管线上的阶段本书都用了」：本书几何 pass 只开顶点和像素两段，输入装配、曲面细分、几何着色器都不用，顶点数据靠顶点拉取。<br>②「标了未用就是不重要」：未用的条目写明了本书用什么替代；读别人的代码时仍然要认得它。<br>③「基础概念和项目词条是两套东西」：每条基础词条的「在本项目里」都挂着相关项目词条，概念和本书的实现是同一条里的两部分。",
+    refs: [
+      {
+        file: "renderer/src/renderer.cpp",
+        line: 807,
+        note: "renderFrame：一帧各环节的编排入口",
+        has: "bool Renderer::renderFrame("
+      },
+      {
+        file: "renderer/shaders/cull.slang",
+        line: 63,
+        note: "剔除入口的线程组声明：一组 128 线程，一线程一簇",
+        has: "[numthreads(128, 1, 1)]"
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 71,
+        note: "几何 pass 的顶点着色器入口：按编号从缓冲拉顶点",
+        has: "VSVisOutput vsVisRaster("
+      },
+      {
+        file: "renderer/shaders/visbuf.slang",
+        line: 120,
+        note: "几何 pass 的像素着色器入口：只往可见性缓冲写编号",
+        has: "void psVisRaster("
+      },
+      {
+        file: "renderer/src/backend_dx12.cpp",
+        line: 841,
+        note: "呈现：一帧的终点",
+        has: "swapchain_->Present(0, 0)"
+      }
+    ],
+    see: ["frame-overview", "graphics-pipeline", "gpu-resource", "cb-srv-uav", "transform-pipeline", "texture-sampler", "lighting-model", "blending"]
+  },
+{
+    id: "ambient-occlusion",
+    term: "环境光遮蔽（Ambient Occlusion · AO）",
+    aliases: ["环境光遮蔽", "AO", "Ambient Occlusion", "环境光闭塞"],
+    category: "fund",
+    stage: "全局光照",
+    biz: "本书的屏幕空间 AO 只在 nanite deferred 链上做（GTAO，--gtao 开，缺省关，半径用 --gtao-radius 给）；单独的 ECS forward 链不跑 AO。",
+    brief: "用「一个点上方半球里看得见天空的比例」给间接光打折扣：墙角、缝隙、接触处变暗。本书用屏幕空间的 GTAO 实现，只在 nanite deferred 链上跑（--gtao 开，缺省关）。",
+    plain: "把一个点上方想象成一个碗口朝下的半球：如果四面开阔，整个半球都是天空，环境光从各个方向照过来，这个点最亮；如果它躲在墙角，靠墙那一片天空被墙挡住了，环境光少了一块，这个点就暗一些。<b>环境光遮蔽</b>（AO）就是「还剩多少天空看得见」这个比例：开阔地接近 1，墙角可能只剩一半，缝里接近 0。它算的是「环境光被挡了多少」，和太阳在哪无关——所以它不产生有方向的影子，只在东西挨得很近的地方（墙根、柱脚、车窗框里）添一层柔和的暗。电影行业先这么用：把「被遮住的程度」单独渲染出来，再乘到环境光上。游戏里因为它比完整地算全局光照便宜得多，几乎是标配。",
+    flow: [
+      {
+        t: "取屏幕上每个点的位置和朝向",
+        d: "从深度缓冲把每个像素反投影成三维位置，再取它的法线（现成的 GBuffer 法线，或者由相邻像素的深度叉积估一个）。这两个量决定了「上方」的半球朝哪边。"
+      },
+      {
+        t: "在半球里挑若干方向看出去",
+        d: "不同算法在这一步分家：屏幕空间做法在屏幕上这个点周围撒采样点，把采样点反投影回来，近似「那个方向有没有东西」；光线追踪做法真的沿半球方向打几条短线，问场景有没有被挡住。"
+      },
+      {
+        t: "累计没被挡住的比例",
+        d: "每个方向按它与法线的夹角加权（越贴近法线方向的环境光贡献越大），把没被挡的权重加起来除以总数，得到 0 到 1 之间的可见度；挡得越多，数值越小。"
+      },
+      {
+        t: "乘到间接光上",
+        d: "可见度只应该乘在环境光、间接漫反射这些来自四面八方的光上；太阳这类直射光由阴影去管。有的实现还会做多次反弹修正，让暗处不至于黑得发脏。"
+      }
+    ],
+    img: [
+      {
+        src: "../screenshots/asg2-gtao-evidence.png",
+        note: "本书验收卡的实测：2600 米航拍、半径 60 米，开 GTAO 后整幅画面亮度降到约 0.74 倍，开阔地同样变暗——这是现状证据，不是效果展示"
+      }
+    ],
+    cases: [
+      {
+        ver: "asg-m2",
+        note: "asg2on / asg2off：同机位仅加 --gtao 的开 / 关对照（注意图注里的实测结论）"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 290' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-ambient-occlusion' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='20' y='24' font-size='13' fill='#1b1f24'>AO = 一个点上方半球里</text><text x='20' y='44' font-size='13' fill='#1b1f24'>「看得见天空」的比例</text><rect x='20' y='62' width='360' height='150' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><line x1='40' y1='172' x2='360' y2='172' stroke='#3d4653' stroke-width='2'/><path d='M 120 172 A 80 80 0 0 1 280 172' fill='none' stroke='#5b8def' stroke-width='2'/><line x1='200' y1='168' x2='200' y2='104' stroke='#d9a400' stroke-width='1.5' marker-end='url(#ar-ambient-occlusion)'/><circle cx='200' cy='172' r='4' fill='#d9a400'/><text x='290' y='122' font-size='12' fill='#8a6a00'>法线</text><text x='200' y='88' text-anchor='middle' font-size='13' fill='#1b1f24'>开阔平地：天空全露着</text><text x='200' y='202' text-anchor='middle' font-size='13' fill='#2f6fed'>AO = 1.0</text><rect x='400' y='62' width='360' height='150' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><line x1='420' y1='172' x2='740' y2='172' stroke='#3d4653' stroke-width='2'/><rect x='660' y='92' width='80' height='80' fill='#dfe5ee' stroke='#8a96a8'/><path d='M 580 172 A 80 80 0 0 1 660 92' fill='none' stroke='#5b8def' stroke-width='2'/><path d='M 660 92 A 80 80 0 0 1 740 172' fill='none' stroke='#b8c0cc' stroke-width='2' stroke-dasharray='4 3'/><circle cx='660' cy='172' r='4' fill='#d9a400'/><text x='520' y='88' text-anchor='middle' font-size='13' fill='#1b1f24'>墙角：靠墙那侧的天空</text><text x='520' y='106' text-anchor='middle' font-size='13' fill='#1b1f24'>被墙挡住</text><text x='700' y='134' text-anchor='middle' font-size='13' fill='#3d4653'>墙</text><text x='560' y='202' text-anchor='middle' font-size='13' fill='#2f6fed'>AO 约 0.5</text><rect x='20' y='228' width='230' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='135' y='249' text-anchor='middle' font-size='13' fill='#1b1f24'>屏幕空间：只看深度缓冲</text><text x='135' y='269' text-anchor='middle' font-size='12' fill='#3d4653'>SSAO · HBAO · GTAO</text><rect x='270' y='228' width='230' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='385' y='249' text-anchor='middle' font-size='13' fill='#1b1f24'>光线追踪：真的打短线</text><text x='385' y='269' text-anchor='middle' font-size='12' fill='#3d4653'>RTAO</text><rect x='520' y='228' width='230' height='50' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='635' y='249' text-anchor='middle' font-size='13' fill='#1b1f24'>烘焙：离线算好存贴图</text><text x='635' y='269' text-anchor='middle' font-size='12' fill='#3d4653'>光照贴图</text></svg><b>一、官方口径</b><br>环境光遮蔽不是 API 里的对象，而是一种渲染技术：它为表面上每个点估一个 0 到 1 的数，表示「这个点上方半球里有多大比例的天空没有被周围的几何挡住」，再用它给间接光打折扣。这一做法一般追溯到工业光魔在 2002 年 SIGGRAPH 课程上分享的离线渲染经验——把「被遮住的程度」当成一个可以单独渲染、单独合成的量；2007 年的 Crysis 把它搬进了实时管线（屏幕空间环境光遮蔽，SSAO），此后成了实时渲染里近似接触处间接光的标配。出处：Hayden Landis 在 SIGGRAPH 2002 课程上的分享；Crytek 在 Crysis（2007）里的屏幕空间实现。<br><br><b>二、原理</b><br>· 它近似的是积分里的「可见性」。表面的间接漫反射来自四面八方的入射光：每个方向的入射光乘以「这个方向有没有被挡」（可见性），再乘以与法线夹角的余弦，最后在整个半球上积分。完整地算需要知道每个方向的入射光，还要知道遮挡物自己反弹过来的光，代价很高。环境光遮蔽做两个简化：假设各个方向的入射光一样强；只算第一次遮挡，不管遮挡物反出来的光。于是积分里只剩下可见性和余弦项，结果是一个纯几何量：在法线朝向的半球上，把可见性与余弦的乘积积分起来再除以 π。可见度越低，这个点能收到的环境光越少。由于忽略了遮挡物的二次反弹，这种近似算出来的暗部会比真实情况更黑一些，有的实现会再加一个多次反弹修正把它抬回来——bevy 的 ssao_multibounce 是一个按基色拟合的多项式修正（utils.wesl:6）。<br>· 它和阴影不是一回事。阴影回答「从光源看过来，这个点有没有被挡」，取决于光源的位置和方向；环境光遮蔽回答「从这个点望出去，有多大一片天空被挡」，与光源在哪里无关。所以它不会拉出有方向的影子，只在两个表面离得很近的地方——墙根、柱脚、家具底下、机械零件的缝里——添一层没有方向的柔和暗影。也正因为如此，它只应该乘在间接光（天光、环境贴图的漫反射、探针带来的间接漫反射）上，太阳的直射光由阴影去管。<br>· 三类实现路线。①屏幕空间：只用这一帧已经渲染出来的深度和法线，把周围像素反投影成三维点，当作「那个方向有没有东西」的近似。SSAO 在球壳上撒点比较深度；HBAO 和 GTAO 改成在一个切片平面里比较采样点与地平线的夹角，噪声和开销都更好控制。优点是不需要额外几何、能逐帧适应动态场景；缺点是只看得见屏幕上有的东西——屏幕外、或者被前景挡住的几何不产生遮蔽。②光线追踪：从表面点沿法线半球真的发出若干条短线（几厘米到几米），问加速结构有没有交点，Carrot 的 ao-base.slang 就是这一类。代价高，但没有屏幕空间的盲区。③烘焙：离线用以上任何方法算好，存进光照贴图，运行时只是一个采样，只适合静态场景。<br><br><b>三、在本项目里</b><br>本书只有一条 AO 链路：屏幕空间的 GTAO，挂在 nanite deferred（可见性缓冲）链上，用 --gtao 打开，缺省关闭；单独的 ECS forward 链不跑 AO，调用条件不满足时会直接报错（scene.cpp:3109）。入口是 Scene::drawGtao（scene_gi.cpp:788），切片、采样、降噪的细节见 gtao 词条。这里只说三件和「AO 这个概念」有关的事实。<br>· 法线从哪来。屏幕空间 AO 需要每个像素的表面朝向。本书让材质解析多写一个渲染目标（MRT2 的第二个目标），把世界空间法线用八面体编码存进 RG 两个通道（material.slang:379 的 psMatResolveGtao）；ECS forward 叠画的像素没有经过这个入口、法线是零，GTAO 用相邻像素的深度叉积现估一个（gtao.slang:136 起）。<br>· 乘在哪里。合成着色器把 AO 直接乘到整张离屏 HDR 颜色上（gtao.slang:299），也就是直射光和环境光一起被打折。这和「只乘间接光」的常见口径不一致：bevy 把它并进漫反射间接光的遮蔽项、并据此推镜面遮蔽（pbr_fragment.wesl:544、pbr_fragment.wesl:548）；UE 把它存进 GBuffer 的遮蔽通道再交给延迟光照（DeferredShadingCommon.ush:1259）。本书目前的做法等价于「在接触处把整块画面压暗」，被太阳直射的地面也会变暗。<br>· 实测现状。验收卡 asg-m2 的机位是 2600 米航拍、半径设为 60 米，开 / 关两张基线相比，几乎每个像素的亮度都变成原来的约 0.74 倍——开阔的草地和水面也一样，不只是楼群边缘。也就是说在这个机位上它表现为整幅画面均匀压暗，而不是只在接触处变暗。原因没有定位；开 / 关 / 差值放大的证据图如实挂在词条里。<br><br><b>四、三处对照</b><br>UE：内建的地平线法实现叫 GTAO，用 r.AmbientOcclusion.Method 切换（PostProcessAmbientOcclusion.cpp:97）。它是一条完整的后处理管线——地平线搜索、时间滤波、空间滤波、上采样各是一个独立的 GPU 计时项（PostProcessAmbientOcclusion.cpp:22），按画质档位取 4 到 20 个采样点（PostProcessAmbientOcclusion.usf:704、PostProcessAmbientOcclusion.usf:724），还带按距离淡出的参数（PostProcessAmbientOcclusion.cpp:129）。<br>bevy：模块叫 ssao，实现是基于 Intel XeGTAO v1.30 的 VBAO（ssao.wesl:4），四个画质档分别对应 4 / 8 / 18 / 54 次采样（mod.rs:172、mod.rs:175），另有空间降噪和多次反弹修正。它是本书 GTAO 的本体参照。<br>Carrot：没有屏幕空间 AO，用的是硬件光线追踪版本——每个像素沿法线半球取若干余弦分布方向（ao-base.slang:50），各打一条 2 厘米的短线（ao-base.slang:54）问可见性，再取平均（ao-base.slang:58）；带硬件光追能力时走 ao-raytracing.slang，否则走空实现（ao-noraytracing.slang:12），结果再过一遍降噪（denoise-ao.slang:22）。<br><br><b>五、常见误区</b><br>①「AO 就是一种软阴影」：阴影是直射光被挡，有方向；AO 是环境光被挡，与光源位置无关。两者可以同时存在，互不替代。<br>②「AO 可以随手乘到整张图上」：物理上它只描述间接光被挡，乘到直射光上会让被太阳照亮的地面在接触处不合理地变暗。本书现状是乘整张图，是一个已知的待改点。<br>③「屏幕空间 AO 任何时候都可用」：它只看得见屏幕上有的几何；半径在屏幕上不足一个像素时（远处、小半径），采样全部落在同一个点附近，结果不再有意义，成熟实现会按屏幕半径或距离淡出。<br>④「采样越多越好」：采样数上去噪声会小，但带宽和耗时也上去。实用做法都是少量采样加空间或时间降噪，本书用固定噪声加 3×3 空间降噪来保证确定性。",
+    refs: [
+      {
+        file: "renderer/src/scene.cpp",
+        line: 3109,
+        note: "调用闸：只在可见性缓冲 + 顶点拉取链上允许 GTAO",
+        has: "if (params.gtao && !(visbuf_ && pulling_)) {"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 788,
+        note: "drawGtao：GTAO 全链入口",
+        has: "bool Scene::drawGtao("
+      },
+      {
+        file: "renderer/shaders/material.slang",
+        line: 379,
+        note: "psMatResolveGtao：材质解析的 MRT2 变体，第二个目标写法线",
+        has: "psMatResolveGtao("
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 136,
+        note: "读法线 RT；为零时走深度估法线的回退",
+        has: "g_normalRT.Load("
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 299,
+        note: "合成：AO 乘到整张离屏 HDR 颜色上",
+        has: "c.rgb *= aoApplied;"
+      }
+    ],
+    see: ["gtao", "ambient-light", "screen-probe", "deferred-forward", "lightmap"],
+    ext: {
+      ue: "Runtime/Renderer/Private/CompositionLighting/PostProcessAmbientOcclusion.cpp",
+      ueshader: "Private/PostProcessAmbientOcclusion.usf",
+      bevy: "crates/bevy_pbr/src/ssao/ssao.wesl",
+      carrot: "engine/resources/shaders/lighting/ao-base.slang"
+    }
+  },
+{
+    id: "ssao",
+    term: "屏幕空间环境光遮蔽（SSAO · Screen-Space Ambient Occlusion）",
+    aliases: ["SSAO", "Screen-Space Ambient Occlusion", "屏幕空间 AO", "屏幕空间环境光遮蔽", "屏幕空间遮蔽"],
+    category: "fund",
+    stage: "全局光照",
+    biz: "本书没有实现 SSAO：渲染代码里 ssao 只出现在注释（说明 GTAO 参照了 bevy 的 ssao 模块），实际跑的 AO 是它的后继 GTAO——切片地平线法，去掉了 SSAO 的点采样噪声。",
+    unused: true,
+    brief: "最早被游戏用起来的屏幕空间环境光遮蔽：在像素周围撒若干采样点、比较深度、统计被挡比例，再模糊降噪。本书未使用，本书的 AO 是它的后继 GTAO（地平线法）；UE 的缺省 AO 方法反而是 SSAO。",
+    plain: "要判断墙根暗不暗，本来得知道四周有多少东西挡着天光——这在离线渲染里靠大量光线去测，实时做不起。<b>SSAO</b>（2007 年 Crysis 引入）想了个取巧的办法：只看这一帧已经画出来的画面。对每个像素，在它周围屏幕上撒一圈小点，把每个点按深度还原成三维位置——如果这个点在三维空间里「比像素本身更靠近相机」，说明有东西挡在它前面，记一笔；否则不记。如此撒几十个点，被挡的比例越高，这个像素就该越暗。撒的点是随机旋转过的，所以单帧结果带噪点，再一遍模糊把它抹平。它便宜、能逐帧适应动态场景，所以一下子成了标配。缺点是只看得见屏幕上有的东西：屏幕外的山、被前景挡住的墙，都不会产生阴影；而且点采样本身噪声大，想质量好就得撒更多点。<b>本书没有用它</b>：本书的 AO 用的是它的后继——地平线法（GTAO），把「撒点比较」换成了「切片里比较地平线角度」，噪声小得多。",
+    flow: [
+      {
+        t: "取位置与法线",
+        d: "从深度缓冲把当前像素反投影成视空间位置，再取它的法线（GBuffer 法线或相邻深度叉积估）。法线决定「半球朝哪边」，半径决定撒多大一片。"
+      },
+      {
+        t: "撒采样点",
+        d: "在切平面上的线性同余采样：每个采样点是「随机方向 × 随机半径」的二维偏移，方向从半圆里取、半径按幂次分布偏向中心，这样近处（对接触阴影最重要的那段）点更密。"
+      },
+      {
+        t: "比较深度判遮挡",
+        d: "对每个采样点，把它按深度还原成视空间位置，与像素自身位置比较：若采样点更靠近相机，说明这个方向上被东西挡住了，记一笔；还要加一个深度容差，避免掠射角下的自遮挡（halo 与假阴影）。"
+      },
+      {
+        t: "统计与旋转去相关",
+        d: "把所有采样点里被挡的比例作为遮蔽量（越接近 1 越暗）。为了让固定采样图案不在画面上形成条纹，每个像素的采样图案按一张随机纹理旋转一个角度，或逐帧抖动。"
+      },
+      {
+        t: "模糊与合成",
+        d: "单帧结果噪声很大，必须过一遍模糊（双边滤波，按深度差保护边缘）；然后乘到间接光上，通常还允许调强度、调节曲线（power）。"
+      }
+    ],
+    detail: "<svg viewBox='0 0 780 300' xmlns='http://www.w3.org/2000/svg'><defs><marker id='ar-ssao' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0,0 L8,4 L0,8 z' fill='#5b8def'/></marker></defs><text x='16' y='22' font-size='13' fill='#1b1f24'>SSAO：在像素周围撒点，比深度看谁挡在前面</text><rect x='16' y='34' width='360' height='150' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><line x1='40' y1='160' x2='356' y2='160' stroke='#3d4653' stroke-width='2'/><text x='196' y='178' text-anchor='middle' font-size='12' fill='#6b7482'>深度缓冲还原的地面与墙</text><rect x='300' y='70' width='46' height='90' fill='#dfe5ee' stroke='#8a96a8'/><text x='323' y='62' text-anchor='middle' font-size='12' fill='#3d4653'>墙</text><circle cx='200' cy='160' r='4' fill='#d9a400'/><text x='200' y='194' text-anchor='middle' font-size='12' fill='#8a6a00'>当前像素</text><line x1='200' y1='160' x2='150' y2='120' stroke='#3a9d5d' stroke-width='1.5'/><circle cx='150' cy='120' r='3' fill='#3a9d5d'/><line x1='200' y1='160' x2='250' y2='110' stroke='#3a9d5d' stroke-width='1.5'/><circle cx='250' cy='110' r='3' fill='#3a9d5d'/><line x1='200' y1='160' x2='262' y2='150' stroke='#d9534f' stroke-width='1.5'/><circle cx='262' cy='150' r='3' fill='#d9534f'/><text x='150' y='112' text-anchor='middle' font-size='12' fill='#2a7a44'>空：不挡</text><text x='250' y='102' text-anchor='middle' font-size='12' fill='#2a7a44'>空：不挡</text><text x='286' y='168' font-size='12' fill='#b03a36'>点在墙前面 → 记一笔</text><text x='16' y='214' font-size='13' fill='#1b1f24'>被挡比例 → 遮蔽量（越接近 1 越暗）</text><rect x='400' y='34' width='360' height='150' rx='8' fill='#f7f9fc' stroke='#c9d3e0'/><text x='416' y='58' font-size='13' fill='#1b1f24'>三代屏幕空间 AO 的采样方式</text><rect x='416' y='70' width='100' height='40' rx='6' fill='#fff1c9' stroke='#d9a400'/><text x='466' y='88' text-anchor='middle' font-size='12' fill='#1b1f24'>SSAO</text><text x='466' y='103' text-anchor='middle' font-size='11' fill='#3d4653'>撒点比深度</text><rect x='524' y='70' width='100' height='40' rx='6' fill='#eef3ff' stroke='#5b8def'/><text x='574' y='88' text-anchor='middle' font-size='12' fill='#1b1f24'>HBAO</text><text x='574' y='103' text-anchor='middle' font-size='11' fill='#3d4653'>找地平线角</text><rect x='632' y='70' width='112' height='40' rx='6' fill='#e8f5ea' stroke='#3a9d5d'/><text x='688' y='88' text-anchor='middle' font-size='12' fill='#1b1f24'>GTAO / VBAO</text><text x='688' y='103' text-anchor='middle' font-size='11' fill='#3d4653'>地平线 + 位掩码</text><line x1='516' y1='90' x2='522' y2='90' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-ssao)'/><line x1='624' y1='90' x2='630' y2='90' stroke='#5b8def' stroke-width='1.5' marker-end='url(#ar-ssao)'/><text x='416' y='136' font-size='12' fill='#3d4653'>噪声：</text><text x='416' y='154' font-size='12' fill='#b03a36'>大 → 需要模糊</text><text x='524' y='136' font-size='12' fill='#3d4653'>更接近解析积分</text><text x='524' y='154' font-size='12' fill='#2a7a44'>→ 噪声小</text><text x='416' y='176' font-size='11' fill='#6b7482'>本书用最右一代：GTAO</text><text x='16' y='238' font-size='13' fill='#1b1f24'>SSAO 的固有局限：只看得见屏幕上已有的东西</text><rect x='16' y='246' width='744' height='42' rx='6' fill='#f4f5f7' stroke='#b8c0cc'/><text x='30' y='266' font-size='12' fill='#3d4653'>屏幕外的山、被前景完全挡住的墙 → 不产生遮蔽</text><text x='30' y='282' font-size='12' fill='#3d4653'>掠射角与薄物体 → 深度容差不当会出现假阴影 / halo</text></svg><b>一、口径与来源</b><br>SSAO（Screen-Space Ambient Occlusion，屏幕空间环境光遮蔽）是 2007 年 Crysis 引入的实时环境光遮蔽做法。它要解决的是环境光遮蔽那道积分的近似问题：完整求每个点上方半球里被挡了多少，需要知道场景几何；SSAO 用「这一帧已经渲染出来的深度缓冲」当场景几何的替身，在屏幕上撒采样点近似。这一思路成了此后所有屏幕空间 AO 的起点，后来的 HBAO（2010 年前后）与 GTAO（2016 年 Activision 发表）都在同一套屏幕空间近似上改进采样方式。<br>本书的 AO 链路以 GTAO 为准（详见 gtao 词条），SSAO 本身没有实现——渲染代码里 `ssao` 只出现在注释里，说明 GTAO 的思路参照了 bevy 的 ssao 模块（gtao.slang:3）。本词条讲 SSAO 这个算法本身、它和本书实际用的 GTAO 的差别，以及三处参考各自走的是哪一代。<br><br><b>二、原理：点采样怎么变成遮蔽</b><br>· 输入只有深度与法线。当前像素从深度缓冲反投影得到视空间位置；法线要么来自 GBuffer，要么用相邻像素深度叉积估出来。<br>· 撒点。在切平面上的线性同余采样：每个采样点是一个二维偏移（方向 + 半径）。方向在半圆里均匀分布，半径按幂次分布（比如 r² 分布）偏向中心——因为对接触阴影最重要的遮挡发生在很近的距离上，远点只贡献模糊的大范围变暗。采样图案在屏幕空间里是固定的一小组偏移（通常 8~32 个），每个像素用随机纹理旋转这个图案，避免固定条纹。<br>· 判遮挡。对每个采样点，把它按深度还原成三维位置，与像素自身位置做比较：若采样点比像素更靠近相机（深度更小），说明它前方被东西挡住，这一笔记为「被挡」；反之记「没挡」。还要加一个深度容差：掠射角下同一平面的相邻像素深度差会很大，不设容差就会把平面当成遮挡物，形成沿轮廓的黑边（halo）。<br>· 成遮蔽量。被挡点占全部采样点的比例，就是这个像素的遮蔽程度；再乘一个强度、按用户参数调曲线（UE 的 SSAO 用 power 与 intensity 两个参数调制最终结果）。<br>· 降噪。固定图案加随机旋转的结果是明显的颗粒噪声，必须过双边模糊（按深度差保护边缘，不让墙根的暗影糊到旁边的地面）；通常还在半分辨率算、再上采样到全分辨率，省一半以上开销。<br>· 固有局限。屏幕空间近似只能看见「这一帧已经画进屏幕」的几何：屏幕外的物体、被前景完全挡住的物体不产生任何遮蔽；采样点落在屏幕边界外时只能当作「没挡」；薄物体（草叶、栏杆）在深度差异容差下容易被忽略或误判。这些缺陷无法靠提高采样数解决，只能靠换算法（地平线法）或换数据源（光线追踪、距离场）。<br><br><b>三、在本项目里</b><br>本书**没有实现 SSAO**。全书渲染代码里 `ssao` 只出现在注释里，都是说明 GTAO 的参照来源：GTAO 文件头写明思路参照 XeGTAO v1.30 与 bevy 的 ssao.wesl（VBAO 改）（gtao.slang:3），并说明地平线位掩码的更新函数与 bevy 的 ssao.wesl 同构（gtao.slang:83）；CPU 侧注释在解释厚度取值时也提到 bevy 的 ssao.wesl 用同一公式但默认值适配近景（scene_gi.cpp:858）。这些都是「参照来源」的说明，不是 SSAO 的实现代码。<br>本书实际跑的 AO 是 SSAO 的后继 GTAO：把「撒点比较深度」换成了「在每个切片平面里比较地平线与采样点的夹角，用 32 位掩码累计被挡的弧」。两者的输入完全相同（深度 + 法线），区别只在采样方式：GTAO 每个切片只沿一条线取前后各若干个点，用角度积分代替被挡点数统计，所以同样采样数下噪声小得多、结果更接近解析积分。细节见 gtao 词条。<br>为什么本书选 GTAO 而不是 SSAO：参照对象 bevy 的模块虽然叫 `ssao`，它内部的实现（文件头写明基于 Intel XeGTAO v1.30 的 VBAO）本身就是 GTAO 家族；本书照它的采样方式实现，所以落地的自然也是 GTAO。这不是说 SSAO 不能用——如果只追求「便宜、有遮蔽感」，SSAO 的开销更低；但它需要更强的模糊来压噪点，模糊强度一大，接触阴影的锐度就丢了。<br><b>四、三处对照</b><br>UE：AO 有两条路径，由 `r.AmbientOcclusion.Method` 选（PostProcessAmbientOcclusion.cpp:97），**缺省是 SSAO、可切 GTAO**（PostProcessAmbientOcclusion.cpp:100 的 `0: SSAO (default)` 与 PostProcessAmbientOcclusion.cpp:101 的 `1: GTAO`）。它的 SSAO 实现已经不是 Crytek 原始的点采样：采样偏移是预置的小数组（按质量 1 / 3 / 5 / 6 个方向，PostProcessAmbientOcclusion.usf:113、PostProcessAmbientOcclusion.usf:120、PostProcessAmbientOcclusion.usf:129、PostProcessAmbientOcclusion.usf:140），每个方向沿正负两侧按 1~3 层缩放采样（PostProcessAmbientOcclusion.usf:55 起的 SAMPLE_STEPS 档位），每层用楔形函数算地平线占比（函数定义在 PostProcessAmbientOcclusionCommon.ush:243 的 WedgeWithNormal 与 PostProcessAmbientOcclusionCommon.ush:276 的 WedgeNoNormal），累加时取平方让角度按面积加权（PostProcessAmbientOcclusion.usf:379）；合成阶段按距离淡出（PostProcessAmbientOcclusion.usf:435）、再按 power 与 intensity 调曲线（PostProcessAmbientOcclusion.usf:440），最后还有独立的平滑与上采样 pass（PostProcessAmbientOcclusion.usf:552 的 SSAOSmooth）。也就是说 UE 叫「SSAO」的这条路径其实是 HBAO 风格的楔形采样，与本书的 GTAO 是同一条演进线上的相邻两代。<br>bevy：模块名 `ssao`，但实现是 VBAO（可见性位掩码 AO），文件头写明基于 Intel XeGTAO v1.30（ssao.wesl:4）——名字叫 SSAO、算法是 GTAO 家族，这个名字与算法的错位在 bevy 和 UE 两边都存在。<br>Carrot：没有屏幕空间 AO，用硬件光线追踪的余弦半球短射线版本（ao-base.slang 里的 computeAO），不属于 SSAO 这一支。它的对照说明「SSAO 之外还有别的选路」，但代价是必须支持光追。<br><b>五、常见误区</b><br>①「SSAO 是屏幕空间 AO 的唯一算法」：它是最早的一代；HBAO / GTAO / VBAO 都是同一套屏幕空间近似下的后继，名字里带不带 SSAO 不代表算法是点采样。<br>②「SSAO 噪声大就多撒点」：采样数上去噪声会小，但带宽和耗时也上去；实用做法都是少量采样 + 随机旋转 + 双边模糊，本书用的 GTAO 进一步把噪声来源本身换掉了。<br>③「SSAO 可以乘到直射光上」：它描述的是环境光被挡，与太阳方向无关；乘到直射光上会让被太阳照亮的地面在接触处不合理地变暗（本书现状确有这个问题，见 ambient-occlusion 词条）。<br>④「屏幕外的东西也参与遮蔽」：不能。SSAO 只看得见这一帧屏幕上的几何，屏幕外与被完全遮挡的几何不产生遮蔽，这是它和光线追踪 AO 的本质差别。",
+    refs: [
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 3,
+        note: "本书 AO 的参照来源：XeGTAO v1.30 / bevy ssao.wesl（VBAO 改）",
+        has: "XeGTAO v1.30 / bevy ssao.wesl"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 50,
+        note: "本书用切片法（4 切片）而非 SSAO 的点采样",
+        has: "kGtaoSlices      = 4u"
+      },
+      {
+        file: "renderer/shaders/gtao.slang",
+        line: 83,
+        note: "地平线位掩码与 bevy ssao.wesl 的更新函数同构",
+        has: "bevy ssao.wesl updateSectors/processSample 同构"
+      },
+      {
+        file: "renderer/src/scene_gi.cpp",
+        line: 858,
+        note: "厚度取值时引用 bevy ssao.wesl 的同一公式",
+        has: "bevy ssao.wesl 同式但默认值适配近景"
+      }
+    ],
+    see: ["ambient-occlusion", "gtao", "screen-derivative", "deferred-forward"],
+    ext: {
+      ue: "Runtime/Renderer/Private/CompositionLighting/PostProcessAmbientOcclusion.cpp",
+      ueshader: "Private/PostProcessAmbientOcclusion.usf",
+      bevy: "crates/bevy_pbr/src/ssao/ssao.wesl",
+      carrot: "engine/resources/shaders/lighting/ao-base.slang"
     }
   }
   ],

@@ -499,9 +499,10 @@ function readApplyList(file) {
     // 原文片段：新行本身够长就用新行，否则取 ±2 行内最长的那行
     let best = (L[newLine - 1] || '').trim();
     if (best.length < 12) { for (let d = -2; d <= 2; d++) { const t = (L[newLine - 1 + d] || '').trim(); if (t.length > best.length) best = t; } }
+    // 原文片段必须保持逐字（引号不能删，否则片段与源码对不上、会被自己判成丢失）；只去掉省略号
     const row = { kind: bodyOnly ? 'body' : 'ref', idx, disp: oDisp, line: oldLine };
     if (!plan.has(id)) plan.set(id, []);
-    plan.get(id).push({ row, newDisp: nDisp, newLine, newHas: best.replace(/[…"]/g, '').slice(0, 70) });
+    plan.get(id).push({ row, newDisp: nDisp, newLine, newHas: best.replace(/…/g, '').slice(0, 70) });
   }
   return plan;
 }
@@ -522,14 +523,15 @@ function applyPlan(plan) {
         if (f.row.idx < 0) continue; // 只改正文引用的项（没有对应锚点要改）
         const ob = t.slice(parts.refObjs[f.row.idx].s, parts.refObjs[f.row.idx].e);
         let nt = ob;
-        if ((nt.match(/line\s*:/g) || []).length !== 1) throw new Error(`refs[${f.row.idx}] 的 line: 字段不是恰好一个`);
-        nt = nt.replace(/line\s*:\s*\d+/, 'line: ' + f.newLine);
+        // 键名带不带引号都认（"line": 159 与 line: 159 两种写法都出现在数据文件的历史里）
+        if ((nt.match(/line"?\s*:/g) || []).length !== 1) throw new Error(`refs[${f.row.idx}] 的 line: 字段不是恰好一个`);
+        nt = nt.replace(/(line"?\s*:\s*)\d+/, (m0, p1) => p1 + f.newLine);
         if (f.newDisp !== f.row.disp) {
           const rel = f.newDisp.slice(5);
-          if ((nt.match(/file\s*:/g) || []).length !== 1) throw new Error(`refs[${f.row.idx}] 的 file: 字段不是恰好一个`);
-          nt = nt.replace(/file\s*:\s*"[^"]*"/, 'file: "' + rel + '"');
+          if ((nt.match(/file"?\s*:/g) || []).length !== 1) throw new Error(`refs[${f.row.idx}] 的 file: 字段不是恰好一个`);
+          nt = nt.replace(/(file"?\s*:\s*)"[^"]*"/, (m0, p1) => p1 + '"' + rel + '"');
         }
-        if (!/\bhas\s*:/.test(nt) && f.newHas) {
+        if (!/\bhas"?\s*:/.test(nt) && f.newHas) {
           const body = nt.replace(/\}\s*$/, '').replace(/,\s*$/, '');
           nt = body + ',\n          has: ' + JSON.stringify(String(f.newHas).slice(0, 70)) + '\n        }';
         }

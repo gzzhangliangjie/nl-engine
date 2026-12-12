@@ -1,84 +1,110 @@
-# 术语字典批量加词 · 作业手册（子代理照此执行）
+# 术语词条重写 · 作业手册（子代理照此执行）
 
-你在为 nl-engine（`E:\UE_STUDY_2026\nl-engine`）的术语字典撰写一批「图形学 / GPU 基础概念」词条。字典页面是 `docs/kb/glossary.html`，数据是 `docs/kb/glossary-data.js`（`window.GLOSSARY.TERMS` 数组）。**你只产出一个 JSON 文件，不改仓库里任何其他文件。** 全程用简体中文思考和回复；遇到查不到的就如实写「未找到 / 本项目未使用」并继续，不要停下来提问。
+你在为 nl-engine（`E:\UE_STUDY_2026\nl-engine`）的术语字典**重写**一批讲得不够透的概念词条。字典页面是 `docs/kb/glossary.html`，数据是 `docs/kb/glossary-data.js`（`window.GLOSSARY.TERMS` 数组）。**你只产出一个 JSON 文件，不改仓库里任何其他文件。** 全程用简体中文思考和回复；查不到的如实写「未找到 / 本项目未实现」并继续，不要停下来提问。
 
-派发方会给你三个参数：批次名 `<BATCH>`、计划文件 `<PLAN>`、输出文件 `<OUT>`。
+派发方会给你三个参数：批次名 `<BATCH>`、本批要重写的词条 id 清单 `<IDS>`、输出文件 `<OUT>`。
 
-## 一、读输入（全部只读）
+## 一、为什么要重写（先读，决定你写出来的东西合不合格）
 
-1. **计划文件** `<PLAN>`：`items[]` = 要新写的词条，`upgrades[]` = 要重写正文的既有词条 id。每个 item 有：
-   - `id`（必须原样使用）、`zh`（中文名）、`cat`（分类 id）、`tier`（1 = 精写，2 = 标准）、`extra`（补充说明）；
-   - `official[]`：官方术语表出处——`name`（英文原名）、`url`、`def`（官方定义首句）。`def` 只用来理解含义，**不得逐字抄进输出**。
-2. **范本**：打印现有词条看深度与写法（tier 1 照 `msaa` / `fresnel` 写）：
+用户看过旧词条的原话：「全是废话 啥细节都不提」「太敷衍了」。旧词条的典型样子是一句话摘要 + 两三句大白话 + 一段一百来字的说明。这一轮的标准是**讲透**：读完这一条，读者要能明白它解决什么问题、算法怎么一步步走、在本书引擎里具体落在哪条 pass / 哪个函数 / 什么参数、和 UE / bevy / Carrot 比差在哪、容易在哪里想错。
 
-   ```bash
-   cd /e/UE_STUDY_2026/nl-engine && pwd && node -e "const vm=require('vm');const c={window:{}};vm.createContext(c);vm.runInContext(require('fs').readFileSync('docs/kb/glossary-data.js','utf8'),c);for(const id of ['msaa','fresnel'])console.log(JSON.stringify(c.window.GLOSSARY.TERMS.find(t=>t.id===id),null,1))"
-   ```
+**范本**：`gtao`（项目算法词条）与 `ambient-occlusion`（通用概念词条）。动笔前先把这两条打印出来通读，照这个密度和结构写：
 
-   升级任务先把被升级的词条原文打印出来（同一个命令，把 id 换掉），保留它的 id，重写正文。
-3. **已存在的词条 id**：同一条命令里把最后一段换成 `console.log(c.window.GLOSSARY.TERMS.map(t=>t.id).join(' '))`。本批之外、即将由别人新增的 id 在 `.workbuddy/tmp/gl_batches/future_ids.json`。
-4. **本工程代码**：按概念对应的标识符 `grep -rn` 定位真实锚点（`renderer/ core/ viewer/ docs/ assets/ modules/ scripts/`）。
-5. **三处参考**（只读，绝不修改）：UE 源码 `E:\UnrealEngine\5.8.4\Engine\Source`、UE 着色器 `E:\UnrealEngine\5.8.4\Engine\Shaders`、bevy `E:\UE_STUDY_2026\bevy`、Carrot `E:\UE_STUDY_2026\Carrot`。
-6. 官方定义需要更完整时，用 WebFetch 读 `official[].url`。
+```bash
+cd /e/UE_STUDY_2026/nl-engine && pwd && node -e "const vm=require('vm');const c={window:{}};vm.createContext(c);vm.runInContext(require('fs').readFileSync('docs/kb/glossary-data.js','utf8'),c);for(const id of ['gtao','ambient-occlusion'])console.log(JSON.stringify(c.window.GLOSSARY.TERMS.find(t=>t.id===id),null,1))"
+```
 
-**控制取证成本（硬要求）**：每个词条在本工程做 3~6 次定向 `grep -rn`、三处参考各 1~2 次即可。UE 仓很大，grep 必须限定子目录（源码限 `Runtime/Renderer/Private`、`Runtime/RHI`、`Runtime/RenderCore`、`Runtime/D3D12RHI`、`Runtime/VulkanRHI`；着色器限 `Private/`、`Public/`）并加 `--include` 过滤，单条 grep 控制在几秒内；查不到就写「未找到对应实现」，**不要全仓扫描**。本机 `curl` 直连 GitHub raw / Khronos 会超时，不要用 curl 抓网页——官方定义用计划里的 `def` 首句，确有需要再用 WebFetch 工具。**边写边落盘**：先写出含 `"entries": []` 的骨架，每写完 1~2 条就追加进 `<OUT>`，不要等全部写完再写文件。
+## 二、读输入（全部只读，每一条词条都要做）
 
-## 二、写词条
+1. **旧词条原文**（同一条命令，把 id 换成本批的 id）。旧内容只能当线索：里面可能有错误的说法（例如旧 `gtao` 词条写过本书并不存在的「GPF 链」），**没有在代码里核实过的句子不许照搬**。
+2. **本工程代码**：按词条对应的标识符 `grep -rn` 定位实现（`renderer/ core/ viewer/ modules/ scripts/ docs/`），把实现文件的相关函数**读完整**——着色器整个入口、C++ 里对应的 pass 函数。「在本项目里」一节的每句话都要有你读到的代码做依据。
+3. **三处参考**（只读，绝不修改）：UE 源码 `E:\UnrealEngine\5.8.4\Engine\Source`、UE 着色器 `E:\UnrealEngine\5.8.4\Engine\Shaders`、bevy `E:\UE_STUDY_2026\bevy`、Carrot `E:\UE_STUDY_2026\Carrot`。**至少在两处找到对应实现并读其代码**；注意 UE 的文件可能在子目录里（例如 GTAO 在 `Runtime/Renderer/Private/CompositionLighting/`），搜不到时换目录、换文件名再找一次，实在没有才写「未找到对应实现」。
+4. **开发历史**：`docs/MILESTONES.md` 里与该词条相关的里程碑条目（`grep -n` 词条关键词，读那一节：动作 / 验收 / 踩坑）；相关计划文档 `docs/**/*.md`；验收卡：`ls example/` 找相关版本目录，`grep -n` 该目录名 in `modules/test-framework/cases.json` 看用例参数与验收说明。
+5. **证据图**：`example/<版本>/` 下若有相关基线 PNG，用 Read 工具**亲眼看**。确实能说明问题的才挂进 `img`（写法 `{ "src": "../../example/<版本>/<文件>.png", "note": "图注" }`）；看不出来、或者图里暴露了问题的，如实写图注或不要挂。图注里不许写「效果自然」这类你没验证过的话。
 
-每个 item 写一个对象。
+**控制取证成本（硬要求）**：每条词条在本工程 4~8 次定向 `grep -rn`，三处参考各 1~3 次。UE 仓很大，grep 必须限定子目录并加 `--include` 过滤，单条 grep 控制在几秒内；**不要全仓扫描**。本机 `curl` 直连会超时，不要用 curl 抓网页。**边写边落盘**：先写出含 `"entries": []` 的骨架，每写完 1 条就追加进 `<OUT>`，不要等全部写完再写文件。
 
-| 字段 | 要求 |
+## 三、每条词条的字段与硬标准（质量闸逐条量，不达标入库会被拒）
+
+这是**整体重写**：你写出的对象会逐字段覆盖旧词条。旧词条的 `cases` / `img` / `overview` / `roadmap` 你不写就自动保留。
+
+| 字段 | 硬标准 |
 |---|---|
-| `id` | 计划里的 `id`，原样 |
-| `term` | `中文名（English 原名）`，用计划里的 `zh` 与官方 `name` |
-| `category` | 计划里的 `cat` |
-| `aliases` | 必须含 `zh` 与官方英文名，再加常用缩写 / 别名，共 3~8 个。**必须带限定、不能是泛用词**（不要「缓冲」「采样」「深度」这种会在大量正文里命中的词，用「深度缓冲」「纹理过滤」这样的完整名）；不能与已存在词条的 term / aliases 完全相同（合并闸会拦） |
-| `brief` | 1~2 句，≤ 90 字，说清「是什么 + 本项目用没用」 |
-| `plain` | 给完全不懂的人看的大白话，120~320 字：它解决什么问题、打个什么比方。不要一上来堆术语。可用 `<b>` `<code>` |
-| `flow` | 分步流程，每步 `{ "t": "步骤短标题", "d": "这一步在做什么、为什么，60~160 字" }`。tier 1 必须 3~6 步；tier 2 可选（概念本身有流程就给 2~4 步） |
-| `detail` | 一段 HTML 字符串，结构见下。tier 1 ≥ 2500 字符；tier 2 700~1500 字符 |
-| `refs` | 本工程代码锚点。tier 1 给 2~5 条，tier 2 至少 1 条（真的没有给 `[]`）：`{ "file": "renderer/src/xxx.cpp", "line": 123, "note": "这里在做什么（写出该行的符号名）", "has": "该行原文里截一段（≥6 字符）" }`。`docs/…md` 这类没有代码的可以不写 `line` |
-| `see` | 2~5 个相关的**已存在**词条 id（或 `future_ids.json` 里的 id） |
-| `ext` | 三处参考的实存文件，相对各仓根：`{ "ue": "Runtime/Renderer/Private/X.cpp", "ueshader": "Private/X.ush", "bevy": "crates/…", "carrot": "engine/…" }`（`ueshader` 的根是 `Engine/Shaders`）。查不到的键不写 |
-| `cases` | 可选。只有本工程确实有对应回归用例卡时才写：`{ "ver": "example/<版本目录名>", "note": "该用例展示了什么" }`，目录必须真实存在（`ls example/`） |
+| `id` | 派发方给的 id，原样 |
+| `term` | `中文名（English 原名）`。中文在前；可以修正旧标题里不准确的名字 |
+| `category` | 沿用旧词条的分类（打印旧词条时能看到） |
+| `stage` | 本项目帧管线的环节，只能取这 11 个之一：`总览` / `资产与离线构建` / `相机与常量` / `剔除` / `几何 pass（可见性缓冲）` / `材质解析与着色` / `直光与阴影` / `全局光照` / `后处理与呈现` / `GPU 基础设施` / `着色器与 compute` |
+| `biz` | 一句话（60~110 字）说清**在本书里用在哪、怎么用**：哪条链、哪个旗标、关键参数、缺省开还是关。列表页直接显示这一行 |
+| `brief` | 1~2 句，≤ 160 字 |
+| `plain` | 大白话，≥ 150 字（建议 200~350 字）：先说它解决什么问题，再打一个生活里的比方，最后点出本书怎么用。不要一上来堆术语。可用 `<b>` `<code>` |
+| `flow` | 4~6 步，每步 `{ "t": "步骤短标题", "d": "这一步做什么、为什么、对应本书哪段代码，≥ 40 字（建议 60~160 字）" }` |
+| `detail` | 一段 HTML 字符串。**去掉示意图和标签后的纯文字 ≥ 2000 字（建议 2500~4000 字）**；至少 4 个 `<b>一、…</b>` 分节；必须含一张内嵌 SVG。结构见第四节 |
+| `refs` | 本工程代码锚点，**≥ 4 条**（建议 8~25 条）：`{ "file": "renderer/src/xxx.cpp", "line": 123, "note": "这里在做什么（写出符号名）", "has": "该行原文里截一段（≥ 8 字符，逐字）" }` |
+| `see` | 3~6 个相关的**已存在**词条 id |
+| `ext` | 三处参考的实存文件，相对各仓根：`{ "ue": "Runtime/…", "ueshader": "Private/…", "bevy": "crates/…", "carrot": "engine/…" }`（`ueshader` 的根是 `Engine/Shaders`）。**至少 2 个键**；确实找不到的键不写，并在最终回复里说明 |
+| `aliases` | 3~8 个。**不能是泛用词**（两字及以下的纯中文会被拒；「缓冲」「采样」「遮蔽」「深度」这类会在大量正文里命中的词也不要用），不能与别的词条重名 |
+| `cases` | 旧词条有的会自动保留；你想新增或改说明时才写：`{ "ver": "example/<版本目录名>", "note": "该用例展示了什么" }`，目录必须真实存在 |
 
-**`detail` 的结构**（按顺序，用 `<b>一、…</b><br>` 分节、`<br><br>` 分段、`<code>` 标代码标识符）：
+## 四、`detail` 怎么写才算「讲透」
 
-1. 一张内嵌 SVG 示意图（tier 1 必须；tier 2 可选）；
-2. `<b>一、官方口径</b>`：用中文**转述**官方定义并写出处（如「出处：Microsoft Learn · Direct3D 12 glossary」）。不逐字复制英文；
-3. `<b>二、原理</b>`：它怎么工作，分点讲清楚；
-4. `<b>三、在本项目里</b>`：本工程怎么用它、对应哪段代码（写成 `文件名:行号`）。**本工程没用到就如实写「本项目未使用」并说明本项目的替代做法**，不许编造旗标、函数或文件；
-5. `<b>四、三处对照</b>`：UE / bevy / Carrot 各自怎么叫、怎么做（带 `文件名:行号`）。某个仓确实找不到就写「未找到对应实现」，不许猜；
-6. `<b>五、常见误区</b>`：2~3 条。
+按顺序，用 `<br><br>` 分节，每节标题写成 `<b>一、…</b><br>`：
 
-**SVG 写法（硬规则，合并后会量测重叠与越界）**：属性一律单引号；`<svg viewBox='0 0 780 H' xmlns='http://www.w3.org/2000/svg'>`，H 取 200~280；文字 `font-size='13'`，一行不超过 14 个汉字；方框 `<rect x y width height rx='6' fill='#eef3ff' stroke='#5b8def'/>`，方框之间不许重叠；箭头用 `<line … stroke='#5b8def' marker-end='url(#ar-<本词条id>)'/>` 并在 `<defs>` 里定义同名 `<marker>`；所有内容必须在 viewBox 内；不放 `<a>` `<image>` `<script>` `<style>`。示意图只画结构和关键词，解释放在正文里。
+1. **一张内嵌 SVG 示意图**（写法见第六节）：画结构、数据流或算法的关键一步，不画装饰。
+2. **一、口径 / 来源**：这个概念是什么、出处（官方规范、论文、著名实现），用中文转述，不逐字复制英文。
+3. **二、原理**：算法怎么一步步工作。用 `·` 分点，每点讲清一个环节；公式用文字加符号写出来并解释每个量的含义；把「为什么这么做」写出来，不只是「做了什么」。
+4. **三、在本项目里**：这是用户最在意的一节。按本书实际管线的顺序写：输入从哪来 → 每一步在哪个文件哪个函数 → 输出到哪 → 参数与旗标（缺省值）→ 什么时候开什么时候关 → 落地时踩过什么坑（来自台账）→ **已知问题 / 与常见口径不一致的地方**（如实写，不粉饰）。每个事实后面跟 `文件名:行号`。
+5. **四、三处对照**：UE / bevy / Carrot 各自怎么做、叫什么，和本书的差别在哪（带 `文件名:行号`）。某处确实没有就写「未找到对应实现」。
+6. **五、常见误区**：≥ 3 条，每条先写错误认识，再写为什么不对。
 
-**升级任务**（`upgrades[]` 里的 id）：对象里加 `"upgrade": true`，`id` 用既有 id；只写 `brief`（可选）、`plain`、`flow`（≥3 步）、`detail`（含 SVG，≥2500 字符）、`refs`（只写**新增**的锚点，已有的自动保留）、`see` / `aliases` / `ext`（只写要新增的）。不要写 `term` / `category` / `cases` / `img`。
+**写作红线**：
+- 不堆套话。删掉「非常重要」「极大地提升」「是现代渲染的基石」这类话，换成具体的数、具体的函数名、具体的顺序。
+- 不把一句话换三种说法重复凑字数。字数靠细节堆出来，不靠同义反复。
+- 每个事实都要有出处：你读过的代码、台账或官方规范。没读过的不要写；拿不准的写「未核实」或干脆不写。
+- 本项目没实现的如实写「本项目未实现」并说明本书用什么替代，不许编造旗标、函数或文件。
+- 实测数据（像素差、亮度比、帧耗时）只有你自己量过才能写；没量过就写「未实测」。
+- 旧词条里的错误说法要纠正（例如指出「旧词条写 X，实际代码是 Y」）。
+- 官方定义只取词条名（事实），定义一律中文转述并注出处；UE 源码只读不抄，一行代码都不能进输出，只能转述加 `文件:行号`。
 
-## 三、行号引用（合并闸会逐条打开文件核对）
+`stage` 和 `biz` 的例子（照这个具体程度写）：
+- `stage: "全局光照"`，`biz: "本书在 nanite deferred 链上用 GTAO 做屏幕空间 AO：材质解析顺带写法线，半分辨率算 4 切片 × 单侧 6 采样的地平线遮蔽，3×3 降噪后乘回 HDR（--gtao 开，缺省关）。"`
+
+## 五、行号引用（合并闸会逐条打开文件核对）
 
 - 正文里引用代码写成 `文件名:行号`（如 `SceneTextures.cpp:49`、`cull.slang:35`）。**每一个「文件名:行号」都必须有一条回查记录**：
   - 本工程的 → 写进该词条的 `refs`（带 `has`）；
   - UE / bevy / Carrot 的 → 写进批文件顶层的 `cites`：`{ "file": "UE:Runtime/Renderer/Private/SceneTextures.cpp", "line": 49, "has": "r.MSAACount" }`。前缀：`UE:`（Source 下）、`UESHADER:`（Engine/Shaders 下）、`BEVY:`、`CARROT:`。`has` 是该行（±3 行内）真实存在的一段原文。
-- 行号必须来自你实际执行的 `grep -n` / `sed -n` 输出，不要凭记忆写。
+- 行号必须来自你实际执行的 `grep -n` / `awk 'NR==n'` 输出，**不要从拼接输出或别的文件里数行**（上一轮因此连错 4 处）。
+- 本机的 `grep` 是 ugrep，输出反斜杠路径，**不要接 `xargs`**；也不要加 `-I`。打印某一行用 `awk -v n=123 'NR==n {print; exit}' 文件`（用 `sed -n 'Np' | cut -c` 会把中文截坏）。
 - 不写「裸行号」（只有 `:123` 而没有文件名）。
 
-## 四、写文件并自检
+## 六、SVG 写法（硬规则，合并后会量测重叠与越界）
 
-1. 输出形状：`{ "batch": "<BATCH>", "entries": [ …每个词条一个对象… ], "cites": [ … ] }`。先写出含 `"entries": []` 的骨架，再逐条追加，避免一次写太大。
+属性一律单引号；`<svg viewBox='0 0 780 H' xmlns='http://www.w3.org/2000/svg'>`，H 取 200~300；文字 `font-size='12'` 或 `'13'`，一行不超过 14 个汉字；方框之间不许重叠；箭头用 `<line … stroke='#5b8def' marker-end='url(#ar-<本词条id>)'/>` 并在 `<defs>` 里定义同名 `<marker>`；所有内容必须在 viewBox 内；不放 `<a>` `<image>` `<script>` `<style>`。示意图只画结构和关键词，解释放在正文里。
+
+## 七、写文件并自检
+
+1. 输出形状：`{ "batch": "<BATCH>", "entries": [ …每个词条一个对象… ], "cites": [ … ] }`。先写出含 `"entries": []` 的骨架，再逐条追加。
 2. `cd /e/UE_STUDY_2026/nl-engine && pwd && node -e "JSON.parse(require('fs').readFileSync('<OUT>','utf8'));console.log('json ok')"`
-3. `cd /e/UE_STUDY_2026/nl-engine && pwd && node tools/_gl_merge.js <OUT> --dry --plan <PLAN> --future .workbuddy/tmp/gl_batches/future_ids.json`
+3. 自检（整体重写模式）：
 
-   必须打印 `合并闸 DRY PASS`。FAIL 项逐条修到通过（它会打印对不上的那一行实际内容）。**不要去掉 `--dry`**——不带就是真落盘，由派发方来合并。
+   ```bash
+   cd /e/UE_STUDY_2026/nl-engine && pwd && node tools/_gl_merge.js <OUT> --dry --rewrite <本批全部 id，逗号分隔> --skip-existing
+   ```
 
-## 五、禁止
+   必须打印 `质量闸：概念类词条过闸 N 条`（N = 本批条数）和 `合并闸 DRY PASS`。FAIL 项逐条修到通过：它会告诉你正文纯文字多少字、哪一条锚点的原文对不上、那一行实际是什么。**不要去掉 `--dry`**——不带就是真落盘，由派发方来合并。
+4. 三处参考确实凑不够 2 处的词条：不要绕闸，在最终回复里单独说明，由派发方决定。
 
-- 不修改仓库任何文件（包括 `glossary-data.js`、`tools/`、`docs/`）；不运行构建、回归、ctest、viewer；不做任何 git 操作（只读的 `git ls-files` 除外）。
-- 不引用未被 git 跟踪的文件：拿不准就跑 `git ls-files --error-unmatch <文件>`，报错的（如某些未入库的计划文档）一律不写进 `refs` / `ext`。
-- 不把 UE / bevy / Carrot 的代码行或官方文档定义原文整段抄进来。UE 源码受 EULA 限制，一行都不能进仓库——只能转述 + `文件:行号`。
-- 不在 `.workbuddy/tmp` 下写脚本文件（.py / .js 等）；一次性检查用 `node -e` 内联跑。
+## 八、重叠
+
+同批或相邻词条如果其实是同一个概念（或一个是另一个的项目实现），**不要各写一遍**：各自写自己负责的部分，重复的部分改成一句指路（「见 xx 词条」），并在最终回复里报告，由派发方决定是否合并。
+
+## 九、禁止
+
+- 不修改仓库任何文件（包括 `glossary-data.js`、`tools/`、`docs/`）；不运行构建、回归、ctest、viewer；不做任何 git 写操作（只读的 `git ls-files` / `git log` 除外）。
+- 不引用未被 git 跟踪的文件：拿不准就跑 `git ls-files --error-unmatch <文件>`，报错的一律不写进 `refs` / `ext`。
+- 不在 `.workbuddy/tmp` 或任何临时目录写脚本文件（.py / .js 等）；一次性检查用 `node -e` 内联跑，且内联代码里不要出现反斜杠。
 - 每条 shell 命令以 `cd <仓根> && pwd && …` 开头（Git Bash 路径写法，如 `/e/UE_STUDY_2026/nl-engine`、`/e/UnrealEngine/5.8.4/Engine/Source`）。
 
-## 六、最终回复（≤ 20 行）
+## 十、最终回复（≤ 25 行）
 
-批次名；新写词条 id 清单；升级词条 id 清单；`--dry` 的最后一行输出；哪些词条「本项目未使用」；哪些词条的三处对照缺了哪个仓；任何没完成的项。
+批次名；重写的词条 id 清单；自检最后三行输出；每条词条读了哪些关键文件（本工程 / UE / bevy / Carrot 各一行）；哪些内容「本项目未实现 / 未实测」；**旧词条里被你纠正的错误说法**（逐条列，这是用户最关心的）；发现的与台账 / 注释不一致的事实；重叠疑点；任何没完成的项。
