@@ -93,15 +93,15 @@ float2 diagCubeAtlasUv(float3 d)
     if (ax >= ay && ax >= az) {
         face = d.x > 0.0f ? 0u : 1u;
         uv = (d.x > 0.0f) ? float2(-d.z, d.y) : float2(d.z, d.y);
-        uv /= d.x;
+        uv /= ax;   // A22 同款修复：除 |主轴|，负轴面原被 180° 旋转读取
     } else if (ay >= az) {
         face = d.y > 0.0f ? 2u : 3u;
         uv = (d.y > 0.0f) ? float2(d.x, d.z) : float2(d.x, -d.z);
-        uv /= d.y;
+        uv /= ay;
     } else {
         face = d.z > 0.0f ? 4u : 5u;
         uv = (d.z > 0.0f) ? float2(d.x, d.y) : float2(-d.x, d.y);
-        uv /= d.z;
+        uv /= az;
     }
     const uint col = face % 3u, row = face / 3u;
     return float2((float(col) + saturate(uv.x * 0.5f + 0.5f)) / 3.0f,
@@ -153,18 +153,20 @@ float2 dirToCubeAtlasUv(float3 d)
     uint face;
 
     // 官方硬件 cube sampler 同款透视除法（2026-11-28 实锤修复，同 env.slang）
+    // A22 破案（2026-12-13）：必须除 |主轴|（ax/ay/az）。原除带符号分量，
+    // 负轴面(1/3/5) u/v 双翻 = 整面 180° 旋转读取（pf-mip0 变换检验实锤）。
     if (ax >= ay && ax >= az) {
         face = d.x > 0.0f ? 0u : 1u;
         uv = (d.x > 0.0f) ? float2(-d.z, d.y) : float2(d.z, d.y);
-        uv /= d.x;
+        uv /= ax;
     } else if (ay >= az) {
         face = d.y > 0.0f ? 2u : 3u;
         uv = (d.y > 0.0f) ? float2(d.x, d.z) : float2(d.x, -d.z);
-        uv /= d.y;
+        uv /= ay;
     } else {
         face = d.z > 0.0f ? 4u : 5u;
         uv = (d.z > 0.0f) ? float2(d.x, d.y) : float2(-d.x, d.y);
-        uv /= d.z;
+        uv /= az;
     }
     const uint col = face % 3u, row = face / 3u;
     return float2((float(col) + saturate(uv.x * 0.5f + 0.5f)) / 3.0f,

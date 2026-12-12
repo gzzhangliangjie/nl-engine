@@ -50,6 +50,7 @@
 | **`SceneConstants` 内存错乱** | 整块 `memcpy` 把尾部 `bool cullBack` 等字段冲掉。 | `SceneConstants` 严格 **160 B**，**禁止整块 memcpy**（MEMORY 渲染约定）。 |
 | **NMake 显示 `Built target` 却没重编、二进制还是旧的** | 手动 `cp` 把另一后端的 exe/产物盖过来，时间戳更新 → NMake 只看时间戳判定最新。 | **覆盖产物必须删掉再编**；backend 自证看日志 `shader=spv/dxil` 与 `backend: vulkan/dx12`（`CMakeLists` 注入宏；MILESTONES:644）。 |
 | **`slangc -dxc-path` 在 Git Bash 里碎** | Bash 对带空格路径再分词/转义，`dxcompiler.dll` 路径被切碎 → `failed to load downstream compiler 'dxc'`。 | 手工验证时用单引号反斜杠 Windows 路径直传；CMake 构建内不受影响（MILESTONES:395）。 |
+| **map 全失败 + segfault（dump 旁路）** | 新建常量缓冲没设 `initialState` → NVRHI 状态跟踪报 `Unknown prior state` → **Device Removed**（A22，2026-12-13 实锤；崩点伪装成设备级崩溃）。 | NVRHI 新建资源（尤其 CB）凡进 dispatch/bind 必须给全 state 字段（`initialState`/`maxVersions` 同为高发丢字段）。另：mip1+ 回读唯一可行路径 = compute 直拷 kernel（`csEnvMipCopy`，`copyTexture` src mip>0 = device removed，见 IBL-ALIGN-POSTMORTEM 坑 4B/16）。 |
 | **工具卡 `select` 空选项展开成空参数** | cases.json 空选项被展平成空 arg，工具侧没跳过。 | 工具侧遇到空参数跳过；server/regression 同一套 `expectExit` 语义（MILESTONES:468）。 |
 | **展示台新实例绑定静默失败** | 8787 端口被旧会话残留进程占着。 | 验证前先 `netstat -ano | grep 8787` 查残留，`taskkill` 清掉再起（MILESTONES:464）。 |
 

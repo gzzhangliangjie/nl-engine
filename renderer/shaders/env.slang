@@ -100,12 +100,15 @@ float2 dirToCubeAtlasUv(float3 d)
     if (ax >= ay && ax >= az) {
         face = d.x > 0.0f ? 0u : 1u;
         uv = (d.x > 0.0f) ? float2(-d.z, d.y) : float2(d.z, d.y);
+        uv /= ax;   // A22 同款修复：除 |主轴|，负轴面原被 180° 旋转读取
     } else if (ay >= az) {
         face = d.y > 0.0f ? 2u : 3u;
         uv = (d.y > 0.0f) ? float2(d.x, d.z) : float2(d.x, -d.z);
+        uv /= ay;
     } else {
         face = d.z > 0.0f ? 4u : 5u;
         uv = (d.z > 0.0f) ? float2(d.x, d.y) : float2(-d.x, d.y);
+        uv /= az;
     }
     const uint col = face % 3u, row = face / 3u;
     return float2((float(col) + saturate(uv.x * 0.5f + 0.5f)) / 3.0f,
@@ -147,15 +150,15 @@ float3 sampleCubeAtlas(Texture2D<float4> tex, float3 dir, float lod)
     if (ax >= ay && ax >= az) {
         face = dir.x > 0.0f ? 0u : 1u;
         uv = (dir.x > 0.0f) ? float2(-dir.z, dir.y) : float2(dir.z, dir.y);
-        uv /= dir.x;
-    } else if (ay >= az) {
-        face = dir.y > 0.0f ? 2u : 3u;
-        uv = (dir.y > 0.0f) ? float2(dir.x, dir.z) : float2(dir.x, -dir.z);
-        uv /= dir.y;
+        uv /= ax;   // A22 破案（2026-12-13）：必须除 |主轴|。原除带符号分量，
+    } else if (ay >= az) {   // 负轴面(1/3/5) u/v 双翻 = 整面 180° 旋转读取——
+        face = dir.y > 0.0f ? 2u : 3u;   // pf-mip0 vs cube-mip0 逐面变换检验实锤
+        uv = (dir.y > 0.0f) ? float2(dir.x, dir.z) : float2(dir.x, -dir.z);   //（face1/3/5 rot180 RMS≤0.007，face0/2/4 直拷）。负轴面读错
+        uv /= ay;   // 半个球 → GGX 预滤波结构污染 → 背景底带 +10。
     } else {
         face = dir.z > 0.0f ? 4u : 5u;
         uv = (dir.z > 0.0f) ? float2(dir.x, dir.y) : float2(-dir.x, dir.y);
-        uv /= dir.z;
+        uv /= az;
     }
     const float2 uv01 = saturate(uv * 0.5f + 0.5f);
     const float lodC = clamp(lod, 0.0f, 8.0f);
@@ -270,6 +273,20 @@ void csCubeDownsample(uint3 tid : SV_DispatchThreadID)
     sum += g_cubeSource.Load(uint3(sx,       sy + 1u,  mip)).rgb;
     sum += g_cubeSource.Load(uint3(sx + 1u,  sy + 1u,  mip)).rgb;
     g_dsTarget[tid.xy] = float4(sum * 0.25f, 1.0f);
+}
+
+// ---- csEnvMipCopy ----
+// A22 诊断（2026-12-12）：copyTexture src mip>0 = DX12 device removed（1128 行
+// 实锤），链 mip 回读改走 compute 直拷：SRV 绑源纹理 mip l 子资源（Texture2D
+// 视图见子资源第 0 mip），UAV 绑同尺寸 mip0 临时纹，逐 texel 拷。只服务
+// --dump-env + NL_DUMP_MIPS=1。
+RWTexture2D<float4>   g_copyTarget : register(u0);
+[numthreads(8, 8, 1)]
+void csEnvMipCopy(uint3 tid : SV_DispatchThreadID)
+{
+    uint2 sz; g_copyTarget.GetDimensions(sz.x, sz.y);
+    if (tid.x >= sz.x || tid.y >= sz.y) return;
+    g_copyTarget[tid.xy] = g_cubeSource[tid.xy];
 }
 
 // ---- csIblPrefilterGgx ----

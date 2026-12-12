@@ -138,10 +138,13 @@ struct ModelMaterial {
     // A6：clearcoatNormalTexture（KHR_materials_clearcoat 规范字段）。
     std::uint32_t texCcNormal;
     std::uint32_t pad[3];
-    // 13×float4(208B)+16×uint(64B)=272B，16B 对齐。
+    // A21（2026-12-12）：volumeModelScale（xyz = 烘顶点前节点世界矩阵列长，
+    // 官方 getVolumeTransmissionRay modelScale 口径；w 备用恒 0）。缺省恒等。
+    float volP[4];
+    // 14×float4(224B)+16×uint(64B)=288B，16B 对齐。
     // C++ sizeof 必须与 shader 侧同构，否则 writeBuffer 逐条错位。
 };
-static_assert(sizeof(ModelMaterial) == 272, "ModelMaterial must be 272B and match shader");
+static_assert(sizeof(ModelMaterial) == 288, "ModelMaterial must be 288B and match shader");
 // bindless 表容量：**去重后**的唯一声明符槽数上界（不是 prim×字段）。
 // 2026-12-11 起槽位按纹理共享分配：同一张图（含全部 prim 共用的 1×1 dummy）
 // 全局只占一格，故新增扩展字段的 per-prim 边际成本 = 0（无贴图）或该 prim 新增
@@ -1328,7 +1331,12 @@ private:
     // envCubeAtlas_=equirect→cube 源链；envGgxAtlas_=GGX PMREM（mip0..5，
     // roughness=l/4，psMain t6）；envLambertAtlas_=Lambertian irradiance
     // （单 mip，psMain t8）。----
-    nvrhi::TextureHandle envEquirect_;      // RGBA16F 2048x1024（背景 t0 + panorama 源）
+    nvrhi::TextureHandle envEquirect_;      // RGBA16F（背景 t0 + panorama 源）
+    // A22 修复（2026-12-12）：equirect 尺寸随源走（官方原尺寸直传同款）。
+    // 旧固定 2048×1024 + 无条件 2×2 盒降采样把 1024×512 源砍到 512×256——
+    // 光斑峰值 −11%、背景条带对比度只剩官方 22% 的根因。护栏已删除。
+    std::uint32_t envEqW_ = 2048;
+    std::uint32_t envEqH_ = 1024;
     nvrhi::TextureHandle envCubeAtlas_;     // RGBA16F 1536x512 ×10 mip（卷积源链）
     nvrhi::TextureHandle envGgxAtlas_;      // RGBA16F 1536x512 ×10 mip（写 0..5；t6）
     nvrhi::TextureHandle envGgxCube_;       // 原生 .env 真 cube（TextureCube 256² ×10 mip；t13）

@@ -4,6 +4,12 @@ rem ==== M-REF0 qualitative reference cases (Khronos glTF suite) ======
 rem External baseline = official Khronos sample-viewer screenshots.
 rem Qualitative comparison only: no byte diff (regression qual tier).
 rem usage: run.bat [all^alphablendmodetest|anisotropybarnlamp|attenuationtest|clearcoatcarpaint|glamvelvetsofa|iridescencesuzanne|metalroughspheres|multiuvtest|normaltangentmirrortest|normaltangenttest|speculartest|toycar|transmissionroughnesstest]
+rem
+rem !! 警告（2026-12-13）：transmissionroughnesstest / attenuationtest 等多数用例
+rem !! 是机械生成的 qual 骨架（无 --env / --cam-direct / 尺寸未对齐官方图），
+rem !! 只做"能渲不崩"冒烟。与官方做逐像素对比必须用：
+rem !!   docs/REF-M0-COMPARE-CMDS.md（对齐命令文档）或 example/ref-m0/cmp.bat
+rem !! 教训：拿骨架渲对比图，差异全是机位/环境配置差，不是引擎差。
 set "ROOT=%~dp0..\.."
 set "OUT=%ROOT%\build\showcase\runs"
 if not exist "%OUT%" mkdir "%OUT%"
@@ -60,8 +66,8 @@ exit /b 0
 
 :attenuationtest
 echo === M-REF0 AttenuationTest (external ref: screenshot.png) ===
-"%DX%" --screenshot %OUT%\ref-m0-attenuationtest-DX12.png --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --cull back --model AttenuationTest.glb || exit /b 1
-"%VK%" --screenshot %OUT%\ref-m0-attenuationtest-VULKAN.png --frames 8 --no-hud --size 960x540 --yaw 12 --pitch 9 --cull back --model AttenuationTest.glb || exit /b 1
+"%DX%" --screenshot %OUT%\ref-m0-attenuationtest-DX12.png --frames 8 --no-hud --size 1212x1158 --cull back --shading pbr --tonemap aces --env-rot 90 --sun 0 --cam-direct 0,0,34.780365,0,0,-2.000002,45 --env %ROOT%/assets/env/neutral_lowres.hdr --model AttenuationTest.glb || exit /b 1
+"%VK%" --screenshot %OUT%\ref-m0-attenuationtest-VULKAN.png --frames 8 --no-hud --size 1212x1158 --cull back --shading pbr --tonemap aces --env-rot 90 --sun 0 --cam-direct 0,0,34.780365,0,0,-2.000002,45 --env %ROOT%/assets/env/neutral_lowres.hdr --model AttenuationTest.glb || exit /b 1
 exit /b 0
 
 :clearcoatcarpaint
@@ -120,8 +126,8 @@ exit /b 0
 
 :transmissionroughnesstest
 echo === M-REF0 TransmissionRoughnessTest (external ref: screenshot.png) ===
-"%DX%" --screenshot %OUT%\ref-m0-transmissionroughnesstest-DX12.png --frames 8 --no-hud --size 960x540 --yaw 0 --pitch 6 --dist 2.8 --cull back --model TransmissionRoughnessTest.glb || exit /b 1
-"%VK%" --screenshot %OUT%\ref-m0-transmissionroughnesstest-VULKAN.png --frames 8 --no-hud --size 960x540 --yaw 0 --pitch 6 --dist 2.8 --cull back --model TransmissionRoughnessTest.glb || exit /b 1
+"%DX%" --screenshot %OUT%\ref-m0-transmissionroughnesstest-DX12.png --frames 8 --no-hud --size 1673x831 --cull back --shading pbr --tonemap aces --env-rot 90 --sun 0 --cam-direct 0,0,2.815319536,0,0,0.099999845,45 --env %ROOT%/assets/env/neutral_lowres.hdr --model TransmissionRoughnessTest.glb || exit /b 1
+"%VK%" --screenshot %OUT%\ref-m0-transmissionroughnesstest-VULKAN.png --frames 8 --no-hud --size 1673x831 --cull back --shading pbr --tonemap aces --env-rot 90 --sun 0 --cam-direct 0,0,2.815319536,0,0,0.099999845,45 --env %ROOT%/assets/env/neutral_lowres.hdr --model TransmissionRoughnessTest.glb || exit /b 1
 exit /b 0
 
 :check

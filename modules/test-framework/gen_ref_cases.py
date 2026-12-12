@@ -79,9 +79,21 @@ CAM = {
                  "environmentRotation=90），但官方 viewer 没有跑起来取活实参。2026-12-11：env 文件未与官方"
                  "实际加载的那一份逐字节核对，相机未取官方活实参——**未对齐**，被对齐闸拦，待按"
                  "docs/ALIGNMENT-PLAYBOOK.md 段零-C 重对。不进字节 diff（regression qual 档）。")},
-    "TransmissionRoughnessTest":  {"yaw": 0, "pitch": 6, "dist": 2.8,
-        "tests": "KHR_materials_transmission 透射 + 粗糙度",
-        "gap": "transmission 已实现（thin-wall 场景副本 + gamma 解码，2026-11-30），本卡仍为定性对照"},
+    "TransmissionRoughnessTest":  {"tests": "KHR_materials_transmission 透射 + 粗糙度",
+        "args": ["--screenshot", "{out}", "--frames", "8", "--no-hud",
+                 "--size", "1673x831", "--cull", "back",
+                 "--shading", "pbr", "--tonemap", "aces", "--env-rot", "90", "--sun", "0",
+                 "--cam-direct", "0,0,2.815319536,0,0,0.099999845,45",
+                 "--env", "{root}/assets/env/neutral_lowres.hdr",
+                 "--model", "TransmissionRoughnessTest.glb"],
+        "expectLog": "shading: pbr",
+        "note": ("对齐口径（2026-12-13 入档，参数实测自 2026-12-11~12 与官方 PNG 逐像素对齐；"
+                 "命令档案 docs/REF-M0-COMPARE-CMDS.md，一键入口 example/ref-m0/cmp.bat）："
+                 "size=官方 1673x831 原尺寸 1:1；ACES Hill；env-rot 90；sun 0；"
+                 "env=neutral_lowres.hdr（与 BarnLamp 同一份字节，sha256 dad135da…782e8）；"
+                 "cam-direct eye(0,0,2.815319536) target(0,0,0.099999845) fovY45。"
+                 "2026-12-13 A22 修复后对官方：全图 RMS 2.96~3.34 / 底座带 bias ~+1.5，"
+                 "R/G/B 均衡。不进字节 diff（regression qual 档）。")},
     "AnisotropyBarnLamp":         {"tests": "KHR_materials_anisotropy 各向异性高光（真实灯具扫描资产）",
         "args": ["--screenshot", "{out}", "--frames", "8", "--no-hud",
                  "--size", "1055x1202", "--cull", "back",
@@ -127,9 +139,21 @@ CAM = {
     "GlamVelvetSofa":             {"yaw": 12, "pitch": 9, "dist": None,
         "tests": "KHR_materials_sheen 织物光泽（无贴图 baseColorFactor 路径）",
         "gap": "sheen 已实现（M-IBL2 Fabric 同款），本卡待 IBL 对拍升卡"},
-    "AttenuationTest":            {"yaw": 12, "pitch": 9, "dist": None,
-        "tests": "KHR_materials_attenuation 距离衰减染色",
-        "gap": "thin-wall transmission 已实现；volume/attenuation（体积吸收）未实现"},
+    "AttenuationTest":            {"tests": "KHR_materials_attenuation 距离衰减染色",
+        "args": ["--screenshot", "{out}", "--frames", "8", "--no-hud",
+                 "--size", "1212x1158", "--cull", "back",
+                 "--shading", "pbr", "--tonemap", "aces", "--env-rot", "90", "--sun", "0",
+                 "--cam-direct", "0,0,34.780365,0,0,-2.000002,45",
+                 "--env", "{root}/assets/env/neutral_lowres.hdr",
+                 "--model", "AttenuationTest.glb"],
+        "expectLog": "shading: pbr",
+        "note": ("对齐口径（2026-12-13 入档，参数实测自 2026-12-11~12 与官方 PNG 逐像素对齐；"
+                 "命令档案 docs/REF-M0-COMPARE-CMDS.md，一键入口 example/ref-m0/cmp.bat）："
+                 "size=官方 1212x1158 原尺寸 1:1；ACES Hill；env-rot 90；sun 0；"
+                 "env=neutral_lowres.hdr（与 BarnLamp 同一份字节，sha256 dad135da…782e8）；"
+                 "cam-direct eye(0,0,34.780365) target(0,0,-2.000002) fovY45。"
+                 "gap：thin-wall transmission 已实现；volume/attenuation（体积吸收）未实现。"
+                 "不进字节 diff（regression qual 档）。")},
     "ClearCoatCarPaint":          {"yaw": 12, "pitch": 9, "dist": None,
         "tests": "KHR_materials_clearcoat 清漆层（无贴图 baseColorFactor 路径）",
         "gap": "clearcoat 已实现（M-IBL2 ToyCar 同款），本卡待 IBL 对拍升卡"},
@@ -275,6 +299,14 @@ def write_run_bat(models: list[dict]) -> None:
           "rem ==== M-REF0 qualitative reference cases (Khronos glTF suite) ======",
           "rem External baseline = official Khronos sample-viewer screenshots.",
           "rem Qualitative comparison only: no byte diff (regression qual tier).",
+          "rem",
+          "rem !! ALIGNED-PARAM NOTICE (2026-12-13): pixel comparison vs official PNGs",
+          "rem !! MUST use docs/REF-M0-COMPARE-CMDS.md or example/ref-m0/cmp.bat.",
+          "rem !! Cases with yaw/pitch/dist-only args (no --env/--cam-direct) are",
+          "rem !! framing skeletons: their background/env do NOT match the official",
+          "rem !! reference. Do not compare their output pixel-wise. (2026-12-13",
+          "rem !! incident: transmission case rendered with skeleton config gave a",
+          "rem !! navy background and was mistaken for an engine bug.)",
           f"rem usage: run.bat [all^{labels}]",
           'set "ROOT=%~dp0..\\.."',
           'set "OUT=%ROOT%\\build\\showcase\\runs"',

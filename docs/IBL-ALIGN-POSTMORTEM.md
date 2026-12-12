@@ -22,11 +22,18 @@
 - **附带坑**：新建 volatile CB 的 desc 忘设 `maxVersions` → NVRHI 拒收
   （`IblLutCB maxVersions = 0`），重构搬运代码时丢字段是高发区。
 
-### 2. 手写 cube atlas 采样缺主轴透视除法（独立 bug）
+### 2. 手写 cube atlas 采样缺主轴透视除法（独立 bug；⚠ 处方已被 2026-12-13 勘误）
 - **坑**：硬件 cube sampler 自带 `s_t/s_c` 透视除法；手写 atlas 采样
-  （`sampleCubeAtlas`/`dirToCubeAtlasUv`）六 face 分支都要补 `uv /= dir.<主轴>`，
+  （`sampleCubeAtlas`/`dirToCubeAtlasUv`）六 face 分支都要补主轴透视除法，
   漏了 = 系统性采样错位。
 - **修法**：六分支逐一补齐；修复后 lod0 积分 0.214 ≈ CPU 复刻 0.239。
+- **⚠ 勘误（2026-12-13，A22 复盘）**：上文「`uv /= dir.<主轴>`」的处方**是错的、
+  且正是 A22 回归的直接配方**——除数必须取**绝对值 `|主轴|`**（`ax/ay/az`），
+  不能除带符号的 `dir.x/y/z`：uv 分子已经把面内符号折进表达式（如 −X 面为
+  `(dir.z, dir.y)`），再除带符号主轴会让负号把 u、v 同时翻转发号 = **整面 180°
+  旋转读取**。正轴面（+X/+Y/+Z）完好、负轴面（−X/−Y/−Z）全错，恰好对「均值类
+  校验」隐形（面均值是旋转不变量）。11-29 前后按本节旧处方把 pbr_shade 的
+  family-1 分支补上 signed 除法，即埋下 A22（详见下文坑 12）。
 
 ### 3. face 公式碰撞（写读两侧必须互逆且双射）
 - **坑**：写侧 4 处（panToCube/downsample/GGX/Lambert）用 `face = col + 2*row`，
@@ -101,6 +108,74 @@
   裸文件名 → `failed to read HDR file` + deviceErrors=1（车暗/深蓝背景）。
 - viewer 相机 `dist` 下限 0.45，默认 auto-fit 不会放近；对齐官方取景要显式
   `--dist 0.45 --yaw 28 --pitch 12 --size 1280x720`。
+
+## 一·补二、A22 背景底座偏亮 ~9% 复盘（2026-12-13）
+
+> 现象：AnisotropyBarnLamp 背景/暗地面被抬亮 +10.3（底带），TransmissionRoughnessTest
+> 底座发白；根因 = **cube atlas 采样在三个负轴面（−X/−Y/−Z）整面 180° 旋转读取**
+> （坑 2 的旧处方「除带符号主轴」被错误执行所致）。4 处修复
+> （`env.slang` sampleCubeAtlas/dirToCubeAtlasUv + `pbr_shade.slangh`
+> dirToCubeAtlasUv family-1/diagCubeAtlasUv，除数改 `|主轴|`）后：BarnLamp 背景
+> RMS 8.42→1.25（比规格仿真理论值 2.55 还干净），透射场景全图 RMS ~3，
+> 网格 IBL 同步受益（mesh 区 7.59→5.39）。
+
+### 12. 「补透视除法」补成带符号除法 → 负轴面 180° 旋转（A22 根因）
+- **坑**：坑 2 的修法被写成 `uv /= dir.x/y/z`（带符号）。负轴面分母为负 →
+  u、v 同时翻转发号 = 整面 180° 旋转读取，半个球面的 IBL 采样全错。潜伏 ~2 周。
+- **决定性证据（一次定位成功的检验）**：roughness=0 时 GGX 预滤波必须**逐 texel
+  等于 cube-mip0 直拷**——dump pf-mip0 对比 cube-mip0：face 0/2/4 直拷
+  （RMS≤0.001），face 1/3/5 = 纯 180° 旋转（RMS 0.0004~0.007，纯变换无其它差异）。
+- **教训**：透视除法语义 = `s_t/s_ma, s_c/s_ma` 其中 **s_ma 取绝对值**（官方硬件
+  sampler 的分子已含面内符号）。凡手写「方向→atlas uv」映射，先做 roughness=0
+  直拷不变量检验再谈其它。
+
+### 13. 为什么这个 bug 漏过了所有历史校验（校验盲区清单，下次开工先对照）
+| 校验 | 盲区 |
+|---|---|
+| L0 六面对官方（均值差 0.1%） | 查的是**存储**（数据没错，错在读映射）；且**面均值是旋转不变量**——整面转 180° 均值不变 |
+| cube 链 box 级联对拍（RMS≈0.000） | 还是存储自洽：dump 链 vs python 级联，采样函数不在这条路径 |
+| pf vs 规格预滤波「kernel 无罪」 | **两边共用同一套自写映射公式**（python 移植了同款 signed 除法）——bug 与 bug 互相抵消；且只看全局 bias≈0，忽略 RMS 0.3+ 相对信号 1.0 是 30% 结构性偏差 |
+| arbiter 规格≈官方（RMS 2.55） | 在 **lod2.4 重模糊**下测——旋转后重模糊几乎不变，**重模糊校验对映射误差是盲的**（同一 sim 在 lod1.4 下劣化到 8.39 才是真面目） |
+| 屏幕级锐档特征对比 | 查的是特征位置非逐 texel 值；主亮特征恰在没坏的正轴面 |
+
+- **铁律**：①**对拍两边绝不能共用同一套自写映射公式**——要验证「读」的逻辑，
+  必须一边用独立不变量（直拷/已知变换），不是两边互相比；②**存储校验 ≠ 读取
+  校验**，链路两端要分别证；③均值/总量类指标是旋转不变量，查方向映射错误必须
+  逐 texel + 无模糊 + 旋转敏感。
+
+### 14. 「Charlie 回归」误诊（假设先行烧掉半晚）
+- **坑**：凭未提交 diff 里有 importanceSampleCharlie 就断定「GGX kernel 被误换」
+  开修——实际改动落在 csIblPrefilter**Charlie**（sheen 用，本来就该用 Charlie），
+  csIblPrefilterGgx 在 HEAD 里一直是官方实现。修了个不存在的 bug（已撤销），
+  且 exe/截图无变化也没第一时间怀疑诊断本身。
+- **教训**：改 kernel 前先 `git show HEAD:<file>` 核对**现状**与 git 历史；「修完
+  输出零变化」本身是强证据 = 修的不是这个。
+
+### 15. equirect「拍脑袋护栏」：无条件 downsampleRGB2x
+- **坑**：1024×512 源被无条件砍到 512×256 再最近邻拉回 2048×1024——为 4K 设计
+  的降采样护栏对低分辨率源是纯破坏（cube L0 峰值 88.69 → 应为 100.38）。
+- **修法**：删除 downsampleRGB2x + 硬拉逻辑，按源尺寸（envEqW_/envEqH_）直传。
+- **教训**：任何「先砍再拉」的预处理必须写明适用条件并按条件分支，不写条件 =
+  全尺寸通吃的错误假设。
+
+### 16. dump 旁路两连坑（csEnvMipCopy 直拷 kernel）
+- **坑 A**：临时 CB 缺 `initialState` → NVRHI 状态跟踪报 `Unknown prior state`
+  → **Device Removed**，map 全失败 + segfault，症状伪装成设备崩。
+- **坑 B**：`copyTexture` src mip>0 = device removed（坑 4B 老结论）依旧成立；
+  mip1+ 回读只能走 compute 直拷 kernel（新增 `csEnvMipCopy`，CMake `_ENTRIES_ENV`
+  加 `csEnvMipCopy|csenvmipcopy|compute`；CMake 列表内**不能用 `//` 注释**）。
+- **教训**：NVRHI 新建资源（尤其 CB）凡进 dispatch 就要给全 state 字段；dump
+  mip 链的唯一可行路径 = compute 拷贝旁路（本仓库已可复用）。
+
+### 17. stale obj ODR（DX12+VK 双双复发，全清解决）
+- **坑**：scene.hpp 加成员（envEqW_/envEqH_）后增量重编 → TU 间 Scene 布局不一致
+  → 连环段错误，**崩点伪装在 envBg PSO 创建（`a22ckB1 pre-createpso`）**，DX12 与
+  VK 各犯一次（VK 侧 VK 全清后一次通过）。
+- **修法**：`cmake --build <build> --target clean` 全清整编（DX12 521 TU / VK 963 TU）。
+- **教训**：DEV-PITFALLS §2 铁律原样命中——改含成员的头文件必删全部 obj；
+  「确定性崩 + 崩点漂移」的第一动作永远是全量重编，不是代码二分。另：
+  `ninja -t clean` 静默失败（不在 PATH），用 cmake --build --target clean。
+
 
 ## 二、方法论教训（比 bug 本身更贵）
 

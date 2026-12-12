@@ -892,6 +892,8 @@ set(_ENTRIES_GTAO "csGtao|csgtao|compute" "csGtaoDenoise|csgtaodenoise|compute"
 set(_ENTRIES_ENV "csPanoramaToCube|cspanoramap|compute" "csCubeDownsample|csboxdown|compute"
                  "csIblPrefilterGgx|csiblpreggx|compute" "csIblLambertian|csibllambert|compute"
                  "csIblBrdfLut|csiblbrdflut|compute"
+                 # A22 诊断：--dump-env 链 mip 回读（compute 直拷绕开 copyTexture 跨 mip 塌）
+                 "csEnvMipCopy|csenvmipcopy|compute"
                  "csIblPrefilterCharlie|csiblprefiltercharlie|compute"   # P0-3 Charlie sheen PMREM
                  "csIblCharlieLut|csiblcharlielut|compute"               # P0-3 Charlie LUT (.b)
                  "csTxMip|cstxmip|compute"                                # M-TM1：透射 resolve box mip 2×2

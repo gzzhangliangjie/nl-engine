@@ -44,7 +44,7 @@ namespace nl::renderer::detail {
 // ibl_sampler.js：textureSize=256, ggxSampleCount=1024, lambertianSampleCount=
 // 2048, lutResolution=1024, LUT u_sampleCount=512, mipCount=5（采样 lod=rough·4）。
 namespace {
-constexpr std::uint32_t kEnvEqW = 2048, kEnvEqH = 1024;   // equirect 内部分辨率
+// A22 修复后 equirect 不再有内部分辨率（随 HDR 源原尺寸），常量已废。
 constexpr std::uint32_t kEnvLutSize = 1024;               // BRDF LUT 边长（官方 lutResolution）
 constexpr std::uint32_t kBabylonLutSize = 256;            // Babylon correlatedMSBRDF 内嵌 PNG 边长
 constexpr std::uint32_t kIblPrefilterSamples = 1024;      // 官方 ggxSampleCount
@@ -57,7 +57,12 @@ bool Scene::ensureEnvResources(nvrhi::IDevice* device, std::string& outError) {
     if (envReady_) return true;
 
     nvrhi::TextureDesc d;
-    d.width = kEnvEqW; d.height = kEnvEqH;
+    // A22 修复：env equirect 随源原尺寸（官方同款直传）。initModel 等
+    // initEnvironment 之前的早路径会先调到这里，此时源尺寸未知 → 先建
+    // 8×4 黑占位撑起绑定面；initEnvironment 解码后按 mismatch 路径重建
+    // 原尺寸真纹理并重挂 panSet_/envBgSet_。
+    d.width  = envEqW_ ? envEqW_ : 8u;
+    d.height = envEqH_ ? envEqH_ : 4u;
     d.format = nvrhi::Format::RGBA16_FLOAT;
     d.initialState = nvrhi::ResourceStates::ShaderResource;
     d.keepInitialState = true;
@@ -167,9 +172,11 @@ bool Scene::ensureEnvResources(nvrhi::IDevice* device, std::string& outError) {
     nvrhi::CommandListHandle up = device->createCommandList();
     up->open();
     {
-        std::vector<std::uint16_t> zero(static_cast<size_t>(kEnvEqW) * kEnvEqH * 4, 0);
+        const std::uint32_t eqW = envEquirect_->getDesc().width;
+        const std::uint32_t eqH = envEquirect_->getDesc().height;
+        std::vector<std::uint16_t> zero(static_cast<size_t>(eqW) * eqH * 4, 0);
         up->writeTexture(envEquirect_, 0, 0, zero.data(),
-                         static_cast<size_t>(kEnvEqW) * 8u);
+                         static_cast<size_t>(eqW) * 8u);
         // LUT 占位 = float(1,1,1,1)：RGBA32F 每像素 16B（rowPitch = W×16）。
         // 2026-11-28 实锤修复：RG32F 时代的 rowPitch=W×8 + 缓冲区减半残留——
         // P0-3 扩到 RGBA32F 后这两处没跟着 ×2，占位每行只灌半行 + 半缓冲越界
@@ -233,16 +240,21 @@ bool Scene::ensureEnvResources(nvrhi::IDevice* device, std::string& outError) {
 
 bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
                             std::string& outError) {
-    if (!envReady_ && !ensureEnvResources(device, outError)) return false;
-    if (envOn_) return true;   // 幂等：重复调只刷内容，不重建链
-
-    // ---- 1. HDR 解码 → 2:1 下采样 → half RGBA ----
+    // ---- 0. HDR 解码提前（A22 修复）：equirect 按源原尺寸建纹理（官方同款
+    //      原尺寸直传），尺寸必须在 ensureEnvResources 建纹理前确定。----
     nl::core::EnvHDR hdr;
     std::string hdrErr;
     if (!nl::core::decodeHdrRGBE(hdrFile, hdr, hdrErr)) {
         outError = std::string("env: ") + hdrErr;
         return false;
     }
+    envEqW_ = hdr.width;
+    envEqH_ = hdr.height;
+    if (!envReady_ && !ensureEnvResources(device, outError)) return false;
+    // 注：equirect 原尺寸重建块移至下方 envBgLayout_/envBgSet_ 创建之后
+    //（重建须重挂 panSet_/envBgSet_，此时 pfLayout_/envBgLayout_ 才已就绪）。
+    if (envOn_) return true;   // 幂等：重复调只刷内容，不重建链
+
     // IBL 链参数化（2026-11-29 Babylon 对齐拍板）：家族/lodGenScale/级数全部
     // 跟资产走（HDR 头 #?NL-IBL 行，env_hdr.cpp 解析）。无该行的既有资产 =
     // glTF 官方链，逐字节保形。
@@ -449,32 +461,17 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
         }
     }
 
-    if (hdr.width < 2 || hdr.height < 2) {
-        outError = "env: HDR too small to downsample";
-        return false;
-    }
-    std::vector<float> small;
-    nl::core::downsampleRGB2x(hdr.rgb, hdr.width, hdr.height, small);
-    const std::uint32_t w = hdr.width / 2, h = hdr.height / 2;
-    if (w != kEnvEqW || h != kEnvEqH) {
-        // 分辨率对不上内部分辨率：CPU 二次盒滤波硬收敛（简单最近邻抽点；
-        // 4K 源经 2:1 = 2048×1024 正好命中，其它分辨率走兜底）。
-        std::vector<float> fit(static_cast<size_t>(kEnvEqW) * kEnvEqH * 3, 0.0f);
-        for (std::uint32_t y = 0; y < kEnvEqH; ++y) {
-            const std::uint32_t sy = std::min(y * h / kEnvEqH, h - 1);
-            for (std::uint32_t x = 0; x < kEnvEqW; ++x) {
-                const std::uint32_t sx = std::min(x * w / kEnvEqW, w - 1);
-                std::memcpy(&fit[(static_cast<size_t>(y) * kEnvEqW + x) * 3],
-                            &small[(static_cast<size_t>(sy) * w + sx) * 3], sizeof(float) * 3);
-            }
-        }
-        small.swap(fit);
-    }
-    std::vector<std::uint16_t> px(static_cast<size_t>(kEnvEqW) * kEnvEqH * 4);
-    for (size_t i = 0; i < static_cast<size_t>(kEnvEqW) * kEnvEqH; ++i) {
-        px[i * 4 + 0] = nl::core::floatToHalf(small[i * 3 + 0]);
-        px[i * 4 + 1] = nl::core::floatToHalf(small[i * 3 + 1]);
-        px[i * 4 + 2] = nl::core::floatToHalf(small[i * 3 + 2]);
+    // ---- 1b. equirect half RGBA（A22 修复，2026-12-12）----
+    // 官方 resource_loader 对 panorama 原尺寸直传（WebGL 纹理 = 文件原始 W×H）。
+    // 旧管线无条件 downsampleRGB2x + 最近邻拉回 2048×1024 内部分辨率——
+    // 1024×512 源被砍到 512×256：光斑峰值 −11%（官方 99.5 vs 我方 88.69）、
+    // 背景条带对比度只剩官方 22%。分辨率护栏整个删除，无条件原尺寸
+    // （envEqW_/envEqH_ 已按源设置，纹理同尺寸）。
+    std::vector<std::uint16_t> px(static_cast<size_t>(envEqW_) * envEqH_ * 4);
+    for (size_t i = 0; i < static_cast<size_t>(envEqW_) * envEqH_; ++i) {
+        px[i * 4 + 0] = nl::core::floatToHalf(hdr.rgb[i * 3 + 0]);
+        px[i * 4 + 1] = nl::core::floatToHalf(hdr.rgb[i * 3 + 1]);
+        px[i * 4 + 2] = nl::core::floatToHalf(hdr.rgb[i * 3 + 2]);
         px[i * 4 + 3] = 0x3c00u;   // half(1.0)
     }
 
@@ -681,6 +678,46 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
           .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, envBgCb_));
         envBgSet_ = device->createBindingSet(sd, envBgLayout_);
         if (!envBgSet_) { outError = "createBindingSet failed for env bg"; return false; }
+        // A22 原尺寸重建（2026-12-12）：Scene::init 期 ensureEnvResources 已按
+        // 缺省 2048×1024 建过 equirect 并置 envReady_；此处解码出的源尺寸若与
+        // 其不符，按源尺寸重建纹理并重挂引用它的两个绑定集（panSet_/envBgSet_，
+        // 布局此时均已就绪；PSO 不含纹理无需重建）。
+        if (envEquirect_ &&
+            (envEquirect_->getDesc().width != envEqW_ ||
+             envEquirect_->getDesc().height != envEqH_)) {
+            nvrhi::TextureDesc d;
+            d.width = envEqW_; d.height = envEqH_;
+            d.format = nvrhi::Format::RGBA16_FLOAT;
+            d.initialState = nvrhi::ResourceStates::ShaderResource;
+            d.keepInitialState = true;
+            d.isUAV = true;
+            d.debugName = "EnvEquirect";
+            envEquirect_ = device->createTexture(d);
+            if (!envEquirect_) { outError = "createTexture failed for env equirect"; return false; }
+            {
+                nvrhi::BindingSetDesc sd2;
+                sd2.addItem(nvrhi::BindingSetItem::Texture_SRV(0, envEquirect_))
+                  .addItem(nvrhi::BindingSetItem::Texture_UAV(0, envCubeAtlas_,
+                             nvrhi::Format::UNKNOWN,
+                             nvrhi::TextureSubresourceSet(0, 1, 0,
+                                 nvrhi::TextureSubresourceSet::AllArraySlices)))
+                  .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+                  .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, bakeCb_[0]));
+                panSet_ = device->createBindingSet(sd2, pfLayout_);
+                if (!panSet_) { outError = "createBindingSet failed for env panorama"; return false; }
+            }
+            {
+                nvrhi::BindingSetDesc sd2;
+                sd2.addItem(nvrhi::BindingSetItem::Texture_SRV(0, envEquirect_))
+                  .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+                  .addItem(nvrhi::BindingSetItem::Texture_SRV(6, envGgxAtlas_))
+                  .addItem(nvrhi::BindingSetItem::ConstantBuffer(2, envBgCb_));
+                envBgSet_ = device->createBindingSet(sd2, envBgLayout_);
+                if (!envBgSet_) { outError = "createBindingSet failed for env bg"; return false; }
+            }
+            nl::core::log::infoCh("scene", "env equirect rebuilt at native size ",
+                                envEqW_, "x", envEqH_);
+        }
         nvrhi::GraphicsPipelineDesc gd;
         gd.setPrimType(nvrhi::PrimitiveType::TriangleList)
           .setVertexShader(vsEnvBg_)
@@ -782,7 +819,7 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
     }
     // equirect 直写（initModel 贴图上传同款免跟踪；初态 SRV）。
     cmd->writeTexture(envEquirect_, 0, 0, px.data(),
-                      static_cast<size_t>(kEnvEqW) * 8u);
+                      static_cast<size_t>(envEqW_) * 8u);
     // bake CB 参数一次写齐（2026-11-28 per-dispatch CB 方案：每 CB 只写 1 次）
     {
         const float pan[4] = {static_cast<float>(kCubeAtlasW), static_cast<float>(kCubeAtlasH),
@@ -1057,7 +1094,7 @@ bool Scene::initEnvironment(nvrhi::IDevice* device, const char* hdrFile,
     // 首帧 ensureRtTargets 建真纹理后再重建一次，见该函数内调用点）。
     rebuildModelBindingSets(device);
     nl::core::log::infoCh("scene", "env ready: ", hdrFile,
-                        " | equirect ", kEnvEqW, "x", kEnvEqH,
+                        " | equirect ", envEqW_, "x", envEqH_,
                         " | cube-atlas ", kCubeAtlasW, "x", kCubeAtlasH,
                         " x", kCubeAtlasMips, "mips (official PMREM)",
                         " | ggx mips=",
@@ -1079,6 +1116,135 @@ void Scene::dumpEnvDebug(nvrhi::IDevice* device) {
     if (!envGgxAtlas_ || !brdfLut_) {
         nl::core::log::infoCh("scene", "dump-env: env textures not ready");
         return;
+    }
+    // A22（2026-12-12）：NL_DUMP_MIPS=1 → cube/GGX 链 mip1+ compute 直拷回读。
+    // copyTexture src mip>0 = device removed（下方实锤坑）；compute SRV 绑源纹理
+    // mip l 子资源 + 同尺寸 mip0 临时纹绕开。落 exeDir/{cube,pf}-mip<l>.bin，
+    // Python 与规格链逐 texel 对拍，把 A22 残差钉死在「链」还是「kernel」。
+    if (std::getenv("NL_DUMP_MIPS")) {
+        struct MipDump {
+            nvrhi::TextureHandle tmp;
+            nvrhi::StagingTextureHandle stag;
+            nvrhi::BindingSetHandle set;
+            nvrhi::BufferHandle cb;
+            std::uint32_t l, w, h;
+            std::string tag;
+        };
+        std::vector<MipDump> dumps;
+        nvrhi::ShaderHandle csCopy;
+        {
+            std::vector<std::uint8_t> blob;
+            const std::string p = nl::core::paths::shaderDir() +
+                                  "/env.csenvmipcopy." + shaderSuffix_;
+            if (readFileBytes(p.c_str(), blob)) {
+                nvrhi::ShaderDesc desc;
+                desc.setShaderType(nvrhi::ShaderType::Compute).setEntryName("main");
+                csCopy = device->createShader(desc, blob.data(), blob.size());
+            }
+        }
+        if (!csCopy) {
+            nl::core::log::infoCh("scene", "dump-env: env.csenvmipcopy load fail");
+            return;
+        }
+        nvrhi::ComputePipelineDesc cpd;
+        cpd.setComputeShader(csCopy).addBindingLayout(pfLayout_);
+        auto copyPSO = device->createComputePipeline(cpd);
+        if (!copyPSO) {
+            nl::core::log::infoCh("scene", "dump-env: mip copy PSO fail");
+            return;
+        }
+        auto addChain = [&](nvrhi::ITexture* src, const char* tag) {
+            const auto& d = src->getDesc();
+            for (std::uint32_t l = 1; l < d.mipLevels; ++l) {
+                const std::uint32_t w = d.width >> l, h = d.height >> l;
+                if (w == 0 || h == 0) break;
+                nvrhi::TextureDesc td;
+                td.width = w; td.height = h;
+                td.format = d.format;
+                td.mipLevels = 1; td.arraySize = 1; td.sampleCount = 1;
+                td.isUAV = true;
+                td.initialState = nvrhi::ResourceStates::UnorderedAccess;
+                td.keepInitialState = true;
+                td.debugName = std::string("EnvMipDump") + tag;
+                nvrhi::TextureHandle tmp = device->createTexture(td);
+                if (!tmp) { nl::core::log::infoCh("scene", "dump-env: tmp tex fail ", tag, " ", l); continue; }
+                nvrhi::TextureDesc sDesc;
+                sDesc.width = w; sDesc.height = h;
+                sDesc.format = d.format;
+                sDesc.mipLevels = 1; sDesc.arraySize = 1; sDesc.sampleCount = 1;
+                sDesc.debugName = std::string("EnvMipDumpStag") + tag;
+                auto stag = device->createStagingTexture(sDesc, nvrhi::CpuAccessMode::Read);
+                if (!stag) continue;
+                // 16B 参数 CB（kernel 不读，pfLayout_ 槽位要求非空）
+                float zeros[4] = {float(w), float(h), 0.f, 0.f};
+                nvrhi::BufferDesc bd;
+                bd.byteSize = sizeof(zeros);
+                bd.format = nvrhi::Format::UNKNOWN;
+                bd.isConstantBuffer = true;
+                bd.isVolatile = false;
+                bd.initialState = nvrhi::ResourceStates::ConstantBuffer;
+                bd.keepInitialState = true;
+                bd.debugName = std::string("EnvMipDumpCb") + tag;
+                auto cb = device->createBuffer(bd);
+                if (!cb) continue;
+                nvrhi::BindingSetDesc sd;
+                sd.addItem(nvrhi::BindingSetItem::Texture_SRV(0, src,
+                           nvrhi::Format::UNKNOWN,
+                           nvrhi::TextureSubresourceSet(l, 1, 0,
+                               nvrhi::TextureSubresourceSet::AllArraySlices)))
+                  .addItem(nvrhi::BindingSetItem::Texture_UAV(0, tmp))
+                  .addItem(nvrhi::BindingSetItem::Sampler(0, sampler_))
+                  .addItem(nvrhi::BindingSetItem::ConstantBuffer(0, cb));
+                auto set = device->createBindingSet(sd, pfLayout_);
+                if (!set) { nl::core::log::infoCh("scene", "dump-env: copy set fail ", tag, " ", l); continue; }
+                dumps.push_back({tmp, stag, set, cb, l, w, h, tag});
+            }
+        };
+        addChain(envCubeAtlas_, "cube");
+        addChain(envGgxAtlas_, "pf");
+        nvrhi::CommandListHandle cmd2 = device->createCommandList();
+        cmd2->open();
+        for (const MipDump& md : dumps) {
+            static const float z16[4] = {0.f, 0.f, 0.f, 0.f};
+            cmd2->writeBuffer(md.cb, z16, sizeof(z16));   // kernel 不读，清零防垃圾
+            nvrhi::ComputeState cst;
+            cst.setPipeline(copyPSO).addBindingSet(md.set);
+            cmd2->setComputeState(cst);
+            cmd2->dispatch((md.w + 7u) / 8u, (md.h + 7u) / 8u, 1);
+            cmd2->setTextureState(md.tmp, nvrhi::TextureSubresourceSet(),
+                                  nvrhi::ResourceStates::CopySource);
+            cmd2->copyTexture(md.stag, nvrhi::TextureSlice(), md.tmp,
+                              nvrhi::TextureSlice());
+        }
+        cmd2->close();
+        device->executeCommandList(cmd2);
+        device->waitForIdle();
+        for (const MipDump& md : dumps) {
+            size_t rowPitch = 0;
+            void* p = device->mapStagingTexture(md.stag, nvrhi::TextureSlice{0},
+                                                nvrhi::CpuAccessMode::Read, &rowPitch);
+            if (!p) {
+                nl::core::log::infoCh("scene", "dump-env: map fail ", md.tag, " mip", md.l);
+                continue;
+            }
+            std::vector<std::uint16_t> flat(size_t(md.w) * md.h * 4u);
+            for (std::uint32_t y = 0; y < md.h; ++y) {
+                const auto* row = reinterpret_cast<const std::uint16_t*>(
+                    reinterpret_cast<const std::uint8_t*>(p) + size_t(y) * rowPitch);
+                std::memcpy(flat.data() + size_t(y) * md.w * 4u, row,
+                            size_t(md.w) * 4u * 2u);
+            }
+            device->unmapStagingTexture(md.stag);
+            FILE* f = std::fopen(
+                (nl::core::paths::exeDir() + "/" + md.tag + "-mip" +
+                 std::to_string(md.l) + ".bin").c_str(), "wb");
+            if (f) {
+                std::fwrite(flat.data(), 2u, flat.size(), f);
+                std::fclose(f);
+            }
+        }
+        nl::core::log::infoCh("scene", "dump-env: NL_DUMP_MIPS copied ",
+                            dumps.size(), " chain mips");
     }
     nvrhi::StagingTextureHandle pfStag, lutStag, cubeStag;
     nvrhi::CommandListHandle cmd = device->createCommandList();
@@ -3717,6 +3883,11 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
         eb[23] = exposure_;                                                      // [23] --exposure 同乘背景（官方 Babylon 全帧作用口径）
         // A1（官方 environment_renderer.js:69-90 + cubemap.frag:19）：背景采样方向
         // 过环境旋转；glTF 参数集取 GGX 链 blur lod = 0.6·(mipCount−1) = 2.4。
+        // 勘误（A22，2026-12-12）：我方 GGX 预滤波只烘 mip0..5 且 roughness=l/4
+        // （官方 mipCount=5 口径直搬，见 env.slang csiblpreggx 注释），本链上
+        // roughness 0.6 = lod 2.4 —— 硬编码 2.4 正确；曾试改 0.6·(10−1)=5.4
+        // （采到 box-down 区，顶部差 57）已回滚。A22 已收口（2026-12-13：真根因
+        // = cube atlas 负轴面 180° 旋转采样，见 IBL-ALIGN-POSTMORTEM 坑 12）。
         // .env 参数集保持旧口径（旋转恒等、lod = −1 哨兵走 equirect 路径）。
         if (envIblBabylon_) {
             eb[24] = 1.0f; eb[25] = 0.0f; eb[26] = -1.0f;
