@@ -1084,6 +1084,16 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
     // 显式 --shading 则听用户的。
     if (dagTop) shading = o.shadingSet ? o.shading : 1;
     bool wireframe = o.wireframe;
+    // M-AA1.5：效果开关热切换局部镜像（`o` 为 const——热键翻局部、fp 读局部；
+    // 初始化自 --flag，进场值与 CLI 口径一致。TAA 例外：renderer 侧 off→on
+    // 边沿自动置 taaReset_，其余纯翻转无 history 耦合）。
+    bool taaOn       = o.taaEnable;
+    bool bloomOn     = o.bloomEnable;
+    bool gtaoOn      = o.gtao;
+    bool ssrOn       = o.ssr;
+    bool godraysOn   = o.godraysEnable;
+    bool iblOn       = o.iblEnable;
+    bool mirrorOn    = o.mirrorEnable;
     // M10.0：probe-place 探针参数（HUD 滑条双向；FrameParams 缺省值已在 renderer.hpp）。
     // M14C1：初值从 --probe-base-res 来（缺省 16）。
     int probeBaseRes = o.probeBaseRes;
@@ -1136,7 +1146,7 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
                         " | HUD: ", hudOn ? "on" : "off",
                         " | shading: ", shadingName(shading), wireframe ? " | wireframe" : "",
                         lodLine, dagLine,
-                        " | case: drag=orbit, wheel=zoom, C=culling, V=wire, N=shading, R=reset, SPACE=clear, F12=PNG");
+                        " | case: drag=orbit, wheel=zoom, C=culling, V=wire, N=shading, R=reset, T=taa, B=bloom, G=gtao, S=ssr, H=godrays, I=ibl, M=mirror, SPACE=clear, F12=PNG");
 
     if (o.screenshot) {
         std::string err;
@@ -1376,6 +1386,13 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
             window.keyPressed(nl::core::Key::V);
             window.keyPressed(nl::core::Key::N);
             window.keyPressed(nl::core::Key::R);
+            window.keyPressed(nl::core::Key::T);   // M-AA1.5：效果开关热切换同排干（防控制台打字吞边沿）
+            window.keyPressed(nl::core::Key::B);
+            window.keyPressed(nl::core::Key::G);
+            window.keyPressed(nl::core::Key::S);
+            window.keyPressed(nl::core::Key::H);
+            window.keyPressed(nl::core::Key::I);
+            window.keyPressed(nl::core::Key::M);
         } else {
             if (window.keyPressed(nl::core::Key::Space)) {
                 colorIndex = (colorIndex + 1) % kColorCount;
@@ -1400,6 +1417,38 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
             if (window.keyPressed(nl::core::Key::R)) {
                 camera.reset();
                 nl::core::log::infoCh("viewer", "camera reset");
+            }
+            if (window.keyPressed(nl::core::Key::T)) {   // M-AA1.5：TAA 热切换（A/B 目检）
+                taaOn = !taaOn;
+                nl::core::log::infoCh("viewer", "taa -> ", taaOn ? "on (reset frame next)" : "off");
+            }
+            // M-AA1.5：效果开关热切换全家桶——全部走 FrameParams 逐帧通道
+            //（fp.x 同款翻转），无懒建资源耦合，off→on 即时生效；
+            // TAA 例外（renderer 侧 off→on 边沿自动置 taaReset_）。
+            if (window.keyPressed(nl::core::Key::B)) {
+                bloomOn = !bloomOn;
+                nl::core::log::infoCh("viewer", "bloom -> ", bloomOn ? "on" : "off");
+            }
+            if (window.keyPressed(nl::core::Key::G)) {
+                gtaoOn = !gtaoOn;
+                nl::core::log::infoCh("viewer", "gtao -> ", gtaoOn ? "on" : "off");
+            }
+            if (window.keyPressed(nl::core::Key::S)) {
+                ssrOn = !ssrOn;
+                nl::core::log::infoCh("viewer", "ssr -> ", ssrOn ? "on" : "off",
+                                      o.water ? " (note: --water 仍拉起 SSR 复合)" : "");
+            }
+            if (window.keyPressed(nl::core::Key::H)) {
+                godraysOn = !godraysOn;
+                nl::core::log::infoCh("viewer", "godrays -> ", godraysOn ? "on" : "off");
+            }
+            if (window.keyPressed(nl::core::Key::I)) {
+                iblOn = !iblOn;
+                nl::core::log::infoCh("viewer", "ibl -> ", iblOn ? "on" : "off");
+            }
+            if (window.keyPressed(nl::core::Key::M)) {
+                mirrorOn = !mirrorOn;
+                nl::core::log::infoCh("viewer", "mirror -> ", mirrorOn ? "on" : "off");
             }
         }
         float dx = 0.0f, dy = 0.0f, scroll = 0.0f, mouseX = 0.0f, mouseY = 0.0f;
@@ -1707,7 +1756,7 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
         // M-AA1：序列 8 点 Halton(2,3) → R2 无限序列（Carrot
         // CameraBufferObject.cpp r2Sequence 同款：塑料数 g=1.32471795724474602596，
         // fract(0.5+a_i*frame)，逐帧不重复、无需取模）。
-        if (o.taaEnable) {
+        if (taaOn) {   // M-AA1.5：热切换局部镜像（jitter 同帧生效）
             const float g  = 1.32471795724474602596f;
             const float a1 = 1.0f / g;
             const float a2 = 1.0f / (g * g);
@@ -1730,7 +1779,7 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
             fp.eye[0] = eyeN[0]; fp.eye[1] = eyeN[1]; fp.eye[2] = eyeN[2];
         }
         // M-RT0：后向相机 mvp（--mirror 开才算；缺省关闭零开销）。
-        if (o.mirrorEnable) {
+        if (mirrorOn) {   // M-AA1.5：M 键热切
             const auto mir = computeMirrorViewProjection(camera, camera.yawDegrees(),
                                                           camera.pitchDegrees(),
                                                           camera.distance(),
@@ -1756,7 +1805,7 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
         fp.outlineColor[1] = o.outlineColor[1];
         fp.outlineColor[2] = o.outlineColor[2];
         fp.shadowHw = o.shadowHw;
-        fp.gtao = o.gtao;   // M-ASG2：GTAO（缺省关零扰动）
+        fp.gtao = gtaoOn;   // M-ASG2：GTAO（缺省关零扰动；G 键热切）
         fp.gtaoRadius = o.gtaoRadius;   // M-ASG2：AO 世界半径
         // M-GIV0：froxel 体积雾（缺省 density=0 关零扰动；两处 fp 填充点同步）
         fp.froxeDensity = o.froxeDensity;
@@ -1767,14 +1816,15 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
         fp.wcGiv2a = o.wcGiv2a;           // M-GIV2a：世界缓存升级（缺省关）
         fp.meshRaster = o.meshRaster;   // M-MS0：mesh shader 硬件光栅（缺省关保形）
         // M-NL0：bloom（--bloom 缺省关；两处 fp 填充点同步——ecs 主链同享 post-chain）
-        fp.bloomEnable = o.bloomEnable;
+        fp.bloomEnable = bloomOn;
+        fp.iblEnable = iblOn;   // M-AA1.5：I 键热切换（此前 viewer 无此字段恒 true）
         fp.bloomThreshold = static_cast<float>(o.bloomThreshold);
         fp.bloomWeight = static_cast<float>(o.bloomWeight);
         // M-NL1：godrays（--godrays 缺省关；与 ecs 主链填充点同步）
-        fp.godraysEnable = o.godraysEnable;
+        fp.godraysEnable = godraysOn;
         fp.godraysWeight = static_cast<float>(o.godraysWeight);
         // M-AA0：TAA（--taa 缺省关；两处 fp 填充点同步）
-        fp.taaEnable = o.taaEnable;
+        fp.taaEnable = taaOn;
         fp.visVizMode = o.visVizMode;       // M7.0：visbuf 解码档（其它模式不读）
         fp.particles = o.particles;         // M-PT0：粒子叠加层开关（其它模式不读）
         // M-PT0：billboard 相机基向量取 view 矩阵（dag/hiz 分支已填；其它模式只有
@@ -1819,7 +1869,7 @@ int runNormal(const Options& o, bool cluster, bool lodMode,
         // M-WAT0（water 轨）：SSR 开关透传（仅 pulling 分支消费，缺省关零扰动）。
         // M-WAT2（拍板 Q-WA7=A）：--water 强制开 SSR 链（水像素黑占位 ⇒
         // csWaterComposite 必跑 ⇒ SSR 链是水体前置基建，§0 依赖顺序铁律同构）。
-        fp.ssr = o.ssr || o.water;
+        fp.ssr = ssrOn || o.water;   // M-AA1.5：S 键热切（--water 仍拉起 SSR 复合）
         fp.waterNoReflect = o.waterNoReflect;
         fp.waterNoRefract = o.waterNoRefract;
         fp.waterNoShore = o.waterNoShore;

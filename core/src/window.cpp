@@ -32,6 +32,11 @@ Key mapKey(int glfwKey) {
         case GLFW_KEY_GRAVE_ACCENT: return Key::Grave;  // M-C1：控制台呼出
         case GLFW_KEY_TAB:    return Key::Tab;   // M-C1：补全请求（viewer 边沿）
         case GLFW_KEY_T:      return Key::T;     // P8 M-CAM4：Chase↔Free 切换边沿（C 已被 cull 占用）
+        case GLFW_KEY_B:      return Key::B;     // M-AA1.5：bloom 热切换
+        case GLFW_KEY_G:      return Key::G;     // M-AA1.5：gtao 热切换
+        case GLFW_KEY_H:      return Key::H;     // M-AA1.5：godrays 热切换
+        case GLFW_KEY_I:      return Key::I;     // M-AA1.5：ibl 热切换
+        case GLFW_KEY_M:      return Key::M;     // M-AA1.5：mirror 热切换
         case GLFW_KEY_F10:    return Key::F10;   // M-I3：指针锁定切换边沿（Esc=退出约定让位）
         default:              return Key::Unknown;
     }

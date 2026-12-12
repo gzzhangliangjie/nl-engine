@@ -9,7 +9,9 @@ namespace nl::core {
 
 // M0.5：游戏热键边沿。M-C1：Grave(`)=控制台呼出、Tab=补全请求（viewer 边沿消费，
 // 不进 ImGui 文本流；其余键全量以 KeyEvent 通道喂 ImGui，见 consumeKeyEvents）。
-enum class Key { Unknown = 0, Escape, Space, Enter, W, A, S, D, C, R, V, N, F12, Grave, Tab, T, F10, Count };
+enum class Key { Unknown = 0, Escape, Space, Enter, W, A, S, D, C, R, V, N, F12, Grave, Tab, T, F10,
+                 B, G, H, I, M,   // M-AA1.5：效果开关热切换（bloom/gtao/godrays/ibl/mirror）
+                 Count };
 
 struct WindowDesc {
     int         width  = 1280;

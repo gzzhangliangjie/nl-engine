@@ -2531,6 +2531,10 @@ void Scene::draw(nvrhi::ICommandList* cmd, nvrhi::IFramebuffer* framebuffer,
     bloomWeight_ = params.bloomWeight;
     // M-AA0：TAA 帧参数成员化（bloomEnable_ 同款）。taaFrame_ 在 TAA 块推进
     //（presentTonemap 每主帧一次）——rt/shadow 链不进 TAA。
+    // M-AA1.5：热切换 reset——taaEnable_ 赋值前即上帧值，off→on 边沿置 RESET
+    //（history/taaDepth_/prevVP_ 在关闭期间陈旧，csTaa RESET 分支 current-only +
+    // history 预热，且 velEcsHasPrev_ 门控已挂 !taaReset_ 同帧防陈旧 prev 实例）。
+    if (params.taaEnable && !taaEnable_) taaReset_ = true;
     taaEnable_ = params.taaEnable;
     if (taaEnable_) {
         std::memcpy(taaCurVP_, params.mvp, sizeof(taaCurVP_));   // jittered（viewer 注入后）

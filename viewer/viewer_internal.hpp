@@ -176,6 +176,9 @@ struct Options {
     bool taaEnable = false;        // --taa（jitter 注入 mvp + Scene tonemap 前 resolve）
     // M-RT0：后视镜（--mirror，缺省关 → 整条 mirror pass 不建、基线逐字节不变）。
     bool mirrorEnable = false;     // --mirror
+    // M-AA1.5：IBL 全局开关热切换（I 键；FrameParams.iblEnable 缺省 true 恒接，
+    // 此前 viewer 侧无字段 = 无法运行时切——补字段接 fp，A/B 环境光对比用）。
+    bool iblEnable = true;         // I 键（缺省 true = 现状恒接零漂）
     std::string probePlaceReadback;   // M14C1 诊断：--probe-place-readback <path>（place atlas L0 全精度落盘）
     bool tlasSpin   = false;  // M8.1：--tlas-spin（TLAS 实例每帧 spin，光栅化不受影响）
     bool tlasProbe  = false;  // M8.1：--tlas-probe（RayQuery 探针 dispatch + hit t 读回日志）
