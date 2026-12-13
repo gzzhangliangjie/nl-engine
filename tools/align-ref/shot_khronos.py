@@ -18,7 +18,13 @@
 - 页面异常 / 控制台错误 / 对话框全程记录，等待超时随诊断一起打印，不空等
 
 用法：
-    python shot_khronos.py <model.glb> <out 前缀> [宽=1055] [高=1202] [tonemap 标题]
+    python shot_khronos.py <model.glb> <out 前缀> [宽=1055] [高=1202] [tonemap 标题] [urlYaw=0] [urlPitch=0]
+  urlYaw/urlPitch：官方 viewer 原生 URL 机位参数（角度制）——bundle 里 index*.js 明确读
+  new URLSearchParams(location.search) 的 yaw/pitch/distance，加载后调 userCamera.orbit()。
+  这是官方自己的机位入口：给度数即转出多面斜机位，位姿由官方 App 自己算、getPose() dump 回（弧度）。
+  0/0 = 官方缺省 fitView（现有行为不变）。
+  2026-12-13 纠正：原 orbit 拖拽参数（模拟 mousedown/mousemove）在 headless 下位姿不落盘（yaw/pitch 恒 0），
+  改走官方 URL 参数正路；getPose().yaw = rotAroundY(弧度) = -urlYaw*π/180，pitch 同理。
 输出：<out 前缀>.png（画布像素）、<out 前缀>.json（位姿 / lighting / 画布 / env 请求 / 页面错误）
 退出码：0 成功；2 环境 / 参数问题；3 页面没就绪（附诊断）
 """
@@ -205,6 +211,30 @@ PANEL_TEXT_JS = r"""(() => { const s = document.querySelector('select[aria-label
 BODY_TEXT_JS = "document.body ? document.body.innerText.slice(0, 600) : 'NO BODY'"
 
 
+def orbit_drag(cli, m, dx, dy):
+    """按官方 mousedown→mousemove→onOrbit 链真实拖拽，转出多面斜机位。
+
+    官方 bundle 的 p0(e,t) 输入绑定：左键 mousedown 置 d={kind:'orbit'}；
+    第一次 mousemove 只记 d.x/d.y（不产生 delta），第二次起 deltaPhi=pageX-d.x、deltaTheta=pageY-d.y
+    传给 onOrbit→userCamera.orbit：rotAroundY += -deltaPhi/180、rotAroundX += -deltaTheta/180。
+    所以必须发 >=2 次 mousemove；拖完等官方 IndexedDB 落盘新的 cameraPose，再从 POSE_JS 读回。
+    坐标用 canvas 中心（m.x/m.y 是视口坐标，取 canvas 内部中心更稳），全程 CDP Input 域，
+    相机实参由官方 App 自己算，脚本不写死 yaw/pitch。
+    """
+    cx = m["x"] + m["cw"] / 2.0
+    cy = m["y"] + m["ch"] / 2.0
+
+    def mouse(t, x, y, btn, buttons):
+        cli.send("Input.dispatchMouseEvent", {"type": t, "x": x, "y": y,
+                  "button": btn, "buttons": buttons, "clickCount": 1})
+
+    mouse("mouseMoved", cx, cy, "none", 0)       # 先让 hover 落到 canvas
+    mouse("mousePressed", cx, cy, "left", 1)     # d={kind:'orbit'}
+    mouse("mouseMoved", cx, cy, "none", 1)       # 第 1 次 move：记基线 d.x/d.y
+    mouse("mouseMoved", cx + dx, cy + dy, "none", 1)  # 第 2 次 move：产生 deltaPhi/deltaTheta
+    mouse("mouseReleased", cx + dx, cy + dy, "left", 0)
+
+
 def main():
     if len(sys.argv) < 3:
         log(__doc__); return 2
@@ -212,6 +242,9 @@ def main():
     width = int(sys.argv[3]) if len(sys.argv) > 3 else 1055
     height = int(sys.argv[4]) if len(sys.argv) > 4 else 1202
     tonemap = sys.argv[5] if len(sys.argv) > 5 else "ACES Filmic Tone Mapping (Hill)"
+    # 官方 viewer 原生 URL 机位参数（角度制）；替代失效的模拟拖拽。0/0=缺省 fitView。
+    url_yaw = float(sys.argv[6]) if len(sys.argv) > 6 else 0.0
+    url_pitch = float(sys.argv[7]) if len(sys.argv) > 7 else 0.0
 
     index = os.path.join(H, VIEWER, "index.html")
     if not os.path.exists(index):
@@ -252,6 +285,9 @@ def main():
         cli.send("Fetch.enable", {"patterns": [{"urlPattern": "https://*"}]})
         url = "http://127.0.0.1:%d/%s/index.html?model=http://127.0.0.1:%d/assets/models/%s" % (
             HTTP_PORT, VIEWER, HTTP_PORT, model)
+        # 官方原生 URL 机位：bundle 读 yaw/pitch/distance 调 userCamera.orbit()；位姿由官方 App 算。
+        if url_yaw or url_pitch:
+            url += "&yaw=%s&pitch=%s" % (url_yaw, url_pitch)
         # 两趟：probe 量出菜单占的宽高，final 锁到画布 = 目标像素尺寸后重载（fit 发生在最终尺寸）
         for attempt in ("probe", "final"):
             vp = {"width": width + 460, "height": height + 160}
@@ -278,6 +314,13 @@ def main():
             log("select %s: %s" % (value, r))
         v.wait("1", lambda _: "neutral.hdr" in v.env_fetches, 15, "neutral.hdr 请求")
         time.sleep(3.0)
+        # URL 机位在页面加载时由官方 App 自己应用并写进 getPose()；此处只记录读回的实参。
+        if url_yaw or url_pitch:
+            pose = (v.eval(POSE_JS, promise=True) or {}).get("cameraPose") or {}
+            log("URL-ORBIT: yaw/pitch=%s/%s deg -> official pose %s" % (
+                url_yaw, url_pitch, json.dumps(pose)))
+            if abs(pose.get("yaw", 0)) < 1e-4 and abs(pose.get("pitch", 0)) < 1e-4:
+                raise NotReady("URL 机位未生效（官方 pose yaw/pitch 仍为 0）")
         clip = {"x": m["x"], "y": m["y"], "width": m["cw"], "height": m["ch"]}
         first, second = v.shot(clip), (time.sleep(1.5), v.shot(clip))[1]
         steady = hashlib.md5(first).hexdigest() == hashlib.md5(second).hexdigest()
@@ -288,6 +331,7 @@ def main():
         open(prefix + ".png", "wb").write(first)
         dump = {"model": model, "url": url,
                 "canvas": {k: m[k] for k in ("w", "h", "cw", "ch", "dpr")},
+                "urlOrbitDeg": [url_yaw, url_pitch],
                 "cameraPose": pose.get("cameraPose"), "cameraSettings": pose.get("camera"),
                 "lighting": lighting, "displayPanelText": panel,
                 "envFetches": v.env_fetches, "blockedHttps": v.blocked, "steady": steady,

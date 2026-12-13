@@ -10,14 +10,15 @@
 
 namespace nl::core {
 
-// 32 B 顶点，布局与 renderer 的 SceneVertex 逐字段一致
-// （pos[12B] + normal[12B] + uv[8B]），两边的 GPU 输入布局共用同一约定。
+// 40B 顶点（#11 起）：pos[12] + normal[12] + uv0[8] + uv1[8]（TEXCOORD_1），
+// 布局与 renderer 的 SceneVertex 逐字段一致。缺 uv1 的资产补 (0,0) 保形。
 struct MeshVertex {
     float pos[3];
     float normal[3];
     float uv[2];
+    float uv1[2];
 };
-static_assert(sizeof(MeshVertex) == 32, "MeshVertex must be tightly packed");
+static_assert(sizeof(MeshVertex) == 40, "MeshVertex must be 40B (#11 uv1)");
 
 // M-RF5 第一刀：逐 prim 材质因子收进单一 POD struct。字段与 GPU 侧
 // ModelMaterial（第三刀）一一对应，贴图数据（RGBA 向量 / has* / 宽高）不在此
@@ -76,6 +77,9 @@ struct MaterialParams {
     // 布局) 令 nanite-tools cluster Suzanne SEGFAULT（变体 A/B 崩、C 回滚即愈）；
     // 机制待查（结构体全是堆容器，疑某处按偏移消费），先尾插保数据流。
     float volumeModelScale[3] = {1.f, 1.f, 1.f};
+    // #11（2026-12-13）尾插：各贴图 texCoord 选 UV 集的位标志，逐位对应 GPU
+    // ModelMaterial.texCoordBits（见 scene.hpp）。缺省 0 = 所有贴图走 uv0 保形。
+    std::uint32_t texCoordBits = 0u;
 };
 
 // 每个 glTF primitive 一份（即一个子网格）。

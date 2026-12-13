@@ -287,6 +287,8 @@ bool Scene::buildModelMaterialTable(
         m.volP[1] = prim.volumeModelScale[1];
         m.volP[2] = prim.volumeModelScale[2];
         m.volP[3] = 0.0f;
+        // #11：各贴图 texCoord → UV 集位标志（原 pad[0]，288B 布局不变）。
+        m.texCoordBits = prim.texCoordBits;
         // 13 个逻辑贴图字段：按纹理指针分配共享槽（同图只写一次 descriptor）。
         const nvrhi::TextureHandle tex13[13] = {
             baseColor[pi], mr[pi], normal[pi], occl[pi],
@@ -863,6 +865,9 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
     pbrMetallicFactor_  = prim0.metallicFactor;
     pbrRoughnessFactor_ = prim0.roughnessFactor;
 
+    // #11：TEXCOORD arraySize=2 → D3D12 SemanticIndex 0/1、VK location 连续 0/1。
+    // 禁写 "TEXCOORD1"：D3D12 CreateInputLayout 拒绝以数字结尾的 SemanticName；
+    // nvrhi 用 arraySize 展开 SemanticIndex（d3d12-shader.cpp）+ VK location（vulkan-shader.cpp）。
     nvrhi::VertexAttributeDesc attrs[3] = {
         nvrhi::VertexAttributeDesc().setName("POSITION")
             .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(0)
@@ -871,7 +876,7 @@ bool Scene::initModelMaterials(nvrhi::IDevice* device, const char* modelFile,
             .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(12)
             .setBufferIndex(0).setElementStride(sizeof(SceneVertex)),
         nvrhi::VertexAttributeDesc().setName("TEXCOORD")
-            .setFormat(nvrhi::Format::RG32_FLOAT).setOffset(24)
+            .setFormat(nvrhi::Format::RG32_FLOAT).setOffset(24).setArraySize(2)
             .setBufferIndex(0).setElementStride(sizeof(SceneVertex)),
     };
     inputLayout_ = device->createInputLayout(attrs, 3, vs_);

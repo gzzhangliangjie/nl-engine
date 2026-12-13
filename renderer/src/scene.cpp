@@ -1476,7 +1476,8 @@ bool Scene::init(nvrhi::IDevice* device, const char* shaderSuffix,
         for (const auto& mv : p.vertices) {
             vertices.push_back({ mv.pos[0], mv.pos[1], mv.pos[2],
                                  mv.normal[0], mv.normal[1], mv.normal[2],
-                                 mv.uv[0], mv.uv[1] });
+                                 mv.uv[0], mv.uv[1],
+                                 mv.uv1[0], mv.uv1[1] });   // #11: TEXCOORD_1
         }
         // prim 索引是子网格局部的 → 拼接后统一加顶点基址
         const std::uint32_t firstIndex = primSpans.empty()

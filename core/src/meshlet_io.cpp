@@ -10,6 +10,26 @@
 namespace nl::core {
 namespace {
 
+// #11：.nmesh 磁盘顶点格式保持 legacy 32B（pos12+normal12+uv0 8），与既有 113 个
+// 资产字节兼容（改磁盘布局=全量资产重生成+回归基线失效，不值当）。MeshVertex 内存
+// 结构已扩到 40B（加 uv1），故读写做逐顶点转换：旧资产读入补 uv1=0，写出丢弃 uv1。
+// 带第二套 UV 的资产走 glTF 直接路径（MultiUVTest），不经 .nmesh。
+struct LegacyMeshVertex {
+    float pos[3];
+    float normal[3];
+    float uv[2];
+};
+static_assert(sizeof(LegacyMeshVertex) == 32, "legacy .nmesh vertex must stay 32B");
+void legacyToMem(const LegacyMeshVertex& src, MeshVertex& dst) {
+    for (int i = 0; i < 3; ++i) { dst.pos[i] = src.pos[i]; dst.normal[i] = src.normal[i]; }
+    dst.uv[0] = src.uv[0]; dst.uv[1] = src.uv[1];
+    dst.uv1[0] = dst.uv1[1] = 0.0f;
+}
+void memToLegacy(const MeshVertex& src, LegacyMeshVertex& dst) {
+    for (int i = 0; i < 3; ++i) { dst.pos[i] = src.pos[i]; dst.normal[i] = src.normal[i]; }
+    dst.uv[0] = src.uv[0]; dst.uv[1] = src.uv[1];
+}
+
 // RAII 文件句柄，防中途 return 泄漏
 struct FileHandle {
     std::FILE* fp = nullptr;
@@ -70,7 +90,7 @@ bool saveNMesh(const char* path, const NMeshData& data, std::string& outError) {
     std::vector<std::uint8_t> blob;
     blob.reserve(sizeof(header) + name.size() +
                  data.meshlets.size() * sizeof(NMeshletRecord) +
-                 data.vertices.size() * sizeof(MeshVertex) + data.triangles.size());
+                 data.vertices.size() * sizeof(LegacyMeshVertex) + data.triangles.size());   // #11
     const auto* hp = reinterpret_cast<const std::uint8_t*>(&header);
     blob.insert(blob.end(), hp, hp + sizeof(header));
     blob.insert(blob.end(), name.begin(), name.end());
@@ -90,9 +110,13 @@ bool saveNMesh(const char* path, const NMeshData& data, std::string& outError) {
         blob.insert(blob.end(), rp, rp + sizeof(rec));
     }
     {
-        const auto* vp = reinterpret_cast<const std::uint8_t*>(data.vertices.data());
+        // #11：磁盘保持 32B/顶点，逐顶点转换（丢 uv1）
+        std::vector<LegacyMeshVertex> legacy(data.vertices.size());
+        for (size_t i = 0; i < data.vertices.size(); ++i)
+            memToLegacy(data.vertices[i], legacy[i]);
+        const auto* vp = reinterpret_cast<const std::uint8_t*>(legacy.data());
         blob.insert(blob.end(), vp,
-                    vp + data.vertices.size() * sizeof(MeshVertex));
+                    vp + legacy.size() * sizeof(LegacyMeshVertex));
     }
     blob.insert(blob.end(), data.triangles.begin(), data.triangles.end());
 
@@ -176,15 +200,18 @@ bool saveNMesh(const char* path, const NMeshData& data, std::string& outError) {
         fh.sourceLevel = data.fallbackSourceLevel;
         fh.maxError = data.fallbackMaxError;
         fh.payloadBytes = static_cast<std::uint32_t>(
-            data.fallbackVertices.size() * sizeof(MeshVertex) +
+            data.fallbackVertices.size() * sizeof(LegacyMeshVertex) +   // #11：磁盘 32B
             data.fallbackIndices.size() * sizeof(std::uint32_t));
         const auto* fhp = reinterpret_cast<const std::uint8_t*>(&fh);
         blob.insert(blob.end(), fhp, fhp + sizeof(fh));
         if (fh.vertexCount) {
-            const auto* vp = reinterpret_cast<const std::uint8_t*>(
-                data.fallbackVertices.data());
+            // #11：逐顶点转换丢 uv1，磁盘保持 legacy 32B
+            std::vector<LegacyMeshVertex> legacy(fh.vertexCount);
+            for (std::uint32_t i = 0; i < fh.vertexCount; ++i)
+                memToLegacy(data.fallbackVertices[i], legacy[i]);
+            const auto* vp = reinterpret_cast<const std::uint8_t*>(legacy.data());
             blob.insert(blob.end(), vp,
-                        vp + std::size_t(fh.vertexCount) * sizeof(MeshVertex));
+                        vp + std::size_t(fh.vertexCount) * sizeof(LegacyMeshVertex));
         }
         if (fh.indexCount) {
             const auto* ip = reinterpret_cast<const std::uint8_t*>(
@@ -309,9 +336,12 @@ bool loadNMesh(const char* path, NMeshData& out, std::string& outError) {
 
     out.vertices.resize(header.vertexCount);
     if (header.vertexCount > 0) {
-        const size_t bytes = size_t(header.vertexCount) * sizeof(MeshVertex);
+        // #11：磁盘 32B/顶点 → 内存 40B，逐顶点转换（补 uv1=0）
+        const size_t bytes = size_t(header.vertexCount) * sizeof(LegacyMeshVertex);
         if (!need(bytes, "vertices")) return false;
-        std::memcpy(out.vertices.data(), blob.data() + cursor, bytes);
+        const auto* disk = reinterpret_cast<const LegacyMeshVertex*>(blob.data() + cursor);
+        for (size_t i = 0; i < header.vertexCount; ++i)
+            legacyToMem(disk[i], out.vertices[i]);
         cursor += bytes;
     }
 
@@ -422,7 +452,7 @@ bool loadNMesh(const char* path, NMeshData& out, std::string& outError) {
                 std::memcpy(&fh, blob.data() + cursor, sizeof(fh));
                 cursor += sizeof(fh);
                 const std::size_t vbytes =
-                    std::size_t(fh.vertexCount) * sizeof(MeshVertex);
+                    std::size_t(fh.vertexCount) * sizeof(LegacyMeshVertex);   // #11
                 const std::size_t ibytes =
                     std::size_t(fh.indexCount) * sizeof(std::uint32_t);
                 if (fh.magic != kNMeshFallbackMagic || fh.indexCount % 3 != 0 ||
@@ -435,9 +465,12 @@ bool loadNMesh(const char* path, NMeshData& out, std::string& outError) {
                 out.fallbackSourceLevel = fh.sourceLevel;
                 out.fallbackMaxError = fh.maxError;
                 out.fallbackVertices.resize(fh.vertexCount);
-                if (vbytes)
-                    std::memcpy(out.fallbackVertices.data(),
-                                blob.data() + cursor, vbytes);
+                if (vbytes) {
+                    // #11：磁盘 32B → 内存 40B，逐顶点转换补 uv1=0
+                    const auto* disk = reinterpret_cast<const LegacyMeshVertex*>(blob.data() + cursor);
+                    for (std::uint32_t i = 0; i < fh.vertexCount; ++i)
+                        legacyToMem(disk[i], out.fallbackVertices[i]);
+                }
                 cursor += vbytes;
                 out.fallbackIndices.resize(fh.indexCount);
                 if (ibytes)

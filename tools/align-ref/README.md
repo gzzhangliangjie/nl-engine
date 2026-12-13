@@ -33,6 +33,11 @@ python tools/align-ref/prepare_assets.py
 # ①' Khronos 官方 viewer 活基准（自带本地 HTTP 与请求拦截，不用另起服务）
 python tools/align-ref/shot_khronos.py AnisotropyBarnLamp.glb khronos-barnlamp-1055x1202 1055 1202 "ACES Filmic Tone Mapping (Hill)"
 #    → <前缀>.png（画布像素）+ <前缀>.json（cameraPose / lighting / canvas / envFetches / pageErrors）
+# ①'' 多面斜机位（官方原生 URL 参数，第 6/7 位 = yaw/pitch 度数；0/0=缺省 fitView）：
+python tools/align-ref/shot_khronos.py MultiUVTest.glb khronos-multiuv-oblique-960x540 960 540 "ACES Filmic Tone Mapping (Hill)" -36.6 17.5
+#    官方 bundle 读 location.search 的 yaw/pitch/distance 调 userCamera.orbit()，位姿由官方 App 算；
+#    dump 的 cameraPose.yaw/pitch 是弧度 rotAroundY/X（= -URL度数 * π/180）。模拟拖拽（旧 orbitPhi）在
+#    headless 下位姿不落盘已废弃（2026-12-13）。
 
 # ② 起本地 HTTP（ToyCar 对拍线用；必须保持在跑；另开一个终端/后台）
 cd tools/align-ref

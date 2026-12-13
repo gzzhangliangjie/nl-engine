@@ -24,8 +24,11 @@ struct SceneVertex {
     float px, py, pz;
     float nx, ny, nz;
     float u, v;
+    // #11：第二套 UV（glTF TEXCOORD_1）。缺该属性的资产补 (0,0)，与 uv0 一致的
+    // 旧资产逐字节保形；MultiUVTest 的 emissive logo 用这套。
+    float u1, v1;
 };
-static_assert(sizeof(SceneVertex) == 32, "SceneVertex must be tightly packed");
+static_assert(sizeof(SceneVertex) == 40, "SceneVertex must be 40B (#11 uv1)");
 
 // M-RF0 欠账补（2026-12-04）：init 的逐 prim 索引区间。原为 Scene::init 内局部
 // struct，材质块提函数（initModelMaterials）后跨函数边界需要，提升到此处（与
@@ -40,7 +43,7 @@ struct ClusterVertex {
     SceneVertex v;
     float color[3];
 };
-static_assert(sizeof(ClusterVertex) == 44, "ClusterVertex must be tightly packed");
+static_assert(sizeof(ClusterVertex) == 52, "ClusterVertex must be 52B (#11 uv1)");
 
 // 与 model.slang 的 SceneConstants cbuffer 逐字节对应（40 floats = 160 B）。
 struct SceneConstants {
@@ -137,7 +140,10 @@ struct ModelMaterial {
     std::uint32_t texIridThick;
     // A6：clearcoatNormalTexture（KHR_materials_clearcoat 规范字段）。
     std::uint32_t texCcNormal;
-    std::uint32_t pad[3];
+    // #11：各贴图 texCoord 选 UV 集的位标志（原 pad[0]）；每张贴图 1bit，
+    // 0=TEXCOORD_0 / 1=TEXCOORD_1，位序见 pbr_shade.slangh UVBIT_*。全 0 = 旧资产保形。
+    std::uint32_t texCoordBits;
+    std::uint32_t pad[2];
     // A21（2026-12-12）：volumeModelScale（xyz = 烘顶点前节点世界矩阵列长，
     // 官方 getVolumeTransmissionRay modelScale 口径；w 备用恒 0）。缺省恒等。
     float volP[4];

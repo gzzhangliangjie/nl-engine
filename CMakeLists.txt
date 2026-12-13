@@ -771,6 +771,8 @@ set(_SSR_MARCH_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/ssr_march.sl
 set(_SSR_WATER_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/ssr_water.slangh")
 # M-CS1：色彩空间单源函数库（csSrgbToLinear/csLinearToSrgb 等；收口后全仓唯一出处）
 set(_COLORSPACE_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/colorspace.slangh")
+# #11：cube-atlas 面内 clamp 采样（pbr_shade.slangh include；修 face 边界渗色竖线）
+set(_CUBE_ATLAS_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/renderer/shaders/cube_atlas.slangh")
 # DXIL 需要 SM6.6 的产物白名单（SPIR-V 不需要，spike 实测直通）。
 set(_SM66_ARTIFACTS "visbuf.vsvisraster" "visbuf.psvisraster"
                     "visbuf.vsvisviz" "visbuf.psvisviz"
@@ -1013,8 +1015,8 @@ foreach(_SRC ${NL_SHADER_SRCS})
         # 只有真正 #include 公共头的新入口需要这条依赖；老入口的构建规则保持
         # 原样（DEPENDS 列表一变，NMake 会把它们全部判为过期重编）。
         if(_SRC_NAME STREQUAL "model")
-            # M-RF3：model.slang include pbr_shade/scene_shade.slangh；M-CS1：+colorspace
-            set(_SHADER_EXTRA_DEPS "${_PBR_SHADE_COMMON}" "${_SCENE_SHADE_COMMON}" "${_COLORSPACE_COMMON}")
+            # M-RF3：model.slang include pbr_shade/scene_shade.slangh；M-CS1：+colorspace；#11：+cube_atlas
+            set(_SHADER_EXTRA_DEPS "${_PBR_SHADE_COMMON}" "${_SCENE_SHADE_COMMON}" "${_COLORSPACE_COMMON}" "${_CUBE_ATLAS_COMMON}")
         elseif(_SRC_NAME STREQUAL "visbuf")
             set(_SHADER_EXTRA_DEPS "${_VISBUF_COMMON}" "${_WATER_COMMON}")
         elseif(_SRC_NAME STREQUAL "visbuf_ms")

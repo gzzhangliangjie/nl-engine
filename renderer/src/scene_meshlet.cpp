@@ -92,7 +92,8 @@ bool Scene::initCluster(nvrhi::IDevice* device, const char* shaderSuffix,
     bindingSet_ = device->createBindingSet(setDesc, bindingLayout_);
     if (!bindingSet_) { outError = "createBindingSet failed"; return false; }
 
-    // 输入布局多一个 CLUSTERCOLOR（stride 44B）；其余三个与 SceneVertex 布局一致。
+    // #11：TEXCOORD 用 arraySize=2 展开 TEXCOORD0/1（offset 24/32，nvrhi 按 element_size
+    // 递增语义索引）；CLUSTERCOLOR offset 40，stride 52B。D3D12 语义名禁止以数字结尾。
     nvrhi::VertexAttributeDesc attrs[4] = {
         nvrhi::VertexAttributeDesc().setName("POSITION")
             .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(0)
@@ -101,10 +102,10 @@ bool Scene::initCluster(nvrhi::IDevice* device, const char* shaderSuffix,
             .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(12)
             .setBufferIndex(0).setElementStride(sizeof(ClusterVertex)),
         nvrhi::VertexAttributeDesc().setName("TEXCOORD")
-            .setFormat(nvrhi::Format::RG32_FLOAT).setOffset(24)
+            .setFormat(nvrhi::Format::RG32_FLOAT).setOffset(24).setArraySize(2)
             .setBufferIndex(0).setElementStride(sizeof(ClusterVertex)),
         nvrhi::VertexAttributeDesc().setName("CLUSTERCOLOR")
-            .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(32)
+            .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(40)
             .setBufferIndex(0).setElementStride(sizeof(ClusterVertex)),
     };
     inputLayout_ = device->createInputLayout(attrs, 4, vs_);
@@ -222,7 +223,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
     // ---- 2b. 逐链铺设（BLAS 预建 + vertexPool / localIndices / clusterMeta）----
     // 多资产：每链跑一遍原铺设逻辑，cluster 号跨链连续，clusterMeta 槽 3 =
     // 全局材质槽（链基址 + NSUB 局部序号）。单资产 = 循环跑一遍，行为不变。
-    std::vector<float> vertexPool;                 // 8 float/顶点，跨链连续
+    std::vector<float> vertexPool;                 // #11：10 float/顶点，跨链连续
     std::vector<std::uint32_t> localIndices, clusterMeta;
     std::uint32_t clusterCount = 0;                // 跨链总簇数
     std::uint32_t maxTriCount = 0;                 // 跨链最大簇三角形数
@@ -255,19 +256,20 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
             }
         }
 
-        // vertexPool：整份 nm.vertices 展平成 float（8 float/顶点，与 MeshVertex 布局一致）。
+        // vertexPool：整份 nm.vertices 展平成 float（#11：10 float/顶点，与 MeshVertex 40B 布局一致）。
         // 簇 m 的顶点在池里的起址 = meshlet.vertexOffset（不重排，局部索引直接加偏移即得全局）。
         // 11-24 多链黑洞修复：vertexPool 是跨链拼接的全局池，但 meshlet.vertexOffset
         // 是链内局部号（每链从 0 起）。链 0 局部==全局恰好没事，链 1+ 的簇全去池头
         // 错拿链 0 顶点 → 几何变垃圾坐标整链不可见（gz-drive 三链 city 链蒸发案）。
         // 与 initDag「顶点/簇/组基址跨链累计」同口径：链基址 = 本链顶点入池前的池长。
         const std::uint32_t chainVertexBase =
-            static_cast<std::uint32_t>(vertexPool.size() / 8u);
-        vertexPool.reserve(vertexPool.size() + nm.vertices.size() * 8);
+            static_cast<std::uint32_t>(vertexPool.size() / 10u);   // #11
+        vertexPool.reserve(vertexPool.size() + nm.vertices.size() * 10);
         for (const auto& mv : nm.vertices) {
             vertexPool.push_back(mv.pos[0]); vertexPool.push_back(mv.pos[1]); vertexPool.push_back(mv.pos[2]);
             vertexPool.push_back(mv.normal[0]); vertexPool.push_back(mv.normal[1]); vertexPool.push_back(mv.normal[2]);
             vertexPool.push_back(mv.uv[0]); vertexPool.push_back(mv.uv[1]);
+            vertexPool.push_back(mv.uv1[0]); vertexPool.push_back(mv.uv1[1]);   // #11
         }
 
         // localIndices：每簇 3×triCount 个局部索引（范围 [0,vertexCount)），随簇连续铺。
@@ -342,7 +344,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
 
         for (std::uint32_t q0 = 0; q0 < quadsTotal; q0 += quadsPerCluster) {
             const std::uint32_t vertexBase =
-                static_cast<std::uint32_t>(vertexPool.size() / 8u);
+                static_cast<std::uint32_t>(vertexPool.size() / 10u);   // #11
             const std::uint32_t localBase =
                 static_cast<std::uint32_t>(localIndices.size());
             for (std::uint32_t q = 0; q < quadsPerCluster; ++q) {
@@ -361,7 +363,9 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
                         vertexPool.push_back(0.0f);     // normal (0,1,0)（水体分支不消费）
                         vertexPool.push_back(1.0f);
                         vertexPool.push_back(0.0f);
-                        vertexPool.push_back(0.0f);     // uv（水体分支不消费）
+                        vertexPool.push_back(0.0f);     // uv0（水体分支不消费）
+                        vertexPool.push_back(0.0f);
+                        vertexPool.push_back(0.0f);     // uv1 #11（水体分支不消费）
                         vertexPool.push_back(0.0f);
                     }
                 const std::uint32_t v = q * 4u;         // 簇内局部号
@@ -388,7 +392,7 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
             for (std::uint32_t q0 = 0; q0 < kFloorQuads * kFloorQuads;
                  q0 += quadsPerClusterFloor) {
                 const std::uint32_t vertexBase =
-                    static_cast<std::uint32_t>(vertexPool.size() / 8u);
+                    static_cast<std::uint32_t>(vertexPool.size() / 10u);   // #11
                 const std::uint32_t localBase =
                     static_cast<std::uint32_t>(localIndices.size());
                 for (std::uint32_t q = 0; q < quadsPerClusterFloor; ++q) {
@@ -407,8 +411,10 @@ bool Scene::initCull(nvrhi::IDevice* device, const char* shaderSuffix,
                             vertexPool.push_back(0.0f);      // normal (0,1,0)
                             vertexPool.push_back(1.0f);
                             vertexPool.push_back(0.0f);
-                            vertexPool.push_back(xs[i2] * 0.25f);   // uv 世界缩放（贴图重复）
+                            vertexPool.push_back(xs[i2] * 0.25f);   // uv0 世界缩放（贴图重复）
                             vertexPool.push_back(zs[j] * 0.25f);
+                            vertexPool.push_back(0.0f);              // uv1 #11（水体分支不消费）
+                            vertexPool.push_back(0.0f);
                         }
                     const std::uint32_t v = q * 4u;
                     localIndices.push_back(v + 0u); localIndices.push_back(v + 2u); localIndices.push_back(v + 3u);
@@ -923,7 +929,8 @@ bool Scene::initDag(nvrhi::IDevice* device, const char* shaderSuffix,
                 vertexPool.insert(vertexPool.end(),
                                   {mv.pos[0], mv.pos[1], mv.pos[2],
                                    mv.normal[0], mv.normal[1], mv.normal[2],
-                                   mv.uv[0], mv.uv[1]});
+                                   mv.uv[0], mv.uv[1],
+                                   mv.uv1[0], mv.uv1[1]});   // #11
             }
 
             // 组记录 + 成员 CSR。成员方向不保证连续（2026-11-08 资产实测 lod0 全部
@@ -2583,7 +2590,8 @@ void expandClusterData(const nl::core::NMeshData& nm, const std::vector<char>* i
             ClusterVertex cv;
             cv.v = { mv.pos[0], mv.pos[1], mv.pos[2],
                      mv.normal[0], mv.normal[1], mv.normal[2],
-                     mv.uv[0], mv.uv[1] };
+                     mv.uv[0], mv.uv[1],
+                     mv.uv1[0], mv.uv1[1] };   // #11
             cv.color[0] = color[0]; cv.color[1] = color[1]; cv.color[2] = color[2];
             vertices.push_back(cv);
         }
@@ -3381,6 +3389,7 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
     bindingSet_ = device->createBindingSet(setDesc, bindingLayout_);
     if (!bindingSet_) { outError = "createBindingSet failed"; return false; }
 
+    // #11：TEXCOORD arraySize=2（uv0@24 / uv1@32）；D3D12 语义名不能以数字结尾。
     nvrhi::VertexAttributeDesc attrs[3] = {
         nvrhi::VertexAttributeDesc().setName("POSITION")
             .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(0)
@@ -3389,7 +3398,7 @@ bool Scene::initSkin(nvrhi::IDevice* device, const char* shaderSuffix,
             .setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(12)
             .setBufferIndex(0).setElementStride(sizeof(SceneVertex)),
         nvrhi::VertexAttributeDesc().setName("TEXCOORD")
-            .setFormat(nvrhi::Format::RG32_FLOAT).setOffset(24)
+            .setFormat(nvrhi::Format::RG32_FLOAT).setOffset(24).setArraySize(2)
             .setBufferIndex(0).setElementStride(sizeof(SceneVertex)),
     };
     inputLayout_ = device->createInputLayout(attrs, 3, vs_);
@@ -3689,7 +3698,8 @@ bool Scene::initScene(nvrhi::IDevice* device, const char* shaderSuffix,
                 const auto& mv = prim.vertices[i];
                 pb.vertices[i] = { mv.pos[0], mv.pos[1], mv.pos[2],
                                    mv.normal[0], mv.normal[1], mv.normal[2],
-                                   mv.uv[0], mv.uv[1] };
+                                   mv.uv[0], mv.uv[1],
+                                   mv.uv1[0], mv.uv1[1] };   // #11
             }
             pb.indices = prim.indices;
             // 局部包围球：中心 = 包围盒中心，半径 = 最远顶点到中心距离

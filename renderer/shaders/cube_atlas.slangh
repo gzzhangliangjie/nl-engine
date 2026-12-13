@@ -1,0 +1,55 @@
+// cube-atlas 面内 clamp 采样（硬件 samplerCube 等价）。
+// 与 env.slang 的同名实现同源（env.slang:118-170）；model 的 PBR 路径
+// 通过本头复用，避免 atlas 3×2 拼面时 SampleLevel 在高 lod 跨面渗邻图块
+// （官方 textureLod(samplerCube) 面内 bilinear + 边缘 clamp，不跨面）。
+// 修改本文件需同步 env.slang 的同名函数。
+
+static const uint kCubeFaceAtlas = 256u;
+
+// 面内手写双线性：4 tap 的 i0/i1 都 clamp 在本面 [0,fsize-1]，
+// 绝不取到 atlas 相邻面的纹素（这是跨面渗色的根因）。
+float3 bilinearCubeMipAtlas(Texture2D<float4> tex, uint face, float2 uv01, uint mip)
+{
+    const uint fsize = kCubeFaceAtlas >> mip;
+    const float2 px = uv01 * float(fsize) - 0.5f;
+    const int2 i0 = int2(floor(px));
+    const float2 t = px - float2(i0);
+    const int x0 = int((face % 3u) * fsize), y0 = int((face / 3u) * fsize);
+    const int xc = clamp(i0.x, 0, int(fsize) - 1);
+    const int yc = clamp(i0.y, 0, int(fsize) - 1);
+    const int xs = clamp(i0.x + 1, 0, int(fsize) - 1);
+    const int ys = clamp(i0.y + 1, 0, int(fsize) - 1);
+    const float3 c00 = tex.Load(uint3(x0 + xc, y0 + yc, mip)).rgb;
+    const float3 c10 = tex.Load(uint3(x0 + xs, y0 + yc, mip)).rgb;
+    const float3 c01 = tex.Load(uint3(x0 + xc, y0 + ys, mip)).rgb;
+    const float3 c11 = tex.Load(uint3(x0 + xs, y0 + ys, mip)).rgb;
+    return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
+}
+
+// 方向 → 面内双线性 + mip 间 trilinear，完全等价于官方 samplerCube。
+float3 sampleCubeAtlasClamped(Texture2D<float4> tex, float3 dir, float lod)
+{
+    const float ax = abs(dir.x), ay = abs(dir.y), az = abs(dir.z);
+    float2 uv;
+    uint face;
+    if (ax >= ay && ax >= az) {
+        face = dir.x > 0.0f ? 0u : 1u;
+        uv = (dir.x > 0.0f) ? float2(-dir.z, dir.y) : float2(dir.z, dir.y);
+        uv /= ax;   // A22：必须除 |主轴|，负轴面否则整面 180° 旋转读取
+    } else if (ay >= az) {
+        face = dir.y > 0.0f ? 2u : 3u;
+        uv = (dir.y > 0.0f) ? float2(dir.x, dir.z) : float2(dir.x, -dir.z);
+        uv /= ay;
+    } else {
+        face = dir.z > 0.0f ? 4u : 5u;
+        uv = (dir.z > 0.0f) ? float2(dir.x, dir.y) : float2(-dir.x, dir.y);
+        uv /= az;
+    }
+    const float2 uv01 = saturate(uv * 0.5f + 0.5f);
+    const float lodC = clamp(lod, 0.0f, 8.0f);
+    const float lf = floor(lodC);
+    const uint l0 = uint(lf);
+    const float3 c0 = bilinearCubeMipAtlas(tex, face, uv01, l0);
+    const float3 c1 = bilinearCubeMipAtlas(tex, face, uv01, min(l0 + 1u, 8u));
+    return lerp(c0, c1, lodC - lf);
+}

@@ -28,6 +28,28 @@ namespace {
 
 using tinygltf::Model;
 
+// #11 多套 UV：各贴图 texCoord 选 TEXCOORD_0/TEXCOORD_1 的位标志。
+// 位序必须与 renderer/shaders/pbr_shade.slangh 的 UVBIT_* 逐位一致。
+enum : unsigned {
+    UVBIT_BASECOLOR = 0u, UVBIT_MR = 1u, UVBIT_NORMAL = 2u, UVBIT_OCCL = 3u,
+    UVBIT_EMISSIVE = 4u, UVBIT_CC = 5u, UVBIT_CCNORMAL = 6u, UVBIT_SPEC = 7u,
+    UVBIT_SPECCOLOR = 8u, UVBIT_ANISO = 9u, UVBIT_THICKNESS = 10u,
+    UVBIT_IRID = 11u, UVBIT_IRIDTHICK = 12u,
+};
+
+// 从 textureInfo（可能是 TextureInfo 结构或扩展里的 Value 对象）读 texCoord，
+// 返回第 0/1 套；>1（官方超 2 套）按 gtsr-ref assign 的 warn 口径回退到 0。
+int texCoordSet(int tc) { return tc == 1 ? 1 : 0; }
+int texCoordSet(const tinygltf::Value& texInfo, const char* key) {
+    if (!texInfo.IsObject() || !texInfo.Has(key)) return 0;
+    const auto& v = texInfo.Get(key);
+    if (!v.IsNumber()) return 0;
+    return texCoordSet(static_cast<int>(v.GetNumberAsInt()));
+}
+void setUvBit(unsigned& bits, unsigned which, int coordSet) {
+    if (coordSet == 1) bits |= (1u << which);
+}
+
 // ---- glTF 访问器读取（scene.cpp 原样搬来）----
 
 // 读 FLOAT 类型的 glTF accessor（POSITION / NORMAL / TEXCOORD_0）。
@@ -706,6 +728,38 @@ bool extractEmissive(const Model& model, int materialIndex,
     return true;
 }
 
+// #11：把材质各 textureInfo.texCoord 汇总成 GPU 位标志（照 gtsr-ref 官方口径：
+// 每个 textureInfo 带的 texCoord 决定该贴图采样哪套 UV）。缺省 0 → uv0 保形。
+// 扩展贴图（clearcoat/specular/aniso/volume/iridescence）在 extensions Value 里。
+void extractTexCoordBits(const Model& model, int materialIndex, PrimitiveMesh& prim) {
+    if (materialIndex < 0 || materialIndex >= static_cast<int>(model.materials.size()))
+        return;
+    const auto& mat = model.materials[materialIndex];
+    unsigned bits = 0u;
+    // glTF core 五张：TextureInfo 结构直接带 texCoord
+    setUvBit(bits, UVBIT_BASECOLOR, texCoordSet(mat.pbrMetallicRoughness.baseColorTexture.texCoord));
+    setUvBit(bits, UVBIT_MR,        texCoordSet(mat.pbrMetallicRoughness.metallicRoughnessTexture.texCoord));
+    setUvBit(bits, UVBIT_NORMAL,    texCoordSet(mat.normalTexture.texCoord));
+    setUvBit(bits, UVBIT_OCCL,      texCoordSet(mat.occlusionTexture.texCoord));
+    setUvBit(bits, UVBIT_EMISSIVE,  texCoordSet(mat.emissiveTexture.texCoord));
+    // 扩展贴图：从 extensions 的 Value 对象取子字段 texCoord
+    auto extTexCoord = [&](const char* extName, const char* texName) -> int {
+        auto it = mat.extensions.find(extName);
+        if (it == mat.extensions.end() || !it->second.IsObject() || !it->second.Has(texName))
+            return 0;
+        return texCoordSet(it->second.Get(texName), "texCoord");
+    };
+    setUvBit(bits, UVBIT_CC,        extTexCoord("KHR_materials_clearcoat", "clearcoatTexture"));
+    setUvBit(bits, UVBIT_CCNORMAL,  extTexCoord("KHR_materials_clearcoat", "clearcoatNormalTexture"));
+    setUvBit(bits, UVBIT_SPEC,      extTexCoord("KHR_materials_specular", "specularTexture"));
+    setUvBit(bits, UVBIT_SPECCOLOR, extTexCoord("KHR_materials_specular", "specularColorTexture"));
+    setUvBit(bits, UVBIT_ANISO,     extTexCoord("KHR_materials_anisotropy", "anisotropyTexture"));
+    setUvBit(bits, UVBIT_THICKNESS, extTexCoord("KHR_materials_volume", "thicknessTexture"));
+    setUvBit(bits, UVBIT_IRID,      extTexCoord("KHR_materials_iridescence", "iridescenceTexture"));
+    setUvBit(bits, UVBIT_IRIDTHICK, extTexCoord("KHR_materials_iridescence", "iridescenceThicknessTexture"));
+    prim.texCoordBits = bits;
+}
+
 // ---- 场景图遍历：把世界变换烘进每个 primitive 的顶点 ----
 
 bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
@@ -733,23 +787,29 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
                 auto it = primGltf.attributes.find(name);
                 return it == primGltf.attributes.end() ? -1 : it->second;
             };
-            std::vector<float> positions, normals, uvs;
+            std::vector<float> positions, normals, uvs, uvs1;
             if (!readFloatAccessor(model, attr("POSITION"), 3, positions, outError))
                 return false;
             const size_t vertexCount = positions.size() / 3;
-            // NORMAL / TEXCOORD_0 可选：先判属性存在再读，缺失补零；
+            // NORMAL / TEXCOORD_0 / TEXCOORD_1 可选：先判属性存在再读，缺失补零；
             // 存在但读失败（类型 / 越界）才是真错误。
             const bool hasNormals = attr("NORMAL") >= 0;
             const bool hasUvs = attr("TEXCOORD_0") >= 0;
+            const bool hasUvs1 = attr("TEXCOORD_1") >= 0;   // #11
             if (hasNormals && !readFloatAccessor(model, attr("NORMAL"), 3, normals, outError))
                 return false;
             if (hasUvs && !readFloatAccessor(model, attr("TEXCOORD_0"), 2, uvs, outError))
+                return false;
+            if (hasUvs1 && !readFloatAccessor(model, attr("TEXCOORD_1"), 2, uvs1, outError))
                 return false;
             if (hasNormals && normals.size() / 3 != vertexCount) {
                 outError = prim.name + ": NORMAL count disagrees with POSITION"; return false;
             }
             if (hasUvs && uvs.size() / 2 != vertexCount) {
                 outError = prim.name + ": TEXCOORD_0 count disagrees with POSITION"; return false;
+            }
+            if (hasUvs1 && uvs1.size() / 2 != vertexCount) {
+                outError = prim.name + ": TEXCOORD_1 count disagrees with POSITION"; return false;
             }
 
             prim.vertices.resize(vertexCount);
@@ -764,6 +824,9 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
                 if (hasUvs) {
                     v.uv[0] = uvs[i * 2]; v.uv[1] = uvs[i * 2 + 1];
                 } else { v.uv[0] = v.uv[1] = 0.0f; }
+                if (hasUvs1) {   // #11
+                    v.uv1[0] = uvs1[i * 2]; v.uv1[1] = uvs1[i * 2 + 1];
+                } else { v.uv1[0] = v.uv1[1] = 0.0f; }
                 if (bake) {
                     transformPoint(world, v.pos);
                     if (hasNormals) transformNormal(world, v.normal);
@@ -797,6 +860,7 @@ bool visitNode(const Model& model, int nodeIndex, const Mat4& parentWorld,
                 prim.doubleSided = model.materials[primGltf.material].doubleSided;
             if (!extractOcclusion(model, primGltf.material, prim, outError)) return false;
             if (!extractEmissive(model, primGltf.material, prim, outError)) return false;
+            extractTexCoordBits(model, primGltf.material, prim);   // #11
             out.meshes.push_back(std::move(prim));
         }
     }

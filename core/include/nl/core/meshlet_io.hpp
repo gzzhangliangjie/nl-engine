@@ -226,7 +226,8 @@ static_assert(sizeof(NMeshDagGroupRecord) == 32, "NMeshDagGroupRecord layout dri
 static_assert(sizeof(NMeshFallbackHeader) == 24, "NMeshFallbackHeader layout drift");
 static_assert(sizeof(NMeshSubmeshHeader) == 16, "NMeshSubmeshHeader layout drift");
 static_assert(sizeof(NMeshSubmeshRecord) == 8, "NMeshSubmeshRecord layout drift");
-static_assert(sizeof(MeshVertex) == 32, "MeshVertex layout drift");
+// #11：内存 MeshVertex 40B（uv1）；磁盘 .nmesh 顶点仍是 legacy 32B（见 meshlet_io.cpp）
+static_assert(sizeof(MeshVertex) == 40, "MeshVertex must be 40B (#11 uv1)");
 static_assert(sizeof(NMeshPageTableHeader) == 24, "NMeshPageTableHeader layout drift");
 static_assert(sizeof(NMeshPageRecord) == 32, "NMeshPageRecord layout drift");
 

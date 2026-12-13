@@ -137,7 +137,10 @@ struct ModelMaterial
     uint texIridThick;
     // A6：clearcoatNormalTexture（KHR_materials_clearcoat 规范字段）
     uint texCcNormal;
-    uint pad0;
+    // #11：各贴图 texCoord 选 UV 集（glTF textureInfo.texCoord，缺省 0=uv0）。
+    // 每张贴图 1bit：0=TEXCOORD_0(uv0)，1=TEXCOORD_1(uv1)。位序见 pbr_shade.slangh
+    // 的 UVBIT_* 常量。未用位恒 0 → 旧资产所有贴图仍走 uv0（逐字节保形）。
+    uint texCoordBits;   // 原 pad0
     uint pad1;
     uint pad2;
     // A21（2026-12-12）：volumeModelScale（xyz = 烘顶点前节点世界矩阵列长，
@@ -258,14 +261,16 @@ struct VSInput
 {
     float3 position : POSITION;
     float3 normal   : NORMAL;
-    float2 uv       : TEXCOORD;
+    float2 uv       : TEXCOORD;     // TEXCOORD_0
+    float2 uv1      : TEXCOORD1;   // #11：TEXCOORD_1（glTF 第二套 UV，MultiUVTest logo）
 };
 
 struct VSOutput
 {
     float4 position : SV_Position;
     float3 normal   : NORMAL;
-    float2 uv       : TEXCOORD;
+    float2 uv       : TEXCOORD;    // uv0
+    float2 uv1      : TEXCOORD1;   // #11：第二套 UV（slot 1）
     float3 worldPos : WORLDPOS;   // pbr-direct: world-space position (view vector V)
 };
 
@@ -275,6 +280,7 @@ VSOutput vsMain(VSInput input)
     output.position = mul(g_mvp, float4(input.position, 1.0f));
     output.normal   = mul((float3x3)g_model, input.normal);
     output.uv       = input.uv;
+    output.uv1      = input.uv1;
     output.worldPos = mul(g_model, float4(input.position, 1.0f)).xyz;
     return output;
 }
@@ -285,6 +291,7 @@ struct VSInputCluster
     float3 position : POSITION;
     float3 normal   : NORMAL;
     float2 uv       : TEXCOORD;
+    float2 uv1      : TEXCOORD1;  // #11：第二套 UV（cluster 路径同样透传，保布局一致）
     float3 clusterColor : CLUSTERCOLOR;
 };
 
@@ -293,6 +300,7 @@ struct VSOutputCluster
     float4 position : SV_Position;
     float3 normal   : NORMAL;
     float2 uv       : TEXCOORD;
+    float2 uv1      : TEXCOORD1;  // #11
     float3 clusterColor : CLUSTERCOLOR;
 };
 
@@ -302,6 +310,7 @@ VSOutputCluster vsCluster(VSInputCluster input)
     output.position = mul(g_mvp, float4(input.position, 1.0f));
     output.normal   = mul((float3x3)g_model, input.normal);
     output.uv       = input.uv;
+    output.uv1      = input.uv1;
     output.clusterColor = input.clusterColor;
     return output;
 }
@@ -313,7 +322,8 @@ struct PSInput
 {
     float4 position : SV_Position;
     float3 normal   : NORMAL;
-    float2 uv       : TEXCOORD;
+    float2 uv       : TEXCOORD;   // uv0
+    float2 uv1      : TEXCOORD1;  // #11：第二套 UV
     float3 worldPos : WORLDPOS;
     uint   triId    : SV_PrimitiveID;
     bool   isFront  : SV_IsFrontFace;   // Babylon TWOSIDEDLIGHTING：背面法线翻向观察者
@@ -325,6 +335,7 @@ struct PSInputCluster
     float4 position : SV_Position;
     float3 normal   : NORMAL;
     float2 uv       : TEXCOORD;
+    float2 uv1      : TEXCOORD1;  // #11
     float3 clusterColor : CLUSTERCOLOR;
     uint   triId    : SV_PrimitiveID;
 };
@@ -351,14 +362,14 @@ float4 psMain(PSInput input) : SV_Target
     }
     // pbr-direct: mode 5 lives only on this entry (normal .glb / skin scenes);
     // see the binding-scope note at the top of this file.
-    if (mode == 5u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv);
+    if (mode == 5u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, input.uv1);
     // DIAG：mode 7 = d1；mode 8/9 = d2/d3（已停用，输出黑）
-    if (mode == 7u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 1.0f);
-    if (mode == 8u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 2.0f);
-    if (mode == 9u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 3.0f);
+    if (mode == 7u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, input.uv1, 1.0f);
+    if (mode == 8u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, input.uv1, 2.0f);
+    if (mode == 9u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, input.uv1, 3.0f);
     // diag4（2026-11-28）：GGX atlas lod 扫描——uv.x 0..1 → lod 0..5，法线方向
     // 采样，Reinhard 压 HDR。一次渲染看全 mip 链块结构（块状伪影定位）。
-    if (mode == 10u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, 4.0f);
+    if (mode == 10u) return shadePbr(input.isFront, input.normal, input.worldPos, input.uv, input.uv1, 4.0f);
     // toon 穿插项：mode 6 与 pbr 同款 b1 作用域，只在此入口可达。
     if (mode == 6u) return shadeToon(input.normal, input.worldPos, input.uv);
     return shade(input.normal, input.uv, input.triId, mode, float3(0.0f, 0.0f, 0.0f));
@@ -374,7 +385,7 @@ float4 psCluster(PSInputCluster input) : SV_Target
 // total cluster count (full draw — no culling yet; M4.1 adds compute culling).
 //
 // Per instance i (SV_InstanceID) we pull cluster i's meshlet out of three SSBOs:
-//   g_vertexPool   : all cluster vertices, flattened (8 floats each: pos/normal/uv)
+//   g_vertexPool   : all cluster vertices, flattened (10 floats each: pos/normal/uv0/uv1)  // #11
 //   g_localIndices : per-cluster local triangle indices (uint32, 3 per triangle)
 //   g_clusterMeta  : per-cluster [vertexBase, triangleCount, localIndexBase, pad]
 //
@@ -421,10 +432,11 @@ VSCullOutput vsCull(uint instanceIndex : SV_InstanceID,
 
     const uint localIdx = g_localIndices[localBase + vertexIndex];
     const uint gv = vertexBase + localIdx;          // 顶点池里的全局顶点
-    const uint b  = gv * 8u;                        // 8 float / 顶点
+    const uint b  = gv * 10u;                       // #11：10 float / 顶点（pos/normal/uv0/uv1）
     const float3 pos = float3(g_vertexPool[b + 0u], g_vertexPool[b + 1u], g_vertexPool[b + 2u]);
     const float3 nrm = float3(g_vertexPool[b + 3u], g_vertexPool[b + 4u], g_vertexPool[b + 5u]);
     const float2 uv  = float2(g_vertexPool[b + 6u], g_vertexPool[b + 7u]);
+    // #11：b+8/b+9 是 uv1，vsCull 不消费（剔除只读 pos/normal/uv），仅 stride 计入。
 
     output.position     = mul(g_mvp, float4(pos, 1.0f));
     output.normal       = mul((float3x3)g_model, nrm);

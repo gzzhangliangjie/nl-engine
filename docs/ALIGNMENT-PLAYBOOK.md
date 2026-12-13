@@ -69,6 +69,29 @@
 | 5 验证 | `python modules/test-framework/check-alignment.py bbox <官方活基准.png> <我方.png>` 算掩膜 bbox | `dx ≤ 1` 且 `dy ≤ 1`；不过就回第 2 / 4 步，**禁**靠调 yaw / pitch / dist 扫到差不多 |
 | 6 记录过闸 | 把 `alignment` 写进卡，`check-alignment.py --strict` 通过 | 回归预检放行，之后才进效果对比与段一 |
 
+**Khronos 官方 viewer 机位换算（2026-12-13 MultiUVTest 实证，有源码依据非扫参）**：
+
+- 官方发布版 bundle（`assets/index-*.js`）原生支持 URL `?yaw=&pitch=&distance=`（角度制），加载后调 `userCamera.orbit()`；多面斜机位**走这个 URL 正路**（`shot_khronos.py <model> <prefix> <w> <h> <tone> <yaw> <pitch>`），不要用模拟 mousedown/mousemove 拖拽（headless 下位姿不落盘，yaw/pitch 恒 0）。
+- 官方 `getPose()` dump 的 `yaw=rotAroundY`、`pitch=rotAroundX` 都是**弧度**，且 `orbit()` 带负号：`rotAroundY = -urlYaw*π/180`、`rotAroundX = -urlPitch*π/180`。
+- 我方 `OrbitCamera::setOrbit(yawDeg,pitchDeg)`：`yaw_=yawDeg*π/180`，`eye.y=distance*sin(pitch_)`（pitch 正=俯视）。
+- **换算口径**：我方 `--yaw = -官方dump.yaw(弧度转度) = urlYaw`；我方 `--pitch = -官方dump.pitch(弧度转度) = urlPitch`（两侧符号都因官方 orbit 的负号而取反；先按此算，bbox 的 dx/dy 符号再验，不得为过闸手调）。
+- bbox 报 `dx=0 / dy=108` 且肉眼官方俯视、我方仰视 = pitch 符号反了（依 `eye.y=dist*sin(pitch)` 判据修正，非扫参）；`dx=0` = yaw 已对齐。
+
+**⚠ env 旋转口径不能跨 viewer 家族照搬（2026-12-13 MultiUVTest 实证，惨痛教训）**：
+
+- 段零-B 第 4 条 `environmentRotation=null ⇒ 我方 --env-rot 0` 是 **Babylon 参考实现**的口径，**不适用 Khronos 官方 viewer**。
+- Khronos `gltf_state.js:149-156`：`+Z = 90`、缺省 `environmentRotation: 90.0`；dump 里 `rotation: "+Z"` 即 **90°**，我方必须 `--env-rot 90`。
+- 本轮把 `+Z` 误当 null 用了 `--env-rot 0`，三面颜色全偏暗（黄面 B -12 / 蓝面 R -7 / 灰顶 -14），avgΔ 22.6、Δ>30 数万像素；改回 `--env-rot 90` 后 avgΔ **1.94**、Δ>30 **0**、灰顶/背景 ≤1。
+- 判据：dump 的 `rotation` 字符串按**该 viewer 源码枚举**查角度，不许用别家的 null→0 规则套。
+- bbox ≤1px 只证**几何机位**对齐，不能证明 env/颜色口径对；bbox 通过后仍必须逐面取样核色，否则会出现「几何过了、颜色全错还报通过」（本轮踩）。
+
+**⚠ cube-atlas 拼面采样必须面内 clamp（2026-12-13 MultiUVTest 竖线案）**：
+
+- 症状：色块面出现一条贯穿整面的竖线，`--shading textured` 消失、PBR 出现，DX/VK 都有、确定性。
+- 根因：3×2 cube atlas 直接 `Texture2D.SampleLevel(dirToCubeAtlasUv(d), lod)`，高 lod 下 bilinear 跨界渗进相邻无关 face；官方真 `samplerCube` 是面内 bilinear + 边缘 clamp（face 边界按方向连续），不跨面。
+- 正解：`env.slang` 的 `bilinearCubeMip`/`sampleCubeAtlas`（`tex.Load` 4 tap 全 clamp 在本面 `[0,fsize-1]` + mip 间 trilinear），PBR 侧经 `cube_atlas.slangh` 复用同款（`pbr_shade.slangh:samplePrefilter` glTF 分支）；face 映射公式仍走 A22 的除 |主轴|。
+- 判据：竖线两侧列剖面差值尖峰消失（`x=392` 从 +13 伪峰回到官方 +7 的正常 logo 过渡）。
+
 机械闸（2026-12-11）：`regression.py` 预检调 `check-alignment.py --strict`，未对齐的效果卡拒跑（exit 2）；
 出图后对带记录的卡复算「官方活基准 vs 本次产物」bbox，超差即 FAIL。逃生口 `NL_ALIGN_ALLOW=1` 仅限刻意主线操作。
 卡的 `alignment` 记录格式（缺键 / 哈希不符 / bbox 超差都算没对齐）：
